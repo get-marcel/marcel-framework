@@ -21,7 +21,7 @@ runs:
     # Scala.js tests run on Node.
     - uses: actions/setup-node@v7
       with:
-        node-version: 24
+        node-version: 22
 
     # App builds and specs run scala-cli.
     - name: enable scala-cli power mode
