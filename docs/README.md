@@ -66,7 +66,8 @@ docs/
 `docs/adr/` holds architecture decision records: the lasting rationale for
 choices that are hard to reverse and would surprise a reader without context.
 
-- Name each record `NNNN-slug.md` with the next sequential number. Start it with
+- Name each record `NNNN-slug.md` with this repository's next sequential number,
+  from `0004` on; `0002` is not used here. Start it with
   `status` frontmatter: `proposed`, `accepted`, or `superseded by ADR NNNN`.
 - Write the decision and its reasons in prose, adding sections only where they
   help. Implementation detail belongs in code and the owning documentation.
