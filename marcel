@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "$0")" && pwd)"
+: "${MARCEL_CONTRACT_SCHEMA:=$ROOT/framework/contract/app-contract.schema.json}"
+: "${MARCEL_BLOOP_HEAP:=4g}"
+# This CLI parses the --print-class-path output of the scala-cli it spawns.
+MARCEL_TOOL_OUTPUT_BYPASS=1
+export MARCEL_CONTRACT_SCHEMA MARCEL_BLOOP_HEAP MARCEL_TOOL_OUTPUT_BYPASS
+
+# Only the SDK that infra/app-sdk/build-sdk.sh packs has this jar.
+SDK="$ROOT/sdk"
+if [ -f "$SDK/marcel-cli.jar" ]; then
+  source "$ROOT/framework/scripts/use-framework-repository.sh"
+  export MARCEL_CLI_JAR="$SDK/marcel-cli.jar"
+  export MARCEL_FRAMEWORK_VERSION_KIND=--release
+  export MARCEL_FRAMEWORK_REPOSITORY="$SDK/maven"
+  COURSIER_REPOSITORIES="$(coursier_repositories "$SDK/maven")"
+  export COURSIER_REPOSITORIES
+  export SCALA_CLI_POWER=true
+fi
+
+APP_SDK="$ROOT/infra/app-sdk"
+if [ -d "$APP_SDK" ]; then
+  case "${1:-}" in
+    new) shift; exec bash "$APP_SDK/new-app.sh" "$@" ;;
+    build) shift; exec bash "$APP_SDK/build-image.sh" "$@" ;;
+    "" | help | -h | --help)
+      echo "Create an app:  marcel new PATH" >&2
+      echo "Build an app:   marcel build [--workspace PATH] [--image TAG]" >&2 ;;
+  esac
+fi
+
+if [ -n "${MARCEL_CLI_JAR:-}" ]; then
+  if [ -f "$MARCEL_CLI_JAR" ] && [ -r "$MARCEL_CLI_JAR" ]; then
+    exec java -jar "$MARCEL_CLI_JAR" "$@"
+  fi
+  echo "marcel: MARCEL_CLI_JAR=$MARCEL_CLI_JAR is missing or unreadable — falling back to the source build (slow)" >&2
+fi
+
+command -v sbt >/dev/null \
+  || { echo "marcel: no CLI assembly (MARCEL_CLI_JAR) and sbt is not installed" >&2; exit 1; }
+bash "$ROOT/marcel-cli/ensure-framework-jar.sh"
+"$ROOT/scripts/sbt.sh" marcelCli/runtimeClasspathFile >&2
+exec "$(cat "$ROOT/target/marcelCli.java-home")/bin/java" \
+  -cp "$(cat "$ROOT/target/marcelCli.classpath")" marcel.cli.Main "$@"

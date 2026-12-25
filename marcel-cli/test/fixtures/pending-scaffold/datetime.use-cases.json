@@ -1,0 +1,137 @@
+{
+  "$schema": "./use-cases.schema.json",
+  "schemaVersion": 13,
+  "app": "Temporal scaffold",
+  "description": "Exercises temporal and JSON semantic types in pending operation shells.",
+  "identity": "logged-in",
+  "accessPolicy": { "entry": { "kind": "invite-only" }, "authorities": [], "builderRoles": [] },
+  "model": {
+    "entities": [
+      {
+        "id": "availability-window",
+        "title": "Availability window",
+        "ref": "AvailabilityWindow",
+        "description": "A dated availability window.",
+        "recordKind": "current-state",
+        "durability": "durable",
+        "fields": [
+          { "name": "startAt", "label": "Starts at", "type": { "kind": "datetime" }, "required": true, "description": null, "default": null, "referenceSemantics": null },
+          { "name": "opensAt", "label": "Opens at", "type": { "kind": "timeofday" }, "required": true, "description": null, "default": null, "referenceSemantics": null }
+        ],
+        "unique": [], "ownership": null, "visibility": { "kind": "authenticated" },
+        "boundedness": "bounded", "lifecycle": null
+      },
+      {
+        "id": "slot-note",
+        "title": "Slot note",
+        "ref": "SlotNote",
+        "description": "A note left on a window, carrying a structured author.",
+        "recordKind": "current-state",
+        "durability": "durable",
+        "fields": [
+          { "name": "label", "label": "Label", "type": { "kind": "text" }, "required": true, "description": null, "default": null, "referenceSemantics": null },
+          { "name": "author", "label": "Author", "type": { "kind": "object", "fields": [
+            { "name": "name", "label": "Name", "type": { "kind": "text", "minLength": 1 }, "required": true, "description": null, "default": null, "referenceSemantics": null },
+            { "name": "contact", "label": "Contact", "type": { "kind": "object", "fields": [
+              { "name": "email", "label": "E-mail", "type": { "kind": "text", "format": "email" }, "required": true, "description": null, "default": null, "referenceSemantics": null },
+              { "name": "phone", "label": "Phone", "type": { "kind": "text" }, "required": false, "description": null, "default": null, "referenceSemantics": null }
+            ] }, "required": true, "description": null, "default": null, "referenceSemantics": null }
+          ] }, "required": true, "description": null, "default": null, "referenceSemantics": null },
+          { "name": "reviewer", "label": "Reviewer", "type": { "kind": "object", "fields": [
+            { "name": "name", "label": "Name", "type": { "kind": "text" }, "required": true, "description": null, "default": null, "referenceSemantics": null },
+            { "name": "rating", "label": "Rating", "type": { "kind": "integer", "min": 1, "max": 5 }, "required": false, "description": null, "default": null, "referenceSemantics": null }
+          ] }, "required": false, "description": null, "default": null, "referenceSemantics": null },
+          { "name": "revisions", "label": "Revisions", "type": { "kind": "list", "items": { "kind": "object", "fields": [
+            { "name": "at", "label": "At", "type": { "kind": "datetime" }, "required": true, "description": null, "default": null, "referenceSemantics": null },
+            { "name": "note", "label": "Note", "type": { "kind": "text", "minLength": 1 }, "required": true, "description": null, "default": null, "referenceSemantics": null },
+            { "name": "minutes", "label": "Minutes", "type": { "kind": "integer", "min": 1 }, "required": true, "description": null, "default": null, "referenceSemantics": null }
+          ] }, "minItems": null, "maxItems": null }, "required": true, "description": null, "default": null, "referenceSemantics": null }
+        ],
+        "unique": [], "ownership": null, "visibility": { "kind": "authenticated" },
+        "boundedness": "bounded", "lifecycle": null
+      }
+    ],
+    "enums": [],
+    "roles": []
+  },
+  "domains": [
+    {
+      "id": "availability",
+      "cases": [
+        {
+          "id": "adjust-window",
+          "title": "Adjust window",
+          "type": "command",
+          "ref": "AdjustWindowCommand",
+          "description": null, "precondition": null, "postcondition": null,
+          "args": [
+            { "name": "window", "label": "Window", "type": { "kind": "patch", "entity": "availability-window", "shape": "WindowTimes", "fields": ["startAt", "opensAt"] }, "required": true, "description": null, "default": null, "referenceSemantics": null },
+            { "name": "notifyStaff", "label": "Notify staff", "type": { "kind": "boolean" }, "required": true, "description": null, "default": null, "referenceSemantics": null }
+          ],
+          "result": null, "access": { "kind": "authenticated" },
+          "effects": [{ "kind": "update", "entity": "availability-window", "fields": ["startAt", "opensAt"] }],
+          "rules": ["valid-window"],
+          "schedule": "none", "shows": [], "triggers": [], "route": null, "subcases": []
+        },
+        {
+          "id": "window-payload",
+          "title": "Read window payload",
+          "type": "external-query",
+          "ref": "WindowPayloadQuery",
+          "description": null, "precondition": null, "postcondition": null, "args": [],
+          "result": { "kind": "json", "description": "Raw integration payload." },
+          "access": { "kind": "authenticated" }, "effects": [], "shows": [], "triggers": [],
+          "route": null, "rules": [], "subcases": []
+        },
+        {
+          "id": "list-window-slots",
+          "title": "List window slots",
+          "type": "external-query",
+          "ref": "ListWindowSlotsQuery",
+          "description": null, "precondition": null, "postcondition": null,
+          "args": [
+            { "name": "windowId", "label": "Window", "type": { "kind": "reference", "entity": "availability-window" }, "required": true, "description": null, "default": null, "referenceSemantics": null },
+            { "name": "filter", "label": "Filter", "type": { "kind": "object", "fields": [
+              { "name": "onlyFree", "label": "Only free", "type": { "kind": "boolean" }, "required": true, "description": null, "default": null, "referenceSemantics": null },
+              { "name": "after", "label": "After", "type": { "kind": "timeofday" }, "required": false, "description": null, "default": null, "referenceSemantics": null }
+            ] }, "required": true, "description": null, "default": null, "referenceSemantics": null }
+          ],
+          "result": { "kind": "list", "items": { "kind": "object", "fields": [
+            { "name": "startAt", "label": "Starts at", "type": { "kind": "datetime" }, "required": true, "description": null, "default": null, "referenceSemantics": null },
+            { "name": "note", "label": "Note", "type": { "kind": "text" }, "required": false, "description": null, "default": null, "referenceSemantics": null }
+          ] }, "minItems": null, "maxItems": null },
+          "access": { "kind": "authenticated" }, "effects": [], "shows": [], "triggers": [],
+          "route": null, "rules": [], "subcases": []
+        },
+        {
+          "id": "window-summary",
+          "title": "Window summary",
+          "type": "external-query",
+          "ref": "WindowSummaryQuery",
+          "description": null, "precondition": null, "postcondition": null, "args": [],
+          "result": { "kind": "object", "fields": [
+            { "name": "total", "label": "Total", "type": { "kind": "integer" }, "required": true, "description": null, "default": null, "referenceSemantics": null },
+            { "name": "opensAt", "label": "Opens at", "type": { "kind": "timeofday" }, "required": true, "description": null, "default": null, "referenceSemantics": null },
+            { "name": "owner", "label": "Owner", "type": { "kind": "object", "fields": [
+              { "name": "name", "label": "Name", "type": { "kind": "text", "minLength": 1 }, "required": true, "description": null, "default": null, "referenceSemantics": null }
+            ] }, "required": true, "description": null, "default": null, "referenceSemantics": null }
+          ] },
+          "access": { "kind": "authenticated" }, "effects": [], "shows": [], "triggers": [],
+          "route": null, "rules": [], "subcases": []
+        }
+      ],
+      "rules": [
+        {
+          "id": "valid-window",
+          "title": "Window is valid",
+          "description": null,
+          "appliesTo": ["adjust-window"],
+          "severity": "blocking",
+          "enforcement": { "kind": "validation", "code": "INVALID_WINDOW" }
+        }
+      ],
+      "diagrams": [], "title": null, "description": null
+    }
+  ],
+  "temporalRules": []
+}

@@ -1,0 +1,565 @@
+package marcel.test
+
+import cats.effect.{IO, Ref}
+import cats.syntax.all.*
+import io.circe.parser.decode
+import marcel.core.*
+import marcel.runtime.*
+import marcel.codec.Codecs.given
+import marcel.runtime.store.*
+import munit.CatsEffectSuite
+import software.amazon.awssdk.awscore.exception.AwsErrorDetails
+import software.amazon.awssdk.core.exception.SdkClientException
+import software.amazon.awssdk.services.s3.model.S3Exception
+
+import java.io.EOFException
+import java.net.SocketException
+import scala.concurrent.duration.*
+
+class S3EventLogSpec extends CatsEffectSuite:
+
+  override val munitIOTimeout: Duration = 15.seconds
+
+  private def freshLog: IO[(S3EventLog, InMemoryS3Ops)] = InMemoryS3Ops.fresh
+
+  private val uuid = "00000000-0000-0000-0000-000000000000"
+
+  private def evt(id: String): Event =
+    decode[Event](
+      s"""{"kind":"command.invoked","id":"$id","t":1,"txn":"$id","causation":null,"name":"X","args":{},"actor":null,"clientReqId":"c"}"""
+    ).fold(e => throw new RuntimeException(e.toString), identity)
+
+  private def coverWithHead(log: S3EventLog, lastSeq: Long): IO[Unit] =
+    log.claimHead(uuid, epoch = 1, durableTailSeq = lastSeq).void
+
+  // pure logic
+
+  private def s3Error(status: Int, errorCode: String): Throwable =
+    S3Exception
+      .builder()
+      .statusCode(status)
+      .awsErrorDetails(AwsErrorDetails.builder().errorCode(errorCode).build())
+      .build()
+
+  test(
+    "S3Failure.of: conditional answers, refusals the SDK would not retry, and the rest retryable"
+  ):
+    val timeout = SdkClientException.create("Read timed out")
+    val retriedBySdk = List(
+      s3Error(500, "InternalError"),
+      s3Error(503, "SlowDown"),
+      s3Error(400, "RequestTimeout"),
+      s3Error(408, "RequestTimeout"),
+      s3Error(429, "TooManyRequests"),
+      s3Error(403, "RequestTimeTooSkewed")
+    )
+    def conditional(error: Throwable) = S3Failure.of(error, isConditional = true)
+    def plain(error: Throwable) = S3Failure.of(error, isConditional = false)
+    assertEquals(conditional(s3Error(412, "PreconditionFailed")), S3Failure.PreconditionFailed)
+    assertEquals(conditional(s3Error(409, "ConditionalRequestConflict")), S3Failure.Conflict)
+    assertEquals(
+      plain(s3Error(409, "OperationAborted")),
+      S3Failure.Rejected(409, "OperationAborted")
+    )
+    assertEquals(
+      plain(s3Error(412, "PreconditionFailed")),
+      S3Failure.Rejected(412, "PreconditionFailed")
+    )
+    assertEquals(
+      conditional(s3Error(403, "AccessDenied")),
+      S3Failure.Rejected(403, "AccessDenied")
+    )
+    assertEquals(plain(s3Error(404, "NoSuchBucket")), S3Failure.Rejected(404, "NoSuchBucket"))
+    assertEquals(conditional(s3Error(404, "NoSuchKey")), S3Failure.Rejected(404, "NoSuchKey"))
+    assertEquals(
+      conditional(s3Error(404, "NoSuchBucket")),
+      S3Failure.Rejected(404, "NoSuchBucket")
+    )
+    assertEquals(conditional(timeout), S3Failure.Inconclusive(timeout))
+    assertEquals(retriedBySdk.map(conditional), retriedBySdk.map(S3Failure.Inconclusive(_)))
+
+  test("S3Failure and ShipStop render the reason an operator reads, with any cause"):
+    val reset = SocketException("Connection reset")
+    val unnamed = EOFException()
+    val head = Head(epoch = 1L, lastSeq = 2L, etag = "etag-2")
+    val refused: S3Failure.Rejected = S3Failure.Rejected(403, "AccessDenied")
+    val rendered = List(
+      S3Failure.Inconclusive(reset) -> "S3 call inconclusive: Connection reset",
+      S3Failure.Inconclusive(unnamed) -> "S3 call inconclusive: java.io.EOFException",
+      S3Failure.PreconditionFailed -> "S3 precondition failed (412)",
+      S3Failure.Conflict -> "S3 conditional-write conflict (409)",
+      refused -> "S3 rejected the request (403 AccessDenied)",
+      S3Failure.DeadlinePassed -> "S3 request not sent: the retry deadline passed",
+      ShipStop.HeadTakenOver(1L, head.copy(epoch = 2L)) ->
+        "HEAD belongs to epoch 2 at seq 2; this writer holds 1",
+      ShipStop.HeadMissing -> "HEAD is missing",
+      ShipStop.HeadMoved(head, head.copy(lastSeq = 5L, etag = "etag-5")) ->
+        "HEAD moved to seq 5 on epoch 1; expected seq 2",
+      ShipStop.HeadBehindChain(2L, 4L) -> "HEAD covers seq 2, short of seq 4",
+      ShipStop.HeadNotLowered(head, 1L, S3Failure.Inconclusive(reset)) ->
+        "HEAD covers seq 2, past seq 1, and lowering it failed: S3 call inconclusive: Connection reset",
+      ShipStop.HeadUnreadable(unnamed) -> "HEAD could not be read: java.io.EOFException",
+      ShipStop.Refused(refused) -> "S3 rejected the request (403 AccessDenied)",
+      ShipStop.OutOfTime(5.minutes, S3Failure.Inconclusive(reset)) ->
+        "S3 still failed when the 5 minutes retry budget ran out: S3 call inconclusive: Connection reset"
+    )
+    val causes = List(
+      S3Failure.Inconclusive(reset).cause,
+      refused.cause,
+      ShipStop.HeadNotLowered(head, 1L, S3Failure.Inconclusive(reset)).cause,
+      ShipStop.HeadUnreadable(unnamed).cause,
+      ShipStop.OutOfTime(5.minutes, S3Failure.Conflict).cause,
+      ShipStop.HeadMissing.cause
+    )
+    assertEquals(rendered.map(_._1.toString), rendered.map(_._2))
+    assertEquals(causes, List(Some(reset), None, Some(reset), Some(unnamed), None, None))
+    assertEquals(
+      (refused.raised("claim HEAD").getMessage, refused.raised("claim HEAD").getCause),
+      ("claim HEAD failed: S3 rejected the request (403 AccessDenied)", null)
+    )
+    assertEquals(
+      List(
+        ShipStoppedException("app", 1L, 2L, SegmentCommit.NotCommitted(ShipStop.HeadMissing)),
+        ShipStoppedException("app", 1L, 2L, SegmentCommit.Unknown(ShipStop.HeadMissing))
+      ).map(_.getMessage),
+      List(
+        "[ship] app seq 1..2 did not commit: HEAD is missing",
+        "[ship] app seq 1..2 may have committed: HEAD is missing"
+      )
+    )
+
+  test("S3Failure tells a request that may have applied from one that lost its condition"):
+    val failures = List(
+      S3Failure.Inconclusive(SocketException("Connection reset")),
+      S3Failure.PreconditionFailed,
+      S3Failure.Conflict,
+      S3Failure.Rejected(403, "AccessDenied"),
+      S3Failure.DeadlinePassed
+    )
+    assertEquals(failures.map(_.isInconclusive), List(true, false, false, false, false))
+    assertEquals(failures.map(_.isConditionLost), List(false, true, true, false, false))
+
+  test("RetryDeadline leaves no usable time under one millisecond, the SDK timer's unit"):
+    val deadline = RetryDeadline(10.seconds)
+    assertEquals(
+      List(8.seconds, 10.seconds - 1.millisecond, 10.seconds - 999.micros, 10.seconds, 11.seconds)
+        .map(deadline.usableTimeAt),
+      List(Some(2.seconds), Some(1.millisecond), None, None, None)
+    )
+
+  test("ShipRetryPolicy.delayBefore doubles from the first delay up to the cap"):
+    val policy = ShipRetryPolicy(
+      budget = 5.minutes,
+      firstDelay = 250.millis,
+      maxDelay = 5.seconds,
+      attemptBound = 5.seconds
+    )
+    assertEquals(
+      List(1, 2, 3, 4, 5, 6, 7, 1000).map(policy.delayBefore),
+      List(250.millis, 500.millis, 1.second, 2.seconds, 4.seconds, 5.seconds, 5.seconds, 5.seconds)
+    )
+
+  test("ShipRetryPolicy.cappedAt only ever shortens the budget"):
+    val policy = ShipRetryPolicy(
+      budget = 5.minutes,
+      firstDelay = 250.millis,
+      maxDelay = 5.seconds,
+      attemptBound = 5.seconds
+    )
+    assertEquals(policy.cappedAt(15.seconds), policy.copy(budget = 15.seconds))
+    assertEquals(policy.cappedAt(10.minutes), policy)
+
+  test("Lease.isSameTenure matches holder and epoch, whatever the ETag and expiry"):
+    val lease = Lease(epoch = 3L, holder = "A", expEpochMs = 100L, etag = "etag-1")
+    assert(lease.isSameTenure(lease.copy(expEpochMs = 900L, etag = "etag-2")))
+    assert(!lease.isSameTenure(lease.copy(epoch = 4L)))
+    assert(!lease.isSameTenure(lease.copy(holder = "B")))
+
+  test("chooseChain: cross-epoch partial handoff concatenates the longest gap-free chain"):
+    // A (epoch 1) shipped 1..2 and 3..5 durably; B (epoch 2) continued at 6..7.
+    val segs = List(
+      S3EventLog.SegMeta(1, 1, 2, "a/1/seg-1-2.ndjson"),
+      S3EventLog.SegMeta(1, 3, 5, "a/1/seg-3-5.ndjson"),
+      S3EventLog.SegMeta(2, 6, 7, "a/2/seg-6-7.ndjson")
+    )
+    assertEquals(S3EventLog.chooseChain(segs).map(_.lastSeq), List(2L, 5L, 7L))
+
+  test("chooseChain: a gap truncates the chain"):
+    val segs = List(
+      S3EventLog.SegMeta(1, 1, 2, "k1"),
+      S3EventLog.SegMeta(1, 5, 6, "k2") // gap at 3..4
+    )
+    assertEquals(S3EventLog.chooseChain(segs).map(_.lastSeq), List(2L))
+
+  test("chooseChain: on an overlapping firstSeq the HIGHER epoch wins (post-fence authority)"):
+    // A (epoch 1) shipped 3..5 then was fenced; B (epoch 2) re-did 3..3 and continued 4..4, 5..5.
+    val segs = List(
+      S3EventLog.SegMeta(1, 1, 2, "a/1/seg-1-2.ndjson"),
+      S3EventLog.SegMeta(1, 3, 5, "a/1/seg-3-5.ndjson"),
+      S3EventLog.SegMeta(2, 3, 3, "a/2/seg-3-3.ndjson"),
+      S3EventLog.SegMeta(2, 4, 4, "a/2/seg-4-4.ndjson"),
+      S3EventLog.SegMeta(2, 5, 5, "a/2/seg-5-5.ndjson")
+    )
+    val chain = S3EventLog.chooseChain(segs)
+    assertEquals(
+      chain.map(s => (s.epoch, s.firstSeq, s.lastSeq)),
+      List((1L, 1L, 2L), (2L, 3L, 3L), (2L, 4L, 4L), (2L, 5L, 5L))
+    )
+
+  test("chooseChain: same epoch, longer span wins (merged segment beats the small sources)"):
+    // A merged seg-1-4 (epoch 1) sits alongside the small seg-1-2/3-3/4-4 it repacks (also epoch 1).
+    // The tie-break must prefer the longer span at firstSeq 1 so a crash mid-delete never opens a gap.
+    val segs = List(
+      S3EventLog.SegMeta(1, 1, 2, "a/1/seg-1-2.ndjson"),
+      S3EventLog.SegMeta(1, 3, 3, "a/1/seg-3-3.ndjson"),
+      S3EventLog.SegMeta(1, 4, 4, "a/1/seg-4-4.ndjson"),
+      S3EventLog.SegMeta(1, 1, 4, "a/1/seg-1-4.ndjson") // the merged repack
+    )
+    assertEquals(
+      S3EventLog.chooseChain(segs).map(s => (s.firstSeq, s.lastSeq)),
+      List((1L, 4L)),
+      "the merged segment is chosen; the small sources are ignored while still present"
+    )
+
+  test("planCompaction: below minSegments → None; else the prefix under the kept tail"):
+    val chain = (1 to 10).toList.map(i => S3EventLog.SegMeta(1, i.toLong, i.toLong, s"seg-$i"))
+    assertEquals(S3EventLog.planCompaction(chain, minSegments = 20, keepTail = 4), None)
+    val plan = S3EventLog.planCompaction(chain, minSegments = 3, keepTail = 4)
+    // keepTail=4 leaves segments 7..10 untouched; the compactible prefix is 1..6.
+    assertEquals(plan.map(_.map(_.firstSeq)), Some(List(1L, 2L, 3L, 4L, 5L, 6L)))
+
+  // lease / fence
+
+  test("acquireLease: absent → epoch 1; live → Held; expired → epoch+1"):
+    for
+      (log, _) <- freshLog
+      a <- log.acquireOrFail(uuid, "A", nowMs = 1000, ttlMs = 100)
+      held <- log.acquireOrFail(uuid, "B", nowMs = 1050, ttlMs = 100)
+      expired <- log.acquireOrFail(uuid, "B", nowMs = 2000, ttlMs = 100)
+    yield
+      assertEquals(
+        a match
+          case AcquireOutcome.Acquired(l) => l.epoch;
+          case _ => -1L
+        ,
+        1L
+      )
+      assert(held.isInstanceOf[AcquireOutcome.Held], s"expected Held, got $held")
+      assertEquals(
+        expired match
+          case AcquireOutcome.Acquired(l) => l.epoch;
+          case _ => -1L
+        ,
+        2L
+      )
+
+  test("acquireLease: concurrent acquirers → exactly one wins (mutual exclusion)"):
+    for
+      (log, _) <- freshLog
+      results <- List("A", "B").parTraverse(h => log.acquireOrFail(uuid, h, 1000, 100))
+    yield
+      // Exactly one acquirer wins. The loser is non-Acquired — either Contended (it lost the
+      // create race) or Held (it read the winner's fresh, not-yet-expired lease). Which one is
+      // interleaving-dependent (Contended locally, Held in CI), so we assert only the invariant
+      // that matters: mutual exclusion.
+      val acquired = results.collect { case AcquireOutcome.Acquired(_) => 1 }.size
+      assertEquals(acquired, 1, s"exactly one acquirer wins; got $results")
+
+  test(
+    "releaseLease expires our own lease (respawn re-acquires) but no-ops once another epoch took over"
+  ):
+    for
+      (log, _) <- freshLog
+      a <- log.acquireOrFail(uuid, "A", 1000, 100).map {
+        case AcquireOutcome.Acquired(l) => l
+        case o => fail(s"expected Acquired, got $o")
+      }
+      _ <- log.releaseLease(uuid, a)
+      // Released → the lease is expired, so a fresh acquire BEFORE the TTL still CAS's to epoch 2.
+      reacq <- log.acquireOrFail(uuid, "B", 1010, 100)
+      // B now owns epoch 2; A's stale release (epoch-1 etag) must NOT disturb it.
+      _ <- log.releaseLease(uuid, a)
+      stillHeld <- log.acquireOrFail(uuid, "C", 1020, 100)
+    yield
+      assertEquals(
+        reacq match
+          case AcquireOutcome.Acquired(l) => l.epoch;
+          case _ => -1L
+        ,
+        2L
+      )
+      assert(
+        stillHeld.isInstanceOf[AcquireOutcome.Held],
+        s"B's lease must survive A's stale release; got $stillHeld"
+      )
+
+  test("advanceHead is the HEAD version check: a stale HEAD etag 412s before any ack"):
+    for
+      (log, _) <- freshLog
+      h0 <- log.claimHead(uuid, epoch = 1, durableTailSeq = 0).map(_.toOption.get)
+      h1 <- log.advanceHead(uuid, h0, lastSeq = 5).map(_.toOption.get) // legit owner advances
+      // A zombie still holding the pre-advance HEAD (h0.etag) tries to ship:
+      zombie <- log.advanceHead(uuid, h0, lastSeq = 6)
+    yield
+      assert(h1.lastSeq == 5)
+      assertEquals(zombie, Left(S3Failure.PreconditionFailed), "a stale HEAD etag must 412")
+
+  test(
+    "S3EventLogShipper fences: once another epoch advances HEAD, the old shipper's next ship fail-stops"
+  ):
+    for
+      (log, _) <- freshLog
+      aLease <- log.acquireOrFail(uuid, "A", nowMs = 1000, ttlMs = 100).map {
+        case AcquireOutcome.Acquired(l) => l
+        case o => fail(s"expected Acquired, got $o")
+      }
+      aHead <- log.claimHead(uuid, aLease.epoch, durableTailSeq = 0).map(_.toOption.get)
+      aHeadRef <- Ref.of[IO, Head](aHead)
+      shipperA = new S3EventLogShipper(uuid, aHeadRef, IO.pure(ShipRetryPolicy.Default), log)
+      _ <- shipperA.ship(1, 1, List(evt("019ecc8f-c1cd-7fc2-ace1-f9f023163801"))) // A ships fine
+      // B takes over: the lease has expired, so B acquires epoch 2 and claims HEAD (bumps the ETag).
+      bLease <- log.acquireOrFail(uuid, "B", nowMs = 1_000_000, ttlMs = 100).map {
+        case AcquireOutcome.Acquired(l) => l
+        case o => fail(s"expected Acquired, got $o")
+      }
+      _ <- log.claimHead(uuid, bLease.epoch, durableTailSeq = 1).map(_.toOption.get)
+      // A's next ship must 412 on the HEAD advance and fail-stop.
+      fenced <- shipperA.ship(2, 2, List(evt("019ecc8f-c1cd-7fc2-ace1-f9f023163802"))).attempt
+    yield
+      assert(bLease.epoch > aLease.epoch, "B took a higher epoch")
+      assertEquals(
+        fenced.left.map(_.getMessage),
+        Left(
+          s"[ship] $uuid seq 2..2 did not commit: HEAD belongs to epoch 2 at seq 1; " +
+            "this writer holds 1"
+        )
+      )
+
+  // segments + read round-trip
+
+  test("shipSegment is write-once: a repeat answers that the segment is already stored"):
+    for
+      (log, _) <- freshLog
+      r1 <- log.seedSegment(
+        uuid,
+        epoch = 1,
+        firstSeq = 1,
+        lastSeq = 1,
+        List(evt("019ecc8f-c1cd-7fc2-ace1-f9f0231638fd"))
+      )
+      r2 <- log.seedSegment(
+        uuid,
+        epoch = 1,
+        firstSeq = 1,
+        lastSeq = 1,
+        List(evt("019ecc8f-c1cd-7fc2-ace1-f9f0231638fd"))
+      )
+    yield assertEquals((r1, r2), (Right(SegmentWrite.Stored), Right(SegmentWrite.AlreadyStored)))
+
+  test("readContiguousTail round-trips events across an epoch boundary, in order"):
+    val ids = (1 to 4).map(i => f"019ecc8f-c1cd-7fc2-ace1-f9f02316380$i").toList
+    for
+      (log, _) <- freshLog
+      // epoch 1 ships 1..2, then 3..3; epoch 2 (after a move) ships 4..4.
+      _ <- log.seedSegment(uuid, 1, 1, 2, List(evt(ids(0)), evt(ids(1))))
+      _ <- log.seedSegment(uuid, 1, 3, 3, List(evt(ids(2))))
+      _ <- log.seedSegment(uuid, 2, 4, 4, List(evt(ids(3))))
+      _ <- coverWithHead(log, 4)
+      tail <- log.readContiguousTail(uuid)
+    yield assertEquals(tail.map(_.envelope.id.value), ids, "tail is the ordered cross-epoch log")
+
+  test("readContiguousTail stops at a gap (a never-shipped torn tail is simply absent)"):
+    val ids = List("019ecc8f-c1cd-7fc2-ace1-f9f023163801", "019ecc8f-c1cd-7fc2-ace1-f9f023163802")
+    for
+      (log, _) <- freshLog
+      _ <- log.seedSegment(uuid, 1, 1, 1, List(evt(ids(0))))
+      _ <- log.seedSegment(uuid, 1, 3, 3, List(evt(ids(1)))) // seq 2 never shipped (torn)
+      _ <- coverWithHead(log, 3)
+      tail <- log.readContiguousTail(uuid)
+    yield assertEquals(tail.map(_.envelope.id.value), List(ids(0)), "stops before the gap")
+
+  test("readers and compaction ignore a segment HEAD does not cover"):
+    val ids = (1 to 3).map(i => f"019ecc8f-c1cd-7fc2-ace1-f9f02316380$i").toList
+    for
+      (log, ops) <- freshLog
+      _ <- log.seedSegment(uuid, 1, 1, 1, List(evt(ids(0))))
+      _ <- log.seedSegment(uuid, 1, 2, 2, List(evt(ids(1))))
+      _ <- coverWithHead(log, 2)
+      _ <- log.seedSegment(uuid, 2, 3, 3, List(evt(ids(2))))
+      tail <- log.readContiguousTail(uuid)
+      compacted <- log.compactOnce(uuid, epoch = 2, minSegments = 2, keepTail = 0)
+      segments <- ops.list(uuid).map(_.filter(_.contains("seg-")))
+    yield
+      assertEquals(tail.map(_.envelope.id.value), ids.take(2))
+      assertEquals(compacted.map(o => (o.firstSeq, o.lastSeq)), Some((1L, 2L)))
+      assertEquals(
+        segments,
+        List(s"$uuid/2/seg-1-2.ndjson", s"$uuid/2/seg-3-3.ndjson")
+      )
+
+  test("a read retries when HEAD moves and compaction repacks between its HEAD read and listing"):
+    val ids = (1 to 2).map(i => f"019ecc8f-c1cd-7fc2-ace1-f9f02316380$i").toList
+    for
+      (base, ops) <- freshLog
+      _ <- base.seedSegment(uuid, 1, 1, 1, List(evt(ids(0))))
+      _ <- coverWithHead(base, 1)
+      isRaced <- Ref.of[IO, Boolean](false)
+      racing = new S3Ops:
+        def put(k: String, b: Array[Byte], p: Precondition) = ops.put(k, b, p)
+        def get(k: String) = ops.get(k)
+        def deleteAll(k: List[String]) = ops.deleteAll(k)
+        def until(deadline: RetryDeadline) = this
+        def list(prefix: String) =
+          isRaced.getAndSet(true).flatMap { wasRaced =>
+            IO.unlessA(wasRaced)(
+              base.seedSegment(uuid, 1, 2, 2, List(evt(ids(1)))) *>
+                coverWithHead(base, 2) *>
+                base.compactOnce(uuid, epoch = 1, minSegments = 2, keepTail = 0).void
+            ) *> ops.list(prefix)
+          }
+      tail <- InMemoryS3Ops.logOver(racing).readContiguousTail(uuid)
+      segments <- ops.list(uuid).map(_.filter(_.contains("seg-")))
+    yield
+      assertEquals(segments, List(s"$uuid/1/seg-1-2.ndjson"))
+      assertEquals(tail.map(_.envelope.id.value), ids)
+
+  test("a log with segments but no HEAD refuses to be read"):
+    for
+      (log, _) <- freshLog
+      _ <- log.seedSegment(uuid, 1, 1, 1, List(evt("019ecc8f-c1cd-7fc2-ace1-f9f023163801")))
+      read <- log.readContiguousTail(uuid).attempt
+    yield assertEquals(
+      read.left.map(_.getMessage),
+      Left(s"[s3-event-log] $uuid has segments but no HEAD")
+    )
+
+  test("readContiguousTail preserves seq order even when GETs complete out of order"):
+    // Wrap the fake so an EARLIER segment's GET sleeps LONGER — completion order is the reverse of seq
+    // order. parTraverseN must still reassemble in chain order, not completion order.
+    val ids = (1 to 6).map(i => f"019ecc8f-c1cd-7fc2-ace1-f9f02316380$i").toList
+    for
+      (log0, base) <- freshLog
+      _ <- (1 to 6).toList.traverse(i =>
+        log0.seedSegment(uuid, 1, i.toLong, i.toLong, List(evt(ids(i - 1))))
+      )
+      _ <- coverWithHead(log0, 6)
+      jittered = new S3Ops:
+        def put(k: String, b: Array[Byte], p: Precondition) = base.put(k, b, p)
+        def list(p: String) = base.list(p)
+        def deleteAll(k: List[String]) = base.deleteAll(k)
+        def until(deadline: RetryDeadline) = this
+        def get(k: String) =
+          // seg-1 sleeps 60ms, seg-6 sleeps 10ms → reverse completion order.
+          val idx = raw"seg-(\d+)-".r.findFirstMatchIn(k).map(_.group(1).toInt).getOrElse(0)
+          IO.sleep((70 - idx * 10).millis) *> base.get(k)
+      log = InMemoryS3Ops.logOver(jittered)
+      tail <- log.readContiguousTail(uuid)
+    yield assertEquals(tail.map(_.envelope.id.value), ids, "order follows seq, not GET completion")
+
+  test("compactOnce repacks old segments into one, preserving order + reducing object count"):
+    val ids = (1 to 8).map(i => f"019ecc8f-c1cd-7fc2-ace1-f9f02316380$i").toList
+    for
+      (log, ops) <- freshLog
+      _ <- log.acquireOrFail(uuid, "A", 1000, 100)
+      _ <- log.claimHead(uuid, 1, 0)
+      // 8 single-event segments (seq 1..8).
+      _ <- (1 to 8).toList.traverse(i =>
+        log.seedSegment(uuid, 1, i.toLong, i.toLong, List(evt(ids(i - 1))))
+      )
+      _ <- coverWithHead(log, 8)
+      before <- log.readContiguousTail(uuid)
+      segsBefore <- ops.list(uuid).map(_.count(_.contains("seg-")))
+      // keepTail=2 leaves seq 7,8; minSegments=2 → repack seq 1..6 into one.
+      out <- log.compactOnce(uuid, epoch = 1, minSegments = 2, keepTail = 2)
+      after <- log.readContiguousTail(uuid)
+      segsAfter <- ops.list(uuid).map(_.count(_.contains("seg-")))
+    yield
+      assertEquals(before.map(_.envelope.id.value), ids, "precondition: full ordered log")
+      assertEquals(out.map(o => (o.firstSeq, o.lastSeq, o.segmentsCompacted)), Some((1L, 6L, 6)))
+      assertEquals(after.map(_.envelope.id.value), ids, "same events, same order after compaction")
+      assertEquals(segsBefore, 8)
+      assertEquals(segsAfter, 3, "6 small segments collapsed into 1; the 2 kept-tail remain")
+
+  test("compactOnce is idempotent + converges (re-run after a compaction is a no-op)"):
+    val ids = (1 to 5).map(i => f"019ecc8f-c1cd-7fc2-ace1-f9f02316380$i").toList
+    for
+      (log, _) <- freshLog
+      _ <- (1 to 5).toList.traverse(i =>
+        log.seedSegment(uuid, 1, i.toLong, i.toLong, List(evt(ids(i - 1))))
+      )
+      _ <- coverWithHead(log, 5)
+      first <- log.compactOnce(uuid, epoch = 1, minSegments = 2, keepTail = 0)
+      // Everything is now one merged segment → below minSegments → second run does nothing.
+      second <- log.compactOnce(uuid, epoch = 1, minSegments = 2, keepTail = 0)
+      tail <- log.readContiguousTail(uuid)
+    yield
+      assertEquals(first.map(o => (o.firstSeq, o.lastSeq)), Some((1L, 5L)))
+      assertEquals(second, None, "a single merged segment is not worth re-compacting → converged")
+      assertEquals(tail.map(_.envelope.id.value), ids, "log intact after compaction")
+
+  test("compactOnce returns None when there is nothing worth compacting"):
+    for
+      (log, _) <- freshLog
+      _ <- log.seedSegment(uuid, 1, 1, 1, List(evt("019ecc8f-c1cd-7fc2-ace1-f9f023163801")))
+      _ <- coverWithHead(log, 1)
+      out <- log.compactOnce(uuid, epoch = 1, minSegments = 16, keepTail = 4)
+    yield assertEquals(out, None)
+
+  test("wipePrefix removes every object under the app prefix"):
+    for
+      (log, ops) <- freshLog
+      _ <- log.acquireOrFail(uuid, "A", 1000, 100)
+      _ <- log.claimHead(uuid, 1, 0)
+      _ <- log.seedSegment(uuid, 1, 1, 1, List(evt("019ecc8f-c1cd-7fc2-ace1-f9f023163801")))
+      before <- ops.list(uuid)
+      _ <- log.wipePrefix(uuid)
+      after <- ops.list(uuid)
+    yield
+      assert(before.nonEmpty, "precondition: objects exist")
+      assertEquals(after, Nil, "prefix wiped — reset is not a no-op")
+
+  test("fencedWipePrefix raises when S3 refuses the HEAD claim, and wipes nothing"):
+    for
+      (canonical, ops) <- freshLog
+      _ <- canonical.seedSegment(uuid, 1, 1, 1, List(evt("019ecc8f-c1cd-7fc2-ace1-f9f023163801")))
+      refusing = FaultyS3Ops.over(ops)(call =>
+        IO.pure(
+          if call == FaultyS3Ops.Call.Put(s"$uuid/HEAD") then
+            FaultyS3Ops.Fault.Fail(S3Failure.Rejected(403, "AccessDenied"))
+          else FaultyS3Ops.Fault.Pass
+        )
+      )
+      wiped <- refusing
+        .fencedWipePrefix(uuid, "app-supervision", ttlMs = 100)
+        .timeout(5.seconds)
+        .attempt
+      segments <- ops.list(uuid).map(_.filter(_.contains("/seg-")))
+    yield
+      assertEquals(
+        wiped.left.map(_.getMessage),
+        Left(s"[s3-event-log] claim $uuid/HEAD failed: S3 rejected the request (403 AccessDenied)")
+      )
+      assertEquals(segments, List(s"$uuid/1/seg-1-1.ndjson"))
+
+  test("fencedWipePrefix (CD-12) bumps the epoch + wipes; a stale-epoch shipper is then refused"):
+    for
+      (log, ops) <- freshLog
+      // App A owns epoch 1, claimed HEAD, shipped a segment.
+      _ <- log.acquireOrFail(uuid, "A", 1000, 100)
+      h0 <- log.claimHead(uuid, 1, 0).map(_.toOption.get)
+      _ <- log.seedSegment(uuid, 1, 1, 1, List(evt("019ecc8f-c1cd-7fc2-ace1-f9f023163801")))
+      before <- ops.list(uuid)
+      // reset/delete fence + wipe (the setup lease is long expired vs the wall clock fencedWipePrefix
+      // reads, so it CAS-acquires the next epoch immediately, then wipes everything).
+      _ <- log.fencedWipePrefix(uuid, "app-supervision", ttlMs = 100)
+      after <- ops.list(uuid)
+      // A's ship fiber, still holding the epoch-1 HEAD etag, finds HEAD wiped: S3 answers 404.
+      zombie <- log.advanceHead(uuid, h0, lastSeq = 2)
+    yield
+      assert(before.nonEmpty, "precondition: A's objects exist")
+      assertEquals(after, Nil, "fenced wipe removed every object (segments + LEASE + HEAD)")
+      assertEquals(
+        zombie,
+        Left(S3Failure.Rejected(404, "NoSuchKey")),
+        "a stale-epoch shipper is refused after the fenced wipe"
+      )

@@ -1,0 +1,182 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://marcel.dev/schema/app-contract-translation-v1.json",
+  "title": "ContractTranslation",
+  "description": "Translations of the AppContract's ContractText fields for one locale, mirroring .studio/app-contract.json by stable id. Machine fields (id, ref, name, scope, key, enforcement codes, every structural discriminant) never appear here — translating them would break the contract instead of localising it. Every leaf is a string or null; null means 'to be translated' and is what `marcel i18n translate` scaffolds.",
+  "type": "object",
+  "required": ["schemaVersion", "locale"],
+  "additionalProperties": false,
+  "properties": {
+    "$schema": { "type": "string" },
+    "schemaVersion": { "const": 1 },
+    "locale": { "type": "string", "pattern": "^[a-z]{2}(-[A-Z]{2})?$" },
+    "sourceTexts": {
+      "type": "object",
+      "description": "English source text captured when the translation file was generated. This metadata lets the framework detect stale translated prose after the contract changes.",
+      "additionalProperties": { "type": "string" }
+    },
+    "app": { "$ref": "#/$defs/text" },
+    "description": { "$ref": "#/$defs/text" },
+    "entities": {
+      "type": "object",
+      "additionalProperties": { "$ref": "#/$defs/entity" }
+    },
+    "enums": {
+      "type": "object",
+      "additionalProperties": { "$ref": "#/$defs/enumeration" }
+    },
+    "roles": {
+      "type": "object",
+      "additionalProperties": { "$ref": "#/$defs/titled" }
+    },
+    "useCases": {
+      "type": "object",
+      "additionalProperties": { "$ref": "#/$defs/useCase" }
+    },
+    "rules": {
+      "type": "object",
+      "additionalProperties": { "$ref": "#/$defs/titled" }
+    },
+    "temporalRules": {
+      "type": "object",
+      "additionalProperties": { "$ref": "#/$defs/temporalRule" }
+    },
+    "diagrams": {
+      "type": "object",
+      "additionalProperties": { "$ref": "#/$defs/diagram" }
+    },
+    "domains": {
+      "type": "object",
+      "additionalProperties": { "$ref": "#/$defs/titled" }
+    }
+  },
+  "$defs": {
+    "text": {
+      "type": ["string", "null"]
+    },
+    "titled": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "title": { "$ref": "#/$defs/text" },
+        "description": { "$ref": "#/$defs/text" }
+      }
+    },
+    "valueShape": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "description": { "$ref": "#/$defs/text" },
+        "items": { "$ref": "#/$defs/valueShape" },
+        "fields": {
+          "type": "object",
+          "additionalProperties": { "$ref": "#/$defs/field" }
+        }
+      }
+    },
+    "field": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "label": { "$ref": "#/$defs/text" },
+        "description": { "$ref": "#/$defs/text" },
+        "type": { "$ref": "#/$defs/valueShape" }
+      }
+    },
+    "entity": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "title": { "$ref": "#/$defs/text" },
+        "description": { "$ref": "#/$defs/text" },
+        "fields": {
+          "type": "object",
+          "additionalProperties": { "$ref": "#/$defs/field" }
+        },
+        "transitions": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": { "title": { "$ref": "#/$defs/text" } }
+          }
+        }
+      }
+    },
+    "enumeration": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "title": { "$ref": "#/$defs/text" },
+        "description": { "$ref": "#/$defs/text" },
+        "values": {
+          "type": "object",
+          "additionalProperties": { "$ref": "#/$defs/titled" }
+        }
+      }
+    },
+    "useCase": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "title": { "$ref": "#/$defs/text" },
+        "description": { "$ref": "#/$defs/text" },
+        "precondition": { "$ref": "#/$defs/text" },
+        "postcondition": { "$ref": "#/$defs/text" },
+        "args": {
+          "type": "object",
+          "additionalProperties": { "$ref": "#/$defs/field" }
+        },
+        "result": { "$ref": "#/$defs/valueShape" },
+        "effects": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": { "title": { "$ref": "#/$defs/text" } }
+          }
+        }
+      }
+    },
+    "emissions": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "description": { "$ref": "#/$defs/text" }
+        }
+      }
+    },
+    "temporalRule": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "title": { "$ref": "#/$defs/text" },
+        "description": { "$ref": "#/$defs/text" },
+        "emissions": { "$ref": "#/$defs/emissions" },
+        "steps": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "title": { "$ref": "#/$defs/text" },
+              "description": { "$ref": "#/$defs/text" },
+              "emissions": { "$ref": "#/$defs/emissions" }
+            }
+          }
+        }
+      }
+    },
+    "diagram": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "title": { "$ref": "#/$defs/text" },
+        "description": { "$ref": "#/$defs/text" },
+        "mermaid": { "$ref": "#/$defs/text" }
+      }
+    }
+  }
+}

@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>The guarantees, in one list — Marcel Docs</title>
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<nav class="toc" id="docs-nav" aria-label="Documentation navigation"></nav>
+<main>
+<section id="recap">
+<h2><span class="off">0013</span>The guarantees, in one list</h2>
+
+<ol>
+  <li><strong>The log is the only truth.</strong> Append-only, single writer, fsync per txn; SQLite in dev, S3 canonical in prod. State is a deterministic projection.</li>
+  <li><strong>Replay never re-executes effects.</strong> IO happens at invoke time, through traced <code>ports</code>; a handler that conflicts with a concurrent commit runs again and makes its port calls again, so a port method declared as a write does not compile in a command, server query, webhook or migration, following the principle that the outside world changes only as a consequence of a committed fact. The one write the framework makes before the commit is a declared file upload (<code>StoredFileRef.upload</code>), which cleanup deletes when nothing references it; a method an app declares <code>ReadEffect</code> still compiles in a command whatever its body does. The log stores facts, and replay applies them without calling any port.</li>
+  <li><strong>One rule, one home, no bypass.</strong> Primitives → validators → access → <code>validate</code> → write policy → workflow → invariants. Workflow legality, record kinds, invariants, unique keys, and cascade are writer-enforced on <em>every</em> path; write-policy row rules gate every command-driven write, while system paths (migrations, event/job handlers) run with framework authority bounded by their declared <code>AsyncWriteScope</code>.</li>
+  <li><strong>Authorization is exhaustive and declared.</strong> Every entity must state its read rule and its write rule; every command its access. Forgetting fails the build (<code>ReadRules.exhaustive</code>, <code>WriteRules.exhaustive</code>, <code>Invariants.exhaustive</code>), not the audit.</li>
+  <li><strong>Membership is the admission boundary.</strong> A valid token whose person is not an Active member leaves the request anonymous, and roles count only while the membership is Active (<a href="authorization.html#membership">§6.9</a>).</li>
+  <li><strong>Race-free by construction.</strong> Invariants evaluate in-lock on the post-batch projection; snapshot conflicts transparently re-run handlers; the worker runs one job at a time per group, the first reference the event or effect request carries.</li>
+  <li><strong>A declared write runs only in reaction to a committed fact.</strong> Commands, server queries, webhooks and migrations hold only <code>ReadEffect</code>; event and job handlers hold <code>IdempotentWriteEffect</code>; <code>NonIdempotentWriteEffect</code> is a capability only tracked-effect handlers hold, and delivery modes make their crash window an explicit choice. The committed fact permits a handler's write; it does not make the write atomic with the events the handler then emits.</li>
+  <li><strong>Records mean what they say.</strong> Immutable records can't be edited, lifecycle terms can't drift, captures are canonicalized, history can't be cascade-deleted.</li>
+  <li><strong>Operational secrets stay at their boundary.</strong> Presence credentials and sensitive command/effect parameters are redacted from durable audit data; API keys remain inside configured effect ports.</li>
+  <li><strong>Timers are functions of rows.</strong> Temporal rules reconcile after every commit; nothing imperative to forget.</li>
+  <li><strong>The client is a filtered mirror.</strong> Same shared code validates on both sides; optimistic state, auth gates, and live sync are shell-owned; pages can't invent loading states or auth checks.</li>
+</ol>
+
+<p class="footnote" style="margin-top:3em">
+Sourced from <code>framework/APP-CODER-AGENTS.md</code>, <code>framework/API-CHEATSHEET.md</code>, and the
+skeleton skills, and checked against the code in November 2026 (framework in very-early-dev
+phase — everything above is current but deliberately breakable). For internals, start at
+<code>framework/shared/core/types.scala</code> and <code>framework/jvm/runtime/Runtime.scala</code>.
+</p>
+</section>
+</main>
+<script src="assets/docs.js"></script>
+</body>
+</html>

@@ -1,0 +1,5 @@
+{
+  "test-js/adversarial/CheckoutPageSpec.scala": "688a6fc3a5315ccde14fbb062cd6f322ae6e26730665112e5beb766417204610",
+  "test/adversarial/RefundWindowSpec.scala": "c2cce8959e68a873cfd8125b8043cd07fca7f0ab80613ad55f7dc11921459f0e",
+  "test/adversarial/nested/OwnershipSpec.scala": "7e8fca51e4d4a15370c5a98520688dad18dea9818f8afa2c130cf9eaa23b810f"
+}

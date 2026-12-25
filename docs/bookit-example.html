@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>The running example: BookIt — Marcel Docs</title>
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<nav class="toc" id="docs-nav" aria-label="Documentation navigation"></nav>
+<main>
+<section id="example">
+<h2><span class="off">0001</span>The running example: BookIt</h2>
+
+<div class="spec-card">
+<h3>BookIt — barbershop bookings</h3>
+<p>
+Anyone can open the public page, pick a service and a professional, and book a slot —
+<strong>no account needed</strong>. A confirmation email goes out, and a reminder fires
+2&nbsp;hours before the appointment. If the customer needs a change, they contact the shop by
+email or WhatsApp; the authenticated owner performs the change. The owner also manages the
+catalog and marks bookings completed. Double-booking a professional is impossible. Cancelling
+leaves a permanent record.
+</p>
+</div>
+
+<p>
+Small on purpose — but it exercises nearly every framework mechanism: entities of all three
+record kinds, refs with capture semantics, a workflow state machine, a cross-row invariant,
+public creation plus authenticated and scoped authorization, a tracked effect, a temporal rule,
+a server query, and both a public and an authed page.
+</p>
+
+<figure class="diagram">
+<div class="diag-scroll">
+<svg viewBox="0 0 880 330" role="img" aria-label="BookIt's entity map: Booking is a lifecycle record referencing Service and Professional (both current-state, Restrict on delete, with captured fields from Service). BookingCancellation is an immutable record referencing Booking. User is a framework-owned system entity." style="color:var(--ink)">
+  <defs>
+    <marker id="arr2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0 0 L10 5 L0 10 z" fill="currentColor"/>
+    </marker>
+  </defs>
+
+  <!-- Service -->
+  <rect x="30" y="40" width="200" height="86" rx="6" fill="none" stroke="currentColor" stroke-width="1.3"/>
+  <text x="130" y="62" text-anchor="middle" font-size="13" font-weight="700" fill="currentColor">Service</text>
+  <text x="130" y="79" text-anchor="middle" font-size="10.5" fill="var(--accent)">current-state</text>
+  <text x="130" y="97" text-anchor="middle" font-size="10.5" fill="currentColor">name · duration</text>
+  <text x="130" y="112" text-anchor="middle" font-size="10.5" fill="currentColor">priceCents · active</text>
+
+  <!-- Professional -->
+  <rect x="30" y="200" width="200" height="70" rx="6" fill="none" stroke="currentColor" stroke-width="1.3"/>
+  <text x="130" y="224" text-anchor="middle" font-size="13" font-weight="700" fill="currentColor">Professional</text>
+  <text x="130" y="241" text-anchor="middle" font-size="10.5" fill="var(--accent)">current-state</text>
+  <text x="130" y="257" text-anchor="middle" font-size="10.5" fill="currentColor">name</text>
+
+  <!-- Booking -->
+  <rect x="360" y="100" width="240" height="130" rx="6" fill="none" stroke="var(--accent)" stroke-width="1.8"/>
+  <text x="480" y="122" text-anchor="middle" font-size="13.5" font-weight="700" fill="var(--accent)">Booking</text>
+  <text x="480" y="139" text-anchor="middle" font-size="10.5" fill="var(--accent)">lifecycle-record</text>
+  <text x="480" y="157" text-anchor="middle" font-size="10.5" fill="currentColor">startAt · customerName/Email</text>
+  <text x="480" y="173" text-anchor="middle" font-size="10.5" fill="currentColor">service name, price, duration (captured)</text>
+  <text x="480" y="191" text-anchor="middle" font-size="10.5" fill="currentColor">status — the one mutable field</text>
+  <text x="480" y="209" text-anchor="middle" font-size="10.5" fill="var(--amber)">customer contact is ordinary booking data</text>
+
+  <!-- Cancellation -->
+  <rect x="680" y="110" width="180" height="96" rx="6" fill="none" stroke="currentColor" stroke-width="1.3"/>
+  <text x="770" y="132" text-anchor="middle" font-size="13" font-weight="700" fill="currentColor">BookingCancellation</text>
+  <text x="770" y="149" text-anchor="middle" font-size="10.5" fill="var(--accent)">immutable-record</text>
+  <text x="770" y="167" text-anchor="middle" font-size="10.5" fill="currentColor">reason</text>
+  <text x="770" y="183" text-anchor="middle" font-size="10.5" fill="currentColor">fromStatus → toStatus</text>
+
+  <!-- User -->
+  <rect x="680" y="255" width="180" height="56" rx="6" fill="none" stroke="currentColor" stroke-width="1" stroke-dasharray="5 4"/>
+  <text x="770" y="278" text-anchor="middle" font-size="12" font-weight="700" fill="currentColor">User</text>
+  <text x="770" y="296" text-anchor="middle" font-size="10.5" fill="currentColor">@systemEntity · framework-owned</text>
+
+  <!-- arrows -->
+  <line x1="360" y1="130" x2="236" y2="90" stroke="currentColor" stroke-width="1.2" marker-end="url(#arr2)"/>
+  <text x="288" y="90" text-anchor="middle" font-size="10.5" fill="currentColor">serviceId · Restrict</text>
+  <text x="288" y="105" text-anchor="middle" font-size="10.5" fill="currentColor">captures service terms</text>
+
+  <line x1="360" y1="200" x2="236" y2="230" stroke="currentColor" stroke-width="1.2" marker-end="url(#arr2)"/>
+  <text x="295" y="230" text-anchor="middle" font-size="10.5" fill="currentColor">professionalId · Restrict</text>
+
+  <line x1="680" y1="158" x2="606" y2="158" stroke="currentColor" stroke-width="1.2" marker-end="url(#arr2)"/>
+  <text x="643" y="149" text-anchor="middle" font-size="10.5" fill="currentColor">bookingId</text>
+
+  <text x="480" y="290" text-anchor="middle" font-size="10.5" font-style="italic" fill="currentColor">the shop owner authenticates as a User with scope ManageCatalog;</text>
+  <text x="480" y="306" text-anchor="middle" font-size="10.5" font-style="italic" fill="currentColor">customers book publicly; authenticated staff manage existing bookings</text>
+</svg>
+</div>
+<figcaption><strong>Figure 2.</strong> BookIt's schema. Note the temporal split: the catalog is replaceable
+truth (<em>current-state</em>), a booking freezes its terms and only <code>status</code> moves
+(<em>lifecycle-record</em>), and a cancellation is an appended fact that can never be edited
+(<em>immutable-record</em>).</figcaption>
+</figure>
+</section>
+</main>
+<script src="assets/docs.js"></script>
+</body>
+</html>

@@ -1,0 +1,13 @@
+{
+  "locale": "pt-BR",
+  "messages": {
+    "\"I need checklists for the cleaning crew\"": "\"Preciso de checklists para a equipe de limpeza\"",
+    "\"I want to manage the orders for my bar\"": "\"Quero gerenciar os pedidos do meu bar\"",
+    "\"I want to register sign-ups for an event\"": "\"Quero registrar inscrições para um evento\"",
+    "A few examples to get started": "Alguns exemplos para começar",
+    "This is your blank app — nothing has been built yet.": "Este é o seu app em branco — nada foi construído ainda.",
+    "To get started, describe in the chat on the side what you want the app to do. The agent will ask whatever it needs and build it here on the screen.": "Para começar, descreva no chat ao lado o que você quer que o app faça. O agente vai perguntar o que precisar e construir tudo aqui na tela.",
+    "Welcome!": "Boas-vindas!"
+  },
+  "enums": {}
+}

@@ -1,0 +1,185 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Overview — Marcel Docs</title>
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<nav class="toc" id="docs-nav" aria-label="Documentation navigation"></nav>
+<main>
+<header class="hero">
+  <span class="eyebrow">Marcel framework · documentation</span>
+  <h1>The log is the truth.<br>Everything else is a projection.</h1>
+  <p class="sub">
+    A tour of the Marcel Framework from the perspective of the agent that writes apps
+    on top of it — every mechanism it can reach for, every rail it runs on, threaded
+    through one small app. Internals are deliberately out of scope; this is about
+    <em>semantics and agent experience</em>.
+  </p>
+
+  <figure class="logstrip" role="img" aria-label="An append-only event log: three events with increasing offsets; state is always recomputed by replaying the log.">
+    <div class="ls-head">data/app.db · events · append-only</div>
+    <div class="row"><span class="o">0000</span><span class="e">ServiceCreated</span><span class="p">{ name: "Haircut", priceCents: 7000, duration: 30 }</span></div>
+    <div class="row"><span class="o">0001</span><span class="e">BookingCreated</span><span class="p">{ serviceName: "Haircut", startAt: …, status: Confirmed }</span></div>
+    <div class="row appended"><span class="o">0002</span><span class="e">FieldUpdated</span><span class="p">{ booking: status → Cancelled, transition: "cancel" }</span></div>
+    <div class="replay">state = replay(log) — always, deterministically, on every boot</div>
+  </figure>
+</header>
+<section id="orientation">
+<h2><span class="off">0000</span>Orientation: the one mental model</h2>
+
+<p>
+Marcel is an <strong>event-sourced app platform</strong>. The agent writes a typed Scala&nbsp;3
+codebase split in three folders — <code>shared/</code> (cross-compiled to JVM <em>and</em>
+Scala.js), <code>jvm/</code> (backend), <code>js/</code> (Tyrian frontend) — and the framework
+turns it into a running full-stack app: HTTP server, live-synced browser clients, auth,
+storage, retries, migrations.
+</p>
+
+<p>Everything in the framework falls out of one sentence:</p>
+
+<p style="font-size:1.2rem;max-width:60ch"><strong>
+The append-only event log is the only source of truth; in-memory state is a deterministic
+projection of it; command handlers are the only unit of external effect; everything else
+is a declaration the runtime enforces on every write path.
+</strong></p>
+
+<aside class="box analogy"><span class="tag">If you know…</span>
+<p>…event sourcing from Kafka or the git log, you already have the picture: the log is the
+topic / commit history, the projection is a materialized view rebuilt by replaying it, and — like
+Redux — current state is just <code>reduce(events)</code>. The differences that matter: there is
+exactly <em>one</em> strictly-ordered log per app (no partitions, no consumer groups), and the
+reducer also runs server-side as the single source of truth.</p>
+</aside>
+
+<figure class="diagram">
+<div class="diag-scroll">
+<svg viewBox="0 0 940 430" role="img" aria-label="A command flows from the browser through the command pipeline into the single writer, is appended to the log, projected into the typed Db, and broadcast back to browsers as filtered patches. On boot, the projection is rebuilt by replaying the log without re-running effects." style="color:var(--ink)">
+  <defs>
+    <marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0 0 L10 5 L0 10 z" fill="currentColor"/>
+    </marker>
+    <marker id="arrA" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0 0 L10 5 L0 10 z" fill="var(--accent)"/>
+    </marker>
+  </defs>
+
+  <!-- projection (top) -->
+  <rect x="330" y="20" width="300" height="56" rx="6" fill="none" stroke="var(--accent)" stroke-width="1.6"/>
+  <text x="480" y="43" text-anchor="middle" font-size="13" font-weight="700" fill="var(--accent)">in-memory projection = Db</text>
+  <text x="480" y="61" text-anchor="middle" font-size="11" fill="currentColor">typed, immutable snapshot per read</text>
+
+  <!-- browser -->
+  <rect x="20" y="170" width="160" height="80" rx="6" fill="none" stroke="currentColor" stroke-width="1.3"/>
+  <text x="100" y="202" text-anchor="middle" font-size="13" font-weight="700" fill="currentColor">Browser</text>
+  <text x="100" y="220" text-anchor="middle" font-size="11" fill="currentColor">Tyrian · Scala.js</text>
+  <text x="100" y="236" text-anchor="middle" font-size="11" fill="currentColor">optimistic dispatch</text>
+
+  <!-- pipeline -->
+  <rect x="250" y="150" width="210" height="120" rx="6" fill="none" stroke="currentColor" stroke-width="1.3"/>
+  <text x="355" y="172" text-anchor="middle" font-size="13" font-weight="700" fill="currentColor">command pipeline</text>
+  <text x="355" y="192" text-anchor="middle" font-size="11" fill="currentColor">args codec + validator</text>
+  <text x="355" y="208" text-anchor="middle" font-size="11" fill="currentColor">access → validate(args, db, clock)</text>
+  <text x="355" y="224" text-anchor="middle" font-size="11" fill="currentColor">handle(args, proof, ports)(using db)</text>
+  <text x="355" y="244" text-anchor="middle" font-size="11" font-style="italic" fill="currentColor">runs outside the lock</text>
+
+  <!-- writer -->
+  <rect x="520" y="150" width="190" height="120" rx="6" fill="none" stroke="var(--amber)" stroke-width="1.8"/>
+  <text x="615" y="172" text-anchor="middle" font-size="13" font-weight="700" fill="var(--amber)">single writer</text>
+  <text x="615" y="192" text-anchor="middle" font-size="11" fill="currentColor">cascade · write policy</text>
+  <text x="615" y="208" text-anchor="middle" font-size="11" fill="currentColor">workflow · invariants</text>
+  <text x="615" y="224" text-anchor="middle" font-size="11" fill="currentColor">unique keys · record kinds</text>
+  <text x="615" y="244" text-anchor="middle" font-size="11" font-style="italic" fill="currentColor">lock + fsync per txn</text>
+
+  <!-- log -->
+  <rect x="770" y="165" width="150" height="90" rx="6" fill="none" stroke="currentColor" stroke-width="1.3"/>
+  <line x1="770" y1="192" x2="920" y2="192" stroke="currentColor" stroke-width="0.7"/>
+  <line x1="770" y1="212" x2="920" y2="212" stroke="currentColor" stroke-width="0.7"/>
+  <line x1="770" y1="232" x2="920" y2="232" stroke="currentColor" stroke-width="0.7"/>
+  <text x="845" y="184" text-anchor="middle" font-size="12" font-weight="700" fill="currentColor">append-only log</text>
+  <text x="845" y="207" text-anchor="middle" font-size="10.5" fill="currentColor">SQLite (dev / cache)</text>
+  <text x="845" y="227" text-anchor="middle" font-size="10.5" fill="currentColor">S3 (prod, canonical)</text>
+  <text x="845" y="248" text-anchor="middle" font-size="10.5" fill="currentColor">JSON events</text>
+
+  <!-- effects side box -->
+  <rect x="250" y="320" width="210" height="60" rx="6" fill="none" stroke="currentColor" stroke-width="1" stroke-dasharray="5 4"/>
+  <text x="355" y="345" text-anchor="middle" font-size="11.5" font-weight="700" fill="currentColor">outside world</text>
+  <text x="355" y="362" text-anchor="middle" font-size="10.5" fill="currentColor">LLM · email · HTTP · clock · random</text>
+
+  <!-- arrows -->
+  <line x1="180" y1="200" x2="243" y2="200" stroke="currentColor" stroke-width="1.3" marker-end="url(#arr)"/>
+  <text x="212" y="190" text-anchor="middle" font-size="10.5" fill="currentColor">POST</text>
+  <line x1="460" y1="205" x2="513" y2="205" stroke="currentColor" stroke-width="1.3" marker-end="url(#arr)"/>
+  <text x="487" y="196" text-anchor="middle" font-size="10.5" fill="currentColor">drafts</text>
+  <line x1="710" y1="205" x2="763" y2="205" stroke="var(--amber)" stroke-width="1.5" marker-end="url(#arr)"/>
+  <text x="737" y="196" text-anchor="middle" font-size="10.5" fill="var(--amber)">append</text>
+
+  <!-- log -> projection (replay) -->
+  <path d="M 845 165 C 845 100, 700 48, 637 48" fill="none" stroke="var(--accent)" stroke-width="1.4" marker-end="url(#arrA)"/>
+  <text x="800" y="95" text-anchor="middle" font-size="10.5" fill="var(--accent)">boot: deterministic replay</text>
+  <text x="800" y="110" text-anchor="middle" font-size="10.5" fill="var(--accent)">(effects never re-run)</text>
+
+  <!-- writer -> projection (live) -->
+  <path d="M 615 150 C 615 110, 590 82, 560 79" fill="none" stroke="var(--accent)" stroke-width="1.4" marker-end="url(#arrA)"/>
+  <text x="655" y="112" text-anchor="middle" font-size="10.5" fill="var(--accent)">commit</text>
+
+  <!-- projection -> browser (WS) -->
+  <path d="M 330 48 C 170 48, 100 90, 100 163" fill="none" stroke="var(--accent)" stroke-width="1.4" marker-end="url(#arrA)"/>
+  <text x="152" y="86" text-anchor="middle" font-size="10.5" fill="var(--accent)">WS patch,</text>
+  <text x="152" y="101" text-anchor="middle" font-size="10.5" fill="var(--accent)">read-policy filtered</text>
+
+  <!-- pipeline <-> effects -->
+  <line x1="355" y1="270" x2="355" y2="313" stroke="currentColor" stroke-width="1.1" stroke-dasharray="5 4" marker-end="url(#arr)"/>
+  <text x="430" y="296" text-anchor="middle" font-size="10.5" fill="currentColor">ports (traced)</text>
+</svg>
+</div>
+<figcaption><strong>Figure 1.</strong> The whole framework in one flow. Handlers do real IO through <code>ports</code> at
+invoke time; the log stores only the resulting facts, so replay is pure. Browsers hold a read-policy-filtered
+mirror of the projection, kept live over WebSocket.</figcaption>
+</figure>
+
+<p>
+One term carries this whole guide: <strong>the writer</strong> — the amber box above, the single
+serialized thread that validates each batch of events and appends it to the log with an fsync.
+It is the only path by which anything becomes true; when a later section says a rule is
+"writer-enforced", it means no code path in the app — handler, migration, background job —
+can get around it.
+</p>
+
+<h3>What the agent never writes</h3>
+<p>A large part of Marcel's AgentEx (agent experience — DevEx where the developer is an LLM)
+is <em>absence</em>. In a generated app there is no code for:</p>
+<ul>
+  <li><strong>Storage.</strong> No SQL, no ORM, no schema DDL. JSON-in-the-log plus typed projection.</li>
+  <li><strong>Auth plumbing.</strong> JWT issuing/validation, login/register pages, password reset, OAuth — framework-owned. The app only declares <em>rules</em>.</li>
+  <li><strong>Live sync.</strong> The WS commit stream, client-side cache, cursor bookkeeping, optimistic dispatch and rollback are inside <code>MarcelTyrianApp</code> — think Firebase/Supabase realtime subscriptions, but typed and filtered by the read policy before anything leaves the server.</li>
+  <li><strong>Ids and timestamps.</strong> <code>id</code>, <code>createdAt</code>, <code>updatedAt</code> are minted/bumped by the runtime.</li>
+  <li><strong>Retries and job infrastructure.</strong> Durable jobs, backoff, idempotency keys, dead-letter views.</li>
+  <li><strong>Migration running.</strong> Shape changes are lazy-on-read declarations, and a backfill is a one-shot event batch the runtime runs once at boot; the log is never rewritten.</li>
+  <li><strong>Membership and admission.</strong> Invitations, sign-up, approval and the people page at <code>/auth/people</code> are framework-owned; the app declares its entry mode and roles in the AppContract (<a href="authorization.html#membership">§6.9</a>).</li>
+  <li><strong>Loading states.</strong> Pages render only after auth + first snapshot; an empty list means zero rows, by contract.</li>
+</ul>
+
+<h3>Browse the docs</h3>
+<div class="cards">
+  <a href="bookit-example.html"><span class="c-off">0001</span><span class="c-title">BookIt, the running example</span><span class="c-desc">One small app threaded through every mechanism.</span></a>
+  <a href="data-model.html"><span class="c-off">0002</span><span class="c-title">Modeling data</span><span class="c-desc">Entities, record kinds, primitives, time, refs, scale annotations.</span></a>
+  <a href="reads.html"><span class="c-off">0003</span><span class="c-title">Reads: Db</span><span class="c-desc">The immutable typed view and root-aggregate repositories.</span></a>
+  <a href="commands.html"><span class="c-off">0004</span><span class="c-title">Writes: commands</span><span class="c-desc">Specs, handlers, the pipeline, and the error discipline.</span></a>
+  <a href="writer-rules.html"><span class="c-off">0005</span><span class="c-title">Writer-enforced rules</span><span class="c-desc">The validation ladder, workflows, and invariants — no bypass.</span></a>
+  <a href="authorization.html"><span class="c-off">0006</span><span class="c-title">Authorization</span><span class="c-desc">Public entry points, read/write policies, @ownedBy, and scopes.</span></a>
+  <a href="effects.html"><span class="c-off">0007</span><span class="c-title">The outside world</span><span class="c-desc">Effect ports, tracked effects, AppEvents, scheduling, webhooks.</span></a>
+  <a href="frontend.html"><span class="c-off">0008</span><span class="c-title">Frontend</span><span class="c-desc">Tyrian pages, auth tiers, form handles, optimistic UI.</span></a>
+  <a href="server-queries.html"><span class="c-off">0009</span><span class="c-title">Server queries</span><span class="c-desc">Reads that need the server — and only those.</span></a>
+  <a href="i18n.html"><span class="c-off">0010</span><span class="c-title">Language and formatting</span><span class="c-desc">English source, Portuguese app: the Copy manifest, catalogs, Message, fmt.</span></a>
+  <a href="agent-environment.html"><span class="c-off">0011</span><span class="c-title">The agent's environment</span><span class="c-desc">Prompt, skills, the AppContract, and app scaffold.</span></a>
+  <a href="file-map.html"><span class="c-off">0012</span><span class="c-title">App file map</span><span class="c-desc">Where does X go? Plus the AppMain wiring.</span></a>
+  <a href="guarantees.html"><span class="c-off">0013</span><span class="c-title">The guarantees</span><span class="c-desc">The whole framework in eleven enforceable sentences.</span></a>
+</div>
+</section>
+</main>
+<script src="assets/docs.js"></script>
+</body>
+</html>

@@ -1,0 +1,307 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Frontend — Marcel Docs</title>
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<nav class="toc" id="docs-nav" aria-label="Documentation navigation"></nav>
+<main>
+<section id="frontend">
+<h2><span class="off">0008</span>Frontend: Tyrian on a shared core</h2>
+
+<p>
+Tyrian is the Elm architecture; for a React/Redux reader: <code>Model</code> = state,
+<code>view</code> = render, <code>update</code> = reducer, <code>Cmd</code> = effects. What Marcel
+adds on top is the shared core below and a set of typed handles that fold form state, mutation
+state, and validation into one value.
+</p>
+
+<figure class="diagram">
+<svg viewBox="0 0 700 250" role="img" aria-label="The shared folder cross-compiles to both the JVM backend and the Scala.js client, so entities, codecs, validators, policies, invariants, and repositories are one implementation with two targets." style="color:var(--ink)">
+  <defs>
+    <marker id="arr5" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0 0 L10 5 L0 10 z" fill="var(--accent)"/>
+    </marker>
+  </defs>
+  <rect x="200" y="20" width="300" height="76" rx="6" fill="none" stroke="var(--accent)" stroke-width="1.8"/>
+  <text x="350" y="44" text-anchor="middle" font-size="13" font-weight="700" fill="var(--accent)">shared/ (pure)</text>
+  <text x="350" y="63" text-anchor="middle" font-size="10.5" fill="currentColor">entities · codecs · primitives · validators · specs</text>
+  <text x="350" y="80" text-anchor="middle" font-size="10.5" fill="currentColor">read/write policies · invariants · repositories · errors</text>
+
+  <rect x="40" y="160" width="260" height="66" rx="6" fill="none" stroke="currentColor" stroke-width="1.3"/>
+  <text x="170" y="186" text-anchor="middle" font-size="12.5" font-weight="700" fill="currentColor">jvm/ — backend</text>
+  <text x="170" y="205" text-anchor="middle" font-size="10.5" fill="currentColor">handlers · services · effect ports · runtime</text>
+
+  <rect x="400" y="160" width="260" height="66" rx="6" fill="none" stroke="currentColor" stroke-width="1.3"/>
+  <text x="530" y="186" text-anchor="middle" font-size="12.5" font-weight="700" fill="currentColor">js/ — Tyrian client</text>
+  <text x="530" y="205" text-anchor="middle" font-size="10.5" fill="currentColor">pages · forms · optimistic dispatch · live cache</text>
+
+  <line x1="280" y1="96" x2="200" y2="155" stroke="var(--accent)" stroke-width="1.4" marker-end="url(#arr5)"/>
+  <line x1="420" y1="96" x2="500" y2="155" stroke="var(--accent)" stroke-width="1.4" marker-end="url(#arr5)"/>
+  <text x="350" y="140" text-anchor="middle" font-size="10.5" font-style="italic" fill="currentColor">one implementation, two targets — the same validate runs on keystroke and on POST</text>
+</svg>
+<figcaption><strong>Figure 5.</strong> Placement follows authority, not purity: canonical write behavior
+stays in JVM root Services even when internally pure; everything the client must also run lives in
+<code>shared/</code>.</figcaption>
+</figure>
+
+<h3>Pages declare their auth tier in the type</h3>
+
+<figure class="code">
+<figcaption>js/App.scala</figcaption>
+<pre><code class="scala">enum Page[+M]:
+  case Book(model: BookPage.Model)
+      extends Page[BookPage.Model], PublicPage   // renders for everyone
+  case Admin(accountId: RefTo[Account], model: AdminPage.Model)
+      extends Page[AdminPage.Model], AuthedPage  // only after the server verified the JWT</code></pre>
+</figure>
+
+<p>
+No default tier, no runtime predicate: <code>PageTiers.derived[Page[Any]]</code> fails compilation if a
+case declares none. Authed pages receive <code>user: User</code> directly (never
+<code>Option</code>, never <code>.get</code>); public pages receive
+<code>viewer: Viewer</code> (<code>Anonymous | LoggedIn(user)</code>). App code never reads browser
+storage to decide access — the JWT is an httpOnly cookie it <em>cannot</em> read; the shell
+waits for a current server-validated authorized view that synchronizes visible rows, the admitted
+User and AuthContext before opening protected pages, and uses the native entry flow on admission loss. If any page is authed, a visible logout
+control emitting <code>PageEffect.Logout</code> is mandatory — a missing logout is a bug.
+</p>
+
+<p>
+The model parameter ties each page case to the only model its update may return. The framework
+replaces that model inside the current case and retains route identity such as
+<code>accountId</code>. An update or confirmation cannot return another page; navigation is explicit
+through <code>PageEffect.Navigate(AppRoutes.table.urlFor[Page.Admin](accountId))</code>, which opens
+the link exactly as its URL does: the route builds the page, initialization runs, the navigation
+epoch advances, and browser history updates.
+</p>
+
+<h3>Links come from the route table</h3>
+
+<p>
+Links are typed values. The route table lives in its own object, each entry names the
+<code>Page</code> case it opens, and <code>urlFor</code> builds a link to that case from the route's
+URL parameters, checked by the compiler. Think of it as a typed router where a renamed route or a
+wrong parameter type is a compile error rather than a dead link. A case without fields is named by
+its singleton type: <code>Route.static[Page.About.type]("/about")(Page.About)</code> and
+<code>urlFor[Page.About.type]</code>.
+</p>
+
+<figure class="code">
+<figcaption>js/AppRoutes.scala</figcaption>
+<pre><code class="scala">object AppRoutes:
+  val table = Routes[Page[Any]](
+    Route.static[Page.Book]("/")(Page.Book(BookPage.init)),
+    Route[Page.Admin]("/admin" / arg[RefTo[Account]])(accountId =&gt;
+      Page.Admin(accountId, AdminPage.init(accountId))
+    )(_.accountId)
+  )
+
+// in a page, and in viewApp's menu:
+Link(AppRoutes.table.urlFor[Page.Admin](accountId))(text(t(Copy.navAdmin)))
+NavLink(AppRoutes.table.urlFor[Page.Book], currentUrl)(text(t(Copy.navBook)))</code></pre>
+</figure>
+
+<aside class="refuses">
+<strong>Refused at compile time:</strong> a Page case with no route, an entry that does not name its
+case, a table where an earlier route can take a later route's URLs (list <code>/admin/new</code>
+before <code>/admin/:accountId</code>), and <code>urlFor</code> with missing or mistyped parameters.
+<strong>Refused by <code>marcel app verify</code>:</strong> a string URL in page code
+(<code>FRONTEND_STRING_URL</code>; the spellings are in the <code>frontend-tyrian</code> skill).
+</aside>
+
+<p>
+The app's menu lives in <code>viewApp</code>, which receives the page shown as <code>currentUrl</code>
+(<code>None</code> on the framework 404) and the same <code>db</code>, <code>viewer</code> and
+<code>authContext</code> as the page views, so an entry may depend on who is signed in.
+<code>NavLink</code> marks the entry for the page shown (<code>aria-current="page"</code>). Links
+that leave the app are typed values too:
+<code>UrlString("https://…")</code> (a literal checked at compile time), an <code>Email</code> or
+<code>PhoneNumber</code> field, a framework page such as <code>NativePage.Login</code>, a stored
+file's <code>StoredFileRef</code>, or a <code>DownloadFile</code> the page builds. The browser follows
+those itself. From <code>update</code>, <code>PageEffect.Navigate</code> loads a
+<code>UrlString</code>, a <code>NativePage</code> or a <code>StoredFileRef</code> in this tab, such as
+a checkout URL a command returned. The UI kit's link components take the same values:
+<code>BreadcrumbLink</code> any <code>Link</code> target, and <code>PaginationLink</code> and
+<code>SidebarMenuSubLink</code> a page link plus <code>currentUrl</code>, active like <code>NavLink</code>.
+Their button forms (<code>BreadcrumbButton</code>, <code>PaginationButton</code>,
+<code>SidebarMenuSubButton</code>) send a message that stays on the page.
+</p>
+
+<p>
+Page updates return their model with one <code>PageEffect</code>; <code>initPage</code> returns the
+effect alone, while confirmation and presence-rejection hooks optionally return a model-effect
+pair. Browser work uses <code>PageEffect.Run(cmd)</code>; commands, queries, navigation, presence,
+toasts, logout, and errors use the other cases of the same type. The app dispatcher lifts page
+messages with <code>effect.map(PageMsg.Book.apply)</code>. Two independent effects that must begin
+together use <code>PageEffect.batch(first, second)</code>; dependent effects proceed through the
+message emitted by <code>Run</code>.
+</p>
+
+<h3>Subscriptions have an explicit lifetime</h3>
+
+<p>
+Recurring browser work belongs to either the current page or the whole app. A page module declares
+<code>subscriptions(model)</code>; <code>App.scala</code> dispatches it from
+<code>pageSubscriptions(page)</code>. The shell starts it after the loading and auth gate opens,
+cancels it when the page is hidden by navigation or a 404, and gives each navigation epoch a fresh
+subscription identity. A reconnect does not hide an already-loaded page, so its timer keeps going.
+</p>
+
+<figure class="code">
+<figcaption>js/App.scala — ownership and message lifting</figcaption>
+<pre><code class="scala">override def pageSubscriptions(page: Page[Any]): Sub[IO, PageMsg] = page match
+  case Page.Game(model) =&gt; GamePage.subscriptions(model).map(PageMsg.Game(_))
+  case _ =&gt; Sub.None
+
+// Use the separate AppState/AppMsg hooks only for behavior that survives navigation:
+override def appSubscriptions(appState: AppState): Sub[IO, AppMsg] = ...
+override def updateApp(appState: AppState, msg: AppMsg): (AppState, Cmd[IO, AppMsg]) = ...</code></pre>
+</figure>
+
+<p>
+App-global state is created once per browser runtime and survives navigation, reconnects, the
+framework 404, and in-runtime auth changes. <code>viewApp</code> can add global controls around the
+current page with typed <code>AppViewMsg.App</code> events. A full reload creates the state again.
+<code>PageEffect.Logout</code> performs a full navigation to login, so logout resets it too. Apps
+without global state use <code>Unit</code> and <code>Nothing</code>, as the skeleton does.
+</p>
+
+<aside class="does">
+<strong>Countdowns use deadlines.</strong> Sample actual time in each <code>Sub.every</code> tick and
+derive the remainder from an absolute deadline. Browsers throttle timers in background tabs, so a
+counter decremented once per tick drifts. A local three-second introduction may create its own
+deadline; a shared 30-second round displays the server-provided deadline, and the server remains the
+authority on whether an answer arrived in time. The <code>frontend-tyrian</code> skill contains the
+complete countdown and progress-bar recipe.
+</aside>
+
+<p>
+Tyrian 0.14 reconciles live subscriptions only by string id and retains the original observable and
+message-mapping closure for that id. Keep an id stable while those semantics are stable; include a
+changed resource key in the local id otherwise. For visual cleanup, Tyrian 0.14 uses the generic
+<code>onEvent[Tyrian.Event, Msg]("animationend", ...)</code>; animation completion must not enforce a
+domain deadline.
+</p>
+
+<h3>Commands dispatch only through handles</h3>
+
+<p>
+<code>CommandFormHandle</code> plays the role of Formik/React Hook Form <em>plus</em> React
+Query's mutation state (<code>isPending</code>/<code>isSuccess</code>/<code>error</code>) in one
+value:
+</p>
+
+<figure class="code">
+<figcaption>js/pages/BookPage.scala — the form is the state machine</figcaption>
+<pre><code class="scala">case class Model(
+    form: CommandFormHandle[Schema, AuthContext, CreateBookingCommand] =
+      CreateBookingCommand.form.clearOnConfirm
+)
+
+enum Msg:
+  case Set(field: String, observation: Input.Observation)
+  case Submit
+
+case Msg.Set(field, observation) =>
+  (m.copy(form = m.form.setInput(field, observation)), PageEffect.None)
+case Msg.Submit =>
+  val (form, out) = m.form.submit(viewer.actor, db, authContext)
+  (m.copy(form = form), out)
+
+// view: FormUi binds controls to the handle AND carries the accessibility.
+// Every literal a person reads goes through `t` — see 0010; the error helpers already do.
+Html.form(onSubmit(Msg.Submit))(
+  FormUi.input(m.form, _.customerName, placeholder = t(Copy.namePlaceholder), onInput = Msg.Set("customerName", _)),
+  FormUi.fieldErrors(m.form, _.customerName),
+  FormUi.formErrors(m.form),
+  FormUi.submitButton(m.form, idle = t(Copy.bookIt), busy = t(Copy.booking))
+)</code></pre>
+</figure>
+
+<p>Generic <code>FormUi.input</code> and phone callbacks carry
+<code>Input.Observation</code>. Apply native edits with
+<code>currentForm.setInput(field, observation)</code> so typing preserves focus and caret.
+Use <code>setDraft(field, raw)</code> or <code>setValue(_.field, value)</code> for
+programmatic replacement. The form holds only these edits, in <code>edits</code>; a field
+without one shows its default. <code>currentForm.reset</code> drops every edit.
+The framework formats typed values for the form, including localized money amounts.</p>
+
+<p>
+When the owner renames a service or changes its price, BookIt edits the stored row instead of
+creating one. The command takes a <code>Patch[S]</code>, where <code>S</code> lists the fields the
+form may change, and the form names the row with <code>editing</code>. Think of a
+<code>git diff</code> rather than a file upload: the command carries only what the owner changed.
+</p>
+
+<figure class="code">
+<figcaption>js/pages/ServicePage.scala — an edit form over one Service row</figcaption>
+<pre><code class="scala">case class ServiceListing(name: NonEmptyString, priceCents: MoneyCents["BRL"])
+    extends PatchShape[Service] derives PatchSchema
+case class EditServiceCommand(service: Patch[ServiceListing]) derives MarcelCodec
+
+object EditServiceCommand extends Authed[EditServiceCommand]:
+  def access = AccessRule.requireScope(AppScope.ManageCatalog)
+  def validate(args: EditServiceCommand, db: Db, clock: Clock) = Nil
+  def optimisticHint(args: EditServiceCommand, db: Db) = List(EventDraft.updateEntity(args.service))
+
+case class Model(edit: CommandFormHandle[Schema, AuthContext, EditServiceCommand])
+def init(serviceId: RefTo[Service]) = Model(EditServiceCommand.form.editing(_.service, serviceId))
+
+val name = FormPath.within[EditServiceCommand](_.service)(_.name)
+
+// view; update binds the same way before it applies an observation or submits
+m.edit.bind(db) match
+  case SliceOne.Found(form) =&gt;
+    FormUi.inputPath(form, name, onInput = Msg.Set(name.name, _))
+  case SliceOne.Pending =&gt; Spinner()
+  case SliceOne.Absent =&gt; p(text(t(Copy.serviceGone)))</code></pre>
+</figure>
+
+<p>
+<code>bind(db)</code> returns <code>Found(form)</code>, <code>Pending</code> while the row has not
+reached the client, or <code>Absent</code> once it is deleted. A field without an edit shows the row
+as it stands now, so a price another owner saves appears in it. An edit that reads as the row's
+saved value is dropped when its control loses focus and at submit, and a confirmed save drops the
+edits it sent, so those fields follow the row again. Submit sends only the edited fields: an
+emptied optional field clears it, an emptied required one is an error. <code>hasEdits</code> tells
+whether the form holds an edit; without one, submit emits no command.
+</p>
+
+<p>Standalone <code>Input</code>, Command and Combobox query editors store an
+<code>Input.Value</code> in the page model. Initialize it once with
+<code>Value.empty</code> or <code>Value.initial(text)</code>, apply observations with
+<code>currentValue.updated(observation)</code>, and clear or replace with
+<code>currentValue.reset(next)</code>. Read its text through <code>.value</code>.
+Give each editor a stable id unique across the page. Pass native input attributes
+through the component parameters; chained root attributes target its wrapper.</p>
+
+<p>The semantics the shell owns so pages can't get them wrong:</p>
+<ul>
+  <li><strong>Dispatch is not confirmation.</strong> Pages derive every command UI state from the
+  handle: <code>submitting</code>/<code>pending</code>, one-shot <code>confirmed</code> (flips only on
+  server confirm — that's where BookIt shows the submitted booking summary),
+  <code>errorsOf</code>/<code>lastError</code>. Never a parallel <code>submitted</code> boolean.</li>
+  <li><strong>Lifecycle completion is framework-owned</strong>: the shell unlocks the handle,
+  attaches server rejections, makes double-click-while-pending a no-op. Post-confirmation navigation
+  goes in the <code>commandConfirmed</code> hook.</li>
+  <li><strong>No loading states, ever.</strong> Pages render after auth + first snapshot; empty list
+  = zero rows. The one typed exception is <code>Slice.Pending</code> on <code>@unbounded</code>
+  entities.</li>
+  <li><strong>Navigation is typed</strong>: <code>Link</code>, <code>NavLink</code> and
+  <code>PageEffect.Navigate</code> take <code>AppRoutes.table.urlFor[Page.Admin](…)</code>, a link the
+  compiler checks; <code>Link</code> and <code>PageEffect.Navigate</code> also take the typed
+  targets that leave the app.</li>
+  <li><strong>Copy is data.</strong> Pages are written in English and shown in the reader's
+  language: <code>t(…)</code>/<code>tn(…)</code> for text, <code>t(enumValue)</code> and
+  <code>Select.forEnum</code> for enums, <code>fmt.*</code> for dates and money. Validation and
+  rejection messages arrive already rendered on the handle. <a href="i18n.html">0010</a>.</li>
+</ul>
+</section>
+</main>
+<script src="assets/docs.js"></script>
+</body>
+</html>

@@ -1,0 +1,1021 @@
+{
+  "frameworkVersion": "104.0.0",
+  "payloads": [
+    {
+      "operationId": "bootstrapStatus",
+      "name": "NeedsFirstAdmin",
+      "status": 200,
+      "body": {
+        "needsFirstAdmin": true,
+        "claimMode": false,
+        "socialMethods": [],
+        "emailEnabled": true
+      }
+    },
+    {
+      "operationId": "bootstrapStatus",
+      "name": "ClaimNeedsFirstAdmin",
+      "status": 200,
+      "body": {
+        "needsFirstAdmin": true,
+        "claimMode": true,
+        "socialMethods": [
+          "google"
+        ],
+        "emailEnabled": true
+      }
+    },
+    {
+      "operationId": "bootstrapFirstAdmin",
+      "name": "SignedIn",
+      "status": 200,
+      "body": {
+        "user": {
+          "id": "01a1a284-195e-797c-a36d-464d126cf6c6",
+          "createdAt": 1793727928670,
+          "updatedAt": 1793727928670,
+          "email": "admin@x.com",
+          "isActive": true,
+          "scopes": {
+            "values": [
+              "things:manage",
+              "marcel:admin"
+            ]
+          }
+        },
+        "token": "header.payload.signature"
+      }
+    },
+    {
+      "operationId": "bootstrapFirstAdmin",
+      "name": "Claimed",
+      "status": 200,
+      "body": {
+        "ok": true,
+        "user": {
+          "id": "01a1a284-1b1d-7fa5-b3eb-daaa3845a0cd",
+          "createdAt": 1793727929117,
+          "updatedAt": 1793727929117,
+          "email": "owner@x.com",
+          "isActive": true,
+          "scopes": {
+            "values": [
+              "Organizador"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "operationId": "bootstrapFirstAdmin",
+      "name": "INVALID_REQUEST_BODY",
+      "status": 400,
+      "body": {
+        "error": "INVALID_REQUEST_BODY",
+        "message": "Invalid message body: Could not decode JSON: {\n  \n}"
+      }
+    },
+    {
+      "operationId": "bootstrapFirstAdmin",
+      "name": "BOOTSTRAP_NOT_NEEDED",
+      "status": 403,
+      "body": {
+        "error": "BOOTSTRAP_NOT_NEEDED"
+      }
+    },
+    {
+      "operationId": "bootstrapFirstAdmin",
+      "name": "BOOTSTRAP_NOT_CONFIGURED",
+      "status": 403,
+      "body": {
+        "error": "BOOTSTRAP_NOT_CONFIGURED"
+      }
+    },
+    {
+      "operationId": "bootstrapFirstAdmin",
+      "name": "INVALID_BOOTSTRAP_TOKEN",
+      "status": 403,
+      "body": {
+        "error": "INVALID_BOOTSTRAP_TOKEN"
+      }
+    },
+    {
+      "operationId": "bootstrapFirstAdmin",
+      "name": "METHOD_NOT_ENABLED",
+      "status": 403,
+      "body": {
+        "error": "METHOD_NOT_ENABLED"
+      }
+    },
+    {
+      "operationId": "bootstrapFirstAdmin",
+      "name": "PASSWORD_REQUIRED",
+      "status": 422,
+      "body": {
+        "error": "PASSWORD_REQUIRED",
+        "message": "No social login method is enabled — the first admin needs a password."
+      }
+    },
+    {
+      "operationId": "bootstrapFirstAdmin",
+      "name": "PASSWORD_TOO_SHORT",
+      "status": 422,
+      "body": {
+        "error": "PASSWORD_TOO_SHORT",
+        "message": "Password must be at least 8 characters"
+      }
+    },
+    {
+      "operationId": "bootstrapFirstAdmin",
+      "name": "NO_LOGIN_METHOD",
+      "status": 422,
+      "body": {
+        "error": "NO_LOGIN_METHOD",
+        "message": "that account has no way to sign in under the app's enabled login methods — claim a different email or enable a method it can use"
+      }
+    },
+    {
+      "operationId": "bootstrapFirstAdmin",
+      "name": "ALREADY_BOOTSTRAPPED",
+      "status": 422,
+      "body": {
+        "errors": [
+          {
+            "kind": "conflict",
+            "code": "ALREADY_BOOTSTRAPPED",
+            "message": {
+              "kind": "text",
+              "source": "The first admin already exists; bootstrap only works on an empty user table."
+            }
+          }
+        ]
+      }
+    },
+    {
+      "operationId": "bootstrapFirstAdmin",
+      "name": "USER_DISABLED",
+      "status": 422,
+      "body": {
+        "errors": [
+          {
+            "kind": "conflict",
+            "code": "USER_DISABLED",
+            "message": {
+              "kind": "text",
+              "source": "That email belongs to a disabled account — reactivate it or claim a different email."
+            }
+          }
+        ]
+      }
+    },
+    {
+      "operationId": "bootstrapFirstAdmin",
+      "name": "INTERNAL_ERROR",
+      "status": 500,
+      "body": {
+        "error": "INTERNAL_ERROR",
+        "message": "Something went wrong on the server."
+      }
+    },
+    {
+      "operationId": "bootstrapFirstAdmin",
+      "name": "REGISTER_LOOKUP_FAILED",
+      "status": 500,
+      "body": {
+        "error": "REGISTER_LOOKUP_FAILED",
+        "message": "created User with email 'admin@x.com' not visible in state"
+      }
+    },
+    {
+      "operationId": "appSchema",
+      "name": "EveryShape",
+      "status": 200,
+      "body": {
+        "entities": [
+          {
+            "name": "booking",
+            "version": 1,
+            "fields": {
+              "breakfastIncluded": {
+                "kind": "boolean",
+                "required": true,
+                "default": null
+              },
+              "nights": {
+                "kind": "integer",
+                "required": true,
+                "default": null
+              },
+              "confirmedAt": {
+                "kind": "datetime",
+                "required": true,
+                "default": null
+              },
+              "guestCount": {
+                "kind": "integer",
+                "required": true,
+                "default": null
+              },
+              "code": {
+                "kind": "string",
+                "required": true,
+                "default": null
+              },
+              "id": {
+                "kind": "ref",
+                "required": true,
+                "entity": "booking"
+              },
+              "rating": {
+                "kind": "number",
+                "required": false,
+                "default": null
+              },
+              "stay": {
+                "end": "inclusive",
+                "kind": "dateInterval",
+                "required": true,
+                "default": null
+              },
+              "checkInTime": {
+                "kind": "string",
+                "required": true,
+                "default": null
+              },
+              "title": {
+                "kind": "string",
+                "required": true,
+                "default": null
+              },
+              "roomId": {
+                "onDelete": "cascade",
+                "kind": "ref",
+                "required": false,
+                "entity": "room"
+              },
+              "website": {
+                "kind": "string",
+                "required": true,
+                "default": null
+              },
+              "voucher": {
+                "kind": "file",
+                "required": false
+              },
+              "updatedAt": {
+                "kind": "datetime",
+                "required": true,
+                "default": null
+              },
+              "slug": {
+                "kind": "string",
+                "required": true,
+                "default": null
+              },
+              "total": {
+                "kind": "money",
+                "required": true,
+                "currency": "BRL",
+                "default": null
+              },
+              "season": {
+                "end": "exclusive",
+                "kind": "monthInterval",
+                "required": false,
+                "default": null
+              },
+              "color": {
+                "kind": "string",
+                "required": false,
+                "default": null
+              },
+              "billingMonth": {
+                "kind": "string",
+                "required": false,
+                "default": null
+              },
+              "contactEmail": {
+                "kind": "string",
+                "required": true,
+                "default": null
+              },
+              "arrivalWeek": {
+                "kind": "string",
+                "required": false,
+                "default": null
+              },
+              "status": {
+                "kind": "enum",
+                "required": true,
+                "enumName": "BookingStatus",
+                "values": [
+                  "Pending",
+                  "Paid"
+                ],
+                "default": null
+              },
+              "stayLength": {
+                "kind": "duration",
+                "required": true,
+                "default": null
+              },
+              "guestId": {
+                "kind": "ref",
+                "required": true,
+                "entity": "guest"
+              },
+              "checkInDate": {
+                "kind": "date",
+                "required": true,
+                "default": null
+              },
+              "createdAt": {
+                "kind": "datetime",
+                "required": true,
+                "default": null
+              },
+              "extras": {
+                "kind": "json",
+                "required": true
+              },
+              "breakfastHours": {
+                "kind": "timeOfDayInterval",
+                "required": false,
+                "default": null
+              },
+              "slot": {
+                "kind": "datetimeInterval",
+                "required": false,
+                "default": null
+              },
+              "phone": {
+                "kind": "string",
+                "required": true,
+                "default": null
+              },
+              "nickname": {
+                "kind": "string",
+                "required": true,
+                "default": null
+              }
+            },
+            "uniqueness": [
+              {
+                "fields": [
+                  "guestId",
+                  "checkInDate"
+                ]
+              },
+              {
+                "fields": [
+                  "code"
+                ],
+                "normalized": true
+              }
+            ],
+            "fieldConstraints": {
+              "website": [
+                {
+                  "kind": "url"
+                }
+              ],
+              "nights": [
+                {
+                  "kind": "between",
+                  "min": 1,
+                  "max": 30
+                }
+              ],
+              "guestCount": [
+                {
+                  "kind": "positive"
+                }
+              ],
+              "code": [
+                {
+                  "kind": "nonBlank"
+                }
+              ],
+              "checkInTime": [
+                {
+                  "kind": "localTime"
+                }
+              ],
+              "title": [
+                {
+                  "kind": "maxLength",
+                  "n": 80
+                }
+              ],
+              "slug": [
+                {
+                  "kind": "slug"
+                }
+              ],
+              "total": [
+                {
+                  "kind": "nonNegative"
+                }
+              ],
+              "color": [
+                {
+                  "kind": "hexColor"
+                }
+              ],
+              "billingMonth": [
+                {
+                  "kind": "yearMonth"
+                }
+              ],
+              "contactEmail": [
+                {
+                  "kind": "email"
+                }
+              ],
+              "arrivalWeek": [
+                {
+                  "kind": "yearWeek"
+                }
+              ],
+              "phone": [
+                {
+                  "kind": "phone"
+                }
+              ],
+              "nickname": [
+                {
+                  "kind": "minLength",
+                  "n": 2
+                }
+              ]
+            },
+            "visibility": "authenticated"
+          },
+          {
+            "name": "guest",
+            "version": 1,
+            "fields": {
+              "createdAt": {
+                "kind": "datetime",
+                "required": true,
+                "default": null
+              },
+              "updatedAt": {
+                "kind": "datetime",
+                "required": true,
+                "default": null
+              },
+              "id": {
+                "kind": "ref",
+                "required": true,
+                "entity": "guest"
+              },
+              "name": {
+                "kind": "string",
+                "required": true,
+                "default": null
+              }
+            },
+            "visibility": "public"
+          },
+          {
+            "name": "room",
+            "version": 1,
+            "fields": {
+              "createdAt": {
+                "kind": "datetime",
+                "required": true,
+                "default": null
+              },
+              "updatedAt": {
+                "kind": "datetime",
+                "required": true,
+                "default": null
+              },
+              "id": {
+                "kind": "ref",
+                "required": true,
+                "entity": "room"
+              },
+              "label": {
+                "kind": "string",
+                "required": true,
+                "default": null
+              }
+            },
+            "fieldConstraints": {
+              "label": [
+                {
+                  "kind": "nonBlank"
+                }
+              ]
+            },
+            "visibility": "hidden"
+          }
+        ],
+        "commands": [
+          {
+            "name": "create_booking"
+          }
+        ],
+        "secrets": [
+          {
+            "name": "STRIPE_KEY",
+            "description": "Stripe API key",
+            "present": true,
+            "masked": true
+          },
+          {
+            "name": "SENDER_EMAIL",
+            "description": "Sender address",
+            "present": false,
+            "masked": false
+          }
+        ],
+        "crons": [
+          {
+            "key": "nightly",
+            "schedule": "daily at 03:00 UTC",
+            "produces": [
+              "job:nightly_digest"
+            ],
+            "priority": 0,
+            "remainingRuns": null
+          },
+          {
+            "key": "reminder",
+            "schedule": "every 60000ms",
+            "produces": [
+              "job:send_reminder"
+            ],
+            "priority": 5,
+            "remainingRuns": 3
+          }
+        ],
+        "queries": [
+          {
+            "name": "bookings_by_day"
+          }
+        ],
+        "webhooks": [
+          {
+            "name": "stripe",
+            "path": "/webhooks/stripe",
+            "handshake": "none"
+          },
+          {
+            "name": "whatsapp",
+            "path": "/webhooks/whatsapp",
+            "handshake": "metaHub"
+          },
+          {
+            "name": "slack",
+            "path": "/webhooks/slack",
+            "handshake": "slackUrlVerification"
+          }
+        ],
+        "presenceTimeoutMs": 45000
+      }
+    },
+    {
+      "operationId": "appSchema",
+      "name": "EmptyApp",
+      "status": 200,
+      "body": {
+        "entities": [],
+        "commands": [],
+        "secrets": [],
+        "crons": [],
+        "queries": [],
+        "webhooks": [],
+        "presenceTimeoutMs": 30000
+      }
+    },
+    {
+      "operationId": "nextWake",
+      "name": "NoPendingWork",
+      "status": 200,
+      "body": {
+        "nextWakeAt": null,
+        "activeAttempts": 0
+      }
+    },
+    {
+      "operationId": "nextWake",
+      "name": "PendingWork",
+      "status": 200,
+      "body": {
+        "nextWakeAt": 1793814422797,
+        "activeAttempts": 0
+      }
+    },
+    {
+      "operationId": "nextWake",
+      "name": "REQUIRES_LOGIN",
+      "status": 401,
+      "body": {
+        "error": "REQUIRES_LOGIN"
+      }
+    },
+    {
+      "operationId": "nextWake",
+      "name": "MISSING_SCOPE",
+      "status": 403,
+      "body": {
+        "error": "MISSING_SCOPE",
+        "scope": "marcel:admin"
+      }
+    },
+    {
+      "operationId": "resetJobDrainAfterWake",
+      "name": "Reset",
+      "status": 204,
+      "body": null
+    },
+    {
+      "operationId": "resetJobDrainAfterWake",
+      "name": "REQUIRES_LOGIN",
+      "status": 401,
+      "body": {
+        "error": "REQUIRES_LOGIN"
+      }
+    },
+    {
+      "operationId": "resetJobDrainAfterWake",
+      "name": "MISSING_SCOPE",
+      "status": 403,
+      "body": {
+        "error": "MISSING_SCOPE",
+        "scope": "marcel:admin"
+      }
+    },
+    {
+      "operationId": "resetPresenceAfterWake",
+      "name": "Reset",
+      "status": 204,
+      "body": null
+    },
+    {
+      "operationId": "resetPresenceAfterWake",
+      "name": "REQUIRES_LOGIN",
+      "status": 401,
+      "body": {
+        "error": "REQUIRES_LOGIN"
+      }
+    },
+    {
+      "operationId": "resetPresenceAfterWake",
+      "name": "MISSING_SCOPE",
+      "status": 403,
+      "body": {
+        "error": "MISSING_SCOPE",
+        "scope": "marcel:admin"
+      }
+    },
+    {
+      "operationId": "promotionStatus",
+      "name": "AwaitingPromotion",
+      "status": 200,
+      "body": {
+        "status": "awaitingPromotion"
+      }
+    },
+    {
+      "operationId": "promotionStatus",
+      "name": "Promoted",
+      "status": 200,
+      "body": {
+        "status": "promoted"
+      }
+    },
+    {
+      "operationId": "promotionStatus",
+      "name": "Quiesced",
+      "status": 200,
+      "body": {
+        "status": "quiesced"
+      }
+    },
+    {
+      "operationId": "promotionStatus",
+      "name": "QuiescedBeforePromotion",
+      "status": 200,
+      "body": {
+        "status": "quiescedBeforePromotion"
+      }
+    },
+    {
+      "operationId": "promotionStatus",
+      "name": "REQUIRES_LOGIN",
+      "status": 401,
+      "body": {
+        "error": "REQUIRES_LOGIN"
+      }
+    },
+    {
+      "operationId": "promotionStatus",
+      "name": "MISSING_SCOPE",
+      "status": 403,
+      "body": {
+        "error": "MISSING_SCOPE",
+        "scope": "marcel:admin"
+      }
+    },
+    {
+      "operationId": "promote",
+      "name": "Promoted",
+      "status": 200,
+      "body": {
+        "status": "promoted"
+      }
+    },
+    {
+      "operationId": "promote",
+      "name": "REQUIRES_LOGIN",
+      "status": 401,
+      "body": {
+        "error": "REQUIRES_LOGIN"
+      }
+    },
+    {
+      "operationId": "promote",
+      "name": "MISSING_SCOPE",
+      "status": 403,
+      "body": {
+        "error": "MISSING_SCOPE",
+        "scope": "marcel:admin"
+      }
+    },
+    {
+      "operationId": "promote",
+      "name": "QUIESCED_BEFORE_PROMOTION",
+      "status": 503,
+      "body": {
+        "error": "QUIESCED_BEFORE_PROMOTION"
+      }
+    },
+    {
+      "operationId": "promote",
+      "name": "QUIESCED",
+      "status": 503,
+      "body": {
+        "error": "QUIESCED"
+      }
+    },
+    {
+      "operationId": "promote",
+      "name": "NOT_WRITTEN",
+      "status": 503,
+      "body": {
+        "error": "NOT_WRITTEN"
+      }
+    },
+    {
+      "operationId": "promote",
+      "name": "OUTCOME_UNKNOWN",
+      "status": 503,
+      "body": {
+        "error": "OUTCOME_UNKNOWN"
+      }
+    },
+    {
+      "operationId": "promote",
+      "name": "WRITER_FAILED",
+      "status": 503,
+      "body": {
+        "error": "WRITER_FAILED"
+      }
+    },
+    {
+      "operationId": "appAccess",
+      "name": "InviteOnly",
+      "status": 200,
+      "body": {
+        "people": [
+          {
+            "email": "ana@example.com",
+            "standing": {
+              "kind": "Active"
+            },
+            "roles": [
+              "Owner"
+            ],
+            "heldScopes": [
+              "Owner",
+              "marcel:admin"
+            ],
+            "signInMethods": [
+              {
+                "method": "email",
+                "kind": "Recognized"
+              },
+              {
+                "method": "google",
+                "kind": "Recognized"
+              }
+            ]
+          },
+          {
+            "email": "newcomer@example.com",
+            "standing": {
+              "kind": "Active"
+            },
+            "roles": [
+              "Member"
+            ],
+            "heldScopes": [
+              "Member"
+            ],
+            "signInMethods": []
+          },
+          {
+            "email": "sam@example.com",
+            "standing": {
+              "delivery": "Pending",
+              "kind": "Invited"
+            },
+            "roles": [
+              "Member"
+            ],
+            "heldScopes": [],
+            "signInMethods": []
+          }
+        ],
+        "scopes": [
+          {
+            "scope": "Lead",
+            "origin": "App"
+          },
+          {
+            "scope": "Member",
+            "origin": "App"
+          },
+          {
+            "scope": "Owner",
+            "origin": "App"
+          },
+          {
+            "scope": "marcel:admin",
+            "origin": "Framework"
+          }
+        ],
+        "policy": {
+          "entry": {
+            "kind": "InviteOnly"
+          },
+          "authorities": [
+            {
+              "role": "Owner",
+              "grants": {
+                "canInvite": true,
+                "assignableRoles": [
+                  "Owner",
+                  "Member"
+                ],
+                "management": "Everyone"
+              }
+            }
+          ],
+          "builderScopes": [
+            "Owner",
+            "marcel:admin"
+          ]
+        }
+      }
+    },
+    {
+      "operationId": "appAccess",
+      "name": "OpenSignUp",
+      "status": 200,
+      "body": {
+        "people": [
+          {
+            "email": "ana@example.com",
+            "standing": {
+              "kind": "Active"
+            },
+            "roles": [
+              "Owner"
+            ],
+            "heldScopes": [
+              "Owner"
+            ],
+            "signInMethods": []
+          }
+        ],
+        "scopes": [
+          {
+            "scope": "Lead",
+            "origin": "App"
+          },
+          {
+            "scope": "Member",
+            "origin": "App"
+          },
+          {
+            "scope": "Owner",
+            "origin": "App"
+          },
+          {
+            "scope": "marcel:admin",
+            "origin": "Framework"
+          }
+        ],
+        "policy": {
+          "entry": {
+            "roles": [],
+            "kind": "OpenSignUp"
+          },
+          "authorities": [],
+          "builderScopes": [
+            "marcel:admin"
+          ]
+        }
+      }
+    },
+    {
+      "operationId": "appAccess",
+      "name": "ApprovalRequired",
+      "status": 200,
+      "body": {
+        "people": [
+          {
+            "email": "ana@example.com",
+            "standing": {
+              "kind": "Active"
+            },
+            "roles": [
+              "Owner"
+            ],
+            "heldScopes": [
+              "Owner"
+            ],
+            "signInMethods": []
+          }
+        ],
+        "scopes": [
+          {
+            "scope": "Lead",
+            "origin": "App"
+          },
+          {
+            "scope": "Member",
+            "origin": "App"
+          },
+          {
+            "scope": "Owner",
+            "origin": "App"
+          },
+          {
+            "scope": "marcel:admin",
+            "origin": "Framework"
+          }
+        ],
+        "policy": {
+          "entry": {
+            "roles": [
+              "Member"
+            ],
+            "deciderRoles": [
+              "Owner"
+            ],
+            "kind": "ApprovalRequired"
+          },
+          "authorities": [
+            {
+              "role": "Owner",
+              "grants": {
+                "canInvite": true,
+                "assignableRoles": [
+                  "Owner",
+                  "Member"
+                ],
+                "management": "Everyone"
+              }
+            }
+          ],
+          "builderScopes": [
+            "Owner",
+            "marcel:admin"
+          ]
+        }
+      }
+    },
+    {
+      "operationId": "appAccess",
+      "name": "REQUIRES_LOGIN",
+      "status": 401,
+      "body": {
+        "error": "REQUIRES_LOGIN"
+      }
+    },
+    {
+      "operationId": "appAccess",
+      "name": "SUPERVISOR_ONLY",
+      "status": 403,
+      "body": {
+        "error": "SUPERVISOR_ONLY"
+      }
+    }
+  ]
+}

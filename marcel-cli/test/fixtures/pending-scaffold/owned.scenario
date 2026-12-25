@@ -1,0 +1,41 @@
+//> using target.platform jvm
+
+package app
+
+import marcel.core.*
+import marcel.entity.Patch
+import marcel.values.*
+import marcel.simulator.*
+import munit.CatsEffectSuite
+
+class OwnedNoteScenarioSpec extends CatsEffectSuite:
+
+  private def notes = Scenario
+    .of(AppMain, AppPorts.fakes)
+    .register("ana@example.com", as = "ana")
+    .register("bia@example.com", as = "bia")
+    .command(
+      "ana",
+      CreateNoteCommand(NonEmptyString.unsafe("Groceries"), "milk"),
+      creates = "note".as[Note]
+    )
+    .command("ana", EditNoteCommand(Patch.of[NoteBody](ref("note")).set(_.body, "milk, eggs")))
+    .commandExpecting(
+      "bia",
+      EditNoteCommand(Patch.of[NoteBody](ref("note")).set(_.body, "nothing")),
+      expecting = ExpectedOutcome.RejectedWith(FrameworkErrors.NotOwner)
+    )
+    .commandExpecting(
+      "bia",
+      DeleteNoteCommand(ref("note")),
+      expecting = ExpectedOutcome.RejectedWith(FrameworkErrors.NotOwner)
+    )
+    .expect("the note belongs to its creator and only she changed it")(world =>
+      assertEquals(world.entityFor("note").authorId, world.value("ana"))
+      assertEquals(world.entityFor("note").body, "milk, eggs")
+      assert(world.viewedBy("ana").canSee("note"))
+      assert(!world.viewedBy("bia").canSee("note"))
+    )
+
+  test("the scaffolded owned CRUD admits only the note's author"):
+    notes.run().map(trace => assertEquals(trace.createdRefs[Note].size, 1))

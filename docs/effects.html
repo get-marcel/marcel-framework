@@ -1,0 +1,473 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>The outside world — Marcel Docs</title>
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<nav class="toc" id="docs-nav" aria-label="Documentation navigation"></nav>
+<main>
+<section id="effects">
+<h2><span class="off">0007</span>The outside world</h2>
+
+<h3 id="ports">7.1 Effect ports: the only door</h3>
+
+<p>
+Every interaction with the world outside the log — SDK, raw HTTP, file, clock, randomness — goes
+through an <strong>effect port</strong>: a narrow trait the handler depends on, a
+<code>Live</code> class that does the real thing, and a fake-by-extension for tests. Handlers reach
+ports only via their <code>ports</code> parameter. Two registry types exist:
+<code>CommandPorts</code> is the command-handler (and query) view; <code>Ports</code> is the
+full registry, adding async-only ports like <code>EmailSender</code> — which is precisely why a
+raw email send can't compile in a command handler.
+</p>
+
+<figure class="code">
+<figcaption>jvm/effects/whatsapp.scala — the canonical port shape</figcaption>
+<pre><code class="scala">// shared/: refusals BookIt tells apart, plus Other
+enum WhatsAppError derives MarcelCodec:
+  case NotOnWhatsApp          // the customer: leave another number
+  case Other(code: String)
+
+trait WhatsApp:
+  def lookupContact_!(phone: String)(using ReadEffect): Either[PortFailure[WhatsAppError], Contact]
+  def sendMessage_!(to: String, body: String)(using NonIdempotentWriteEffect): Either[PortFailure[WhatsAppError], Unit]
+
+class WhatsAppLive(apiKey: String) extends WhatsApp derives Effect:
+  final def normalize(phone: String): String = …        // pure helpers: final, no suffix, fully testable
+  def lookupContact_!(phone: String)(using ReadEffect) = …
+  def sendMessage_!(to: String, body: String)(using NonIdempotentWriteEffect) = …
+
+// test fake: extend Live, override only the IO leaf — pure helpers run real
+object FakeWhatsApp extends WhatsAppLive("test"):
+  override def lookupContact_!(phone: String)(using ReadEffect) = Right(cannedContact)</code></pre>
+</figure>
+
+<p>The capabilities are the central idea. Two questions pick one: does the call read or write,
+and may it happen twice?</p>
+<ul>
+  <li><strong><code>ReadEffect</code></strong> — a read: its only purpose is its answer, and it
+  stays harmless when the evaluation that made it is discarded (a GET, a query sent by POST, an
+  LLM call). Commands, server queries, webhooks and migrations hold only this one, so a port
+  method declared as a write does not compile there. The principle behind it: <em>a command
+  reads, decides, and emits</em>, and the outside world changes only as a consequence of a
+  committed fact. The
+  one write the framework makes before the commit is a declared file upload
+  (<code>StoredFileRef.upload</code>).</li>
+  <li><strong><code>IdempotentWriteEffect</code></strong> — a write that may repeat (an upsert,
+  setting a value). Event and job handlers hold it (§7.3); they run after the fact that triggered
+  them committed.</li>
+  <li><strong><code>NonIdempotentWriteEffect</code></strong> — a write that must not happen twice
+  (charges, messages, creating provider records). A costly read stays a
+  <code>ReadEffect</code>. The only holder is a tracked effect handler (§7.2): the tracked effect guards
+  the call (one per attempt, and its outcome settles the effect), and its delivery mode
+  explicitly owns the crash window.</li>
+</ul>
+<p>Holding a write also grants a read, and holding a non-idempotent write also grants an
+idempotent one. A write to a fresh key is still a write.</p>
+
+<p>
+<strong>Every way a call can fail is a <code>PortFailure</code></strong>, and <code>Right</code> is
+the happy path only. <code>Known(error)</code> is the provider's definitive "no", in the port's own
+closed error type: nothing took effect, so it is never retried. <code>NotSent</code> was never
+acted on by the provider (a retry is safe), <code>OutcomeUnknown</code> may have taken effect, and
+<code>KeyConflict</code> reused an idempotency key with another payload. A refusal travels as
+<code>Left(Known(NotOnWhatsApp))</code>, never inside <code>Right</code>: the framework persists it
+with the failure, hands it to <code>onTerminalFailure</code> typed, and returns it from
+<code>db.trackedEffects[E]</code>, so the screen can tell the customer what happened and what to do
+next. HTTP ports classify each answer with <code>PortFailure.exchange</code> and
+<code>PortFailure.fromHttp</code>.
+</p>
+
+<aside class="box refuses"><span class="tag">Refused at compile</span>
+<ul>
+<li>A <code>_!</code> method returning <code>Either[String, A]</code>, or a
+<code>PortFailure[E]</code> whose <code>E</code> is a string, a primitive, raw JSON, an open class,
+or a type without a codec → compile error with the fix.</li>
+<li>A <code>_!</code> result narrower than <code>Either</code>, such as a <code>Left[…]</code>
+declared or inferred from the body: declare <code>Either[PortFailure[Err], A]</code>.</li>
+<li>A <code>NonIdempotentWriteEffect</code> method that does not return an <code>Either</code>.</li>
+</ul>
+</aside>
+
+<p class="footnote">
+Every public <code>_!</code> call is traced (log line + a record the running app serves to Studio).
+The publish-time <code>marcel app verify</code> inspects the compiled TASTy and rejects
+recognizable bypasses — global singletons, captured raw clients, direct network/disk/clock calls in
+handler callbacks. Not a sandbox; a fence that catches mistakes.
+</p>
+
+<h3 id="tracked">7.2 Tracked effects: durable outbound work</h3>
+
+<p>
+BookIt's confirmation email must survive an SMTP outage without failing the booking. A tracked
+effect is a transactional-outbox row + a Sidekiq/BullMQ job + a Stripe idempotency key, collapsed
+into one declaration: the intent commits atomically with the command (outbox), a worker retries
+with backoff (job queue), and <code>ProviderIdempotent</code> mode forwards a retry-stable key so
+the provider dedupes (idempotency key). The handler emitted
+<code>BookingConfirmationRequested(booking.id, args.customerEmail, service.name.value)</code> — a case
+class that <em>is</em> the event, snapshotting the facts the email states; from there the framework
+owns delivery. The provider call, <code>execute</code>, receives the
+<code>NonIdempotentWriteEffect</code> token as a parameter and no <code>Db</code>:
+</p>
+
+<figure class="code">
+<figcaption>shared/Events.scala + jvm/effects/BookingConfirmationHandler.scala</figcaption>
+<pre><code class="scala">// wire type: the payload snapshots every fact the email renders, AT BOOKING TIME —
+// a later rename/reschedule cannot rewrite what this customer was told.
+// RefTo fields auto-populate the query context, powering
+// db.trackedEffects[BookingConfirmationRequested].forEntity(booking.id) in the UI
+case class BookingConfirmationRequested(
+    booking: RefTo[Booking], to: Email, serviceName: String)
+    extends EffectRequested[EmailError] derives MarcelCodec
+
+// mandatory, explicit choices: payload captured at request + the delivery mode
+given EffectRequestedMeta[BookingConfirmationRequested] =
+  EffectRequested.captured[BookingConfirmationRequested](
+    EffectDeliveryMode.ProviderIdempotent)
+
+class BookingConfirmationHandler
+    extends CapturedAsyncHandler[BookingConfirmationRequested, EmailError, Unit]:
+
+  override def retryPolicy = RetryPolicy.exponential(maxAttempts = 5)
+
+  // eligibility ONLY — proceed or skip; the display facts stay frozen in the payload
+  override def currentGuard(req: BookingConfirmationRequested)(using db: Db) =
+    db.bookings.find(req.booking) match
+      case Some(b) if b.status == BookingStatus.Confirmed =&gt; CurrentGuard.Proceed
+      case _ =&gt; CurrentGuard.Skip("booking no longer wants this email")
+
+  // the body is a ScalaTags Frag built here — apps never write HTML strings, and the
+  // required text twin ships alongside it
+  // the payload is PERSISTED, so no rendered copy goes into it: the subject and the body
+  // are Message values resolved here, at send time, against the reader's catalog (see 0010)
+  def execute(req: BookingConfirmationRequested, ctx: EffectCtx, ports: Ports)(using cap: NonIdempotentWriteEffect) =
+    val m = ctx.i18n.default
+    val subject = m(Message(Copy.bookingConfirmedFor, "service" -&gt; req.serviceName))
+    ports.emailSender.send_!(
+        to = req.to, subject = subject,
+        html = EmailLayout(m.locale, subject)(
+          p(m(Message(Copy.bookingConfirmedBody, "service" -&gt; req.serviceName)))),
+        text = m(Message(Copy.bookingConfirmedBody, "service" -&gt; req.serviceName)))
+      .map(_ =&gt; ())
+
+  def onSucceeded(req: BookingConfirmationRequested, ctx: EffectCtx, result: Unit)(using db: Db) = Nil
+  def onSkipped(req: BookingConfirmationRequested, ctx: EffectCtx, reason: String)(using db: Db) = Nil
+
+  // REQUIRED hooks — the compiler forces you to decide what terminal failure
+  // and unknown-outcome mean for the domain. Nil is a conscious opt-out.
+  def onTerminalFailure(req: BookingConfirmationRequested, ctx: EffectCtx, failure: TerminalFailure[EmailError])(using db: Db) = Nil
+  def onNeedsManualReconciliation(req: BookingConfirmationRequested, ctx: EffectCtx, r: ReconciliationRequired)(using db: Db) = Nil</code></pre>
+</figure>
+
+<p>
+<strong>Captured vs materialized is one decision rule:</strong> facts the effect renders to a human
+— names, prices, times, codes — are snapshotted into the payload at request time
+(<code>EffectRequested.captured</code>); the handler's <code>currentGuard</code> re-reads
+<em>only</em> liveness/authorization state — is the booking still in a state that wants this send?
+— never display facts. Miss the snapshot (id-only payload, the handler joins back to the aggregate
+to build the message body) and a later edit rewrites what the customer was told; miss the guard and
+a cancellation landing before the attempt still sends — and the guard belongs on every channel of
+the aggregate, not just one. <code>EffectRequested.materialized[E, Prepared]</code> +
+<code>MaterializedAsyncHandler</code> exist only for provider input that is legitimately
+current-at-send — a payout goes to the payee's bank account on file, a value derived at
+execution start — its <code>prepare</code> reads <code>Db</code> once and the persisted
+<code>Preparation.Ready</code> value is reused by every retry byte-for-byte.
+</p>
+
+<p>
+The framework registers tracked effects of its own beside the app's (the password-reset email,
+6.7). Their types start with <code>Marcel</code> and an uppercase letter, a reserved prefix: only a
+framework system command may request one, and an app can neither send nor replace it.
+</p>
+
+<aside class="box refuses"><span class="tag">Refused at boot</span>
+<ul>
+<li>An app effect handler for a type named <code>Marcel</code> followed by an uppercase letter →
+boot failure (reserved prefix).</li>
+</ul>
+</aside>
+
+<aside class="box refuses"><span class="tag">Refused at append</span>
+<ul>
+<li>A write from anything but a framework system command that requests a
+<code>Marcel</code>-prefixed effect → <code>EFFECT_TYPE_RESERVED</code>.</li>
+</ul>
+</aside>
+
+<aside class="box does"><span class="tag">The framework does</span>
+<ul>
+<li>Persists the intent atomically with the command, mints a retry-stable provider idempotency key, retries with backoff, and projects a queryable <code>TrackedEffect</code> status row (✓/✗ in the UI, dead-letter view for operators).</li>
+<li><code>ProviderIdempotent</code> mode re-fires safely with the same key; <code>AtMostOnce</code> mode never blindly retries a maybe-sent charge: a handler that can ask the provider looks the call up first (<code>AutoReconciling</code>, below), and anything still unknown parks in <code>NeedsManualReconciliation</code> for an authenticated operator decision. (Neither is "exactly-once delivery" — that doesn't exist; the framework just makes the crash-window choice explicit.)</li>
+<li>One tracked effect = one intended unsafe provider operation: a second registered unsafe call in the same attempt is blocked <em>before</em> the provider, and the attempt follows the first call's recorded answer under the normal settlement rules (success settles <code>Sent</code> with a <code>localCompletionFailure</code>; an unknown outcome parks or retries by delivery mode; a key conflict parks). It parks with <code>MultipleUnsafeCalls</code> when the second call made that answer unrecordable.</li>
+<li>Need the result in the same response (checkout → "declined")? Mark the emission <code>.awaited(15.seconds)</code> — the HTTP response holds until the effect settles and merges its events into the patch.</li>
+</ul>
+</aside>
+
+<h4 id="reconciliation">Reconciling an unknown outcome</h4>
+
+<p>
+An <code>AtMostOnce</code> attempt that got no answer — a timeout, a crash mid-call — cannot be
+retried. Each handler declares how its unknown outcomes are reconciled. The default,
+<code>Reconciliation.Manual</code>, parks the effect for a person. When the provider lets you look a
+call up, declare <code>Reconciliation.automatic</code>: the effect enters
+<code>AutoReconciling</code> and its own <strong>reconciliation job</strong> asks the provider what
+became of the call, up to eight lookups over about an hour by default. <code>execute</code> marks
+the call with <code>ctx.callReference</code> (the provider key, or the effect id and attempt
+number) and the lookup searches by the same value. A pending call is no answer yet: the lookup
+answers <code>None</code> and looks again.
+</p>
+
+<figure class="code"><figcaption>One lookup per attempt of the reconciliation job</figcaption>
+<pre><code class="scala">def execute(req: ChargeRequested, ctx: EffectCtx, ports: Ports)(using NonIdempotentWriteEffect) =
+  ports.payments.charge_!(req.amount, reference = ctx.callReference).map(_.id)
+
+override def reconciliation = Reconciliation.automatic() { (req, ctx, ports) =&gt;
+  ports.payments.findCharge_!(ctx.callReference).map(_.flatMap(charge =&gt;
+    charge.state match
+      case ChargeState.Paid =&gt; Some(ReconciledOutcome.Succeeded(charge.id))
+      case ChargeState.Declined(error) =&gt; Some(ReconciledOutcome.Failed(error))
+      case ChargeState.Pending =&gt; None
+  ))
+}</code></pre>
+</figure>
+
+<figure class="code"><figcaption>The AutoReconciling lifecycle</figcaption>
+<pre><code>Attempting --no answer--&gt; AutoReconciling --found success--&gt; Sent    (onSucceeded)
+                               |           --found failure--&gt; Failed  (onTerminalFailure)
+                               |           --policy ends---&gt; NeedsManualReconciliation
+                               `--late provider success--&gt; Sent, reconciliation job cancelled</code></pre>
+</figure>
+
+<aside class="box does"><span class="tag">The framework does</span>
+<ul>
+<li>Only a finding settles the effect. A lookup that finds nothing looks again; it never re-sends.</li>
+<li>An <code>AutoReconciling</code> effect always has exactly one live reconciliation job; every end of that job settles or parks the effect in the same write, and boot gives a stranded effect a new job.</li>
+<li>The lookup reads only: it holds <code>ReadEffect</code> and the app's <code>Db</code>, never a write capability.</li>
+<li>An operator's "succeeded" on a handler with a lookup, for a park whose cause names one call, returns the effect to <code>AutoReconciling</code> for one lookup. A found success runs <code>onSucceeded</code> with the provider's result; a found failure ends it <code>Failed</code> with <code>onTerminalFailure</code>, since the provider's answer wins; finding nothing leaves it <code>Sent</code> and marked for local repair. "Failed" runs <code>onTerminalFailure</code> with <code>TerminalFailure.ConfirmedByOperator</code>.</li>
+<li>A park after automatic reconciliation keeps the call's unknown outcome and names, in <code>gaveUpBy</code>, the reconciliation job attempt that gave up.</li>
+<li><code>.awaited</code> answers pending while the effect reconciles. The effect row itself shows <code>AutoReconciling</code>, so a page can say "confirming with the provider".</li>
+</ul>
+</aside>
+
+<h3 id="appevents">7.3 AppEvents: the default workflow primitive</h3>
+
+<p>
+Decoupled in-app consequences ("when X happens, later do Y") are past-tense domain events consumed
+by durable handlers after commit — the classic Kafka-consumer / Rails-ActiveJob shape, with one
+twist: emitting an event that has no registered consumer is rejected at append instead of silently
+dropping work.
+</p>
+
+<figure class="code">
+<figcaption>shared/Events.scala + jvm/Handlers.scala</figcaption>
+<pre><code class="scala">// payload-free on purpose: cron drafts are stored TEMPLATES, re-emitted per fire —
+// baking AppTime.today() into the template would freeze the boot day forever.
+case class DayClosed() extends AppEvent derives MarcelCodec
+given AppEventMeta[DayClosed] = AppEvent.derived[DayClosed]
+
+class DayClosedHandler extends DomainEventHandler[DayClosed]("day_closed"):
+  // system-originated work declares the smallest write surface it needs (fail-closed):
+  override val systemWriteScope = AsyncWriteScope(entities = Set(EntityName("booking")))
+
+  def handle(event: DayClosed, ctx: EventCtx, ports: Ports)(using db: Db, cap: IdempotentWriteEffect) =
+    val day  = AppTime.today()                      // computed at FIRE time, not at boot
+    val done = db.bookings.where(b =>
+      b.status == BookingStatus.Confirmed && AppTime.toLocal(b.period.end).toLocalDate == day)
+    Right(done.map(b => Booking.complete.draft(b.id)))   // auto-complete the day's bookings
+
+// emit from anywhere: DayClosed().produced
+// register in AppMain: override val eventHandlers = List(new DayClosedHandler)</code></pre>
+</figure>
+
+<aside class="box refuses"><span class="tag">Refused at append</span>
+<p>Emitting an <code>AppEvent</code> with no registered handler →
+<code>APP_EVENT_UNHANDLED</code>, checked at append/enqueue — even inside cron and delayed
+templates. An event nobody consumes is work that silently never happens; the framework makes it
+loud instead.</p>
+</aside>
+
+<p class="footnote">
+Async work also carries <strong>authority</strong>: every durable job persists its causal principal
+(actor-originated work reloads the user and rebuilds <code>AuthContext</code> per attempt — revoked
+permissions apply immediately), and system-originated handlers declare the smallest
+<code>AsyncWriteScope</code> (entities/events/effects they may emit), like the one above. A
+downstream handler can never widen its caller's authority; omitting the declaration fails closed.
+</p>
+
+<h3 id="scheduling">7.4 The scheduling decision rule</h3>
+
+<div class="tablewrap">
+<table>
+<tr><th>Need</th><th>Use</th></tr>
+<tr><td>instant <em>derived from a row field</em> that can move ("2h before startAt"), <strong>or</strong> an obligation valid <em>only while</em> the row is in a status ("expire while still Pending")</td><td><strong>temporal rule</strong> (§7.5)</td></tr>
+<tr><td>one-shot instant with <em>no mutable anchor and no status condition</em> ("email 10 min after signup", a retry backoff)</td><td><code>EventDraft.emitAt / emitAfter</code> — scheduled once, when the instant becomes known</td></tr>
+<tr><td>same one-shot shape, but a job handler must <em>execute</em> IO at fire time (rare)</td><td><code>JobRequested.runAt / runAfter</code></td></tr>
+<tr><td>recurring sweep, no per-row instant (nightly digest, reaper)</td><td><code>AppCron</code> — static config in <code>AppMain</code>, reconciled at boot</td></tr>
+<tr><td>recurrence born from user data (per-subscription billing day)</td><td><code>Cron.every</code> inside a handler</td></tr>
+</table>
+</div>
+
+<p class="footnote">
+A timer with a mutable anchor or a status condition is a temporal rule; <code>emitAt</code> is only
+for an instant nothing can move and no status can void. And a sub-hour cron that repeatedly asks
+"is it time yet?" for a target you already know is wrong design — it wakes the scale-to-zero
+microVM for nothing and adds latency. The 1-minute interval floor is a last defense, not a target.
+</p>
+
+<h3 id="temporal">7.5 Temporal rules: BookIt's reminder</h3>
+
+<p>
+The imperative prior — "the create handler schedules the reminder, every edit reschedules it" —
+produces stale timers, duplicates, and fires-after-delete. The tell that you are hand-rolling this
+mechanism: a due handler that re-reads the row to check <code>status</code> before acting, or
+reschedule paths that re-arm timers by hand — that handler's filter is <code>.onlyWhile</code>,
+written in the wrong place. A temporal rule deletes the imperative step. This is the Kubernetes-controller (or React-render) idea applied to timers: you declare
+<code>timers = f(row)</code> and a reconciler diffs desired vs. actual after every commit and at
+boot — instead of imperatively <code>setTimeout</code>-ing and hoping every edit path remembers to
+reschedule:
+</p>
+
+<figure class="code">
+<figcaption>shared/TemporalRules.scala</figcaption>
+<pre><code class="scala">val AppTemporalRules: TemporalRuleSet[Schema] = TemporalRules.of[Schema](
+  TemporalRule
+    .at[Booking](_.startAt, key = "reminder")
+    .minus(2.hours)
+    .onlyWhile(_.status == BookingStatus.Confirmed)
+    .withSystemWriteScope(                                        // required — the default budget is EMPTY
+      AsyncWriteScope(effects = Set(summon[EffectRequestedMeta[BookingReminderRequested]].effectType))
+    )
+    .ifAlreadyPast(AlreadyPast.FireNow)                          // required — what a past instant does
+    .emit(b => List[EventDraft](BookingReminderRequested(b.id)))  // fresh row at fire time → tracked effect
+)</code></pre>
+</figure>
+
+<p>The anchor is an <code>Instant</code> or <code>Option[Instant]</code> field, or one endpoint of an
+interval field such as <code>_.period.start</code>.</p>
+
+<p><code>.ifAlreadyPast</code> answers the one question the runtime cannot answer for you: a row can
+be created after the instant its timer wants (someone books for tonight and the &ldquo;two hours
+before&rdquo; reminder is already past). <code>AlreadyPast.FireNow</code> arms it anyway and the
+worker fires immediately; <code>AlreadyPast.Skip</code> arms nothing. The comparison is against the
+row&rsquo;s own creation instant, never the clock, so a desired timer stays a pure function of the
+row &mdash; which also means that editing an anchor into the past on an <em>existing</em> row still
+fires, because the row was created before the instant it now wants.</p>
+
+<aside class="box does"><span class="tag">The framework does</span>
+<p>Move <code>startAt</code> → the timer moves, in the same commit. Cancel the booking →
+<code>onlyWhile</code> disarms it. Delete the row → cancelled. Exactly one active timer per
+(row, rule, instant); fire-time re-validation re-reads the row and no-ops if anything changed;
+a fired timer is <code>Succeeded</code> in the log, so replay never re-fires. No scheduling code
+exists in any handler.</p>
+</aside>
+
+<p class="footnote">
+A timer has no user behind it, so it fires as system-originated work bounded by the budget the
+rule declares — and the builder's default is <em>empty</em>. Omit
+<code>.withSystemWriteScope</code> and every draft the timer emits is refused with
+<code>ASYNC_WRITE_SCOPE_DENIED</code>: the reminder silently never goes out. The budget must cover
+the whole chain the timer starts, because the runtime narrows each downstream handler to the
+intersection of its own scope with the timer's.
+</p>
+
+<h3 id="webhooks">7.6 Inbound webhooks</h3>
+
+<aside class="box side"><span class="tag">Side quest — not in BookIt</span>
+<p>When a provider calls <em>into</em> the app (Stripe, GitHub, WhatsApp, Slack, Mercado Pago):
+declare a <code>WebhookHandler</code>, register via <code>override def webhooks</code>, and the
+framework mounts <code>POST /webhooks/&lt;name&gt;</code>, runs the provider's signature scheme
+from a catalog (<code>stripe</code>, <code>github</code>, <code>meta</code>, <code>slack</code>,
+<code>svix</code>, <code>hmacSha256</code>, …) over the raw bytes <em>before</em> your code,
+dedupes redeliveries by your <code>dedupeKey</code>, and commits your drafts on the same write
+path. <code>Left</code> = permanent 400 (provider must not retry); a throw = transient 500 (their
+retry re-runs you). Direction matters: outbound is ports; this is only calls made
+<em>to us</em>.</p>
+<p>Providers that gate endpoint <em>registration</em> on a challenge handshake get one more
+declared line, from the <code>WebhookChallenge</code> catalog:
+<code>metaHub(verifyTokenSecret)</code> answers Meta/WhatsApp's unsigned
+<code>GET ?hub.mode=subscribe&amp;hub.verify_token=…&amp;hub.challenge=…</code> by comparing the
+token constant-time and echoing the challenge as <code>text/plain</code> (403 on mismatch);
+<code>slackUrlVerification</code> echoes Slack's <code>url_verification</code> payload, which
+Slack signs, so it is verified first (unsigned → 401; signed but with no challenge value → 400,
+a bad request rather than a refused credential). The framework answers both itself: a handshake
+is never a delivery — no dedupe key, nothing appended to the log, and your <code>handle</code>
+never sees it. <code>/__marcel/schema</code> reports each webhook's <code>handshake</code>
+(<code>none</code> / <code>metaHub</code> / <code>slackUrlVerification</code>) next to its
+path.</p>
+</aside>
+
+<figure class="diagram">
+<div class="diag-scroll">
+<svg viewBox="0 0 920 350" role="img" aria-label="The async substrate: command handlers, workflow reactions, temporal rules, and crons emit durable work into the event log; workers (event handlers, effect handlers, delayed emissions) consume it at-least-once with retries and feed resulting drafts back through the same single writer." style="color:var(--ink)">
+  <defs>
+    <marker id="arr4" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0 0 L10 5 L0 10 z" fill="currentColor"/>
+    </marker>
+    <marker id="arr4a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0 0 L10 5 L0 10 z" fill="var(--amber)"/>
+    </marker>
+  </defs>
+
+  <!-- emitters -->
+  <rect x="20" y="30" width="160" height="46" rx="5" fill="none" stroke="currentColor" stroke-width="1.2"/>
+  <text x="100" y="57" text-anchor="middle" font-size="11.5" fill="currentColor">command handler</text>
+  <rect x="200" y="30" width="160" height="46" rx="5" fill="none" stroke="currentColor" stroke-width="1.2"/>
+  <text x="280" y="51" text-anchor="middle" font-size="11.5" fill="currentColor">workflow reaction</text>
+  <text x="280" y="66" text-anchor="middle" font-size="10" fill="currentColor">(OnTransition)</text>
+  <rect x="380" y="30" width="160" height="46" rx="5" fill="none" stroke="currentColor" stroke-width="1.2"/>
+  <text x="460" y="57" text-anchor="middle" font-size="11.5" fill="currentColor">temporal rule</text>
+  <rect x="560" y="30" width="160" height="46" rx="5" fill="none" stroke="currentColor" stroke-width="1.2"/>
+  <text x="640" y="51" text-anchor="middle" font-size="11.5" fill="currentColor">AppCron / Cron</text>
+  <text x="640" y="66" text-anchor="middle" font-size="10" fill="currentColor">(reconciled at boot)</text>
+
+  <!-- durable substrate -->
+  <rect x="120" y="120" width="560" height="52" rx="6" fill="none" stroke="var(--amber)" stroke-width="1.6"/>
+  <text x="400" y="142" text-anchor="middle" font-size="12.5" font-weight="700" fill="var(--amber)">durable work, persisted in the event log</text>
+  <text x="400" y="160" text-anchor="middle" font-size="10.5" fill="currentColor">at-least-once · exponential backoff · retry-stable idempotency keys · principal + write scope attached</text>
+
+  <line x1="100" y1="76" x2="220" y2="115" stroke="currentColor" stroke-width="1.1" marker-end="url(#arr4)"/>
+  <line x1="280" y1="76" x2="320" y2="115" stroke="currentColor" stroke-width="1.1" marker-end="url(#arr4)"/>
+  <line x1="460" y1="76" x2="440" y2="115" stroke="currentColor" stroke-width="1.1" marker-end="url(#arr4)"/>
+  <line x1="640" y1="76" x2="560" y2="115" stroke="currentColor" stroke-width="1.1" marker-end="url(#arr4)"/>
+
+  <!-- workers -->
+  <rect x="60" y="215" width="180" height="60" rx="5" fill="none" stroke="currentColor" stroke-width="1.2"/>
+  <text x="150" y="238" text-anchor="middle" font-size="11.5" font-weight="700" fill="currentColor">DomainEventHandler</text>
+  <text x="150" y="255" text-anchor="middle" font-size="10" fill="currentColor">holds IdempotentWriteEffect</text>
+  <rect x="280" y="215" width="220" height="60" rx="5" fill="none" stroke="currentColor" stroke-width="1.2"/>
+  <text x="390" y="238" text-anchor="middle" font-size="11.5" font-weight="700" fill="currentColor">effect handler</text>
+  <text x="390" y="255" text-anchor="middle" font-size="10" fill="currentColor">holds NonIdempotentWriteEffect · 1 unsafe call/attempt</text>
+  <rect x="540" y="215" width="180" height="60" rx="5" fill="none" stroke="currentColor" stroke-width="1.2"/>
+  <text x="630" y="238" text-anchor="middle" font-size="11.5" font-weight="700" fill="currentColor">delayed emission</text>
+  <text x="630" y="255" text-anchor="middle" font-size="10" fill="currentColor">no code runs — drafts apply</text>
+
+  <line x1="250" y1="172" x2="180" y2="210" stroke="currentColor" stroke-width="1.1" marker-end="url(#arr4)"/>
+  <line x1="400" y1="172" x2="395" y2="210" stroke="currentColor" stroke-width="1.1" marker-end="url(#arr4)"/>
+  <line x1="560" y1="172" x2="615" y2="210" stroke="currentColor" stroke-width="1.1" marker-end="url(#arr4)"/>
+
+  <!-- retry loop on effect handler -->
+  <path d="M 500 230 C 540 200, 540 180, 495 178" fill="none" stroke="currentColor" stroke-width="1" stroke-dasharray="4 4" marker-end="url(#arr4)"/>
+  <text x="562" y="196" text-anchor="middle" font-size="9.5" font-style="italic" fill="currentColor">retry / park</text>
+
+  <!-- back to writer -->
+  <rect x="300" y="310" width="300" height="34" rx="5" fill="none" stroke="var(--amber)" stroke-width="1.6"/>
+  <text x="450" y="332" text-anchor="middle" font-size="12" font-weight="700" fill="var(--amber)">the same single writer — no privileged path</text>
+  <line x1="150" y1="275" x2="330" y2="308" stroke="var(--amber)" stroke-width="1.2" marker-end="url(#arr4a)"/>
+  <line x1="390" y1="275" x2="420" y2="305" stroke="var(--amber)" stroke-width="1.2" marker-end="url(#arr4a)"/>
+  <line x1="630" y1="275" x2="540" y2="308" stroke="var(--amber)" stroke-width="1.2" marker-end="url(#arr4a)"/>
+  <text x="245" y="300" text-anchor="middle" font-size="10" fill="currentColor">drafts</text>
+</svg>
+</div>
+<figcaption><strong>Figure 4.</strong> Everything asynchronous rides one durable substrate inside the log
+itself, and everything it produces re-enters through the same writer — so workflow legality, record
+kinds, invariants, and unique keys hold for background work exactly as for commands (row-level
+write rules are command-side; system paths are bounded by <code>AsyncWriteScope</code> instead).</figcaption>
+</figure>
+</section>
+</main>
+<script src="assets/docs.js"></script>
+</body>
+</html>

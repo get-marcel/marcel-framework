@@ -1,0 +1,146 @@
+package marcel.runtime.store
+
+import marcel.runtime.*
+
+import marcel.core.*
+
+import cats.effect.std.Semaphore
+import cats.effect.{IO, Ref, Resource}
+import org.sqlite.{SQLiteConfig, SQLiteOpenMode}
+
+import java.nio.channels.FileChannel
+import java.nio.file.{Files, Path, StandardCopyOption, StandardOpenOption}
+
+// Nothing else may write the canonical file while a candidate waits.
+private[marcel] final class CandidateEventStore private (
+    val store: EventStore,
+    val replaceCanonical: IO[Either[PromotionFailure, Unit]]
+)
+
+private[marcel] object CandidateEventStore:
+
+  private final case class OpenStore(store: EventStore, close: IO[Unit])
+
+  private enum Stage:
+    case Candidate(open: OpenStore)
+    case CandidateClosed, Moved
+    case Canonical(open: OpenStore)
+
+  def open(canonical: Path): Resource[IO, CandidateEventStore] =
+    val candidate = canonical.resolveSibling(s"${canonical.getFileName}.candidate")
+    def openAt(path: Path): IO[OpenStore] =
+      EventStore.open(path).allocated.map(OpenStore(_, _))
+    for
+      _ <- Resource.eval(IO.blocking(copyFile(canonical, candidate)))
+      stage <- Resource.make(
+        openAt(candidate).flatMap(opened => Ref[IO].of[Stage](Stage.Candidate(opened)))
+      )(_.get.flatMap {
+        case Stage.Candidate(opened) => opened.close
+        case Stage.Canonical(opened) => opened.close
+        case Stage.CandidateClosed | Stage.Moved => IO.unit
+      })
+      swapLock <- Resource.eval(Semaphore[IO](ConcurrentReaders))
+    yield
+      def advance(current: Stage): IO[Unit] = current match
+        case Stage.Candidate(opened) =>
+          (opened.close *> stage.set(Stage.CandidateClosed)) *> advance(Stage.CandidateClosed)
+        case Stage.CandidateClosed =>
+          IO.blocking(moveOver(candidate, canonical)) *> stage.set(Stage.Moved) *>
+            advance(Stage.Moved)
+        case Stage.Moved =>
+          IO.blocking(syncDirectoryOf(canonical)) *>
+            openAt(canonical).flatMap(opened => stage.set(Stage.Canonical(opened)))
+        case Stage.Canonical(_) => IO.unit
+      val exclusive =
+        Resource.make(swapLock.acquireN(ConcurrentReaders))(_ =>
+          swapLock.releaseN(ConcurrentReaders)
+        )
+      val replaceCanonical = exclusive.surround(stage.get.flatMap(advance).attempt.flatMap {
+        case Right(()) => IO.pure(Right(()))
+        case Left(error) =>
+          stage.get.map {
+            case Stage.Candidate(_) | Stage.CandidateClosed =>
+              Left(PromotionFailure.NotWritten(error))
+            case Stage.Moved | Stage.Canonical(_) => Left(PromotionFailure.OutcomeUnknown(error))
+          }
+      })
+      new CandidateEventStore(Delegating(stage, swapLock), replaceCanonical)
+
+  private val ConcurrentReaders = Long.MaxValue
+
+  // Checkpoint first: the main file alone lacks commits still in the WAL.
+  private def copyFile(from: Path, to: Path): Unit =
+    sqliteFiles(to).foreach(Files.deleteIfExists(_): Unit)
+    if Files.exists(from) then
+      checkpointIntoMainFile(from)
+      Files.copy(from, to): Unit
+
+  private def moveOver(candidate: Path, canonical: Path): Unit =
+    checkpointIntoMainFile(candidate)
+    sqliteFiles(canonical).drop(1).foreach(Files.deleteIfExists(_): Unit)
+    Files.move(
+      candidate,
+      canonical,
+      StandardCopyOption.ATOMIC_MOVE,
+      StandardCopyOption.REPLACE_EXISTING
+    ): Unit
+
+  private def syncDirectoryOf(path: Path): Unit =
+    val directory = FileChannel.open(path.toAbsolutePath.getParent, StandardOpenOption.READ)
+    try directory.force(true)
+    finally directory.close()
+
+  private def checkpointIntoMainFile(path: Path): Unit =
+    val config = SQLiteConfig()
+    config.resetOpenMode(SQLiteOpenMode.CREATE)
+    val connection = config.createConnection(s"jdbc:sqlite:$path")
+    try
+      val statement = connection.createStatement()
+      try
+        val result = statement.executeQuery("PRAGMA wal_checkpoint(TRUNCATE)")
+        val (busy, logFrames, checkpointedFrames) =
+          (result.getInt(1), result.getInt(2), result.getInt(3))
+        if busy != 0 || logFrames != checkpointedFrames then
+          throw IllegalStateException(
+            s"checkpoint of $path was partial: busy=$busy log=$logFrames " +
+              s"checkpointed=$checkpointedFrames"
+          )
+      finally statement.close()
+    finally connection.close()
+
+  private def sqliteFiles(path: Path): List[Path] =
+    List("", "-wal", "-shm").map(suffix => path.resolveSibling(s"${path.getFileName}$suffix"))
+
+  private final class Delegating(stage: Ref[IO, Stage], swapLock: Semaphore[IO]) extends EventStore:
+    private def withStore[A](read: EventStore => IO[A]): IO[A] =
+      swapLock.permit.surround(stage.get.flatMap {
+        case Stage.Candidate(opened) => read(opened.store)
+        case Stage.Canonical(opened) => read(opened.store)
+        case Stage.CandidateClosed | Stage.Moved =>
+          IO.raiseError(IllegalStateException("the event store failed to become canonical"))
+      })
+
+    def readAll: IO[List[Event]] = withStore(_.readAll)
+
+    def append(events: List[Event]): IO[Option[(Long, Long)]] = withStore(_.append(events))
+
+    def eventsSince(cursor: EventId): IO[Option[List[Event]]] = withStore(_.eventsSince(cursor))
+
+    private[marcel] def readRecordHistory[E](
+        entityDef: EntityDef[E],
+        ref: RefTo[E],
+        cursor: EventId
+    ): IO[List[Event]] = withStore(_.readRecordHistory(entityDef, ref, cursor))
+
+    private[marcel] def readCommand(id: ClientReqId): IO[Option[List[Event]]] =
+      withStore(_.readCommand(id))
+
+    private[marcel] def readPage(afterSeq: Long, limit: Int): IO[List[(Long, Event)]] =
+      withStore(_.readPage(afterSeq, limit))
+
+    private[marcel] def readAdminPage(
+        durableCursor: EventId,
+        query: Runtime.OperatorEventLogQuery
+    ): IO[List[(Long, Event)]] = withStore(_.readAdminPage(durableCursor, query))
+
+    def replaceAllWith(events: List[Event]): IO[Unit] = withStore(_.replaceAllWith(events))

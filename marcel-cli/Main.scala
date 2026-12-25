@@ -1,0 +1,201 @@
+package marcel.cli
+
+import io.circe.syntax.*
+import marcel.cli.apicard.*
+import marcel.cli.commands.*
+import marcel.cli.i18n.*
+import marcel.cli.inspection.inventory.*
+import marcel.cli.report.*
+import marcel.cli.workspace.*
+
+import java.net.http.HttpClient
+import java.nio.file.{Files, InvalidPathException, Path, Paths}
+import java.time.Duration
+
+object Main:
+
+  def main(args: Array[String]): Unit =
+    Arguments.parse(args.toList) match
+      case Left(message) =>
+        if Arguments.isJsonRequested(args.toList) then
+          println(ContractReport.toolError(message).asJson.spaces2)
+        else
+          System.err.println(message)
+          System.err.println(Arguments.usage)
+        sys.exit(4)
+      case Right(command) =>
+        val outcome = run(command)
+        println(outcome.render(command.isJson))
+        sys.exit(outcome.exitCode)
+
+  // Cards and snapshots are successful documents; only reports carry verdicts.
+  private[cli] enum Outcome:
+    case Report(value: ContractReport, subject: ReportSubject)
+    case Card(value: ApiCard)
+    case Snapshot(value: AppContractSnapshot)
+
+    def render(isJson: Boolean): String = this match
+      case Report(value, subject) =>
+        if isJson then value.asJson.spaces2 else value.renderHuman(subject)
+      case Card(value) => if isJson then value.asJson.spaces2 else value.renderHuman
+      case Snapshot(value) => value.asJson.spaces2
+
+    def exitCode: Int = this match
+      case Report(value, _) => value.exitCode
+      case Card(_) | Snapshot(_) => 0
+
+  private[cli] def run(command: Command): Outcome = command match
+    case Command.ContractValidate(workspace, _) =>
+      Outcome.Report(ContractValidateCommand.run(workspace), ReportSubject.Contract)
+    case Command.AppScaffold(workspace, _) =>
+      Outcome.Report(AppScaffoldCommand.run(workspace), ReportSubject.Scaffold)
+    case Command.AppVerify(workspace, _) =>
+      Outcome.Report(AppVerifyCommand.run(workspace), ReportSubject.PublishGate)
+    case Command.AppDescribe(workspace, _) =>
+      AppDescribeCommand.run(workspace) match
+        case Right(card) => Outcome.Card(card)
+        case Left(failure) => Outcome.Report(failure, ReportSubject.ApiCard)
+    case Command.AppSnapshot(workspace, _) =>
+      AppSnapshotCommand.run(workspace) match
+        case Right(snapshot) => Outcome.Snapshot(snapshot)
+        case Left(failure) => Outcome.Report(failure, ReportSubject.Snapshot)
+    case Command.I18n(workspace, _, mode, scope) =>
+      Outcome.Report(
+        I18nCommand.run(workspace, I18nOptions(mode = mode, scope = scope), translatorTransport),
+        ReportSubject.Translations
+      )
+
+  private def translatorTransport(): HttpTransport =
+    JdkHttpTransport(
+      HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(20)).build(),
+      requestTimeout = Duration.ofMinutes(3)
+    )
+
+  private[cli] enum Command:
+    def isJson: Boolean
+
+    case ContractValidate(workspace: WorkspaceLayout, override val isJson: Boolean)
+    case AppScaffold(workspace: WorkspaceLayout, override val isJson: Boolean)
+    case AppVerify(workspace: WorkspaceLayout, override val isJson: Boolean)
+    case AppDescribe(workspace: WorkspaceLayout, override val isJson: Boolean)
+    case AppSnapshot(workspace: WorkspaceLayout, override val isJson: Boolean)
+    case I18n(
+        workspace: WorkspaceLayout,
+        override val isJson: Boolean,
+        mode: I18nMode,
+        scope: I18nScope
+    )
+
+  private[cli] object Arguments:
+    val usage = """Usage:
+  marcel contract validate [--json] [--workspace PATH]
+  marcel app scaffold      [--json] [--workspace PATH]
+  marcel app verify        [--json] [--workspace PATH]
+  marcel app describe      [--json] [--workspace PATH]
+  marcel app snapshot      [--json] [--workspace PATH]
+  marcel i18n check        (--jar PATH | --contract-only) [--json] [--workspace PATH]
+  marcel i18n translate    (--jar PATH | --contract-only) [--json] [--workspace PATH]
+
+marcel contract validate checks the contract and related workspace files; it never
+compiles.
+
+marcel app scaffold writes the managed files and pending stubs the contract
+asks for. It is not the publish gate: a clean scaffold does not mean the app
+passes. marcel app verify is the gate, and it never writes.
+
+marcel app describe prints the app's machine-made API surface: entities and
+their fields, commands and queries with their WIRE names and payload shapes,
+effect payloads, temporal rules, write constraints, enums, products, the
+access AppMain is given and declared error codes.
+Every name is read from compiled TASTy, and a wire name is derived by the
+framework's own rule (the spec OBJECT's name, never the args type's). It
+compiles the jvm platform only, so the Scala.js-exclusive surfaces — the route
+table and page Model/Msg/init/update — are out of scope and the card says so.
+
+marcel app snapshot prints the compiled app's contract inventory from both
+platforms, always as JSON; --json selects only the format of the report a
+failed inspection prints.
+
+marcel i18n check reports translation coverage and never writes; marcel i18n
+translate reconciles the catalogs and fills them through the translator."""
+
+    private final case class Options(
+        workspace: WorkspaceLayout = WorkspaceLayout(Paths.get(".")),
+        isJson: Boolean = false,
+        i18nScope: Option[I18nScope] = None
+    )
+
+    private enum Selected:
+      case ContractValidate, AppScaffold, AppVerify, AppDescribe, AppSnapshot
+      case I18n(mode: I18nMode)
+
+      def isI18n: Boolean = this match
+        case I18n(_) => true
+        case ContractValidate | AppScaffold | AppVerify | AppDescribe | AppSnapshot => false
+
+    def isJsonRequested(args: List[String]): Boolean = args.contains("--json")
+
+    private def pathOf(value: String, flag: String = "--workspace"): Either[String, Path] =
+      try Right(Paths.get(value).toAbsolutePath.normalize())
+      catch case _: InvalidPathException => Left(s"$flag is not a valid path: $value")
+
+    private val scopeConflict =
+      "marcel i18n takes --jar PATH or --contract-only, not both: a contract-only run has no app " +
+        "artifact to read."
+
+    def parse(args: List[String]): Either[String, Command] =
+      val selected = args match
+        case "contract" :: "validate" :: rest => Some(Selected.ContractValidate -> rest)
+        case "app" :: "scaffold" :: rest => Some(Selected.AppScaffold -> rest)
+        case "app" :: "verify" :: rest => Some(Selected.AppVerify -> rest)
+        case "app" :: "describe" :: rest => Some(Selected.AppDescribe -> rest)
+        case "app" :: "snapshot" :: rest => Some(Selected.AppSnapshot -> rest)
+        case "i18n" :: "check" :: rest => Some(Selected.I18n(I18nMode.Check) -> rest)
+        case "i18n" :: "translate" :: rest => Some(Selected.I18n(I18nMode.Translate) -> rest)
+        case _ => None
+      selected.toRight("Unknown command.").flatMap { case (command, rest) =>
+        read(command, rest, Options()).flatMap(build(command, _))
+      }
+
+    // complexity-allow: preserve flag-specific errors and command rules.
+    private def read(
+        command: Selected,
+        remaining: List[String],
+        parsed: Options
+    ): Either[String, Options] =
+      remaining match
+        case Nil => Right(parsed)
+        case "--json" :: tail => read(command, tail, parsed.copy(isJson = true))
+        case "--jar" :: value :: tail if command.isI18n && !value.startsWith("--") =>
+          if parsed.i18nScope.isDefined then Left(scopeConflict)
+          else
+            pathOf(value, "--jar").flatMap(path =>
+              read(command, tail, parsed.copy(i18nScope = Some(I18nScope.Full(path))))
+            )
+        case "--jar" :: _ if command.isI18n => Left("--jar needs a path.")
+        case "--contract-only" :: tail if command.isI18n =>
+          if parsed.i18nScope.isDefined then Left(scopeConflict)
+          else read(command, tail, parsed.copy(i18nScope = Some(I18nScope.ContractOnly)))
+        case "--workspace" :: value :: tail if !value.startsWith("--") =>
+          pathOf(value).flatMap(path =>
+            read(command, tail, parsed.copy(workspace = WorkspaceLayout(path)))
+          )
+        case "--workspace" :: _ => Left("--workspace needs a path.")
+        case flag :: _ => Left(s"Unknown option: $flag")
+
+    private def build(command: Selected, parsed: Options): Either[String, Command] =
+      command match
+        case Selected.ContractValidate =>
+          Right(Command.ContractValidate(parsed.workspace, parsed.isJson))
+        case Selected.AppScaffold => Right(Command.AppScaffold(parsed.workspace, parsed.isJson))
+        case Selected.AppVerify => Right(Command.AppVerify(parsed.workspace, parsed.isJson))
+        case Selected.AppDescribe => Right(Command.AppDescribe(parsed.workspace, parsed.isJson))
+        case Selected.AppSnapshot => Right(Command.AppSnapshot(parsed.workspace, parsed.isJson))
+        case Selected.I18n(mode) =>
+          for
+            scope <- parsed.i18nScope.toRight("marcel i18n requires --jar PATH or --contract-only.")
+            _ <- scope match
+              case I18nScope.Full(appJar) if !Files.isRegularFile(appJar) =>
+                Left(s"--jar must point at a packaged app jar: $appJar")
+              case _ => Right(())
+          yield Command.I18n(parsed.workspace, parsed.isJson, mode, scope)

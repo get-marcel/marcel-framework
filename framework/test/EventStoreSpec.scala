@@ -1,0 +1,346 @@
+package marcel.test
+
+import java.time.Instant
+
+import cats.effect.IO
+import io.circe.Json
+import marcel.core.*
+import marcel.runtime.*
+import marcel.runtime.store.EventStore
+import munit.CatsEffectSuite
+
+import java.nio.file.Files as JFiles
+import java.nio.file.Path
+import scala.concurrent.duration.*
+
+class EventStoreSpec extends CatsEffectSuite:
+
+  override val munitIOTimeout: Duration = 10.seconds
+
+  test("operator event query owns filter precedence, defaults, and caps") {
+    assertEquals(
+      Runtime.OperatorEventLogQuery.from(Some(999), Some(20), None, None, None),
+      Runtime.OperatorEventLogQuery(500, Runtime.OperatorEventFilter.Tail(Some(20)))
+    )
+    assertEquals(
+      Runtime.OperatorEventLogQuery.from(None, None, Some("txn-1"), None, None),
+      Runtime.OperatorEventLogQuery(2000, Runtime.OperatorEventFilter.Transaction("txn-1"))
+    )
+    assertEquals(
+      Runtime.OperatorEventLogQuery.from(
+        Some(9000),
+        Some(20),
+        Some("txn-1"),
+        Some("Task"),
+        Some("task-1")
+      ),
+      Runtime.OperatorEventLogQuery(5000, Runtime.OperatorEventFilter.Transaction("txn-1"))
+    )
+    assertEquals(
+      Runtime.OperatorEventLogQuery.from(None, Some(20), None, Some("Task"), Some("task-1")),
+      Runtime.OperatorEventLogQuery(
+        2000,
+        Runtime.OperatorEventFilter.EntityInstance("Task", "task-1")
+      )
+    )
+    assertEquals(
+      Runtime.OperatorEventLogQuery.from(Some(0), Some(20), None, Some("Task"), None),
+      Runtime.OperatorEventLogQuery(2000, Runtime.OperatorEventFilter.NoMatches)
+    )
+  }
+
+  /** `createTempFile` leaves an empty 0-byte file — SQLite treats that as a fresh database. */
+  private def freshPath: IO[Path] =
+    IO(JFiles.createTempFile("event-store-spec-", ".db"))
+
+  private def freshDir: IO[Path] =
+    IO(JFiles.createTempDirectory("event-store-spec-dir-"))
+
+  private def eventEnvelope(id: String): EventEnvelope =
+    EventEnvelope(id = EventId(id), t = Instant.EPOCH, txn = TxnId("txn"), causation = None)
+
+  private def created(ref: String): Event =
+    Event.EntityCreated(
+      eventEnvelope(ref),
+      EntityName("user"),
+      Ref(ref),
+      Map("name" -> Json.fromString(ref)),
+      Version(1)
+    )
+
+  // Round trip
+
+  test("append + readAll: 1 event round trip") {
+    for
+      p <- freshPath
+      _ <- EventStore.appendTo(p)(List(created("a")))
+      events <- EventStore.readAll(p)
+    yield assertEquals(events, List(created("a")))
+  }
+
+  test("append + readAll: batch round trip preserves order") {
+    val events = List(created("a"), created("b"), created("c"))
+    for
+      p <- freshPath
+      _ <- EventStore.appendTo(p)(events)
+      back <- EventStore.readAll(p)
+    yield assertEquals(back, events)
+  }
+
+  test("multiple appends across store opens accumulate in commit order") {
+    for
+      p <- freshPath
+      _ <- EventStore.appendTo(p)(List(created("a")))
+      _ <- EventStore.appendTo(p)(List(created("b"), created("c")))
+      back <- EventStore.readAll(p)
+    yield assertEquals(back.map(_.envelope.id.value), List("a", "b", "c"))
+  }
+
+  test("append within one open store, read through the same store") {
+    for
+      p <- freshPath
+      back <- EventStore.open(p).use { store =>
+        store.append(List(created("a"))) *>
+          store.append(List(created("b"))) *>
+          store.readAll
+      }
+    yield assertEquals(back.map(_.envelope.id.value), List("a", "b"))
+  }
+
+  test("readAll on a path with no database yet returns empty") {
+    for
+      dir <- freshDir
+      events <- EventStore.readAll(dir.resolve("nope.db"))
+    yield assertEquals(events, Nil)
+  }
+
+  test("open creates missing parent directories") {
+    for
+      dir <- freshDir
+      target = dir.resolve("nested/deeper/app.db")
+      _ <- EventStore.appendTo(target)(List(created("x")))
+      back <- EventStore.readAll(target)
+    yield assertEquals(back, List(created("x")))
+  }
+
+  test("append of an empty batch is a no-op") {
+    for
+      p <- freshPath
+      _ <- EventStore.appendTo(p)(Nil)
+      back <- EventStore.readAll(p)
+    yield assertEquals(back, Nil)
+  }
+
+  // seq range (append → (firstSeq, lastSeq) via RETURNING seq — Stage B step 2)
+
+  test(
+    "append returns the batch's contiguous seq range; ranges are gap-free and monotonic across batches"
+  ) {
+    for
+      p <- freshPath
+      ranges <- EventStore.open(p).use { store =>
+        for
+          r1 <- store.append(List(created("a"), created("b"), created("c"))) // 1..3
+          r2 <- store.append(List(created("d"))) // 4..4
+          r3 <- store.append(List(created("e"), created("f"))) // 5..6
+        yield (r1, r2, r3)
+      }
+    yield
+      assertEquals(ranges._1, Some((1L, 3L)))
+      assertEquals(ranges._2, Some((4L, 4L)))
+      assertEquals(ranges._3, Some((5L, 6L)))
+  }
+
+  test("append of an empty batch returns None (nothing to ship)") {
+    for
+      p <- freshPath
+      r <- EventStore.open(p).use(_.append(Nil))
+    yield assertEquals(r, None)
+  }
+
+  test(
+    "a rolled-back (duplicate-id) batch consumes no seq — the next batch is contiguous from the prior commit"
+  ) {
+    for
+      p <- freshPath
+      result <- EventStore.open(p).use { store =>
+        for
+          r1 <- store.append(List(created("a"), created("b"))) // 1..2
+          failed <- store.append(List(created("c"), created("a"))).attempt // dup 'a' → rollback
+          r2 <- store.append(List(created("d"))) // must be 3..3, not 5
+        yield (r1, failed.isLeft, r2)
+      }
+    yield
+      assertEquals(result._1, Some((1L, 2L)))
+      assert(result._2, "a batch with a duplicate id must fail")
+      assertEquals(result._3, Some((3L, 3L)), "a rolled-back batch consumes no seq")
+  }
+
+  // replaceAllWith (Stage B step 4 materialize: rebuild the local cache from the S3 tail, CD-11)
+
+  test("replaceAllWith discards the stale local-only tail and re-seeds from the given events") {
+    for
+      p <- freshPath
+      back <- EventStore.open(p).use { store =>
+        store.append(List(created("stale-1"), created("stale-2"))) *> // a crashed box's local tail
+          store.replaceAllWith(List(created("s3-a"), created("s3-b"), created("s3-c"))) *>
+          store.readAll
+      }
+    yield assertEquals(back.map(_.envelope.id.value), List("s3-a", "s3-b", "s3-c"))
+  }
+
+  test("replaceAllWith re-seeds seq from 1 so the next live append continues the global seq") {
+    for
+      p <- freshPath
+      result <- EventStore.open(p).use { store =>
+        for
+          _ <- store.append(List(created("old-1"), created("old-2"), created("old-3"))) // seq 1..3
+          _ <- store.replaceAllWith(List(created("t1"), created("t2"))) // tail of 2 → seq 1..2
+          next <- store.append(List(created("live"))) // must be seq 3, not 6
+        yield next
+      }
+    yield assertEquals(
+      result,
+      Some((3L, 3L)),
+      "append after materialize continues from tail.size+1"
+    )
+  }
+
+  test(
+    "replaceAllWith with an empty tail clears the store (fresh-box materialize of an empty app)"
+  ) {
+    for
+      p <- freshPath
+      back <- EventStore.open(p).use { store =>
+        store.append(List(created("a"))) *> store.replaceAllWith(Nil) *> store.readAll
+      }
+    yield assertEquals(back, Nil)
+  }
+
+  // Atomicity & integrity
+
+  test("a batch with a duplicate id inside is rejected atomically — zero rows persisted") {
+    for
+      p <- freshPath
+      attempt <- EventStore.appendTo(p)(List(created("a"), created("b"), created("a"))).attempt
+      back <- EventStore.readAll(p)
+    yield
+      assert(attempt.isLeft, "duplicate id inside a batch must fail the append")
+      assertEquals(back, Nil)
+  }
+
+  test("an id that duplicates an already-persisted event is rejected; prior data intact") {
+    for
+      p <- freshPath
+      _ <- EventStore.appendTo(p)(List(created("a")))
+      attempt <- EventStore.appendTo(p)(List(created("b"), created("a"))).attempt
+      back <- EventStore.readAll(p)
+    yield
+      assert(attempt.isLeft, "duplicate id across batches must fail the append")
+      assertEquals(back, List(created("a")))
+  }
+
+  test("readAllPayloads exposes the exact persisted JSON") {
+    for
+      p <- freshPath
+      _ <- EventStore.appendTo(p)(List(created("a")))
+      payloads <- EventStore.readAllPayloads(p)
+    yield
+      assertEquals(payloads.size, 1)
+      val parsed = io.circe.parser.parse(payloads.head)
+      assert(parsed.isRight, s"payload must be valid JSON: ${payloads.head}")
+      val cursor = parsed.toOption.get.hcursor
+      assertEquals(cursor.get[String]("kind").toOption, Some("entity.created"))
+      assertEquals(cursor.downField("ref").as[String].toOption, Some("a"))
+  }
+
+  // eventsSince
+
+  test("eventsSince: empty cursor → None (boot cursor, caller falls back to snapshot)") {
+    for
+      p <- freshPath
+      _ <- EventStore.appendTo(p)(List(created("a")))
+      since <- EventStore.open(p).use(_.eventsSince(EventId("")))
+    yield assertEquals(since, None)
+  }
+
+  test("eventsSince: unknown cursor → None (recreated app / foreign cursor)") {
+    for
+      p <- freshPath
+      _ <- EventStore.appendTo(p)(List(created("a")))
+      since <- EventStore.open(p).use(_.eventsSince(EventId("never-written")))
+    yield assertEquals(since, None)
+  }
+
+  test("eventsSince: mid cursor → exactly the strict tail, in order") {
+    for
+      p <- freshPath
+      _ <- EventStore.appendTo(p)(List(created("a"), created("b"), created("c")))
+      since <- EventStore.open(p).use(_.eventsSince(EventId("a")))
+    yield assertEquals(since.map(_.map(_.envelope.id.value)), Some(List("b", "c")))
+  }
+
+  test("eventsSince: cursor at the last event → Some(Nil), not a snapshot fallback") {
+    for
+      p <- freshPath
+      _ <- EventStore.appendTo(p)(List(created("a"), created("b")))
+      since <- EventStore.open(p).use(_.eventsSince(EventId("b")))
+    yield assertEquals(since, Some(Nil))
+  }
+
+  test("eventsSince through a live store sees events appended after open") {
+    for
+      p <- freshPath
+      since <- EventStore.open(p).use { store =>
+        store.append(List(created("a"))) *>
+          store.append(List(created("b"))) *>
+          store.eventsSince(EventId("a"))
+      }
+    yield assertEquals(since.map(_.map(_.envelope.id.value)), Some(List("b")))
+  }
+
+  test("operator page is bounded, newest first, and clamped to the durable cursor") {
+    for
+      p <- freshPath
+      page <- EventStore.open(p).use { store =>
+        store.append(List(created("a"), created("b"), created("c"))) *>
+          store.readAdminPage(
+            EventId("b"),
+            Runtime.OperatorEventLogQuery(1, Runtime.OperatorEventFilter.Tail(None))
+          )
+      }
+    yield assertEquals(
+      page.map { case (seq, event) => seq -> event.envelope.id.value },
+      List(2L -> "b")
+    )
+  }
+
+  test("operator entity history is oldest first and matches entity plus ref") {
+    for
+      p <- freshPath
+      page <- EventStore.open(p).use { store =>
+        store.append(List(created("a"), created("b"), created("c"))) *>
+          store.readAdminPage(
+            EventId("c"),
+            Runtime.OperatorEventLogQuery(
+              10,
+              Runtime.OperatorEventFilter.EntityInstance("user", "b")
+            )
+          )
+      }
+    yield assertEquals(
+      page.map { case (seq, event) => seq -> event.envelope.id.value },
+      List(2L -> "b")
+    )
+  }
+
+  // Concurrent reader (WAL)
+
+  test("a second store can read while another holds the db open (WAL reader concurrency)") {
+    for
+      p <- freshPath
+      back <- EventStore.open(p).use { store =>
+        store.append(List(created("a"))) *> EventStore.readAll(p)
+      }
+    yield assertEquals(back, List(created("a")))
+  }

@@ -1,0 +1,112 @@
+{
+  "$schema": "./use-cases.schema.json",
+  "schemaVersion": 13,
+  "app": "Combined scaffold",
+  "description": "Exercises temporal types, scoped access, JSON, and bidirectional references together.",
+  "identity": "logged-in",
+  "accessPolicy": { "entry": { "kind": "open-sign-up", "initialRoles": ["admin"] }, "authorities": [], "builderRoles": [] },
+  "model": {
+    "entities": [
+      {
+        "id": "service",
+        "title": "Service",
+        "ref": "Service",
+        "description": "A service with recurring opening time.",
+        "recordKind": "current-state",
+        "durability": "durable",
+        "fields": [
+          { "name": "name", "label": "Name", "type": { "kind": "text" }, "required": true, "description": null, "default": null, "referenceSemantics": null },
+          { "name": "opensAt", "label": "Opens at", "type": { "kind": "timeofday" }, "required": true, "description": null, "default": null, "referenceSemantics": null }
+        ],
+        "unique": [], "ownership": null, "visibility": { "kind": "authenticated" },
+        "boundedness": "bounded", "lifecycle": null
+      },
+      {
+        "id": "professional-service",
+        "title": "Professional service",
+        "ref": "ProfessionalService",
+        "description": "A dated professional-service association.",
+        "recordKind": "current-state",
+        "durability": "durable",
+        "fields": [
+          { "name": "serviceId", "label": "Service", "type": { "kind": "reference", "entity": "service" }, "required": true, "description": null, "default": null, "referenceSemantics": null },
+          { "name": "startAt", "label": "Starts at", "type": { "kind": "datetime" }, "required": true, "description": null, "default": null, "referenceSemantics": null }
+        ],
+        "unique": [], "ownership": null, "visibility": { "kind": "authenticated" },
+        "boundedness": "bounded", "lifecycle": null
+      }
+    ],
+    "enums": [],
+    "roles": [
+      { "id": "admin", "title": "Administrator", "scope": "admin", "description": "Administers services." }
+    ]
+  },
+  "domains": [
+    {
+      "id": "services",
+      "cases": [
+        {
+          "id": "reschedule-professional-service",
+          "title": "Reschedule professional service",
+          "type": "command",
+          "ref": "RescheduleProfessionalServiceCommand",
+          "description": null, "precondition": null, "postcondition": null,
+          "args": [
+            { "name": "professionalService", "label": "Professional service", "type": { "kind": "patch", "entity": "professional-service", "shape": "ServiceStart", "fields": ["startAt"] }, "required": true, "description": null, "default": null, "referenceSemantics": null }
+          ],
+          "result": null,
+          "access": { "kind": "scoped", "roles": ["admin"], "mode": "all" },
+          "effects": [{ "kind": "update", "entity": "professional-service", "fields": ["startAt"] }],
+          "schedule": "none", "shows": [], "triggers": [], "route": null, "rules": [],
+          "subcases": []
+        },
+        {
+          "id": "service-payload",
+          "title": "Read service payload",
+          "type": "external-query",
+          "ref": "ServicePayloadQuery",
+          "description": null, "precondition": null, "postcondition": null, "args": [],
+          "result": { "kind": "json", "description": "Raw integration payload." },
+          "access": { "kind": "authenticated" }, "effects": [], "shows": [], "triggers": [],
+          "route": null, "rules": [], "subcases": []
+        },
+        {
+          "id": "count-open-services",
+          "title": "Count open services",
+          "type": "live-query",
+          "ref": "CountOpenServicesQuery",
+          "description": null, "precondition": null, "postcondition": null,
+          "args": [{ "name": "from", "label": "From", "type": { "kind": "datetime" }, "required": true, "description": null }],
+          "result": { "kind": "integer" },
+          "access": { "kind": "public" }, "effects": [], "shows": [], "triggers": [],
+          "route": null, "rules": [], "subcases": []
+        },
+        {
+          "id": "list-own-services",
+          "title": "List own services",
+          "type": "live-query",
+          "ref": "ListOwnServicesQuery",
+          "description": null, "precondition": null, "postcondition": null, "args": [],
+          "result": { "kind": "list", "items": { "kind": "object", "fields": [{ "name": "startAt", "label": "Start at", "type": { "kind": "datetime" }, "required": true, "description": null }] } },
+          "access": { "kind": "authenticated" }, "effects": [], "shows": [], "triggers": [],
+          "route": null, "rules": [], "subcases": []
+        },
+        {
+          "id": "services-page",
+          "title": "Services",
+          "type": "navigation",
+          "ref": "ServicesPage",
+          "description": null, "precondition": null, "postcondition": null, "args": [],
+          "result": null,
+          "access": { "kind": "public" }, "effects": [], "shows": [],
+          "triggers": ["reschedule-professional-service"],
+          "uses": ["count-open-services", "list-own-services"],
+          "route": "/services", "rules": [], "subcases": []
+        }
+      ],
+      "rules": [],
+      "diagrams": [], "title": null, "description": null
+    }
+  ],
+  "temporalRules": []
+}

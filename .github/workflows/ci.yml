@@ -1,0 +1,140 @@
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+concurrency:
+  group: ci-${{ github.event_name == 'pull_request' && github.head_ref || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+env:
+  SBT_OPTS: -Xmx4g
+
+jobs:
+  compile:
+    name: compile, guidance and formatting
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/setup-scala-build
+
+      - name: framework UI runtime matches its pinned source
+        working-directory: framework/vendor/ui-runtime
+        run: npm ci && npm run check
+
+      - name: ./compile.sh
+        run: ./compile.sh
+
+      - name: scalafmtCheckAll
+        run: scripts/sbt.sh scalafmtCheckAll
+
+      # Skeleton and snippet fixtures belong to no sbt project.
+      - name: scalafmt the skeleton and snippet fixtures
+        run: |
+          fixtures="$(git ls-files 'framework/.skeleton/*.scala' 'framework/scripts/.skill-snippets/preamble*.scala' | tr '\n' ' ')"
+          scripts/sbt.sh "scalafmtOnly $fixtures"
+          git diff --exit-code
+
+      - name: the app-served contract is current
+        run: |
+          ./generate-contracts.sh
+          git diff --exit-code -- contracts/openapi
+
+      - name: sbt wrapper and skill block tooling
+        run: |
+          bash scripts/test-sbt.sh
+          scripts/sbt.sh skillBlocks/test
+          bash framework/scripts/test-check-unmarked-skill-blocks.sh
+          bash framework/scripts/test-compose-skill-snippets.sh
+
+  tests:
+    name: tests (${{ matrix.project }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        project: [frameworkTests, frameworkJS, marcelCli]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/setup-scala-build
+
+      - name: framework jar for the CLI
+        if: matrix.project == 'marcelCli'
+        run: bash marcel-cli/ensure-framework-jar.sh
+
+      - name: test
+        run: scripts/sbt.sh "${{ matrix.project }}/test"
+
+  app-builds:
+    name: new apps build and run
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      MARCEL_SBT_BATCH: "1"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/setup-scala-build
+
+      - name: build, test and open an app made by the SDK
+        run: |
+          bash infra/app-sdk/build-sdk.sh "$RUNNER_TEMP/sdk"
+          tar -xzf "$RUNNER_TEMP"/sdk/marcel-sdk-*.tar.gz -C "$RUNNER_TEMP/sdk"
+          marcel="$RUNNER_TEMP/sdk/marcel-sdk/marcel"
+          "$marcel" new "$RUNNER_TEMP/fresh-app"
+          "$marcel" build --workspace "$RUNNER_TEMP/fresh-app" --image fresh-app
+          docker run -d --name fresh-app -p 127.0.0.1:8080:8080 \
+            -e MARCEL_APP_NAME=fresh-app -e MARCEL_APP_PUBLIC_URL=http://localhost:8080/ \
+            -e MARCEL_AUTH_SECRET="$(openssl rand -base64 32)" fresh-app
+          curl -fsS --retry 30 --retry-delay 1 --retry-all-errors -o /dev/null \
+            http://localhost:8080/ || { docker logs fresh-app; exit 1; }
+
+      - name: ./test-skeleton.sh
+        if: ${{ !cancelled() }}
+        run: ./test-skeleton.sh
+
+      - name: smoke the assembled CLI
+        if: ${{ !cancelled() }}
+        run: bash marcel-cli/smoke-assembly.sh
+
+      - name: compile skill snippets
+        if: ${{ !cancelled() }}
+        run: bash framework/scripts/check-skill-snippets.sh
+
+  pull-request:
+    name: version bump, skill ratchet and contract compatibility
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      BASE_REF: ${{ github.base_ref }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: ./.github/actions/setup-scala-build
+
+      - run: bash framework/scripts/check-version-bump.sh "origin/$BASE_REF"
+
+      - run: bash framework/scripts/check-unmarked-skill-blocks.sh "origin/$BASE_REF"
+
+      - run: bash tools/contract-compatibility/test.sh
+
+      - run: ./check-contract-compatibility.sh "origin/$BASE_REF"

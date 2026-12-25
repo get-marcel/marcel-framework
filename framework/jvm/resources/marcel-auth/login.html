@@ -1,0 +1,136 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>{{appName}}</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <style>
+    * { box-sizing: border-box; }
+    [hidden] { display: none !important; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      margin: 0;
+      min-height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background: #f5f5f5;
+      color: #111;
+    }
+    main {
+      width: 100%;
+      max-width: 360px;
+      padding: 32px;
+      background: #fff;
+      border: 1px solid #e0e0e0;
+      border-radius: 8px;
+    }
+    h1 { font-size: 20px; margin: 0 0 8px; overflow-wrap: anywhere; }
+    .subtitle { font-size: 14px; color: #555; margin: 0 0 24px; }
+    label { display: block; font-size: 13px; margin: 12px 0 6px; color: #555; }
+    input[type="email"], input[type="password"] {
+      width: 100%;
+      padding: 10px 12px;
+      font-size: 14px;
+      border: 1px solid #ccc;
+      border-radius: 6px;
+    }
+    button {
+      width: 100%;
+      margin-top: 20px;
+      padding: 10px;
+      font-size: 14px;
+      font-weight: 500;
+      color: #fff;
+      background: #111;
+      border: 0;
+      border-radius: 6px;
+      cursor: pointer;
+    }
+    button:disabled { opacity: 0.5; cursor: default; }
+    .err, .config-error {
+      margin-top: 12px;
+      padding: 10px 12px;
+      font-size: 13px;
+      color: #b00020;
+      background: #ffeaea;
+      border-radius: 6px;
+    }
+    .err { display: none; }
+    .alt {
+      margin-top: 16px;
+      font-size: 13px;
+      text-align: center;
+      color: #555;
+    }
+    .alt a { color: #111; }
+    #social { display: none; margin-top: 20px; }
+    .social-btn {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 10px;
+      width: 100%;
+      margin-top: 10px;
+      padding: 10px;
+      font-size: 14px;
+      font-weight: 500;
+      text-align: center;
+      text-decoration: none;
+      color: #111;
+      background: #fff;
+      border: 1px solid #ccc;
+      border-radius: 6px;
+    }
+    .social-btn svg { width: 20px; height: 20px; flex-shrink: 0; }
+    .loading { display: flex; align-items: center; justify-content: center; gap: 10px; padding: 20px 0; }
+    .spinner {
+      width: 20px;
+      height: 20px;
+      border: 2px solid #ddd;
+      border-top-color: #111;
+      border-radius: 50%;
+      animation: spin 0.8s linear infinite;
+    }
+    @keyframes spin { to { transform: rotate(360deg); } }
+    @media (prefers-reduced-motion: reduce) { .spinner { animation: none; } }
+    #config-error p { margin: 0; }
+    #config-error { margin-top: 0; }
+    .sep {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      margin-top: 20px;
+      color: #999;
+      font-size: 12px;
+    }
+    .sep::before, .sep::after { content: ""; flex: 1; height: 1px; background: #e0e0e0; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>{{appName}}</h1>
+    <p class="subtitle">{{copy:framework.signInToContinue}}</p>
+    <div id="config-loading" class="loading" role="status">
+      <span class="spinner" aria-hidden="true"></span>
+      <span>{{copy:framework.loading}}</span>
+    </div>
+    <div id="config-error" class="config-error" hidden>
+      <p role="alert">{{copy:framework.loginMethodsLoadFailed}}</p>
+      <button id="retry-config" type="button">{{copy:framework.tryAgain}}</button>
+    </div>
+    <form id="f" hidden>
+      <label for="email">{{copy:framework.emailLabel}}</label>
+      <input id="email" type="email" required autocomplete="email" />
+      <label for="password">{{copy:framework.passwordLabel}}</label>
+      <input id="password" type="password" required autocomplete="current-password" />
+      <button id="go" type="submit">{{copy:framework.signIn}}</button>
+      <div id="err" class="err"></div>
+    </form>
+    <p class="alt" id="forgot-password-link" style="display: none;"><a href="forgot-password">{{copy:framework.forgotPassword}}</a></p>
+    <div id="social"></div>
+    <p class="alt" id="alt" style="display: none;">{{copy:framework.noAccountYet}} <a href="register">{{copy:framework.createOne}}</a></p>
+  </main>
+  <script src="../__marcel/auth/login.js"></script>
+</body>
+</html>

@@ -1,0 +1,606 @@
+package marcel.runtime.store
+
+import marcel.runtime.*
+
+import cats.effect.{IO, Resource}
+import cats.effect.syntax.all.*
+import cats.syntax.all.*
+import io.circe.{Codec, Decoder, Encoder}
+import io.circe.parser.decode
+import io.circe.syntax.*
+import marcel.core.*
+import marcel.server.*
+import marcel.codec.Codecs.given
+import software.amazon.awssdk.auth.credentials.{
+  AwsBasicCredentials,
+  AwsCredentialsProvider,
+  DefaultCredentialsProvider,
+  StaticCredentialsProvider
+}
+import software.amazon.awssdk.awscore.exception.AwsServiceException
+import software.amazon.awssdk.awscore.retry.AwsRetryStrategy
+import software.amazon.awssdk.core.client.config.ClientOverrideConfiguration
+import software.amazon.awssdk.http.urlconnection.UrlConnectionHttpClient
+import software.amazon.awssdk.regions.Region
+import software.amazon.awssdk.services.s3.S3Client
+
+import scala.annotation.tailrec
+import scala.concurrent.duration.*
+import scala.jdk.DurationConverters.*
+
+// A segment is canonical once HEAD covers it; readers ignore the rest.
+
+enum S3Failure:
+  /** No answer settles the request: it may have been applied. */
+  case Inconclusive(error: Throwable)
+
+  /** 412 to a conditional request. */
+  case PreconditionFailed
+
+  /** 409 to a conditional request: another conditional write to the key was in progress. */
+  case Conflict
+
+  case Rejected(statusCode: Int, errorCode: String)
+
+  /** The retry deadline left no time to send the request. */
+  case DeadlinePassed
+
+  def cause: Option[Throwable] = this match
+    case Inconclusive(error) => Some(error)
+    case PreconditionFailed | Conflict | Rejected(_, _) | DeadlinePassed => None
+
+  def isInconclusive: Boolean = this match
+    case Inconclusive(_) => true
+    case PreconditionFailed | Conflict | Rejected(_, _) | DeadlinePassed => false
+
+  def isConditionLost: Boolean = this match
+    case PreconditionFailed | Conflict => true
+    case Inconclusive(_) | Rejected(_, _) | DeadlinePassed => false
+
+  def isRefusal: Boolean = this match
+    case Rejected(_, _) => true
+    case Inconclusive(_) | PreconditionFailed | Conflict | DeadlinePassed => false
+
+  def raised(operation: String): IllegalStateException =
+    IllegalStateException(s"$operation failed: $this", cause.orNull)
+
+  override def toString: String = this match
+    case Inconclusive(error) =>
+      s"S3 call inconclusive: ${Option(error.getMessage).getOrElse(error.getClass.getName)}"
+    case PreconditionFailed => "S3 precondition failed (412)"
+    case Conflict => "S3 conditional-write conflict (409)"
+    case Rejected(statusCode, errorCode) => s"S3 rejected the request ($statusCode $errorCode)"
+    case DeadlinePassed => "S3 request not sent: the retry deadline passed"
+
+object S3Failure:
+  def of(error: Throwable, isConditional: Boolean): S3Failure =
+    error match
+      case service: AwsServiceException =>
+        (service.statusCode(), errorCode(service)) match
+          case (412, _) if isConditional => PreconditionFailed
+          case (409, _) if isConditional => Conflict
+          case (status, code) if status >= 400 && status < 500 && !isTransient(service) =>
+            Rejected(status, code.getOrElse("unknown"))
+          case _ => Inconclusive(service)
+      case other => Inconclusive(other)
+
+  def orRaise[A](operation: String)(result: Either[S3Failure, A]): IO[A] =
+    IO.fromEither(result.left.map(_.raised(operation)))
+
+  private def errorCode(service: AwsServiceException): Option[String] =
+    Option(service.awsErrorDetails()).flatMap(details => Option(details.errorCode()))
+
+  // Keep these codes aligned with the SDK's retryable service errors.
+  private val TransientErrorCodes =
+    Set("PriorRequestNotComplete", "RequestTimeout", "RequestTimeoutException", "InternalError")
+
+  private def isTransient(service: AwsServiceException): Boolean =
+    service.isThrottlingException || service.isClockSkewException || service.statusCode() == 408 ||
+      errorCode(service).exists(TransientErrorCodes)
+
+enum Precondition:
+  case Always
+
+  case IfAbsent
+
+  case IfMatch(etag: String)
+
+/** One S3 bucket. `list` and `deleteAll` raise on any S3 failure. */
+trait S3Ops:
+  def put(key: String, bytes: Array[Byte], pre: Precondition): IO[Either[S3Failure, String]]
+
+  /** `Right(None)` when S3 answers that the key does not exist. */
+  def get(key: String): IO[Either[S3Failure, Option[(Array[Byte], String)]]]
+
+  def list(prefix: String): IO[List[String]]
+
+  def deleteAll(keys: List[String]): IO[Unit]
+
+  /** This bucket with each `put` and `get` sent only while `deadline` leaves usable time, with the
+    * time left as its SDK call timeout.
+    */
+  def until(deadline: RetryDeadline): S3Ops
+
+final case class LeaseBody(epoch: Long, holder: String, expEpochMs: Long) derives Codec.AsObject
+
+final case class Lease(epoch: Long, holder: String, expEpochMs: Long, etag: String):
+  def isSameTenure(other: Lease): Boolean = holder == other.holder && epoch == other.epoch
+
+final case class HeadBody(epoch: Long, lastSeq: Long) derives Codec.AsObject
+
+final case class Head(epoch: Long, lastSeq: Long, etag: String)
+
+enum SegmentWrite:
+  case Stored
+
+  case AlreadyStored
+
+enum LeaseWrite:
+  case Written(lease: Lease)
+
+  /** The write failed, but a read found this tenure in LEASE, at the ETag `lease` carries. */
+  case StillHeld(lease: Lease, failure: S3Failure)
+
+  case Lost(failure: S3Failure, stored: Option[Lease])
+
+  case Unsettled(failure: S3Failure, readFailure: S3Failure)
+
+trait ShipCalls:
+  def shipSegment(
+      uuid: String,
+      epoch: Long,
+      firstSeq: Long,
+      lastSeq: Long,
+      events: List[Event]
+  ): IO[Either[S3Failure, SegmentWrite]]
+
+  def advanceHead(uuid: String, head: Head, lastSeq: Long): IO[Either[S3Failure, Head]]
+
+  def readHead(uuid: String): IO[Either[S3Failure, Option[Head]]]
+
+final case class S3EventLogConfig(
+    ttlMs: Long = S3EventLogConfig.DefaultTtlMs,
+    renewMs: Long = S3EventLogConfig.DefaultRenewMs,
+    shipRetry: ShipRetryPolicy = ShipRetryPolicy.Default
+):
+  require(
+    renewMs > 0 && renewMs < ttlMs,
+    s"S3 event-log renewMs ($renewMs) must be > 0 and < ttlMs ($ttlMs) — otherwise the lease " +
+      "expires before it is renewed (self-fencing every renew)"
+  )
+
+object S3EventLogConfig:
+  val DefaultTtlMs = 30_000L
+  val DefaultRenewMs = 10_000L
+
+  def fromEnv(): S3EventLogConfig = S3EventLogEnv.leaseOf(AppEnv.processEnv)
+
+enum AcquireOutcome:
+  case Acquired(lease: Lease)
+  case Held(untilMs: Long)
+  case Contended
+
+object S3EventLog:
+  private[marcel] final case class SegMeta(epoch: Long, firstSeq: Long, lastSeq: Long, key: String)
+
+  private val SegRe = raw".*/(\d+)/seg-(\d+)-(\d+)\.ndjson$$".r
+
+  private[marcel] def parseSegKey(key: String): Option[SegMeta] =
+    key match
+      case SegRe(e, f, l) => Some(SegMeta(e.toLong, f.toLong, l.toLong, key))
+      case _ => None
+
+  // Replay stops at gaps; overlaps prefer newer epochs, then longer spans.
+  private[marcel] def chooseChain(segs: List[SegMeta]): List[SegMeta] =
+    if segs.isEmpty then Nil
+    else
+      val byFirst: Map[Long, List[SegMeta]] = segs.groupBy(_.firstSeq)
+      val start = segs.map(_.firstSeq).min
+      @tailrec
+      def walk(expected: Long, acc: List[SegMeta]): List[SegMeta] =
+        byFirst.get(expected) match
+          case None => acc.reverse
+          case Some(cands) =>
+            val chosen = cands.maxBy(s => (s.epoch, s.lastSeq))
+            walk(chosen.lastSeq + 1, chosen :: acc)
+      walk(start, Nil)
+
+  final case class CompactionOutcome(
+      firstSeq: Long,
+      lastSeq: Long,
+      segmentsCompacted: Int,
+      mergedKey: String
+  )
+
+  private[marcel] val DefaultCompactionMinSegments = 16
+  // Keep compaction away from the live tail the shipper extends.
+  private[marcel] val DefaultCompactionKeepTail = 4
+
+  private[marcel] def planCompaction(
+      chain: List[SegMeta],
+      minSegments: Int,
+      keepTail: Int
+  ): Option[List[SegMeta]] =
+    val compactible = chain.dropRight(math.max(keepTail, 0))
+    if compactible.size < math.max(minSegments, 2) then None else Some(compactible)
+
+  private val SegmentReadAttemptTimeout = 2.minutes
+
+  private final case class Calls(
+      control: S3Ops,
+      shipPath: S3Ops,
+      segmentReads: S3Ops
+  )
+
+  def from(env: S3EventLogEnv, keyPrefix: String = ""): S3EventLog =
+    val (log, _) = withClients(env, keyPrefix)
+    log
+
+  /** [[from]], closing its S3 clients on release. */
+  private[marcel] def owned(env: S3EventLogEnv, keyPrefix: String = ""): Resource[IO, S3EventLog] =
+    Resource
+      .make(IO.blocking(withClients(env, keyPrefix))) { (_, clients) =>
+        IO.blocking(clients.foreach(_.close()))
+      }
+      .map((log, _) => log)
+
+  private def withClients(env: S3EventLogEnv, keyPrefix: String): (S3EventLog, List[S3Client]) =
+    val credentials = credentialsProviderFor(env)
+    def client(
+        overrides: ClientOverrideConfiguration,
+        http: UrlConnectionHttpClient.Builder = UrlConnectionHttpClient.builder()
+    ): S3Client =
+      val builder = S3Client
+        .builder()
+        .httpClientBuilder(http)
+        .overrideConfiguration(overrides)
+        .credentialsProvider(credentials)
+        .region(Region.of(env.region))
+      env.endpoint.foreach { endpoint =>
+        builder.endpointOverride(java.net.URI.create(endpoint.uri)): Unit
+        builder.forcePathStyle(true): Unit
+      }
+      builder.build()
+    val standard = client(ClientOverrideConfiguration.builder().build())
+    val noRetries =
+      ClientOverrideConfiguration.builder().retryStrategy(AwsRetryStrategy.doNotRetry()).build()
+    val singleAttempt = client(noRetries)
+    val singleAttemptReads = client(
+      noRetries,
+      // The SDK's abort cannot cut a GET body read that is in progress.
+      UrlConnectionHttpClient.builder().socketTimeout(AwsS3Ops.BaseAttemptTimeout.toJava)
+    )
+    val log = new S3EventLog(
+      Calls(
+        control = new AwsS3Ops(standard, env.bucket),
+        shipPath = new AwsS3Ops(
+          singleAttempt,
+          singleAttemptReads,
+          env.bucket,
+          AwsS3Ops.BaseAttemptTimeout
+        ),
+        segmentReads = new AwsS3Ops(standard, env.bucket, SegmentReadAttemptTimeout)
+      ),
+      keyPrefix,
+      env.segmentReadConcurrency
+    )
+    (log, List(standard, singleAttempt, singleAttemptReads))
+
+  /** A log that makes every call through `ops`, bounded and retried only as `ops` is. */
+  def over(ops: S3Ops, keyPrefix: String = ""): S3EventLog =
+    new S3EventLog(
+      Calls(ops, ops, ops),
+      keyPrefix,
+      S3EventLogEnv.DefaultSegmentReadConcurrency
+    )
+
+  private def credentialsProviderFor(
+      env: S3EventLogEnv
+  ): AwsCredentialsProvider =
+    env.endpoint.flatMap(_.credentials) match
+      case Some(credentials) =>
+        StaticCredentialsProvider.create(
+          AwsBasicCredentials.create(credentials.accessKey, credentials.secretKey)
+        )
+      case None =>
+        // Resolve at boot so credential-vendor latency appears in boot timings.
+        val credentialsResolutionStartMs = System.currentTimeMillis()
+        val credentialsProvider = DefaultCredentialsProvider.builder().build()
+        credentialsProvider.resolveCredentials()
+        System.out.println(
+          "[s3-event-log] boot-timing: credentials resolution " +
+            s"${System.currentTimeMillis() - credentialsResolutionStartMs}ms"
+        )
+        credentialsProvider
+
+  def fromEnv(keyPrefix: String = ""): Option[S3EventLog] =
+    S3EventLogEnv.fromProcessEnv().map(from(_, keyPrefix))
+
+/** Canonical logs of one bucket, keyed by app id. */
+final class S3EventLog private (
+    calls: S3EventLog.Calls,
+    keyPrefix: String,
+    segmentReadConcurrency: Int
+):
+  import S3EventLog.*
+
+  /** The ship path's calls, each made once under `deadline` as [[S3Ops.until]] sets it; a GET whose
+    * body stalls can outlast `deadline` by up to its socket timeout.
+    */
+  def until(deadline: RetryDeadline): ShipCalls =
+    val ops = calls.shipPath.until(deadline)
+    new ShipCalls:
+      def shipSegment(
+          uuid: String,
+          epoch: Long,
+          firstSeq: Long,
+          lastSeq: Long,
+          events: List[Event]
+      ): IO[Either[S3Failure, SegmentWrite]] =
+        putSegment(ops, uuid, epoch, firstSeq, lastSeq, events)
+      def advanceHead(uuid: String, head: Head, lastSeq: Long): IO[Either[S3Failure, Head]] =
+        putHead(ops, uuid, head, lastSeq)
+      def readHead(uuid: String): IO[Either[S3Failure, Option[Head]]] = getHead(ops, uuid)
+
+  private def k(parts: String*): String =
+    (keyPrefix.split('/').filter(_.nonEmpty).toList ++ parts.toList).mkString("/")
+  private def leaseKey(uuid: String): String = k(uuid, "LEASE")
+  private def headKey(uuid: String): String = k(uuid, "HEAD")
+  private def segKey(uuid: String, epoch: Long, firstSeq: Long, lastSeq: Long): String =
+    k(uuid, epoch.toString, s"seg-$firstSeq-$lastSeq.ndjson")
+  private def appPrefix(uuid: String): String = k(uuid) + "/"
+
+  private def jsonBytes[A: Encoder](a: A): Array[Byte] = a.asJson.noSpaces.getBytes("UTF-8")
+  private def decodeJson[A: Decoder](bytes: Array[Byte]): IO[A] =
+    IO.fromEither(decode[A](new String(bytes, "UTF-8")))
+
+  private def orRaise[A](call: String, key: String)(result: Either[S3Failure, A]): IO[A] =
+    S3Failure.orRaise(s"[s3-event-log] $call $key")(result)
+
+  // Create epoch 1, CAS-bump expired leases, and report live leases as Held.
+  def acquireLease(
+      uuid: String,
+      holder: String,
+      nowMs: Long,
+      ttlMs: Long
+  ): IO[Either[S3Failure, AcquireOutcome]] =
+    val key = leaseKey(uuid)
+    def outcome(written: Either[S3Failure, String], lease: String => Lease) =
+      written match
+        case Right(etag) => Right(AcquireOutcome.Acquired(lease(etag)))
+        case Left(failure) if failure.isConditionLost => Right(AcquireOutcome.Contended)
+        case Left(failure) => Left(failure)
+    calls.control.get(key).flatMap {
+      case Left(failure) => IO.pure(Left(failure))
+      case Right(None) =>
+        val body = LeaseBody(epoch = 1L, holder = holder, expEpochMs = nowMs + ttlMs)
+        calls.control
+          .put(key, jsonBytes(body), Precondition.IfAbsent)
+          .map(outcome(_, etag => Lease(body.epoch, holder, body.expEpochMs, etag)))
+      case Right(Some((bytes, etag))) =>
+        decodeJson[LeaseBody](bytes).flatMap { prev =>
+          if nowMs <= prev.expEpochMs then IO.pure(Right(AcquireOutcome.Held(prev.expEpochMs)))
+          else
+            val next = LeaseBody(prev.epoch + 1, holder, nowMs + ttlMs)
+            calls.control
+              .put(key, jsonBytes(next), Precondition.IfMatch(etag))
+              .map(outcome(_, newEtag => Lease(next.epoch, holder, next.expEpochMs, newEtag)))
+        }
+    }
+
+  /** Each S3 call is made once, with no SDK retry. */
+  def renewLease(
+      uuid: String,
+      lease: Lease,
+      nowMs: Long,
+      ttlMs: Long
+  ): IO[LeaseWrite] =
+    val body = LeaseBody(lease.epoch, lease.holder, nowMs + ttlMs)
+    calls.shipPath.put(leaseKey(uuid), jsonBytes(body), Precondition.IfMatch(lease.etag)).flatMap {
+      case Right(newEtag) =>
+        IO.pure(LeaseWrite.Written(lease.copy(expEpochMs = body.expEpochMs, etag = newEtag)))
+      case Left(failure) =>
+        calls.shipPath.get(leaseKey(uuid)).flatMap {
+          case Left(readFailure) => IO.pure(LeaseWrite.Unsettled(failure, readFailure))
+          case Right(None) => IO.pure(LeaseWrite.Lost(failure, None))
+          case Right(Some((bytes, etag))) =>
+            decodeJson[LeaseBody](bytes).map { stored =>
+              val storedLease = Lease(stored.epoch, stored.holder, stored.expEpochMs, etag)
+              if storedLease.isSameTenure(lease) then LeaseWrite.StillHeld(storedLease, failure)
+              else LeaseWrite.Lost(failure, Some(storedLease))
+            }
+        }
+    }
+
+  // Expire only our ETag so shutdown cannot disturb a newer lease holder.
+  def releaseLease(uuid: String, lease: Lease): IO[Unit] =
+    val expired = LeaseBody(lease.epoch, lease.holder, expEpochMs = 0L)
+    calls.control
+      .put(leaseKey(uuid), jsonBytes(expired), Precondition.IfMatch(lease.etag))
+      .attempt
+      .void
+
+  private def readHead(uuid: String): IO[Either[S3Failure, Option[Head]]] =
+    getHead(calls.control, uuid)
+
+  private def getHead(ops: S3Ops, uuid: String): IO[Either[S3Failure, Option[Head]]] =
+    ops
+      .get(headKey(uuid))
+      .flatMap(_.traverse(_.traverse { (bytes, etag) =>
+        decodeJson[HeadBody](bytes).map(body => Head(body.epoch, body.lastSeq, etag))
+      }))
+
+  /** Moves HEAD to `epoch`, never lowering its seq below what it already covers. */
+  def claimHead(uuid: String, epoch: Long, durableTailSeq: Long): IO[Either[S3Failure, Head]] =
+    readHead(uuid).flatMap {
+      case Left(failure) => IO.pure(Left(failure))
+      case Right(None) =>
+        val body = HeadBody(epoch, durableTailSeq)
+        calls.control
+          .put(headKey(uuid), jsonBytes(body), Precondition.IfAbsent)
+          .map(_.map(etag => Head(epoch, durableTailSeq, etag)))
+      case Right(Some(prev)) =>
+        val body = HeadBody(epoch, math.max(prev.lastSeq, durableTailSeq))
+        calls.control
+          .put(headKey(uuid), jsonBytes(body), Precondition.IfMatch(prev.etag))
+          .map(_.map(newEtag => Head(epoch, body.lastSeq, newEtag)))
+    }
+
+  /** Moves a HEAD a pre-104.0.0 shipper left past `chainEnd` back to it, or finds it there. */
+  def lowerHead(uuid: String, head: Head, chainEnd: Long): IO[Either[S3Failure, Head]] =
+    putHead(calls.control, uuid, head, chainEnd).flatMap {
+      case Right(lowered) => IO.pure(Right(lowered))
+      case Left(failure) =>
+        readHead(uuid).attempt.map {
+          case Right(Right(Some(found)))
+              if found.epoch == head.epoch && found.lastSeq == chainEnd =>
+            Right(found)
+          case _ => Left(failure)
+        }
+    }
+
+  private def putHead(
+      ops: S3Ops,
+      uuid: String,
+      head: Head,
+      lastSeq: Long
+  ): IO[Either[S3Failure, Head]] =
+    val body = HeadBody(head.epoch, lastSeq)
+    ops
+      .put(headKey(uuid), jsonBytes(body), Precondition.IfMatch(head.etag))
+      .map(_.map(newEtag => Head(head.epoch, lastSeq, newEtag)))
+
+  // A 409 gives no evidence the segment was stored.
+  private def putSegment(
+      ops: S3Ops,
+      uuid: String,
+      epoch: Long,
+      firstSeq: Long,
+      lastSeq: Long,
+      events: List[Event]
+  ): IO[Either[S3Failure, SegmentWrite]] =
+    val ndjson = events.map(_.asJson.noSpaces).mkString("\n").getBytes("UTF-8")
+    ops.put(segKey(uuid, epoch, firstSeq, lastSeq), ndjson, Precondition.IfAbsent).map {
+      case Right(_) => Right(SegmentWrite.Stored)
+      case Left(S3Failure.PreconditionFailed) => Right(SegmentWrite.AlreadyStored)
+      case Left(failure) => Left(failure)
+    }
+
+  /** Replay the gap-free chain HEAD covers, in event order. */
+  def readContiguousTail(uuid: String): IO[List[Event]] =
+    canonicalChain(uuid).flatMap { chain =>
+      getSegmentBodiesInOrder(chain)
+        .flatMap(_.traverse(b => IO.fromEither(decodeSegment(b))))
+        .map(_.flatten)
+    }
+
+  private def readCanonicalHead(uuid: String): IO[Option[Head]] =
+    readHead(uuid).flatMap(orRaise("GET", headKey(uuid)))
+
+  // Read HEAD before listing: a segment HEAD covers was PUT before HEAD moved.
+  private def canonicalChain(uuid: String, attemptsLeft: Int = 5): IO[List[SegMeta]] =
+    readCanonicalHead(uuid).flatMap { head =>
+      calls.control.list(appPrefix(uuid)).flatMap { keys =>
+        val segments = keys.flatMap(parseSegKey)
+        head match
+          case Some(canonicalHead) =>
+            val chain = chooseChain(segments.filter(_.lastSeq <= canonicalHead.lastSeq))
+            if chain.lastOption.fold(0L)(_.lastSeq) == canonicalHead.lastSeq then IO.pure(chain)
+            else
+              // A short chain under an unchanged HEAD is a log HEAD ran ahead of.
+              readCanonicalHead(uuid).flatMap {
+                case Some(current) if current.etag == canonicalHead.etag => IO.pure(chain)
+                case _ if attemptsLeft > 1 => canonicalChain(uuid, attemptsLeft - 1)
+                case _ =>
+                  IO.raiseError(
+                    new IllegalStateException(
+                      s"[s3-event-log] $uuid HEAD kept moving during a read"
+                    )
+                  )
+              }
+          case None if segments.isEmpty => IO.pure(Nil)
+          case None =>
+            IO.raiseError(
+              new IllegalStateException(s"[s3-event-log] $uuid has segments but no HEAD")
+            )
+      }
+    }
+
+  // Parallel reads preserve chain order so event order stays stable.
+  private def getSegmentBodiesInOrder(chain: List[SegMeta]): IO[List[Array[Byte]]] =
+    chain.parTraverseN(segmentReadConcurrency)(seg =>
+      calls.segmentReads.get(seg.key).flatMap(orRaise("GET", seg.key)).flatMap {
+        case None =>
+          IO.raiseError(new IllegalStateException(s"[s3-event-log] vanished segment ${seg.key}"))
+        case Some((bytes, _)) => IO.pure(bytes)
+      }
+    )
+
+  private def decodeSegment(bytes: Array[Byte]): Either[io.circe.Error, List[Event]] =
+    new String(bytes, "UTF-8").linesIterator.filter(_.nonEmpty).toList.traverse(decode[Event](_))
+
+  private def concatSegments(bodies: List[Array[Byte]]): Array[Byte] =
+    val nonEmpty = bodies.filter(_.nonEmpty)
+    if nonEmpty.isEmpty then Array.emptyByteArray
+    else
+      val out = new java.io.ByteArrayOutputStream()
+      nonEmpty.zipWithIndex.foreach { (b, i) =>
+        if i > 0 then out.write('\n'.toInt)
+        out.write(b)
+      }
+      out.toByteArray
+
+  /** Publish the merge before deleting sources to keep crashes gap-free. */
+  def compactOnce(
+      uuid: String,
+      epoch: Long,
+      minSegments: Int = DefaultCompactionMinSegments,
+      keepTail: Int = DefaultCompactionKeepTail
+  ): IO[Option[CompactionOutcome]] =
+    canonicalChain(uuid).flatMap { chain =>
+      planCompaction(chain, minSegments, keepTail) match
+        case None => IO.pure(None)
+        case Some(group) =>
+          val firstSeq = group.head.firstSeq
+          val lastSeq = group.last.lastSeq
+          val mergedKey = segKey(uuid, epoch, firstSeq, lastSeq)
+          getSegmentBodiesInOrder(group).flatMap { bodies =>
+            val merged = concatSegments(bodies)
+            calls.control.put(mergedKey, merged, Precondition.IfAbsent).flatMap {
+              // A 412 means this deterministic merge key already exists.
+              case Right(_) | Left(S3Failure.PreconditionFailed) => IO.unit
+              case Left(failure) => IO.raiseError(failure.raised(s"[s3-event-log] PUT $mergedKey"))
+            } *> {
+              val sources = group.map(_.key).filter(_ != mergedKey)
+              if sources.isEmpty then IO.unit else calls.control.deleteAll(sources)
+            }.as(Some(CompactionOutcome(firstSeq, lastSeq, group.size, mergedKey)))
+          }
+    }
+
+  // Fence before wiping so another writer cannot race the deletion.
+  def wipePrefix(uuid: String): IO[Unit] =
+    calls.control
+      .list(appPrefix(uuid))
+      .flatMap(keys => if keys.isEmpty then IO.unit else calls.control.deleteAll(keys))
+
+  // Fence first and wait out any live lease holder before wiping.
+  def fencedWipePrefix(uuid: String, holder: String, ttlMs: Long): IO[Unit] =
+    def fence: IO[Unit] =
+      IO.realTime.map(_.toMillis).flatMap { now =>
+        acquireLease(uuid, holder, now, ttlMs).flatMap(orRaise("acquire", leaseKey(uuid))).flatMap {
+          case AcquireOutcome.Acquired(lease) =>
+            claimHead(uuid, lease.epoch, durableTailSeq = 0L).flatMap {
+              case Right(_) => IO.unit
+              case Left(failure) if failure.isConditionLost => fence
+              case Left(failure) =>
+                IO.raiseError(failure.raised(s"[s3-event-log] claim ${headKey(uuid)}"))
+            }
+          case AcquireOutcome.Held(untilMs) =>
+            IO.realTime
+              .map(_.toMillis)
+              .flatMap(t => IO.sleep((math.max(untilMs - t, 0L) + 50L).millis)) >> fence
+          case AcquireOutcome.Contended =>
+            IO.sleep(50.millis) >> fence
+        }
+      }
+    fence *> wipePrefix(uuid)

@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+set -euo pipefail
+ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+die() { echo "marcel new: $*" >&2; exit 1; }
+
+[ "$#" -eq 1 ] && [[ "$1" != -* ]] || die "usage: marcel new PATH"
+if [ -e "$1" ] && { [ ! -d "$1" ] || [ -n "$(ls -A "$1")" ]; }; then
+  die "$1 already exists and is not an empty directory"
+fi
+mkdir -p "$1"
+APP="$(cd "$1" && pwd)"
+
+source "$ROOT/framework/scripts/use-framework-repository.sh"
+VERSION_KIND="$(framework_version_kind)"
+cp -R "$ROOT/framework/.skeleton/." "$APP/"
+bash "$ROOT/framework/scripts/framework-version.sh" render "$VERSION_KIND" "$APP"
+
+echo "created $APP"
+printf 'next: cd %q && %q build --image my-app\n' "$APP" "$ROOT/marcel"

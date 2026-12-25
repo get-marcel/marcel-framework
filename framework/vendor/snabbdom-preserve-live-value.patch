@@ -1,0 +1,44 @@
+diff --git a/snabbdom/src/main/scala/snabbdom/modules/Props.scala b/snabbdom/src/main/scala/snabbdom/modules/Props.scala
+index 319693d..dcb2686 100644
+--- a/snabbdom/src/main/scala/snabbdom/modules/Props.scala
++++ b/snabbdom/src/main/scala/snabbdom/modules/Props.scala
+@@ -38,6 +38,7 @@
+
+ package snabbdom.modules
+
++import org.scalajs.dom
+ import snabbdom._
+ import scalajs.js
+
+@@ -71,6 +72,19 @@ object Props {
+     }
+   }
+
++  private def hasLiveTextValue(element: dom.Element, value: Any): Boolean =
++    element.namespaceURI == "http://www.w3.org/1999/xhtml" && (element.localName match {
++      case "textarea" => element.asInstanceOf[dom.HTMLTextAreaElement].value == value
++      case "input" =>
++        val input = element.asInstanceOf[dom.HTMLInputElement]
++        input.`type` match {
++          case "text" | "search" | "tel" | "url" | "email" | "password" =>
++            input.value == value
++          case _ => false
++        }
++      case _ => false
++    })
++
+   private def updateProps(
+       oldVnode: PatchedVNode.Element,
+       vnode: VNode.Element
+@@ -81,7 +95,10 @@ object Props {
+     val props = vnode.data.props
+
+     props.foreachEntry { (key, cur) =>
+-      if (oldProps.get(key).forall(_ != cur)) {
++      if (
++        oldProps.get(key).forall(_ != cur) &&
++        (key != "value" || !hasLiveTextValue(elm, cur))
++      ) {
+         elm.asInstanceOf[js.Dictionary[Any]] += (key -> cur)
+       }
+     }

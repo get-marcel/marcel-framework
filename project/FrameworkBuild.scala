@@ -1,0 +1,368 @@
+import java.io.File.pathSeparator
+import java.nio.file.{Files, StandardCopyOption}
+
+import org.scalajs.linker.interface.ModuleKind
+import org.scalajs.sbtplugin.ScalaJSPlugin
+import org.scalajs.sbtplugin.ScalaJSPlugin.autoImport.*
+import sbt.{given, *}
+import sbt.Keys.*
+import sbt.complete.DefaultParsers.{Space, SpaceClass, StringBasic, token}
+import sbt.complete.Parser
+import sbt.internal.util.MessageOnlyException
+import sbtassembly.AssemblyPlugin.autoImport.*
+import xsbti.{FileConverter, HashedVirtualFileRef}
+
+import scala.concurrent.duration.*
+
+/** Settings of the framework's sbt projects, which `build.sbt` declares as `frameworkJVM`,
+  * `frameworkJS` and `marcelCli`. Repositories that carry a copy of the framework share this file.
+  */
+object FrameworkBuild:
+  val circeVersion = "0.14.17"
+  val catsEffectVersion = "3.7.1"
+  val http4sVersion = "0.23.38"
+  val tapirVersion = "1.14.0"
+  val apispecVersion = "0.12.0"
+  val sttpAiVersion = "0.12.0"
+  val awsSdkVersion = "2.45.1"
+  val munit = "org.scalameta" %% "munit" % "1.0.0"
+
+  val strictOptions = Seq(
+    "-deprecation",
+    "-feature",
+    "-unchecked",
+    "-Wconf:any:error",
+    "-Wunused:all",
+    "-Wimplausible-patterns",
+    "-Wvalue-discard",
+    "-Wnonunit-statement",
+    "-Wshadow:all",
+    "-Xcheck-macros"
+  )
+
+  def sourcesIn(directories: String*): Def.Initialize[Seq[File]] =
+    Def.setting(directories.map((ThisBuild / baseDirectory).value / _))
+
+  // Test directories may sit inside a main directory; Compile skips them.
+  def flatLayout(main: Seq[String], test: Seq[String]): Seq[Setting[?]] = Seq(
+    Compile / unmanagedSourceDirectories := sourcesIn(main*).value,
+    Test / unmanagedSourceDirectories := sourcesIn(test*).value,
+    Compile / unmanagedResourceDirectories := Nil,
+    Test / unmanagedResourceDirectories := Nil,
+    Compile / unmanagedSources / excludeFilter := {
+      val testDirectories = sourcesIn(test*).value.map(_.toPath)
+      HiddenFileFilter || new SimpleFileFilter(file =>
+        testDirectories.exists(file.toPath.startsWith)
+      )
+    },
+    Test / unmanagedSources / excludeFilter := HiddenFileFilter
+  )
+
+  def classpathString(classpath: Classpath, converter: FileConverter): String =
+    classpath
+      .map(entry => converter.toPath(entry.data).toString)
+      .mkString(pathSeparator)
+
+  val runtimeClasspathFile = taskKey[File](
+    "Writes target/<project>.classpath and .java-home so scripts run the JDK sbt used."
+  )
+
+  // Scripts read these files while another call may rewrite them.
+  def replaceAtomically(file: File, content: String): Unit =
+    IO.createDirectory(file.getParentFile)
+    val staged = Files.createTempFile(file.getParentFile.toPath, file.getName, ".tmp")
+    IO.write(staged.toFile, content)
+    Files.move(
+      staged,
+      file.toPath,
+      StandardCopyOption.ATOMIC_MOVE,
+      StandardCopyOption.REPLACE_EXISTING
+    )
+
+  val runtimeClasspathSettings = Seq(
+    runtimeClasspathFile := Def.uncached {
+      val targetDirectory = (ThisBuild / baseDirectory).value / "target"
+      val projectId = thisProject.value.id
+      replaceAtomically(targetDirectory / s"$projectId.java-home", sys.props("java.home"))
+      val written = targetDirectory / s"$projectId.classpath"
+      replaceAtomically(
+        written,
+        classpathString((Runtime / fullClasspath).value, fileConverter.value)
+      )
+      written
+    }
+  )
+
+  val forkedTestsAtRoot = Seq(
+    Test / fork := true,
+    Test / testForkedParallel := false,
+    Test / javaOptions += "-Xss4m",
+    // Scripts that specs start must not wait on the busy sbt server.
+    Test / envVars += "MARCEL_SBT_BATCH" -> "1",
+    Test / forkOptions := Def.uncached(
+      (Test / forkOptions).value.withWorkingDirectory((ThisBuild / baseDirectory).value)
+    )
+  )
+
+  val commonFrameworkSettings = Seq(
+    name := "marcel-framework",
+    scalacOptions ++= strictOptions,
+    libraryDependencies ++= Seq(
+      "io.circe" %% "circe-core" % circeVersion,
+      "io.circe" %% "circe-parser" % circeVersion,
+      "io.github.iltotore" %% "iron" % "3.3.1"
+    ),
+    // Scaladoc misses Tyrian links; shared/ and jvm/ repeat source paths.
+    Compile / packageDoc / publishArtifact := false,
+    Compile / packageSrc / publishArtifact := false
+  )
+
+  val frameworkJvmSettings = Def.settings(
+    commonFrameworkSettings,
+    flatLayout(main = Seq("framework/shared", "framework/jvm"), test = Nil),
+    runtimeClasspathSettings,
+    Compile / unmanagedResourceDirectories := sourcesIn("framework/jvm/resources").value,
+    libraryDependencies ++= Seq(
+      "org.typelevel" %% "cats-effect" % catsEffectVersion,
+      "co.fs2" %% "fs2-core" % "3.13.0",
+      "com.github.f4b6a3" % "uuid-creator" % "6.1.1",
+      "org.http4s" %% "http4s-ember-server" % http4sVersion,
+      "org.http4s" %% "http4s-circe" % http4sVersion,
+      "org.http4s" %% "http4s-dsl" % http4sVersion,
+      "org.mindrot" % "jbcrypt" % "0.4",
+      "com.auth0" % "java-jwt" % "4.5.2",
+      "software.amazon.awssdk" % "s3" % awsSdkVersion,
+      "software.amazon.awssdk" % "url-connection-client" % awsSdkVersion,
+      "org.xerial" % "sqlite-jdbc" % "3.53.2.0",
+      // Email bodies only: keeps ScalaTags out of the browser bundle.
+      "com.lihaoyi" %% "scalatags" % "0.13.1",
+      "org.jsoup" % "jsoup" % "1.22.2",
+      // Tapir stays JVM-only; keep its version compatible with the pins above.
+      "com.softwaremill.sttp.tapir" %% "tapir-core" % tapirVersion,
+      "com.softwaremill.sttp.tapir" %% "tapir-http4s-server" % tapirVersion,
+      "com.softwaremill.sttp.tapir" %% "tapir-json-circe" % tapirVersion,
+      "com.softwaremill.sttp.tapir" %% "tapir-apispec-docs" % tapirVersion,
+      "com.softwaremill.sttp.apispec" %% "jsonschema-circe" % apispecVersion,
+      "io.circe" %% "circe-generic" % circeVersion,
+      // Keep sttp-ai on the tapir and circe versions pinned above.
+      "com.softwaremill.sttp.ai" %% "claude" % sttpAiVersion,
+      "com.softwaremill.sttp.ai" %% "openai" % sttpAiVersion
+    )
+  )
+
+  val frameworkJsSettings = Def.settings(
+    commonFrameworkSettings,
+    flatLayout(
+      main = Seq("framework/shared", "framework/js"),
+      test = Seq("framework/test-js", "framework/test-shared")
+    ),
+    Test / jsEnv := Def.uncached(
+      new org.scalajs.jsenv.nodejs.NodeJSEnv(
+        org.scalajs.jsenv.nodejs.NodeJSEnv
+          .Config()
+          .withArgs(
+            List(
+              "--require",
+              ((ThisBuild / baseDirectory).value / "framework/jvm/resources/marcel-ui/runtime.js").getAbsolutePath
+            )
+          )
+      )
+    ),
+    libraryDependencies ++= Seq(
+      ("io.indigoengine" %% "tyrian-io" % "0.14.0")
+        .exclude("io.github.buntec", "scala-js-snabbdom_sjs1_3"),
+      "io.github.felipehummel" %% "scala-js-snabbdom" % "0.4.1-marcel.1",
+      "io.github.cquiroz" %% "scala-java-time" % "2.6.0",
+      munit % Test,
+      "org.typelevel" %% "cats-effect-testkit" % catsEffectVersion % Test
+    )
+  )
+
+  /** What compiles and runs the specs under `framework/test-support` and above. */
+  val jvmSpecSettings = Def.settings(
+    forkedTestsAtRoot,
+    Test / unmanagedResourceDirectories := sourcesIn("framework/test/resources").value,
+    // The forked test worker loads classes itself; java.class.path omits them.
+    Test / envVars ++= Def.uncached(
+      Map(
+        "MARCEL_TEST_CLASSPATH" ->
+          classpathString((Test / fullClasspath).value, fileConverter.value)
+      )
+    ),
+    Test / envVars += "MARCEL_STRICT_SCALAC_OPTIONS" -> strictOptions.mkString("\n"),
+    libraryDependencies ++= Seq(
+      munit % Test,
+      "org.scala-lang" %% "scala3-compiler" % scalaVersion.value % Test,
+      "org.scalameta" %% "munit-scalacheck" % "1.0.0" % Test,
+      "org.typelevel" %% "munit-cats-effect" % "2.0.0" % Test,
+      "org.typelevel" %% "cats-effect-testkit" % catsEffectVersion % Test,
+      "com.networknt" % "json-schema-validator" % "1.5.9" % Test,
+      // Schema patterns must match browsers' ECMA-262 semantics.
+      "org.jruby.joni" % "joni" % "2.2.6" % Test,
+      "org.htmlunit" % "htmlunit-cssparser" % "4.4.0" % Test
+    )
+  )
+
+  def browserFixture(id: String, directory: String): Project =
+    Project(id, file(s"tools/$directory"))
+      .enablePlugins(ScalaJSPlugin)
+      .dependsOn(LocalProject("frameworkJS"))
+      .settings(
+        scalacOptions ++= strictOptions,
+        flatLayout(main = Seq(s"tools/$directory"), test = Nil),
+        scalaJSLinkerConfig ~= (_.withModuleKind(ModuleKind.NoModule)),
+        Compile / fastLinkJS / scalaJSLinkerOutputDirectory :=
+          (ThisBuild / baseDirectory).value / "target" / directory
+      )
+
+  val frameworkClasspath = taskKey[String]("The framework JVM dependency classpath.")
+
+  val marcelCliSettings = Def.settings(
+    scalacOptions ++=
+      Seq("-deprecation", "-feature", "-unchecked", "-Wconf:any:error", "-Wunused:all"),
+    // scalac 3.9.0 ImportSuggestions crashes on the deps-free framework jar.
+    Test / scalacOptions += "-Ximport-suggestion-timeout:0",
+    flatLayout(main = Seq("marcel-cli"), test = Seq("marcel-cli/test")),
+    // Fixtures are data: some are Scala files of an app that is not here.
+    Test / unmanagedSources / excludeFilter := {
+      val fixtures = sourcesIn("marcel-cli/test/fixtures").value.map(_.toPath)
+      HiddenFileFilter || new SimpleFileFilter(file => fixtures.exists(file.toPath.startsWith))
+    },
+    Compile / unmanagedJars += Def.uncached {
+      val jar = baseDirectory.value / ".lib" / "marcel-framework-jvm.jar"
+      if !jar.isFile then
+        throw MessageOnlyException(s"$jar is missing: run bash marcel-cli/ensure-framework-jar.sh")
+      Attributed.blank[HashedVirtualFileRef](fileConverter.value.toVirtualFile(jar.toPath))
+    },
+    libraryDependencies ++= Seq(
+      "io.circe" %% "circe-core" % circeVersion,
+      "io.circe" %% "circe-parser" % circeVersion,
+      "org.scala-lang" %% "scala3-tasty-inspector" % scalaVersion.value,
+      "com.networknt" % "json-schema-validator" % "2.0.4",
+      "org.scalameta" %% "scalameta" % "4.17.3",
+      munit % Test
+    ),
+    frameworkClasspath := Def.uncached(
+      classpathString(
+        (LocalProject("frameworkJVM") / Compile / dependencyClasspath).value,
+        fileConverter.value
+      )
+    ),
+    forkedTestsAtRoot,
+    Test / envVars += "MARCEL_FRAMEWORK_CLASSPATH" -> frameworkClasspath.value,
+    Compile / mainClass := Some("marcel.cli.Main"),
+    runtimeClasspathSettings,
+    assembly / assemblyOutputPath :=
+      (ThisBuild / baseDirectory).value / "target" / "marcel-cli.jar",
+    assembly / assemblyMergeStrategy := {
+      case "module-info.class" => MergeStrategy.discard
+      case path if path.endsWith("/module-info.class") => MergeStrategy.discard
+      case other => (assembly / assemblyMergeStrategy).value(other)
+    }
+  )
+
+  val skillBlocksSettings = Def.settings(
+    scalacOptions ++= Seq("-deprecation", "-feature", "-unchecked", "-Werror", "-Wunused:all"),
+    flatLayout(
+      main = Seq("framework/scripts/.skill-snippets/skillblocks"),
+      test = Seq("framework/scripts/.skill-snippets/skillblocks/test")
+    ),
+    runtimeClasspathSettings,
+    libraryDependencies ++= Seq("org.commonmark" % "commonmark" % "0.30.1", munit % Test)
+  )
+
+  val scalaComplexitySettings = Def.settings(
+    Compile / unmanagedSources := sourcesIn("scripts/ScalaComplexity.scala").value,
+    Compile / unmanagedResourceDirectories := Nil,
+    run / fork := true,
+    run / baseDirectory := (ThisBuild / baseDirectory).value,
+    libraryDependencies += "org.scalameta" %% "scalameta" % "4.17.3"
+  )
+
+  val contractsGeneratorDependencies = Seq(
+    "com.softwaremill.sttp.tapir" %% "tapir-openapi-docs" % tapirVersion,
+    "com.softwaremill.sttp.apispec" %% "openapi-circe" % apispecVersion
+  )
+
+  private val frameworkProjects: Seq[ProjectReference] =
+    Seq(LocalProject("frameworkJVM"), LocalProject("frameworkJS"))
+
+  // framework-version.sh owns the version text and its resource directory.
+  def frameworkVersioning(version: String, resourceDirectory: File): Seq[Setting[?]] =
+    frameworkProjects.flatMap { framework =>
+      Seq(
+        framework / Keys.version := version,
+        framework / Compile / unmanagedResourceDirectories += resourceDirectory
+      )
+    }
+
+  def frameworkProject(platform: String): ProjectReference = platform match
+    case "jvm" => LocalProject("frameworkJVM")
+    case "js" => LocalProject("frameworkJS")
+    case other => sys.error(s"unknown framework platform '$other' (expected jvm or js)")
+
+  // Double-quoted arguments may hold spaces.
+  def quotableArguments(usage: String): Parser[Seq[String]] =
+    (token(Space) ~> token(StringBasic, usage)).* <~ SpaceClass.*
+
+  val packageUsage = "<jvm|js> <version> <resource dir> <jar>"
+  // appendWithoutSession replaces earlier appends, so each command appends once.
+  val frameworkPackage = Command("frameworkPackage")(_ => quotableArguments(packageUsage)) {
+    case (state, Seq(platform, version, resourceDirectory, jar)) =>
+      val versioned = Project
+        .extract(state)
+        .appendWithoutSession(frameworkVersioning(version, file(resourceDirectory)), state)
+      val extracted = Project.extract(versioned)
+      val (_, packaged) =
+        extracted.runTask(frameworkProject(platform) / Compile / packageBin, versioned)
+      val target = file(jar).toPath
+      val source = extracted.get(fileConverter).toPath(packaged)
+      Files.copy(source, target, StandardCopyOption.REPLACE_EXISTING)
+      target.toFile.setWritable(true)
+      state
+    case (_, arguments) => sys.error(s"usage: frameworkPackage $packageUsage (got $arguments)")
+  }
+
+  val publishUsage = "<version> <resource dir> local <ivy home> | maven <dir>"
+  val frameworkPublish = Command("frameworkPublish")(_ => quotableArguments(publishUsage)) {
+    case (state, Seq(version, resourceDirectory, kind, location)) =>
+      val (task, destination) = kind match
+        case "local" =>
+          publishLocal -> frameworkProjects.map(framework =>
+            framework / ivyPaths :=
+              IvyPaths((framework / baseDirectory).value.toString, Some(location))
+          )
+        case "maven" =>
+          val repository =
+            Resolver.file("marcel-framework", file(location))(using Resolver.mavenStylePatterns)
+          publish -> frameworkProjects.map(framework => framework / publishTo := Some(repository))
+        case other => sys.error(s"frameworkPublish: unknown destination kind '$other'")
+      val published = Project
+        .extract(state)
+        .appendWithoutSession(
+          frameworkVersioning(version, file(resourceDirectory)) ++ destination,
+          state
+        )
+      val extracted = Project.extract(published)
+      frameworkProjects.foreach(framework => extracted.runTask(framework / task, published))
+      state
+    case (_, arguments) => sys.error(s"usage: frameworkPublish $publishUsage (got $arguments)")
+  }
+
+  /** Settings for the whole build; `build.sbt` lists them once at the top level. */
+  val buildWideSettings = Def.settings(
+    ThisBuild / scalaVersion := "3.9.0",
+    ThisBuild / sourcesInBase := false,
+    ThisBuild / organization := "dev.marcel",
+    // The production host and a rolled-back microVM may still run JDK 21.
+    ThisBuild / scalacOptions += "-java-output-version:21",
+    Global / serverIdleTimeout := Some(60.minutes),
+    Global / onLoad := (Global / onLoad).value.andThen { state =>
+      val javaVersion = sys.props("java.specification.version").toInt
+      if javaVersion < 21 then sys.error(s"Marcel needs JDK 21 or newer; this is JDK $javaVersion")
+      state
+    },
+    ThisBuild / resolvers += "framework-vendor" at
+      ((ThisBuild / baseDirectory).value / "framework" / "vendor" / "maven").toURI.toString,
+    commands ++= Seq(frameworkPackage, frameworkPublish)
+  )

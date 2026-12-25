@@ -1,0 +1,113 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>{{copy:framework.peopleTitle}}</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      margin: 0;
+      padding: 24px 16px;
+      background: #f5f5f5;
+      color: #111;
+    }
+    main { max-width: 720px; margin: 0 auto; }
+    header { display: flex; align-items: baseline; justify-content: space-between; gap: 16px; }
+    h1 { font-size: 22px; margin: 0 0 16px; }
+    h2 { font-size: 16px; margin: 0 0 12px; }
+    a { color: #111; font-size: 14px; }
+    section, li, dialog {
+      background: #fff;
+      border: 1px solid #e0e0e0;
+      border-radius: 8px;
+      padding: 16px;
+    }
+    section { margin-bottom: 16px; }
+    ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 12px; }
+    label { display: block; font-size: 13px; color: #444; margin-bottom: 4px; }
+    input[type="email"] {
+      width: 100%;
+      padding: 10px;
+      font-size: 14px;
+      border: 1px solid #ccc;
+      border-radius: 6px;
+    }
+    fieldset { border: 0; padding: 0; margin: 12px 0 0; }
+    legend { font-size: 13px; color: #444; padding: 0; margin-bottom: 4px; }
+    .choice { display: flex; align-items: center; gap: 8px; font-size: 14px; color: #111; }
+    button {
+      padding: 8px 12px;
+      font-size: 14px;
+      font-weight: 500;
+      color: #fff;
+      background: #111;
+      border: 0;
+      border-radius: 6px;
+      cursor: pointer;
+    }
+    button.secondary { color: #111; background: #fff; border: 1px solid #ccc; }
+    button:disabled { opacity: 0.5; cursor: default; }
+    .row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+    .grow { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; font-weight: 500; }
+    .badge { font-size: 12px; padding: 2px 8px; border-radius: 10px; background: #eee; }
+    .badge.warn { background: #ffeaea; color: #b00020; }
+    .meta { font-size: 13px; color: #444; margin-top: 8px; }
+    .actions { margin-top: 12px; }
+    .err {
+      display: none;
+      margin-bottom: 16px;
+      padding: 10px 12px;
+      font-size: 13px;
+      color: #b00020;
+      background: #ffeaea;
+      border-radius: 6px;
+    }
+    .ok {
+      display: none;
+      margin-bottom: 16px;
+      padding: 10px 12px;
+      font-size: 13px;
+      color: #1b5e20;
+      background: #e8f5e9;
+      border-radius: 6px;
+    }
+    dialog { max-width: 420px; }
+    dialog::backdrop { background: rgba(0, 0, 0, 0.4); }
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <h1>{{copy:framework.peopleTitle}}</h1>
+      <a id="back-link" href="../">{{copy:framework.peopleBackToApp}}</a>
+    </header>
+    <div id="error-message" class="err" role="alert"></div>
+    <div id="notice-message" class="ok" role="status"></div>
+    <section id="invite-section" style="display: none;">
+      <h2>{{copy:framework.peopleInviteTitle}}</h2>
+      <form id="invite-form">
+        <label for="invite-email">{{copy:framework.emailLabel}}</label>
+        <input id="invite-email" type="email" required autocomplete="off" />
+        <fieldset id="invite-roles"></fieldset>
+        <div class="actions">
+          <button id="invite-button" type="submit">{{copy:framework.peopleSendInvitation}}</button>
+        </div>
+      </form>
+    </section>
+    <p id="empty-message" style="display: none;">{{copy:framework.peopleNobodyYet}}</p>
+    <ul id="people"></ul>
+    <dialog id="confirm-dialog" aria-labelledby="confirm-title">
+      <h2 id="confirm-title"></h2>
+      <p id="confirm-body"></p>
+      <fieldset id="confirm-roles"></fieldset>
+      <div class="row actions">
+        <button id="confirm-button" type="button"></button>
+        <button id="cancel-button" type="button" class="secondary">{{copy:framework.peopleCancel}}</button>
+      </div>
+    </dialog>
+  </main>
+  <script src="../__marcel/auth/people.js"></script>
+</body>
+</html>

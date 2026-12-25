@@ -1,0 +1,157 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Writer-enforced rules — Marcel Docs</title>
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<nav class="toc" id="docs-nav" aria-label="Documentation navigation"></nav>
+<main>
+<section id="writer-rules">
+<h2><span class="off">0005</span>Rules the writer enforces (the no-bypass layer)</h2>
+
+<h3 id="ladder">5.1 The validation ladder: where does a rule go?</h3>
+
+<p>
+The framework's deepest AgentEx idea: <strong>each kind of rule has exactly one home</strong>, and
+the homes lower on the ladder are enforced on <em>every</em> write path — commands, generic
+updates, migrations, cron emissions, replay-at-boot — so a handler that forgets a check no longer
+ships a bug.
+</p>
+
+<div class="tablewrap">
+<table>
+<tr><th>Rule shape</th><th>Home</th><th>Enforced where</th></tr>
+<tr><td>one field's format/range ("price ≥ 0")</td><td>domain primitive</td><td>JSON boundary, both sides</td></tr>
+<tr><td>a span's order ("end after start")</td><td>interval type (<code>DateTimeInterval</code>, …)</td><td>JSON boundary, both sides</td></tr>
+<tr><td>multiple fields of one object ("high chairs ≤ guests")</td><td><code>MarcelValidator</code></td><td>args boundary, both sides</td></tr>
+<tr><td>request vs. current state ("service still active")</td><td><code>CommandSpec.validate</code></td><td>client fail-fast + server pipeline</td></tr>
+<tr><td>who may invoke</td><td><code>CommandSpec.access</code></td><td>server (client mirrors for UX)</td></tr>
+<tr><td>which rows may this actor mutate</td><td>write policy (<a href="authorization.html#write-policy">§6.2</a>)</td><td><strong>writer</strong> — every command-driven event</td></tr>
+<tr><td>status may only move along edges</td><td>workflow <code>Transitions</code></td><td><strong>writer</strong> — every path</td></tr>
+<tr><td>property across multiple rows ("no overlap")</td><td>declared <code>Invariant</code></td><td><strong>writer</strong>, post-batch, in-lock; re-checked at boot</td></tr>
+<tr><td>mutation-time rule migrations must not bypass</td><td>JVM <code>WriteConstraint</code></td><td><strong>writer</strong></td></tr>
+</table>
+</div>
+
+<h3 id="workflow">5.2 Lifecycle state machines</h3>
+
+<p>
+Like an XState or AASM state machine — but enforced at the storage layer, so a migration or bulk
+update can't make an illegal move either, and each transition's command spec and the UI buttons
+are derived from the same declaration:
+</p>
+
+<figure class="code">
+<figcaption>shared/Entities.scala + jvm/Handlers.scala — Booking's machine</figcaption>
+<pre><code class="scala">object Booking extends MarcelEntityCompanion[Booking]:
+  val complete = transition[Booking, BookingStatus](
+    "complete", from = BookingStatus.Confirmed, to = BookingStatus.Completed,
+    access = AccessRule.requireScope(AppScope.ManageBookings))
+
+  // cancel needs a reason, so CancelBookingCommand below emits its draft
+  val cancel = transition[Booking, BookingStatus](
+    "cancel", from = BookingStatus.Confirmed, to = BookingStatus.Cancelled,
+    access = AccessRule.requireScope(AppScope.ManageBookings))
+
+  given workflow: Transitions[Booking, BookingStatus] =
+    Transitions[Booking, BookingStatus](_.status)(
+      initial = BookingStatus.Confirmed, complete, cancel
+    )(terminal = Set(BookingStatus.Completed, BookingStatus.Cancelled))
+
+object BookingCompleteHandler extends PureHandler(Booking.complete.command)</code></pre>
+</figure>
+
+<p>One declaration buys four things:</p>
+<ul>
+  <li><strong>A ready-made command spec per transition</strong>: <code>Booking.complete.command</code>
+  is <code>BookingCompleteCommand</code>, args <code>{"id": …}</code>, with the transition's
+  <code>access</code> and <code>guard</code> enforced. The edge is reachable only through a handler
+  built on it or through the app's own command emitting <code>Booking.complete.draft(id)</code>;
+  pick one door per edge. A <code>.draft</code> enforces only the edge: the emitting command's own
+  <code>access</code> decides who may move it.</li>
+  <li><strong>Writer enforcement</strong> of edge legality, initial state, and terminal freeze on every
+  path — a migration can't un-cancel a booking either. Never re-check legality in a handler.</li>
+  <li><strong>Audit</strong>: the transition name rides on the <code>FieldUpdated</code> event.</li>
+  <li><strong>UI derivation</strong>: <code>Booking.workflow.enabled(row, actor, db)</code> renders exactly
+  the legal action buttons. Async reactions to a transition ("email on approve") subclass
+  <code>OnTransition</code> and register in <code>eventHandlers</code> — durable, retried, never
+  blocking the move.</li>
+</ul>
+
+<p>
+When a transition carries business meaning of its own, it atomically creates an immutable fact —
+BookIt's cancel appends the cancellation record in the same batch as the status move:
+</p>
+
+<figure class="code">
+<figcaption>shared/Commands.scala + jvm/Handlers.scala — authenticated cancel + immutable fact</figcaption>
+<pre><code class="scala">case class CancelBookingCommand(bookingId: RefTo[Booking], reason: NonEmptyString)
+    derives MarcelCodec
+
+object CancelBookingCommand extends Authed[CancelBookingCommand]:
+  def access = AccessRule.requireScope(AppScope.ManageBookings)
+  def validate(args: CancelBookingCommand, db: Db, clock: Clock) = Nil
+  def optimisticHint(args: CancelBookingCommand, db: Db) =
+    db.bookings.find(args.bookingId).toList.flatMap: booking =>
+      List(
+        Booking.cancel.draft(booking.id),
+        BookingCancellation.create(NewBookingCancellation(
+          bookingId = booking.id, reason = args.reason,
+          fromStatus = booking.status, toStatus = BookingStatus.Cancelled)).draft)
+
+object CancelBookingHandler extends Handler(CancelBookingCommand):
+  def handle(args: CancelBookingCommand, actor: User, ports: CommandPorts)(using db: Db) =
+    db.bookings.findOrReject(args.bookingId, "BOOKING_NOT_FOUND", Copy.bookingNotFound).map: booking =>
+      List(
+        Booking.cancel.draft(booking.id),   // field, target value, audit label can't drift
+        BookingCancellation.create(NewBookingCancellation(
+          bookingId  = booking.id,
+          reason     = args.reason,
+          fromStatus = booking.status,
+          toStatus   = BookingStatus.Cancelled
+        )).draft
+      )</code></pre>
+</figure>
+
+<aside class="box does"><span class="tag">The framework does</span>
+<p>For a transition the contract declares as fact-producing, the writer proves the fact: it
+validates the edge fields (<code>fromStatus</code>/<code>toStatus</code>, the subject ref) against
+the actual transition and rejects a missing, duplicate, mutable, or wrong-subject fact
+(<code>TRANSITION_FACT_CARDINALITY</code>, …). The handler supplies the record; the writer
+guarantees it matches what actually happened.</p>
+</aside>
+
+<h3 id="invariants">5.3 Cross-entity invariants</h3>
+
+<figure class="code">
+<figcaption>shared/Invariants.scala</figcaption>
+<pre><code class="scala">val AppInvariants: InvariantSet =
+  Invariants.exhaustive[Schema](
+    // BookIt's core business rule, declared once, race-free forever:
+    Invariant.noOverlap[Booking](_.professionalId)
+      .where(_.status != BookingStatus.Cancelled)
+      .range(_.period),
+    Invariant.none[Service],              // explicit opt-out — exhaustiveness is compile-checked
+    Invariant.none[Professional],
+    Invariant.none[BookingCancellation]
+  )</code></pre>
+</figure>
+
+<p>
+For a database person: <code>Invariant.noOverlap</code> is Postgres's <code>EXCLUDE USING
+gist</code> exclusion constraint, and <code>count/atMost</code> is a deferred cross-row CHECK —
+evaluated on the post-batch projection <em>inside</em> the single-writer lock, so it's race-free
+the way only a database constraint can be: two simultaneous "book the last slot" commands cannot
+both pass, ever — no locking code, no compare-and-swap, no handler check. The difference from a DB
+constraint: the same declaration also runs in the browser before dispatch (instant feedback) and
+re-validates replayed data at boot. Violations reject the whole batch with
+<code>INVARIANT_VIOLATION</code>; the handler never re-checks and never catches it.
+</p>
+</section>
+</main>
+<script src="assets/docs.js"></script>
+</body>
+</html>

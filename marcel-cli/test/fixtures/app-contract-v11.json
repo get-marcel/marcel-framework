@@ -1,0 +1,85 @@
+{
+  "$schema": "./app-contract.schema.json",
+  "schemaVersion": 11,
+  "app": "Corner Shop",
+  "description": "Customers reserve products, and the shop keeps stock.",
+  "identity": "logged-in",
+  "accessPolicy": { "entry": { "kind": "invite-only" }, "authorities": [], "builderRoles": [] },
+  "model": {
+    "entities": [
+      {
+        "id": "product",
+        "title": "Product",
+        "ref": "Product",
+        "description": "A product the shop sells.",
+        "recordKind": "current-state",
+        "durability": "durable",
+        "fields": [
+          { "name": "name", "label": "Name", "type": { "kind": "text" }, "required": true },
+          { "name": "stock", "label": "Stock", "type": { "kind": "integer", "min": 0 }, "required": true }
+        ],
+        "visibility": { "kind": "authenticated" }
+      }
+    ],
+    "enums": [],
+    "roles": []
+  },
+  "domains": [
+    {
+      "id": "catalog",
+      "title": "Catalog",
+      "description": "What customers can reserve.",
+      "cases": [
+        {
+          "id": "catalog-availability",
+          "title": "Read catalog availability",
+          "type": "query",
+          "ref": "CatalogAvailabilityQuery",
+          "description": "Counts the units no customer has reserved yet.",
+          "args": [],
+          "result": { "kind": "list", "items": { "kind": "integer" } },
+          "access": { "kind": "authenticated" },
+          "subcases": [
+            {
+              "id": "product-availability",
+              "title": "Read product availability",
+              "type": "query",
+              "ref": "ProductAvailabilityQuery",
+              "args": [
+                { "name": "productId", "label": "Product", "type": { "kind": "reference", "entity": "product" }, "required": true }
+              ],
+              "result": { "kind": "integer" },
+              "access": { "kind": "authenticated" }
+            }
+          ]
+        },
+        {
+          "id": "add-product",
+          "title": "Add product",
+          "type": "command",
+          "ref": "AddProductCommand",
+          "args": [
+            { "name": "name", "label": "Name", "type": { "kind": "text" }, "required": true },
+            { "name": "stock", "label": "Stock", "type": { "kind": "integer", "min": 0 }, "required": true }
+          ],
+          "effects": [{ "kind": "create", "entity": "product" }],
+          "access": { "kind": "authenticated" }
+        },
+        {
+          "id": "catalog-page",
+          "title": "Catalog page",
+          "type": "navigation",
+          "ref": "CatalogPage",
+          "route": "/catalog",
+          "access": { "kind": "authenticated" },
+          "shows": ["product"],
+          "triggers": ["add-product"],
+          "uses": ["catalog-availability", "product-availability"]
+        }
+      ],
+      "rules": [],
+      "diagrams": []
+    }
+  ],
+  "temporalRules": []
+}

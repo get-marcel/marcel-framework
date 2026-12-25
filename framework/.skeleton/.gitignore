@@ -1,0 +1,20 @@
+# Build artifacts (App Supervision regenerates on each compile)
+web/app.js
+web/app.js.map
+web/app.css
+
+# Docker build context written by `marcel build`
+dist/
+
+# Per-app data
+data/
+
+# Compile caches
+.scala-build/
+.bsp/
+
+# Raw build-tool output kept by the coder's PATH shim
+.studio/tool-output/
+
+# Per-machine symlink to the framework repo dir (managed by App Supervision)
+.framework-sources

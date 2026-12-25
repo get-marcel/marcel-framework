@@ -1,0 +1,82 @@
+package marcel.macros
+
+import marcel.rules.{InvariantEntry, InvariantSet, Invariants}
+
+import scala.deriving.Mirror
+import scala.quoted.*
+
+/** Exhaustiveness check for `Invariants.exhaustive[Schema](...)` — same named-tuple-mirror walk as
+  * `ReadRulesMacro.exhaustiveImpl`, with one relaxation: an entity may appear in MULTIPLE entries
+  * (two limits on the same entity are natural), but every schema entity must appear at least once.
+  * `Invariant.none[E]`-with-other-entries exclusivity is a runtime `require` in `InvariantSet` (the
+  * entry types are indistinguishable at compile time).
+  */
+object InvariantsMacro:
+
+  def exhaustiveImpl[S: Type](
+      entriesExpr: Expr[Seq[InvariantEntry[?]]]
+  )(using q: Quotes): Expr[InvariantSet] =
+    import q.reflect.*
+
+    val mirrorTpe = TypeRepr.of[Mirror.ProductOf[S]]
+    val mirrorTerm = Implicits.search(mirrorTpe) match
+      case s: ImplicitSearchSuccess => s.tree
+      case _: ImplicitSearchFailure =>
+        report.errorAndAbort(
+          s"Invariants.exhaustive[${TypeRepr.of[S].show}] requires the schema to be a named tuple."
+        )
+
+    val schemaTypes = readTypeTuple(TypeSelect(mirrorTerm, "MirroredElemTypes").tpe)
+    val schemaSyms = schemaTypes.map(_.typeSymbol).toSet
+
+    val suppliedTypes = entryTerms(entriesExpr.asTerm).map(entryEntityType)
+    val suppliedSet = suppliedTypes.map(_.typeSymbol).toSet
+
+    val missing = schemaTypes.filterNot(t => suppliedSet.contains(t.typeSymbol))
+    val extra = suppliedTypes.filterNot(t => schemaSyms.contains(t.typeSymbol))
+
+    if missing.nonEmpty || extra.nonEmpty then
+      val missingMsg =
+        if missing.isEmpty then ""
+        else
+          s" missing: ${missing.map(_.typeSymbol.name).mkString(", ")} " +
+            "(declare invariants or Invariant.none[E])."
+      val extraMsg =
+        if extra.isEmpty then ""
+        else s" not in schema: ${extra.map(_.typeSymbol.name).mkString(", ")}."
+      report.errorAndAbort(
+        s"Invariants.exhaustive must cover every app entity.$missingMsg$extraMsg"
+      )
+
+    '{ Invariants.unsafe(${ entriesExpr }*) }
+
+  private def entryEntityType(using q: Quotes)(term: q.reflect.Term): q.reflect.TypeRepr =
+    import q.reflect.*
+    term.tpe.widen.dealias match
+      case AppliedType(_, List(entityTpe)) => entityTpe.dealias
+      case other =>
+        report.errorAndAbort(
+          s"Invariants.exhaustive entries must have type InvariantEntry[A], got: ${other.show}"
+        )
+
+  private def entryTerms(using q: Quotes)(term: q.reflect.Term): List[q.reflect.Term] =
+    import q.reflect.*
+    term match
+      case Inlined(_, _, body) => entryTerms(body)
+      case Typed(body, _) => entryTerms(body)
+      case Block(Nil, body) => entryTerms(body)
+      case Repeated(args, _) => args
+      case Apply(_, args) => args
+      case other =>
+        report.errorAndAbort(
+          s"Invariants.exhaustive expected literal varargs, got: ${other.show}"
+        )
+
+  private def readTypeTuple(using q: Quotes)(tpe: q.reflect.TypeRepr): List[q.reflect.TypeRepr] =
+    import q.reflect.*
+    tpe.dealias match
+      case AppliedType(_, List(head, tail)) =>
+        head :: readTypeTuple(tail)
+      case other =>
+        if other =:= TypeRepr.of[EmptyTuple] then Nil
+        else report.errorAndAbort(s"expected tuple of schema element types, got: ${other.show}")

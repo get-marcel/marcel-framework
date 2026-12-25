@@ -1,0 +1,330 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Modeling data — Marcel Docs</title>
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<nav class="toc" id="docs-nav" aria-label="Documentation navigation"></nav>
+<main>
+<section id="data">
+<h2><span class="off">0002</span>Modeling data</h2>
+
+<h3 id="entities">2.1 Entities and the three record kinds</h3>
+
+<p>
+An entity is an ordinary case class. Three framework fields are mandatory and
+framework-<em>managed</em>: the runtime mints <code>id</code> on create and bumps the
+timestamps; app code only ever reads them.
+</p>
+
+<figure class="code">
+<figcaption>shared/Entities.scala</figcaption>
+<pre><code class="scala">package app
+
+import marcel.codec.*
+import marcel.core.*
+import marcel.entity.*
+import marcel.values.*
+import java.time.Instant
+
+// The schema is a named tuple: label → entity. The label ("services")
+// becomes the query accessor: db.services, db.bookings, …
+type Schema = (
+  services: Service,
+  professionals: Professional,
+  bookings: Booking,
+  bookingCancellations: BookingCancellation
+)
+
+case class Service(
+    id: RefTo[Service],            // framework-managed: minted on create
+    createdAt: Instant,            // framework-managed
+    updatedAt: Instant,            // framework-managed
+    name: NonEmptyString,
+    duration: PositiveDuration,
+    priceCents: MoneyCents["BRL"],
+    active: Boolean
+) extends Entity[Service] derives MarcelCodec, MarcelEntity:
+  // back-ref: Booking points at Service, so the macro REQUIRES this accessor
+  def bookings(using db: Db): List[Booking] =
+    db.bookings.referencing(_.serviceId, this.id)
+
+object Service extends MarcelEntityCompanion[Service]   // adds Service.create(NewService(…))
+
+// the create input shape: every field minus the three framework-managed ones
+case class NewService(
+    name: NonEmptyString, duration: PositiveDuration,
+    priceCents: MoneyCents["BRL"], active: Boolean
+) derives MarcelCodec</code></pre>
+</figure>
+
+<p>
+The interesting design decision per entity is its <strong>record kind</strong> — a declaration
+of its temporal meaning that the writer then enforces:
+</p>
+
+<div class="tablewrap">
+<table>
+<tr><th>Kind</th><th>Meaning</th><th>Mutability</th><th>BookIt</th></tr>
+<tr><td><code>current-state</code></td><td>replaceable truth about <em>now</em></td><td>ordinary updates allowed</td><td><code>Service</code>, <code>Professional</code></td></tr>
+<tr><td><code>lifecycle-record</code></td><td>frozen business terms + one controlled lifecycle field</td><td>only the status field moves, only along declared transitions</td><td><code>Booking</code></td></tr>
+<tr><td><code>immutable-record</code></td><td>something that happened / was accepted</td><td>never updated, never deleted; corrections are new records</td><td><code>BookingCancellation</code></td></tr>
+</table>
+</div>
+
+<p class="footnote">
+Where do kinds live? Not in a Scala annotation — record kinds and capture refs are declared in the
+<strong>AppContract</strong> (<code>.studio/app-contract.json</code>, Part&nbsp;10), and
+<code>marcel app scaffold</code> materializes them into the generated
+<code>shared/ContractPolicies.scala</code>. The entity's Scala stays clean; the writer reads the
+policy registry.
+</p>
+
+<figure class="code">
+<figcaption>shared/Entities.scala (continued)</figcaption>
+<pre><code class="scala">enum BookingStatus derives EnumCodec:      // status enums derive EnumCodec — boot refuses anything else
+  case Confirmed, Completed, Cancelled
+
+case class Booking(
+    id: RefTo[Booking], createdAt: Instant, updatedAt: Instant,
+    serviceId: RefTo[Service],
+    professionalId: RefTo[Professional],
+    startAt: Instant,                      // a point on the timeline → Instant, never Long
+    serviceDuration: PositiveDuration,
+    status: BookingStatus,                 // the ONE mutable field (lifecycle-record)
+    customerName: NonEmptyString,
+    customerEmail: Email,
+    serviceName: NonEmptyString,           // captured from Service.name at creation
+    servicePriceCents: MoneyCents["BRL"],  // captured — later catalog edits can't rewrite the receipt
+) extends Entity[Booking] derives MarcelCodec, MarcelEntity:
+  def period: DateTimeInterval = DateTimeInterval.starting(startAt, serviceDuration)
+  def service(using db: Db): Option[Service]           = serviceId.resolve
+  def professional(using db: Db): Option[Professional] = professionalId.resolve
+  // BookingCancellation points at Booking → the macro requires the inverse here too:
+  def bookingCancellations(using db: Db): List[BookingCancellation] =
+    db.bookingCancellations.referencing(_.bookingId, this.id)
+
+// Professional likewise declares `def bookings(using db: Db): List[Booking] = …`</code></pre>
+</figure>
+
+<p>
+<code>period</code> cannot fail: the service's duration is captured into the booking as a
+<code>PositiveDuration</code>, which is at least one millisecond by construction, so
+<code>DateTimeInterval.starting</code> needs no check and no invariant.
+</p>
+
+<aside class="box does"><span class="tag">The framework does</span>
+<p><strong>Capture references</strong>: for a lifecycle/immutable record, a ref can declare that named
+source fields are copied into the record at creation. The runtime canonicalizes the captured values
+from the source row before append — a wrong or stale copy is rejected
+(<code>CAPTURED_FIELD_MISMATCH</code>). Editing the <code>Service</code> price later never
+touches an existing booking's receipt.</p>
+</aside>
+
+<aside class="box refuses"><span class="tag">Refused at compile / boot</span>
+<ul>
+<li>Missing <code>id</code>/<code>createdAt</code>/<code>updatedAt</code>, or a wrong type on them → macro compile error.</li>
+<li><code>derives Codec.AsObject</code> instead of <code>MarcelCodec</code> → compile error pointing at the fix; a status enum without <code>EnumCodec</code> → boot refuses to start.</li>
+<li>Updating an <code>immutable-record</code> → <code>IMMUTABLE_RECORD_UPDATED</code>; editing a lifecycle record's frozen terms → <code>LIFECYCLE_TERMS_UPDATED</code>; deleting durable history → <code>DURABLE_RECORD_DELETE_FORBIDDEN</code>.</li>
+<li>Declaring your own <code>update</code>/<code>delete</code> method on an entity (they're framework extensions) → compile error.</li>
+</ul>
+</aside>
+
+<h3 id="primitives">2.2 Domain primitives &amp; object-level validation</h3>
+
+<p>
+Raw <code>String</code>/<code>Int</code> is the exception, not the default. The framework ships
+validated opaque types — <code>NonEmptyString</code>, <code>Email</code>, <code>UrlString</code>,
+<code>Slug</code>, <code>PhoneNumber</code>, <code>PositiveInt</code>, <code>BoundedInt[Min, Max]</code>,
+<code>MaxLengthString[N]</code>, <code>MoneyCents["BRL"]</code>, … — that validate at the JSON
+boundary, export their constraints into the schema (so admin UIs and forms know them), and run
+identically in the browser. One declaration, four consumers.
+</p>
+
+<p>
+They <em>check</em>, they never rewrite: <code>NonEmptyString.parse(" ab ")</code> gives back
+<code>" ab "</code> untouched, and length bounds count the raw value. What the
+presence-carrying string types reject is a whitespace-only value — <code>NonEmptyString</code>,
+<code>MinLengthString[N&ge;1]</code> and <code>LengthString[Min&ge;1, Max]</code> all read
+<code>"   "</code> as an unfilled field, not as short content. Trimming belongs to the input
+layer: <code>SchemaForm.coerce</code> trims every submitted form field, so a required field
+submitted blank surfaces as <code>REQUIRED_FIELD_MISSING</code>. Same split as Zod, where
+<code>.min(1)</code> validates and <code>.trim()</code> is a separate explicit transform. The
+exceptions are the types whose whole point is a canonical form: <code>Email</code> (trims and
+lowercases), <code>UrlString</code> (trims), <code>Slug</code>, and <code>PhoneNumber</code>, which
+drops every separator a person types so <code>"(11) 98765-4321"</code> and
+<code>"11987654321"</code> are one value.
+</p>
+
+<p>
+A span of time is one value, not two fields. <code>DateTimeInterval</code> (two instants),
+<code>DateInterval</code> (whole days: a <code>DateInterval.Inclusive</code> field names the last
+day, which it includes, and a stay's <code>DateInterval.Exclusive</code> names the check-out day,
+which it leaves free) and <code>MonthInterval</code> (the same pair for months) check their order
+when they are built; <code>TimeOfDayInterval</code> (recurring hours that may cross midnight)
+refuses only equal hours. A span its type refuses is a field error at the boundary, and no
+handler or validator repeats the check. All four are half-open
+<code>[start, end)</code> and share <code>contains</code>, <code>overlaps</code> and
+<code>encloses</code>: back-to-back spans do not overlap. An interval is atomic, so a span still
+in progress is a start plus a mark recorded later, never an optional end.
+</p>
+
+<figure class="code">
+<figcaption>shared/Commands.scala — a blocked span is one interval field</figcaption>
+<pre><code class="scala">case class BlockSlotCommand(professionalId: RefTo[Professional], period: DateTimeInterval)
+    derives MarcelCodec</code></pre>
+</figure>
+
+<aside class="box side"><span class="tag">Side quest — not in BookIt</span>
+<p>Other rules that span more than one field of the same object go in a <code>MarcelValidator</code> —
+think Zod refinements on branded types, except the same declaration also runs server-side and
+feeds the schema metadata, so there is no separate server validator to keep in sync. BookIt's
+commands have no such rule, so this one comes from a restaurant: a table booking cannot need
+more high chairs than guests.</p>
+<pre style="border-radius:6px"><code class="scala">case class CreateTableBookingCommand(
+    period: DateTimeInterval,
+    guests: PositiveInt,
+    highChairs: NonNegativeInt
+) derives MarcelCodec
+
+object CreateTableBookingCommand extends Authed[CreateTableBookingCommand]:
+  def access = AccessRule.authenticated[Schema, CreateTableBookingCommand]
+
+  given MarcelValidator[CreateTableBookingCommand] =
+    MarcelValidator.rules(
+      Validate[CreateTableBookingCommand]
+        // the code's sentence is a definition from shared/Copy.scala (0010)
+        .form(ValidationCode.custom("HIGH_CHAIRS_EXCEED_GUESTS", Copy.highChairsExceedGuests))(
+          args => args.highChairs.value <= args.guests.value
+        )
+    )
+
+  def validate(args: CreateTableBookingCommand, db: Db, clock: Clock) = Nil
+  def optimisticHint(args: CreateTableBookingCommand, db: Db) = Nil</code></pre>
+</aside>
+
+<h3 id="time">2.3 Time: five types for a point, an interval for a span</h3>
+
+<div class="tablewrap">
+<table>
+<tr><th>Type</th><th>Meaning</th><th>Rule</th></tr>
+<tr><td><code>Instant</code></td><td>a point on the timeline (booking start, deadline)</td><td><strong>all interval arithmetic lives here</strong>; stored as epoch millis automatically</td></tr>
+<tr><td><code>LocalDate</code></td><td>a calendar day, no time-of-day</td><td>grouping/display via <code>AppTime.toLocal(i).toLocalDate</code></td></tr>
+<tr><td><code>YearMonth</code></td><td>a calendar month, no day (a billing month)</td><td>a span of months is a <code>MonthInterval</code></td></tr>
+<tr><td><code>marcel.values.YearWeek</code></td><td>an ISO week and its week-based year, no day (a weekly report)</td><td>stored as its ISO text (<code>"2026-W45"</code>); built with <code>YearWeek.parse</code></td></tr>
+<tr><td><code>LocalTime</code></td><td>a <em>recurring</em> wall-clock time (a daily reminder at 09:00)</td><td>never add durations to it (wraps at midnight); lift it <em>up</em> to an <code>Instant</code> on a concrete day to compare</td></tr>
+<tr><td>an interval type</td><td>a span: <code>DateTimeInterval</code>, <code>DateInterval</code>, <code>MonthInterval</code>, <code>TimeOfDayInterval</code></td><td>one field, never a start field plus an end field; <code>hours.on(date)</code> lifts recurring hours to instants, and overnight hours that began the day before also cover the early morning</td></tr>
+</table>
+</div>
+
+<p>
+<code>AppTime</code> (cross-compiled) owns the app's timezone: <code>AppTime.today()</code>,
+<code>AppTime.toLocal(i)</code>, <code>AppTime.formatLocal(i, fmt)</code>; <code>marcel.ui.DateTimeInput</code>
+enters a local date and time as an <code>Instant</code>. Writing
+<code>ZoneOffset.UTC</code> or a bare <code>LocalDate.now()</code> in view/handler code is the
+canonical off-by-one-day bug the framework docs exist to prevent. Crons follow
+<code>AppTime.zone</code> automatically.
+</p>
+
+<h3 id="refs">2.4 Refs are typed and bidirectional</h3>
+
+<p>
+A reference is <code>RefTo[X]</code> stored in a field ending in <code>Id</code>. Both directions
+are one-liners the agent writes and the compiler <em>lints into existence</em> — the framework
+never generates them silently, so the code you read is the whole truth:
+</p>
+
+<figure class="code">
+<figcaption>the convention, in one place</figcaption>
+<pre><code class="scala">// forward: every ref field gets a resolver (Db comes from implicit scope)
+def service(using db: Db): Option[Service] = serviceId.resolve
+
+// backward: the entity being pointed at must declare the inverse —
+// an O(1) memoized inverse-index lookup, not a scan
+def bookings(using db: Db): List[Booking] =
+  db.bookings.referencing(_.serviceId, this.id)</code></pre>
+</figure>
+
+<ul>
+  <li><strong>Two refs to the same target</strong> → the compiler demands one named accessor per field (<code>giverRestrictions</code>, <code>receiverRestrictions</code>) instead of an ambiguous one.</li>
+  <li><strong>Refs to <code>User</code> are exempt</strong> from back-refs (it's a system entity you can't edit) — and resolve <em>server-side only</em>; denormalize a display name if the UI needs it.</li>
+  <li><strong>List refs don't exist yet</strong>: <code>tagIds: List[RefTo[Tag]]</code> is a compile error suggesting a join entity.</li>
+</ul>
+
+<h4>Deletion policy: <code>@onDelete</code></h4>
+<p>
+This is SQL's <code>ON DELETE CASCADE / RESTRICT / SET NULL</code>, declared on the referring
+field — with the defaults a careful DBA would pick: required ref → <code>Restrict</code>
+(deleting a <code>Service</code> with bookings is rejected with <code>REFS_EXIST</code>),
+optional ref → <code>Nullify</code>. Override per field:
+</p>
+
+<figure class="code">
+<figcaption>opting a child into cascade</figcaption>
+<pre><code class="scala">@onDelete("cartId", OnDeleteRule.Cascade)   // child is meaningless without its parent
+case class CartItem(
+    id: RefTo[CartItem], createdAt: Instant, updatedAt: Instant,
+    cartId: RefTo[Cart], qty: PositiveInt
+) extends Entity[CartItem] derives MarcelCodec, MarcelEntity:
+  def cart(using db: Db): Option[Cart] = cartId.resolve</code></pre>
+</figure>
+
+<aside class="box does"><span class="tag">The framework does</span>
+<p>Cascade expansion runs <em>inside the writer</em>, for every delete on every write path
+(handlers, migrations, delayed emissions), before validation — and the <em>expanded</em> batch is
+what's persisted, so replay never re-runs cascade and changing the policy later can't corrupt old
+logs. It even handles in-batch retargeting: re-point a child before deleting the parent in the same
+batch and the child escapes the cascade. Optimistic dispatch in the browser expands a command's
+<code>optimisticHint</code> the same way before it checks invariants, so nullified refs and
+cascaded children update on screen at once. A <code>Restrict</code> referrer the browser holds
+does not refuse the command. The hint may omit deletes its handler runs, so the final batch is
+unknown: the browser keeps the hint's own events, checks no invariant, and the server decides.</p>
+</aside>
+
+<aside class="box side"><span class="tag">Side quest — tempids</span>
+<p>Creating a parent and its children in one atomic batch: same trick as Relay/Apollo optimistic
+temp IDs (or Datomic tempids) — the child draft points at a placeholder, and the runtime swaps in
+the real UUIDv7 at commit. <code>Created.entity.id</code> of a not-yet-persisted parent already
+<em>is</em> such a placeholder; the explicit form is <code>RefTo.temp[E]()</code> with
+<code>New&lt;X&gt;</code> fields widened to <code>RefTarget[E]</code>.</p>
+<pre style="border-radius:6px"><code class="scala">val Created(project, projectDraft) = Project.create(NewProject(name = "Marcel"))
+val Created(_, taskDraft) = Task.create(NewTask("First task", projectId = Some(project.id)))
+Right(List(projectDraft, taskDraft))             // linked atomically</code></pre>
+</aside>
+
+<h4>Unique keys</h4>
+<p>
+Declared on the entity (e.g. a normalized unique <code>slug</code>); enforced race-free inside the
+writer on every path, mirrored in the client for instant form feedback. Never hand-roll a
+"check-then-insert" in a handler.
+</p>
+
+<h3 id="scale">2.5 Collection-scale annotations</h3>
+
+<aside class="box side"><span class="tag">Side quest — not in BookIt</span>
+<p><strong><code>@unbounded</code></strong> — when <em>one viewer's</em> visible set grows without
+bound (chat logs, feeds, audit trails). The client never downloads the collection; pages read
+hydrated slices returning <code>Slice</code> with an explicit <code>Pending</code> state:</p>
+<pre style="border-radius:6px"><code class="scala">db.messages.referencing(_.channelId, channelRef) // Slice[ChatMessage]
+  .fold(skeletonView)(rows => renderMessages(rows))
+
+db.messages.referencingByField("channelId", channelRef.toRef) // Slice[ChatMessage]
+db.messages.latest(50)                                      // Slice[ChatMessage]
+db.messages.find(messageRef)                                 // SliceOne[ChatMessage]</code></pre>
+<p>On the server, <code>db.messages.asFull.find(messageRef)</code> returns an immediate
+<code>Option[ChatMessage]</code>. An owner-scoped, human-scale collection ("my tasks") stays
+a normal instant entity — the read policy already bounds the client cache.</p>
+<p><strong><code>@ephemeral</code></strong> — live but disposable state (presence, cursors,
+"is typing"). Think of it as the Redis-vs-Postgres split with one query surface: same projection,
+broadcast, and read policy as a normal entity, but its events are <em>never appended to the
+log</em> — lost on restart by contract, not by accident. A durable entity may not hold a
+<code>RefTo</code> to an ephemeral one (compile error — it would dangle).</p>
+</aside>
+</section>
+</main>
+<script src="assets/docs.js"></script>
+</body>
+</html>

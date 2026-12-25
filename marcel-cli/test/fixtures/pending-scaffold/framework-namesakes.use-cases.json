@@ -1,0 +1,106 @@
+{
+  "$schema": "./use-cases.schema.json",
+  "schemaVersion": 13,
+  "app": "Framework namesakes scaffold",
+  "description": "Exercises app names that match framework names and an orphan transition door.",
+  "identity": "logged-in",
+  "accessPolicy": { "entry": { "kind": "invite-only" }, "authorities": [], "builderRoles": [] },
+  "model": {
+    "entities": [
+      {
+        "id": "ticket",
+        "title": "Ticket",
+        "ref": "Ticket",
+        "description": "A support ticket that staff finish.",
+        "recordKind": "lifecycle-record",
+        "durability": "durable",
+        "fields": [
+          { "name": "status", "label": "Status", "type": { "kind": "enum", "enum": "ticket-status" }, "required": true, "description": null, "default": null, "referenceSemantics": null },
+          { "name": "channel", "label": "Channel", "type": { "kind": "enum", "enum": "contact-channel" }, "required": true, "description": null, "default": null, "referenceSemantics": null },
+          { "name": "resolve", "label": "Resolution", "type": { "kind": "text" }, "required": true, "description": null, "default": null, "referenceSemantics": null }
+        ],
+        "unique": [], "ownership": null, "visibility": { "kind": "authenticated" },
+        "boundedness": "bounded",
+        "lifecycle": {
+          "field": "status",
+          "enum": "ticket-status",
+          "initial": "open",
+          "transitions": [
+            { "id": "finish", "from": ["open"], "to": "done", "ref": "TicketFinishCommand", "access": { "kind": "authenticated" } }
+          ]
+        }
+      }
+    ],
+    "enums": [
+      {
+        "id": "ticket-status",
+        "title": "Ticket status",
+        "ref": "TicketStatus",
+        "description": "Where a ticket is.",
+        "values": [
+          { "id": "open", "title": "Open", "ref": "Open", "description": "Waiting for staff." },
+          { "id": "done", "title": "Done", "ref": "Done", "description": "Finished." }
+        ]
+      },
+      {
+        "id": "contact-channel",
+        "title": "Contact channel",
+        "ref": "ContactChannel",
+        "description": "How the customer wants to hear back.",
+        "values": [
+          { "id": "email", "title": "Email", "ref": "Email", "description": "By email." },
+          { "id": "phone", "title": "Phone", "ref": "Phone", "description": "By phone." }
+        ]
+      }
+    ],
+    "roles": []
+  },
+  "domains": [
+    {
+      "id": "tickets",
+      "cases": [
+        {
+          "id": "attach-scans",
+          "title": "Attach scans",
+          "type": "command",
+          "ref": "AttachScansCommand",
+          "description": "Sends the ticket's scanned pages.", "precondition": null, "postcondition": null,
+          "args": [
+            { "name": "front", "label": "Front", "type": { "kind": "file-content" }, "required": true, "description": null, "default": null, "referenceSemantics": null },
+            { "name": "back", "label": "Back", "type": { "kind": "file-content" }, "required": false, "description": null, "default": null, "referenceSemantics": null }
+          ],
+          "result": null,
+          "access": { "kind": "authenticated" },
+          "effects": [{ "kind": "emit-event", "ref": "ScansAttached" }],
+          "shows": [], "triggers": [], "route": null, "rules": [], "subcases": []
+        },
+        {
+          "id": "list-tickets",
+          "title": "List tickets",
+          "type": "live-query",
+          "ref": "ListTicketsQuery",
+          "description": "Every ticket staff can work on.", "precondition": null, "postcondition": null,
+          "args": [],
+          "result": { "kind": "list", "items": { "kind": "reference", "entity": "ticket" } },
+          "access": { "kind": "authenticated" },
+          "effects": [],
+          "shows": [], "triggers": [], "route": null, "rules": [], "subcases": []
+        },
+        {
+          "id": "tickets-page",
+          "title": "Tickets",
+          "type": "navigation",
+          "ref": "TicketsPage",
+          "description": null, "precondition": null, "postcondition": null, "args": [],
+          "result": null,
+          "access": { "kind": "authenticated" }, "effects": [], "shows": [], "triggers": [],
+          "uses": ["list-tickets"],
+          "route": "/", "rules": [], "subcases": []
+        }
+      ],
+      "rules": [],
+      "diagrams": [], "title": null, "description": null
+    }
+  ],
+  "temporalRules": []
+}

@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Reads: Db — Marcel Docs</title>
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<nav class="toc" id="docs-nav" aria-label="Documentation navigation"></nav>
+<main>
+<section id="reads">
+<h2><span class="off">0003</span>Reads: <code>Db</code>, the immutable typed view</h2>
+
+<p>
+<code>Db</code> (= <code>TypedDb[Schema]</code>) is an immutable snapshot of the world at a point
+in time. It arrives as a contextual parameter — <code>(using db: Db)</code> — so it's both
+directly usable (<code>db.bookings.find(id)</code>) and silently in scope for <code>.resolve</code>
+and back-refs. The query surface is deliberately small:
+</p>
+
+<figure class="code">
+<figcaption>the whole read API, roughly</figcaption>
+<pre><code class="scala">db.bookings.all                          // default-sorted by createdAt asc, id tiebreak
+db.bookings.find(ref)                    // Option[Booking]
+db.bookings.where(_.status == BookingStatus.Confirmed)
+db.bookings.count(_.startAt.isAfter(now))
+db.bookings.findOrReject(ref, "BOOKING_NOT_FOUND", Copy.bookingNotFound)  // Either for handler for-comprehensions
+db.bookings.referencing(_.serviceId, service.id)   // O(1) inverse index
+db.view[Booking]                         // type-driven escape hatch (generic helpers, tests)</code></pre>
+</figure>
+
+<p>
+Non-trivial pure queries get a home: <strong>one repository file per DDD root aggregate</strong>,
+read-only by convention (never <code>save</code>/<code>update</code>), shared by backend and
+frontend alike:
+</p>
+
+<figure class="code">
+<figcaption>shared/repositories/BookingRepository.scala</figcaption>
+<pre><code class="scala">/** Root aggregate: Booking. Owns Booking and BookingCancellation — a cancellation
+  * is meaningless outside its booking's lifecycle. */
+object BookingRepository:
+  def confirmedFor(professionalId: RefTo[Professional], day: java.time.LocalDate)(using db: Db): List[Booking] =
+    db.bookings
+      .where(b => b.professionalId == professionalId && b.status == BookingStatus.Confirmed)
+      .filter(b => AppTime.toLocal(b.startAt).toLocalDate == day)
+      .sortBy(_.startAt)</code></pre>
+</figure>
+
+<p class="footnote">
+The write-side mirror is <code>jvm/services/&lt;Root&gt;Service.scala</code>: authoritative domain
+decisions and draft creation live in a root Service; command handlers, jobs, event handlers, and
+migrations all delegate to it, so a mutation with a real rule has exactly one implementation.
+</p>
+</section>
+</main>
+<script src="assets/docs.js"></script>
+</body>
+</html>

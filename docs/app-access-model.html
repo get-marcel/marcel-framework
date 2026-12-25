@@ -1,0 +1,778 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>Approved app access model · FEL-129</title>
+  <style>
+    :root {
+      --paper: #f5f0e5;
+      --paper-deep: #ebe2d1;
+      --ink: #1c2823;
+      --muted: #59665f;
+      --line: #a9ab9e;
+      --line-dark: #667169;
+      --green: #1c704e;
+      --green-soft: #dcecdf;
+      --amber: #a96300;
+      --amber-soft: #f5e4bb;
+      --red: #a93c35;
+      --red-soft: #f2d9d4;
+      --blue: #335f7b;
+      --blue-soft: #dce8ee;
+      --shadow: 0 18px 48px rgba(39, 48, 42, .1);
+      --radius: 14px;
+    }
+
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+
+    body {
+      margin: 0;
+      color: var(--ink);
+      background: var(--paper);
+      font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      font-size: 16px;
+      line-height: 1.55;
+      text-rendering: optimizeLegibility;
+    }
+
+    ::selection { color: var(--paper); background: var(--green); }
+    a { color: var(--green); text-underline-offset: .22em; }
+    a:hover { color: var(--ink); }
+    a:focus-visible, label:focus-within, summary:focus-visible { outline: 3px solid var(--amber); outline-offset: 4px; }
+    .page { width: min(1180px, calc(100% - 40px)); margin: 0 auto; }
+    header { padding: 36px 0 24px; border-bottom: 1px solid var(--line); }
+    .masthead { display: flex; align-items: center; justify-content: space-between; gap: 24px; }
+
+    .status {
+      display: inline-flex;
+      align-items: center;
+      gap: 9px;
+      color: var(--muted);
+      font-size: .82rem;
+      font-weight: 760;
+      letter-spacing: .05em;
+      text-transform: uppercase;
+    }
+
+    .status::before {
+      width: 9px;
+      height: 9px;
+      border-radius: 50%;
+      background: var(--amber);
+      content: "";
+      box-shadow: 0 0 0 4px var(--amber-soft);
+    }
+
+    .adr-link { font-size: .92rem; font-weight: 700; }
+
+    .intro {
+      display: grid;
+      grid-template-columns: minmax(0, 1.1fr) minmax(310px, .9fr);
+      gap: clamp(36px, 7vw, 94px);
+      align-items: end;
+      padding: clamp(50px, 8vw, 98px) 0 70px;
+    }
+
+    h1, h2, h3 {
+      margin: 0;
+      font-family: Georgia, "Times New Roman", serif;
+      font-weight: 500;
+      letter-spacing: 0;
+      text-wrap: balance;
+    }
+
+    h1 { max-width: 760px; font-size: clamp(3rem, 7.2vw, 6rem); line-height: .94; }
+    h2 { font-size: clamp(2.1rem, 4vw, 3.6rem); line-height: 1.02; }
+    h3 { font-size: 1.35rem; line-height: 1.18; }
+    .lede { max-width: 52ch; margin: 0 0 6px; color: var(--muted); font-size: clamp(1.05rem, 1.6vw, 1.28rem); }
+
+    .principle {
+      padding: 22px 0 0;
+      border-top: 2px solid var(--ink);
+      font-family: Georgia, "Times New Roman", serif;
+      font-size: 1.3rem;
+      line-height: 1.35;
+    }
+
+    main { padding-bottom: 72px; }
+    section { padding: clamp(64px, 9vw, 112px) 0; border-top: 1px solid var(--line); }
+
+    .section-head {
+      display: grid;
+      grid-template-columns: minmax(0, .8fr) minmax(320px, 1.2fr);
+      gap: 40px;
+      align-items: end;
+      margin-bottom: 42px;
+    }
+
+    .section-head p { max-width: 62ch; margin: 0; color: var(--muted); }
+
+    .authority-map {
+      display: grid;
+      grid-template-columns: 1fr 46px 1fr 46px 1fr 46px 1fr;
+      align-items: stretch;
+      padding: 26px;
+      background: #fffaf0;
+      box-shadow: var(--shadow);
+      border-radius: var(--radius);
+    }
+
+    .authority-step {
+      min-height: 170px;
+      padding: 22px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      background: var(--blue-soft);
+    }
+
+    .authority-step.framework { color: #f9fff9; background: var(--green); }
+    .authority-step small { color: inherit; opacity: .74; font-weight: 700; }
+    .authority-step p { margin: 12px 0 0; font-size: .9rem; line-height: 1.42; }
+    .arrow { display: grid; place-items: center; color: var(--line-dark); font-size: 1.7rem; }
+    .arrow::before { content: "→"; }
+
+    .anti-gate {
+      display: flex;
+      gap: 16px;
+      align-items: center;
+      margin: 20px 0 0 auto;
+      max-width: 520px;
+      padding: 14px 18px;
+      color: var(--red);
+      background: var(--red-soft);
+      border-radius: 10px;
+      font-weight: 700;
+    }
+
+    .strike { position: relative; white-space: nowrap; }
+
+    .strike::after {
+      position: absolute;
+      left: -4px;
+      right: -4px;
+      top: 50%;
+      height: 2px;
+      background: currentColor;
+      transform: rotate(-6deg);
+      content: "";
+    }
+
+    .mode-shell {
+      padding: 30px;
+      background: #fffaf0;
+      border: 0;
+      border-radius: var(--radius);
+      box-shadow: var(--shadow);
+      min-width: 0;
+    }
+
+    .visually-hidden {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      padding: 0;
+      margin: -1px;
+      overflow: hidden;
+      clip-path: inset(50%);
+      white-space: nowrap;
+      border: 0;
+    }
+
+    .mode-input { position: absolute; width: 1px; height: 1px; opacity: 0; }
+
+    .mode-tabs {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 7px;
+      padding: 7px;
+      margin-bottom: 40px;
+      background: var(--paper-deep);
+      border-radius: 12px;
+    }
+
+    .mode-tabs label {
+      padding: 13px 16px;
+      border-radius: 8px;
+      color: var(--muted);
+      cursor: pointer;
+      font-size: .92rem;
+      font-weight: 750;
+      text-align: center;
+      transition: color 180ms ease-out, background 180ms ease-out, box-shadow 180ms ease-out;
+    }
+
+    #invite:checked ~ .mode-tabs label[for="invite"],
+    #open:checked ~ .mode-tabs label[for="open"],
+    #approval:checked ~ .mode-tabs label[for="approval"] {
+      color: var(--ink);
+      background: #fffdf8;
+      box-shadow: 0 5px 15px rgba(38, 46, 40, .1);
+    }
+
+    #invite:focus-visible ~ .mode-tabs label[for="invite"],
+    #open:focus-visible ~ .mode-tabs label[for="open"],
+    #approval:focus-visible ~ .mode-tabs label[for="approval"] { outline: 3px solid var(--amber); outline-offset: 3px; }
+    .mode-flow { display: none; }
+    #invite:checked ~ .flows .invite-flow,
+    #open:checked ~ .flows .open-flow,
+    #approval:checked ~ .flows .approval-flow { display: block; }
+
+    .flow-title {
+      display: flex;
+      justify-content: space-between;
+      align-items: baseline;
+      gap: 24px;
+      margin-bottom: 28px;
+    }
+
+    .flow-title p { margin: 0; color: var(--muted); font-size: .92rem; }
+    .track { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); align-items: center; gap: 12px; }
+
+    .node {
+      min-height: 118px;
+      padding: 18px;
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+      border: 1px solid var(--line-dark);
+      border-radius: 12px;
+      background: var(--paper);
+    }
+
+    .node strong { display: block; font-size: 1rem; }
+    .node span { margin-top: 6px; color: var(--muted); font-size: .82rem; line-height: 1.35; }
+    .node.green { background: var(--green-soft); border-color: var(--green); }
+    .node.amber { background: var(--amber-soft); border-color: var(--amber); }
+    .node.red { background: var(--red-soft); border-color: var(--red); }
+    .node.blue { background: var(--blue-soft); border-color: var(--blue); }
+    .node.green span, .node.amber span, .node.red span, .node.blue span { color: var(--ink); opacity: .75; }
+    .connector { position: relative; height: 2px; background: transparent; }
+    .connector::before { position: absolute; inset: 0; background: var(--line-dark); content: ""; }
+
+    .connector::after {
+      position: absolute;
+      right: -1px;
+      top: 50%;
+      width: 8px;
+      height: 8px;
+      border-top: 2px solid var(--line-dark);
+      border-right: 2px solid var(--line-dark);
+      transform: translateY(-50%) rotate(45deg);
+      content: "";
+    }
+
+    .connector em {
+      position: absolute;
+      left: 50%;
+      bottom: 10px;
+      width: 118px;
+      transform: translateX(-50%);
+      color: var(--muted);
+      font-size: .72rem;
+      font-style: normal;
+      line-height: 1.25;
+      text-align: center;
+    }
+
+    .approval-grid {
+      display: grid;
+      grid-template-columns: minmax(150px, 1fr) 42px minmax(160px, 1fr) 42px minmax(170px, 1fr) 72px minmax(190px, 1fr);
+      gap: 10px;
+      align-items: center;
+    }
+
+    .branch { display: grid; gap: 8px; }
+    .branch-line { display: grid; grid-template-columns: 72px 1fr; align-items: center; gap: 8px; }
+    .branch-label { color: var(--muted); font-size: .74rem; font-weight: 750; text-align: right; }
+    .branch .node { min-height: 82px; }
+
+    .direct-invite {
+      display: grid;
+      grid-template-columns: 1fr 50px 1fr 50px 1fr;
+      align-items: center;
+      gap: 8px;
+      margin-top: 34px;
+      padding-top: 28px;
+      border-top: 1px dashed var(--line);
+    }
+
+    .direct-invite .tag {
+      grid-column: 1 / -1;
+      color: var(--green);
+      font-size: .78rem;
+      font-weight: 800;
+      letter-spacing: normal;
+    }
+
+    .dual-rail { display: grid; grid-template-columns: 1fr 1fr; gap: 24px; }
+    .rail { padding: 28px; border-radius: var(--radius); background: #fffaf0; box-shadow: var(--shadow); }
+    .rail:first-child { background: linear-gradient(180deg, var(--green-soft) 0 8px, #fffaf0 8px); }
+    .rail:last-child { background: linear-gradient(180deg, var(--blue-soft) 0 8px, #fffaf0 8px); }
+    .rail-head { display: flex; justify-content: space-between; gap: 20px; align-items: baseline; margin-bottom: 28px; }
+    .rail-head span { color: var(--muted); font-size: .8rem; font-weight: 700; text-transform: uppercase; letter-spacing: .04em; }
+    .mini-flow { display: grid; grid-template-columns: 1fr 34px 1fr 34px 1fr; align-items: center; }
+    .mini-flow .node { min-height: 104px; }
+    .rail-note { margin: 24px 0 0; color: var(--muted); font-size: .9rem; }
+    .isolation { display: grid; grid-template-columns: 1fr 100px 1fr; gap: 24px; align-items: stretch; }
+
+    .app-space {
+      min-height: 290px;
+      padding: 28px;
+      border: 2px solid var(--ink);
+      border-radius: var(--radius);
+      background: #fffaf0;
+    }
+
+    .app-space h3 { display: flex; justify-content: space-between; gap: 16px; }
+    .app-space h3 span { color: var(--muted); font-family: inherit; font-size: .76rem; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; }
+    .identity-chip { margin-top: 38px; padding: 18px; background: var(--blue-soft); border-radius: 10px; }
+    .identity-chip strong { display: block; }
+    .identity-chip code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: .86rem; }
+
+    .no-link {
+      display: grid;
+      place-items: center;
+      align-content: center;
+      gap: 12px;
+      color: var(--red);
+      font-size: .78rem;
+      font-weight: 800;
+      text-align: center;
+      letter-spacing: .045em;
+    }
+
+    .no-link svg { width: 64px; height: 64px; }
+    .scenario-grid { display: grid; grid-template-columns: 1.15fr .85fr; gap: 24px; }
+    .scenario { padding: 28px; border-radius: var(--radius); background: #fffaf0; box-shadow: var(--shadow); }
+    .scenario h3 { margin-bottom: 24px; }
+    .scenario + .scenario { background: var(--paper-deep); }
+    .vertical-flow { display: grid; grid-template-columns: minmax(0, 1fr); gap: 26px; }
+    .vertical-flow .node { position: relative; min-height: auto; }
+    .vertical-flow .node:not(:last-child)::after {
+      position: absolute;
+      left: 50%;
+      top: calc(100% + 1px);
+      width: 2px;
+      height: 26px;
+      background: var(--line-dark);
+      content: "";
+    }
+
+    .mode-change { display: grid; grid-template-columns: 1fr 46px 1fr; gap: 10px; align-items: center; }
+    .mode-change + .mode-change { margin-top: 14px; }
+    .kept { margin-top: 18px; padding: 15px 18px; color: var(--green); background: var(--green-soft); border-radius: 10px; font-weight: 750; }
+    .operations { display: grid; grid-template-columns: .85fr 1.15fr; gap: 24px; }
+
+    .command-map, .mail-map {
+      padding: 30px;
+      border-radius: var(--radius);
+      background: #fffaf0;
+      box-shadow: var(--shadow);
+    }
+
+    .command-map h3, .mail-map h3 { margin-bottom: 24px; }
+    .command-list { display: flex; flex-wrap: wrap; gap: 8px; }
+    .command-list span { padding: 8px 12px; border: 1px solid var(--line-dark); border-radius: 999px; font-size: .82rem; font-weight: 720; }
+    .authority-rule { margin-top: 28px; padding-top: 22px; border-top: 1px solid var(--line); color: var(--muted); }
+    .authority-rule strong { color: var(--ink); }
+    .mail-track { display: grid; grid-template-columns: 1fr 42px 1fr; gap: 8px; align-items: center; }
+    .retry-loop { margin-top: 20px; display: flex; align-items: center; gap: 12px; color: var(--red); font-weight: 730; }
+    .retry-loop svg { width: 28px; height: 28px; flex: none; }
+    .mail-facts { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 24px; }
+    .mail-facts div { padding: 14px; background: var(--paper); border-radius: 10px; font-size: .86rem; }
+
+    .builder-strip {
+      display: grid;
+      grid-template-columns: 1fr 44px 1fr 44px 1.2fr;
+      align-items: center;
+      gap: 12px;
+      padding: 32px;
+      color: #f8fff9;
+      background: var(--ink);
+      border-radius: var(--radius);
+    }
+
+    .builder-strip .node { color: var(--ink); min-height: 130px; }
+    .builder-strip .arrow { color: #b8c4bd; }
+    .builder-strip .arrow::before { color: inherit; }
+
+    details {
+      margin-top: 26px;
+      padding: 18px 20px;
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      background: rgba(255, 250, 240, .52);
+    }
+
+    summary { cursor: pointer; font-weight: 750; }
+    details p { max-width: 72ch; margin: 14px 0 0; color: var(--muted); }
+    footer { padding: 34px 0 48px; color: var(--muted); border-top: 1px solid var(--line); font-size: .88rem; }
+    footer .page { display: flex; justify-content: space-between; gap: 28px; }
+    footer p { max-width: 72ch; margin: 0; }
+
+    @media (max-width: 1020px) {
+      .intro, .section-head, .dual-rail, .scenario-grid, .operations { grid-template-columns: 1fr; }
+      .authority-map { grid-template-columns: 1fr; gap: 10px; }
+      .authority-step { min-height: auto; }
+      .arrow { min-height: 28px; transform: rotate(90deg); }
+      .track { grid-template-columns: 1fr; gap: 10px; }
+      .connector { width: 2px; height: 28px; justify-self: center; }
+      .connector::after { right: auto; left: 50%; top: auto; bottom: -1px; transform: translateX(-50%) rotate(135deg); }
+      .connector em { left: 18px; bottom: 3px; width: 150px; transform: none; text-align: left; }
+      .approval-grid { grid-template-columns: 1fr; }
+      .branch-line { grid-template-columns: 78px 1fr; }
+      .direct-invite { grid-template-columns: 1fr; }
+      .direct-invite .tag { grid-column: auto; }
+      .direct-invite .arrow { transform: rotate(90deg); }
+      .isolation { grid-template-columns: 1fr; }
+      .no-link { grid-template-columns: auto 1fr; min-height: 90px; }
+      .mode-change, .builder-strip { grid-template-columns: 1fr; }
+      .builder-strip .arrow { transform: rotate(90deg); }
+    }
+
+    @media (max-width: 600px) {
+      .page { width: min(100% - 24px, 1180px); }
+      header { padding-top: 20px; }
+      .masthead { align-items: flex-start; flex-direction: column; gap: 10px; }
+      .intro { padding-top: 48px; }
+      h1 { font-size: clamp(2.8rem, 15vw, 4.2rem); }
+      section { padding: 64px 0; }
+      .mode-shell, .rail, .scenario, .command-map, .mail-map { padding: 20px; }
+      .mode-tabs { grid-template-columns: 1fr; }
+      .flow-title { align-items: flex-start; flex-direction: column; gap: 8px; }
+      .mini-flow { grid-template-columns: 1fr; gap: 8px; }
+      .mini-flow .arrow { min-height: 24px; transform: rotate(90deg); }
+      .mail-track { grid-template-columns: 1fr; }
+      .mail-track .arrow { transform: rotate(90deg); }
+      .mail-facts { grid-template-columns: 1fr; }
+      .builder-strip { padding: 22px; }
+      footer .page { flex-direction: column; }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      html { scroll-behavior: auto; }
+      *, *::before, *::after { transition-duration: .01ms !important; }
+    }
+
+    @media print {
+      :root { --paper: #fff; --paper-deep: #f2f2ed; }
+      body { background: #fff; font-size: 11pt; }
+      .page { width: 100%; }
+      header, main, footer { padding-left: 12mm; padding-right: 12mm; }
+      section { break-inside: avoid; padding: 12mm 0; }
+      .mode-tabs { display: none; }
+      .mode-flow, #invite:checked ~ .flows .mode-flow { display: block; margin-bottom: 16mm; }
+      .authority-map, .mode-shell, .rail, .scenario, .command-map, .mail-map { box-shadow: none; border: 1px solid var(--line); }
+      .track, .approval-grid, .direct-invite { break-inside: avoid; }
+      a { color: var(--ink); }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="page masthead">
+      <div class="status">Accepted design · FEL-129 · amended 2026-10-21</div>
+      <a class="adr-link" href="adr/0001-app-access-model.md">Read the source ADR</a>
+    </div>
+  </header>
+
+  <main class="page">
+    <div class="intro">
+      <h1>One front door for every app.</h1>
+      <div>
+        <p class="lede">The framework decides who may enter. Generated apps declare the policy and roles, then use the same membership lifecycle everywhere.</p>
+        <p class="principle">Admission belongs to the framework. Business roles remain app-defined.</p>
+      </div>
+    </div>
+
+    <section aria-labelledby="authority-title">
+      <div class="section-head">
+        <h2 id="authority-title">The authority chain</h2>
+        <p>Studio reads the original prompt first. It asks only when the entry mode, approval authority, or builder roles are unclear. The accepted contract becomes framework-enforced behavior and a generated people interface.</p>
+      </div>
+
+      <div class="authority-map" role="img" aria-label="Prompt flows to declared contract, then framework admission, then generated interface">
+        <div class="authority-step">
+          <small>Studio</small>
+          <div><h3>Original prompt</h3><p>Infer entry mode, roles, invitation rights, and approval authority. Ask only when unclear.</p></div>
+        </div>
+        <div class="arrow" aria-hidden="true"></div>
+        <div class="authority-step">
+          <small>App contract</small>
+          <div><h3>Declared policy</h3><p>Three entry choices. Explicit role and people-management authority.</p></div>
+        </div>
+        <div class="arrow" aria-hidden="true"></div>
+        <div class="authority-step framework">
+          <small>Security boundary</small>
+          <div><h3>Framework admission</h3><p>One membership lifecycle enforced before authenticated app behavior.</p></div>
+        </div>
+        <div class="arrow" aria-hidden="true"></div>
+        <div class="authority-step">
+          <small>Framework-served</small>
+          <div><h3>People interface</h3><p>Invite, resend, approve, decline, block, unblock, change roles, remove, restore, and list people.</p></div>
+        </div>
+      </div>
+
+      <div class="anti-gate"><span aria-hidden="true">⊘</span><span><span class="strike">Custom app admission entity</span> No second gate that can disagree with the framework.</span></div>
+    </section>
+
+    <section aria-labelledby="entry-title">
+      <div class="section-head">
+        <h2 id="entry-title">Choose how people enter</h2>
+        <p>Use the selector to compare the three declared entry modes. Anonymous public operations sit outside these flows and never create membership.</p>
+      </div>
+
+      <fieldset class="mode-shell">
+        <legend class="visually-hidden">Entry mode diagram</legend>
+        <input class="mode-input" type="radio" name="entry-mode" id="invite" checked>
+        <input class="mode-input" type="radio" name="entry-mode" id="open">
+        <input class="mode-input" type="radio" name="entry-mode" id="approval">
+
+        <div class="mode-tabs">
+          <label for="invite">Invite-only</label>
+          <label for="open">Open sign-up</label>
+          <label for="approval">Approval-required sign-up</label>
+        </div>
+
+        <div class="flows">
+          <div class="mode-flow invite-flow">
+            <div class="flow-title"><h3>Invite-only</h3><p>An authorized invitation is the admission decision.</p></div>
+            <div class="track">
+              <div class="node blue"><strong>Authorized inviter</strong><span>Invite with allowed roles, or no role. The invitation records them.</span></div>
+              <div class="connector"><em>invite</em></div>
+              <div class="node amber"><strong>Invited</strong><span>The invitation stays until accepted or removed; its link lasts seven days.</span></div>
+              <div class="connector"><em>prove invited email</em></div>
+              <div class="node"><strong>Email proof</strong><span>Emailed link or verified matching provider.</span></div>
+              <div class="connector"><em>accept</em></div>
+              <div class="node green"><strong>Active</strong><span>The recorded roles the app still declares, possibly none. No approval step.</span></div>
+            </div>
+          </div>
+
+          <div class="mode-flow open-flow">
+            <div class="flow-title"><h3>Open sign-up</h3><p>Anyone not Blocked or Removed may create an Active membership.</p></div>
+            <div class="track">
+              <div class="node blue"><strong>New person</strong><span>Declined or never admitted in this app. An Invited person is sent to the invitation; Blocked and Removed are refused.</span></div>
+              <div class="connector"><em>sign up</em></div>
+              <div class="node"><strong>Authenticate</strong><span>Sign up or sign in through the framework.</span></div>
+              <div class="connector"><em>create membership</em></div>
+              <div class="node green"><strong>Active</strong><span>Ordinary access, with no default role.</span></div>
+              <div class="connector"><em>app policy</em></div>
+              <div class="node blue"><strong>Initial roles</strong><span>Only those the entry policy declares, possibly none.</span></div>
+            </div>
+          </div>
+
+          <div class="mode-flow approval-flow">
+            <div class="flow-title"><h3>Approval-required sign-up</h3><p>Authentication can finish before admission. Waiting users see one screen only. Applying needs a provider sign-in, since password registration does not verify the email; a password holder enters through an invitation.</p></div>
+            <div class="approval-grid">
+              <div class="node blue"><strong>Apply</strong><span>One app-local access application.</span></div>
+              <div class="connector"></div>
+              <div class="node amber"><strong>Awaiting approval</strong><span>Only the waiting screen, which polls its own status.</span></div>
+              <div class="connector"></div>
+              <div class="node"><strong>Authorized decision</strong><span>Authority comes from the prompt. Fallback for approve, decline, and block only: <code>marcel:admin</code> holders.</span></div>
+              <div class="arrow" aria-hidden="true"></div>
+              <div class="branch">
+                <div class="branch-line"><span class="branch-label">Approve</span><div class="node green"><strong>Active</strong><span>The policy's initial roles, or none. Not capped by the approver's own grants; never <code>marcel:admin</code>.</span></div></div>
+                <div class="branch-line"><span class="branch-label">Decline</span><div class="node amber"><strong>Declined result</strong><span>Visible to the person. They may apply again.</span></div></div>
+                <div class="branch-line"><span class="branch-label">Block</span><div class="node red"><strong>Cannot reapply</strong><span>Applying or Open sign-up needs an unblock by someone with people-management authority.</span></div></div>
+              </div>
+            </div>
+
+            <div class="direct-invite">
+              <span class="tag">Direct authorized invitation takes the shorter path</span>
+              <div class="node blue"><strong>Authorized inviter</strong><span>Has invitation authority.</span></div>
+              <div class="arrow" aria-hidden="true"></div>
+              <div class="node amber"><strong>Invited</strong><span>Email proof required.</span></div>
+              <div class="arrow" aria-hidden="true"></div>
+              <div class="node green"><strong>Active</strong><span>Acceptance bypasses approval.</span></div>
+            </div>
+          </div>
+        </div>
+      </fieldset>
+    </section>
+
+    <section aria-labelledby="access-title">
+      <div class="section-head">
+        <h2 id="access-title">Admission and roles are separate</h2>
+        <p>Membership answers "may this person enter?" and holds nothing else except a pending invitation's roles. Roles answer "what may this Active user do?" An app can admit a person without assigning any role.</p>
+      </div>
+
+      <div class="dual-rail">
+        <div class="rail">
+          <div class="rail-head"><h3>Framework admission</h3><span>Required</span></div>
+          <div class="mini-flow">
+            <div class="node amber"><strong>Invited or Awaiting approval</strong></div>
+            <div class="arrow" aria-hidden="true"></div>
+            <div class="node green"><strong>Active</strong></div>
+            <div class="arrow" aria-hidden="true"></div>
+            <div class="node red"><strong>Removed</strong></div>
+          </div>
+          <p class="rail-note">The framework owns the front door and its append-only decision history.</p>
+        </div>
+        <div class="rail">
+          <div class="rail-head"><h3>App roles</h3><span>Optional</span></div>
+          <div class="mini-flow">
+            <div class="node blue"><strong>No role</strong><span>Still an Active app user.</span></div>
+            <div class="arrow" aria-hidden="true"></div>
+            <div class="node"><strong>Optional role grant</strong><span>An authorized business workflow may grant one.</span></div>
+            <div class="arrow" aria-hidden="true"></div>
+            <div class="node"><strong>Declared roles</strong><span>Only roles explicitly assigned to this user.</span></div>
+          </div>
+          <p class="rail-note">Roles stay in <code>User.scopes</code> and count only while the membership is Active. The one exception: an invitation keeps its roles on the membership until acceptance, because the invitee may have no User yet. Permission to invite and permission to assign roles are declared separately.</p>
+        </div>
+      </div>
+    </section>
+
+    <section aria-labelledby="isolation-title">
+      <div class="section-head">
+        <h2 id="isolation-title">Every app is its own user space</h2>
+        <p>The same email can identify two unrelated app users. Invitations check only the people of the app receiving the invitation.</p>
+      </div>
+
+      <div class="isolation">
+        <div class="app-space">
+          <h3>App A <span>local identity</span></h3>
+          <div class="identity-chip"><strong>User A-104</strong><code>sam@example.com</code><br>Active · Dispatcher</div>
+        </div>
+        <div class="no-link">
+          <svg viewBox="0 0 64 64" role="img" aria-labelledby="unlink-title unlink-desc">
+            <title id="unlink-title">No identity link</title>
+            <desc id="unlink-desc">A broken line separates the two app user spaces.</desc>
+            <path d="M8 32h16m16 0h16" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round"/>
+            <path d="M24 20l16 24M40 20L24 44" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round"/>
+          </svg>
+          <span>No shared identity</span>
+        </div>
+        <div class="app-space">
+          <h3>App B <span>local identity</span></h3>
+          <div class="identity-chip"><strong>Invitation B-771</strong><code>sam@example.com</code><br>Invited · No User yet</div>
+        </div>
+      </div>
+    </section>
+
+    <section aria-labelledby="change-title">
+      <div class="section-head">
+        <h2 id="change-title">Changes preserve explicit decisions</h2>
+        <p>Mode changes do not revoke existing users. Removal does not let a person slip back through Open sign-up, and restore does not silently return old roles.</p>
+      </div>
+
+      <div class="scenario-grid">
+        <div class="scenario">
+          <h3>Remove and restore</h3>
+          <div class="vertical-flow">
+            <div class="node green"><strong>Active</strong><span>Scopes on the User: Manager, Scheduler</span></div>
+            <div class="node red"><strong>Removed</strong><span>Scopes stay on the User but grant nothing. Protected live delivery stops, new protected subscriptions are rejected, and the client clears protected state. Jobs and effects acting as the person stop. Open sign-up cannot recreate access.</span></div>
+            <div class="node amber"><strong>Explicit restore</strong><span>By someone with people-management authority. Show the person's existing roles and confirm the roles to grant now.</span></div>
+            <div class="node green"><strong>Active</strong><span>Only the confirmed roles count. An invitee who never accepted returns to Invited with a fresh link; the old one stays dead and the confirmed roles wait on the membership.</span></div>
+          </div>
+        </div>
+        <div class="scenario">
+          <h3>Change the entry mode</h3>
+          <div class="mode-change">
+            <div class="node amber"><strong>Approval-required sign-up</strong><span>People are waiting.</span></div>
+            <div class="arrow" aria-hidden="true"></div>
+            <div class="node green"><strong>Open sign-up</strong><span>Waiting applicants become Active with new-user access.</span></div>
+          </div>
+          <div class="mode-change">
+            <div class="node amber"><strong>Approval-required sign-up</strong><span>People are waiting.</span></div>
+            <div class="arrow" aria-hidden="true"></div>
+            <div class="node red"><strong>Invite-only</strong><span>Waiting applications are declined and recorded in history.</span></div>
+          </div>
+          <div class="kept">Existing Active memberships keep access through every entry-mode change. A change to Open sign-up leaves pending invitations with their recorded roles. Each reconciliation is recorded once; replay never repeats it.</div>
+        </div>
+      </div>
+    </section>
+
+    <section aria-labelledby="people-title">
+      <div class="section-head">
+        <h2 id="people-title">One people interface, bounded authority</h2>
+        <p>The generated interface exposes framework-managed operations. Each actor stays within the authority declared by the app and cannot manage a person who holds a role outside the actor's role-assignment authority unless the prompt grants that power.</p>
+      </div>
+
+      <div class="operations">
+        <div class="command-map">
+          <h3>People operations</h3>
+          <div class="command-list" aria-label="People operations">
+            <span>Invite</span><span>Resend</span><span>Approve</span><span>Decline</span><span>Block</span><span>Unblock</span><span>Change roles</span><span>Remove</span><span>Restore</span><span>List</span>
+          </div>
+          <p class="authority-rule"><strong>Same-app email already Active, Removed, Invited, Awaiting approval, or blocked?</strong><br>Invite refuses it. Use change roles, restore, resend, a decision on the application, or unblock. A declined or never-admitted person may be invited. No implicit role change.</p>
+        </div>
+
+        <div class="mail-map">
+          <h3>Invitation and delivery are separate</h3>
+          <div class="mail-track">
+            <div class="node amber"><strong>Invitation saved</strong><span>It records its roles and stays until accepted or removed. Acceptance grants the ones the app still declares.</span></div>
+            <div class="arrow" aria-hidden="true"></div>
+            <div class="node red"><strong>Email failed</strong><span>The invitation remains valid and the failure is visible.</span></div>
+          </div>
+          <div class="retry-loop">
+            <svg viewBox="0 0 32 32" role="img" aria-labelledby="retry-title">
+              <title id="retry-title">Resend</title>
+              <path d="M26 15a10 10 0 1 0-2.8 7M26 7v8h-8" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+            </svg>
+            Resend from the people interface
+          </div>
+          <div class="mail-facts">
+            <div><strong>Invitation</strong><br>Stays until accepted or removed.</div>
+            <div><strong>Email links</strong><br>Invitation: seven days from issue; Resend replaces an expired one. Password reset: one hour.</div>
+            <div><strong>Sender</strong><br>The framework's platform email sender, not the app's own email configuration. App code never sends it.</div>
+            <div><strong>Limits</strong><br>Separate anonymous and authorized budgets, plus per-recipient limits.</div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section aria-labelledby="proof-title">
+      <div class="section-head">
+        <h2 id="proof-title">One HMAC mechanism proves email ownership for both flows</h2>
+        <p>An emailed link proves control of the address. When password login is enabled, the invitee sets a first password on the accept-invitation page, which posts the link's token and the password in one request; otherwise the first provider sign-in adopts the invitation. Forgot password answers 202 for every address and applies only to someone with a User and credential; an Invited person recovers through Resend.</p>
+      </div>
+
+      <div class="mode-shell">
+        <div class="track">
+          <div class="node"><strong>Signed claim</strong><span>Invitation: membership id and counter, seven days from <code>issuedAt</code>. Reset: user and current password hash, one hour.</span></div>
+          <div class="connector"><em>sign</em></div>
+          <div class="node blue"><strong>Keyed HMAC</strong><span>One <code>HMAC(key, purpose ‖ subject id ‖ marker ‖ expiry)</code>; each purpose has its own key derived from <code>authSecret</code>.</span></div>
+          <div class="connector"><em>email</em></div>
+          <div class="node amber"><strong>URL fragment</strong><span>Never in a URL path or query.</span></div>
+          <div class="connector"><em>open link</em></div>
+          <div class="node green"><strong>Page POSTs it</strong><span>The token arrives only in a request body.</span></div>
+        </div>
+        <p class="rail-note">A resend, removal, or restore of an invitee, or setting the first password through its link, advances the counter and <code>issuedAt</code>, so the earlier link stops working. Stored state holds the id and counter, never the invitation token; a retried send re-derives the same link. A reset request does persist its link in the email effect record until it expires or the password changes. Setting a password invalidates a reset link. The marker is the membership counter for an invitation and the current password hash for a reset.</p>
+      </div>
+    </section>
+
+    <section aria-labelledby="builder-title">
+      <div class="section-head">
+        <h2 id="builder-title">The builder starts inside</h2>
+        <p>At creation, the existing bootstrap channel seeds the Studio user's email as Active with the reserved <code>marcel:admin</code> permission and the builder roles declared in the contract. That membership is removable.</p>
+      </div>
+
+      <div class="builder-strip">
+        <div class="node blue"><strong>Read the prompt</strong><span>Use the roles already described.</span></div>
+        <div class="arrow" aria-hidden="true"></div>
+        <div class="node amber"><strong>Ask if unclear</strong><span>Clarify the builder's app roles when possible.</span></div>
+        <div class="arrow" aria-hidden="true"></div>
+        <div class="node green"><strong>Declare and seed</strong><span>The contract declares prompt or confirmed roles. Only when no answer is possible, maximum declared access. Always add <code>marcel:admin</code>.</span></div>
+      </div>
+
+      <p>Trusted boot-time migrations may directly change membership and access history with existing typed events, together with User, credentials and explicit scopes. The writer validates identities, references, uniqueness and immutable linked identities against the complete batch. Membership determines admission when present; application history determines standing only without a membership. A headless seed creates a User and an Active membership linked by User ID, with credentials appropriate to the login method. Later boots skip the seed after removal or block. Repairs use a new migration targeting existing IDs, rather than mutable email. Migrations cannot change <code>BuilderBootstrap</code> or schedule admission writes.</p>
+
+      <details>
+        <summary>Older apps and later work</summary>
+        <p>Framework 94.0.0 ends automatic membership adoption at startup. A direct upgrade from a release before app access needs an explicit migration if existing accounts still need membership. Valid memberships in the event log retain their effect. Legacy email-keyed records still need conversion to User references. Boot reconciles waiting applications when the entry mode changes.</p>
+      </details>
+    </section>
+  </main>
+
+  <footer>
+    <div class="page">
+      <p><strong>Deferred:</strong> tenancy, shareable links, references to people who are not Active, Studio diagnosis of access problems, dedicated Studio people-management controls, session management beyond live-connection invalidation, and brokering authentication email through App Supervision.</p>
+      <p>This page illustrates the approved model. It is not the live product interface.</p>
+    </div>
+  </footer>
+</body>
+</html>

@@ -1,0 +1,13 @@
+{
+  "$schema": "./app-contract.schema.json",
+  "schemaVersion": 13,
+  "app": null,
+  "description": null,
+  "model": {
+    "entities": [],
+    "enums": [],
+    "roles": []
+  },
+  "domains": [],
+  "temporalRules": []
+}

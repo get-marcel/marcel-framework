@@ -1,0 +1,94 @@
+{
+  "$schema": "./use-cases.schema.json",
+  "schemaVersion": 13,
+  "app": "Owned entity scaffold",
+  "description": "Exercises the active scaffold of an entity owned by the logged-in user.",
+  "identity": "logged-in",
+  "accessPolicy": { "entry": { "kind": "invite-only" }, "authorities": [], "builderRoles": [] },
+  "model": {
+    "entities": [
+      {
+        "id": "note",
+        "title": "Note",
+        "ref": "Note",
+        "description": "A private note that only its author reads and changes.",
+        "recordKind": "current-state",
+        "durability": "durable",
+        "fields": [
+          { "name": "authorId", "label": "Author", "type": { "kind": "reference", "entity": "user" }, "required": true, "description": null, "default": null, "referenceSemantics": null },
+          { "name": "title", "label": "Title", "type": { "kind": "text", "minLength": 1 }, "required": true, "description": null, "default": null, "referenceSemantics": null },
+          { "name": "body", "label": "Body", "type": { "kind": "text" }, "required": true, "description": null, "default": null, "referenceSemantics": null }
+        ],
+        "unique": [], "ownership": { "ownerField": "authorId" }, "visibility": { "kind": "owner" },
+        "boundedness": "bounded", "lifecycle": null
+      }
+    ],
+    "enums": [],
+    "roles": []
+  },
+  "domains": [
+    {
+      "id": "notes",
+      "cases": [
+        {
+          "id": "create-note",
+          "title": "Create note",
+          "type": "command",
+          "ref": "CreateNoteCommand",
+          "description": null, "precondition": null, "postcondition": null,
+          "args": [
+            { "name": "title", "label": "Title", "type": { "kind": "text", "minLength": 1 }, "required": true, "description": null, "default": null, "referenceSemantics": null },
+            { "name": "body", "label": "Body", "type": { "kind": "text" }, "required": true, "description": null, "default": null, "referenceSemantics": null }
+          ],
+          "result": null,
+          "access": { "kind": "authenticated" },
+          "effects": [{ "kind": "create", "entity": "note" }],
+          "schedule": "none",
+          "shows": [], "triggers": [], "route": null, "rules": [], "subcases": []
+        },
+        {
+          "id": "edit-note",
+          "title": "Edit note",
+          "type": "command",
+          "ref": "EditNoteCommand",
+          "description": null, "precondition": null, "postcondition": null,
+          "args": [
+            { "name": "note", "label": "Note", "type": { "kind": "patch", "entity": "note", "shape": "NoteBody", "fields": ["body"] }, "required": true, "description": null, "default": null, "referenceSemantics": null }
+          ],
+          "result": null,
+          "access": { "kind": "authenticated" },
+          "effects": [{ "kind": "update", "entity": "note", "fields": ["body"] }],
+          "schedule": "none",
+          "shows": [], "triggers": [], "route": null, "rules": [], "subcases": []
+        },
+        {
+          "id": "delete-note",
+          "title": "Delete note",
+          "type": "command",
+          "ref": "DeleteNoteCommand",
+          "description": null, "precondition": null, "postcondition": null,
+          "args": [
+            { "name": "noteId", "label": "Note", "type": { "kind": "reference", "entity": "note" }, "required": true, "description": null, "default": null, "referenceSemantics": null }
+          ],
+          "result": null,
+          "access": { "kind": "authenticated" },
+          "effects": [{ "kind": "delete", "entity": "note" }],
+          "schedule": "none",
+          "shows": [], "triggers": [], "route": null, "rules": [], "subcases": []
+        },
+        {
+          "id": "home",
+          "title": "Home",
+          "type": "navigation",
+          "ref": "HomePage",
+          "description": null, "precondition": null, "postcondition": null,
+          "args": [], "result": null,
+          "access": { "kind": "public" },
+          "effects": [], "shows": [], "triggers": [], "route": "/", "rules": [], "subcases": []
+        }
+      ],
+      "rules": [], "diagrams": [], "title": null, "description": null
+    }
+  ],
+  "temporalRules": []
+}

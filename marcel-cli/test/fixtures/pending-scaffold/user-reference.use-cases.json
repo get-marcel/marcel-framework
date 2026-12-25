@@ -1,0 +1,64 @@
+{
+  "$schema": "./use-cases.schema.json",
+  "schemaVersion": 13,
+  "app": "User reference scaffold",
+  "description": "Exercises references to the system entity user: the stamped owner and a chosen participant.",
+  "identity": "logged-in",
+  "accessPolicy": { "entry": { "kind": "invite-only" }, "authorities": [], "builderRoles": [] },
+  "model": {
+    "entities": [
+      {
+        "id": "match",
+        "title": "Match",
+        "ref": "Match",
+        "description": "A game between the player who opened it and the opponent they picked.",
+        "recordKind": "current-state",
+        "durability": "durable",
+        "fields": [
+          { "name": "creatorId", "label": "Creator", "type": { "kind": "reference", "entity": "user" }, "required": true, "description": null, "default": null, "referenceSemantics": null },
+          { "name": "opponentId", "label": "Opponent", "type": { "kind": "reference", "entity": "user" }, "required": true, "description": null, "default": null, "referenceSemantics": null },
+          { "name": "title", "label": "Title", "type": { "kind": "text" }, "required": true, "description": null, "default": null, "referenceSemantics": null }
+        ],
+        "unique": [], "ownership": { "ownerField": "creatorId" }, "visibility": { "kind": "authenticated" },
+        "boundedness": "bounded", "lifecycle": null
+      }
+    ],
+    "enums": [],
+    "roles": []
+  },
+  "domains": [
+    {
+      "id": "matches",
+      "cases": [
+        {
+          "id": "open-match",
+          "title": "Open match",
+          "type": "command",
+          "ref": "OpenMatchCommand",
+          "description": null, "precondition": null, "postcondition": null,
+          "args": [
+            { "name": "opponentId", "label": "Opponent", "type": { "kind": "reference", "entity": "user" }, "required": true, "description": null, "default": null, "referenceSemantics": null },
+            { "name": "title", "label": "Title", "type": { "kind": "text" }, "required": true, "description": null, "default": null, "referenceSemantics": null }
+          ],
+          "result": null,
+          "access": { "kind": "authenticated" },
+          "effects": [{ "kind": "create", "entity": "match" }],
+          "schedule": "none",
+          "shows": [], "triggers": [], "route": null, "rules": [], "subcases": []
+        },
+        {
+          "id": "home",
+          "title": "Home",
+          "type": "navigation",
+          "ref": "HomePage",
+          "description": null, "precondition": null, "postcondition": null,
+          "args": [], "result": null,
+          "access": { "kind": "public" },
+          "effects": [], "shows": [], "triggers": [], "route": "/", "rules": [], "subcases": []
+        }
+      ],
+      "rules": [], "diagrams": [], "title": null, "description": null
+    }
+  ],
+  "temporalRules": []
+}

@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Native input feedback browser fixture</title>
+  </head>
+  <body data-status="running">
+    <output id="result">running</output>
+    <div id="root"></div>
+    <script src="ui-runtime.js"></script>
+    <script src="fixture.js"></script>
+    <script>
+      NativeFeedbackFixture.launch(document.getElementById("root"));
+    </script>
+    <script src="driver.js"></script>
+  </body>
+</html>

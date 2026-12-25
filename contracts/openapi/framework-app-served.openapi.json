@@ -1,0 +1,2684 @@
+{
+  "openapi" : "3.1.0",
+  "info" : {
+    "title" : "Marcel framework app-served API",
+    "version" : "1"
+  },
+  "paths" : {
+    "/__marcel/auth/bootstrap" : {
+      "post" : {
+        "description" : "Create or claim the app's first admin with its bootstrap token.",
+        "operationId" : "bootstrapFirstAdmin",
+        "requestBody" : {
+          "content" : {
+            "application/json" : {
+              "schema" : {
+                "$ref" : "#/components/schemas/BootstrapRequest"
+              }
+            }
+          },
+          "required" : true
+        },
+        "responses" : {
+          "200" : {
+            "description" : "",
+            "headers" : {
+              "Set-Cookie" : {
+                "description" : "The admin's session, set only when the response signs the admin in.",
+                "required" : false,
+                "schema" : {
+                  "type" : "array",
+                  "items" : {
+                    "type" : "string"
+                  }
+                }
+              }
+            },
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/BootstrapResponse"
+                }
+              }
+            }
+          },
+          "400" : {
+            "description" : "The request body is not readable.",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/InvalidRequestBodyResponse"
+                }
+              }
+            }
+          },
+          "403" : {
+            "description" : "The app does not allow this bootstrap; the error code says why.",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/BootstrapForbiddenResponse"
+                }
+              }
+            }
+          },
+          "422" : {
+            "description" : "The app rejected the credentials (error) or the bootstrap command (errors).",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "anyOf" : [
+                    {
+                      "$ref" : "#/components/schemas/BootstrapCredentialsRejectedResponse"
+                    },
+                    {
+                      "$ref" : "#/components/schemas/OperationErrorsResponse"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "500" : {
+            "description" : "The app failed unexpectedly.",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/InternalErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/__marcel/auth/bootstrap-status" : {
+      "get" : {
+        "description" : "Whether the app still needs its first admin, and how one can sign in.",
+        "operationId" : "bootstrapStatus",
+        "responses" : {
+          "200" : {
+            "description" : "",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/BootstrapStatusResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/__marcel/schema" : {
+      "get" : {
+        "description" : "The app's entities, commands, queries, secrets, crons and webhooks.",
+        "operationId" : "appSchema",
+        "responses" : {
+          "200" : {
+            "description" : "",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/AppSchema"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/__marcel/admin/next-wake" : {
+      "get" : {
+        "description" : "When pending jobs next need the app awake, and how many attempts run now.",
+        "operationId" : "nextWake",
+        "responses" : {
+          "200" : {
+            "description" : "",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/NextWakeResponse"
+                }
+              }
+            }
+          },
+          "401" : {
+            "description" : "The caller is not signed in.",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/RequiresLoginResponse"
+                }
+              }
+            }
+          },
+          "403" : {
+            "description" : "The caller lacks marcel:admin.",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/MissingScopeResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/__marcel/admin/jobs/wake-reset" : {
+      "post" : {
+        "description" : "Clear the job-drain hold a snapshot-restored app carries.",
+        "operationId" : "resetJobDrainAfterWake",
+        "responses" : {
+          "204" : {
+            "description" : "The job-drain hold is cleared."
+          },
+          "401" : {
+            "description" : "The caller is not signed in.",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/RequiresLoginResponse"
+                }
+              }
+            }
+          },
+          "403" : {
+            "description" : "The caller lacks marcel:admin.",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/MissingScopeResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/__marcel/admin/presence/wake-reset" : {
+      "post" : {
+        "description" : "Zero the presence counts a snapshot-restored app carries.",
+        "operationId" : "resetPresenceAfterWake",
+        "responses" : {
+          "204" : {
+            "description" : "Presence counts are zeroed."
+          },
+          "401" : {
+            "description" : "The caller is not signed in.",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/RequiresLoginResponse"
+                }
+              }
+            }
+          },
+          "403" : {
+            "description" : "The caller lacks marcel:admin.",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/MissingScopeResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/__marcel/admin/promotion" : {
+      "get" : {
+        "description" : "Whether the app is its writer yet.",
+        "operationId" : "promotionStatus",
+        "responses" : {
+          "200" : {
+            "description" : "",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/PromotionResponse"
+                }
+              }
+            }
+          },
+          "401" : {
+            "description" : "The caller is not signed in.",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/RequiresLoginResponse"
+                }
+              }
+            }
+          },
+          "403" : {
+            "description" : "The caller lacks marcel:admin.",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/MissingScopeResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/__marcel/admin/promote" : {
+      "post" : {
+        "description" : "Make the app its writer: write its boot state to the canonical log, then admit writes and start jobs. Repeating it after success writes nothing.",
+        "operationId" : "promote",
+        "responses" : {
+          "200" : {
+            "description" : "",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/PromotionResponse"
+                }
+              }
+            }
+          },
+          "401" : {
+            "description" : "The caller is not signed in.",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/RequiresLoginResponse"
+                }
+              }
+            }
+          },
+          "403" : {
+            "description" : "The caller lacks marcel:admin.",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/MissingScopeResponse"
+                }
+              }
+            }
+          },
+          "503" : {
+            "description" : "The app did not become the writer.",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/PromotionFailedResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/__marcel/admin/access" : {
+      "get" : {
+        "description" : "The app's people, scope registry and declared access policy, for operators.",
+        "operationId" : "appAccess",
+        "responses" : {
+          "200" : {
+            "description" : "",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/AppAccessOverview"
+                }
+              }
+            }
+          },
+          "401" : {
+            "description" : "The caller sent no valid token.",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/RequiresLoginResponse"
+                }
+              }
+            }
+          },
+          "403" : {
+            "description" : "The caller is a signed-in user.",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/SupervisorOnlyResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components" : {
+    "schemas" : {
+      "AccessPolicyOverview" : {
+        "title" : "AccessPolicyOverview",
+        "type" : "object",
+        "required" : [
+          "entry",
+          "authorities",
+          "builderScopes"
+        ],
+        "properties" : {
+          "entry" : {
+            "$ref" : "#/components/schemas/EntryOverview"
+          },
+          "authorities" : {
+            "description" : "The people authority each declared role grants while its holder is Active.",
+            "type" : "array",
+            "items" : {
+              "$ref" : "#/components/schemas/PeopleAuthority"
+            }
+          },
+          "builderScopes" : {
+            "description" : "Every scope the app builder receives, marcel:admin included.",
+            "type" : "array",
+            "items" : {
+              "type" : "string"
+            }
+          }
+        }
+      },
+      "AppAccessOverview" : {
+        "title" : "AppAccessOverview",
+        "description" : "Who can use the app, which scopes it knows and its declared access policy.",
+        "type" : "object",
+        "required" : [
+          "people",
+          "scopes",
+          "policy"
+        ],
+        "properties" : {
+          "people" : {
+            "type" : "array",
+            "items" : {
+              "$ref" : "#/components/schemas/InspectedPerson"
+            }
+          },
+          "scopes" : {
+            "description" : "The app's scope registry followed by the framework-reserved scopes.",
+            "type" : "array",
+            "items" : {
+              "$ref" : "#/components/schemas/RegisteredScope"
+            }
+          },
+          "policy" : {
+            "$ref" : "#/components/schemas/AccessPolicyOverview"
+          }
+        }
+      },
+      "AppSchema" : {
+        "title" : "AppSchema",
+        "type" : "object",
+        "required" : [
+          "entities",
+          "commands",
+          "secrets",
+          "crons",
+          "queries",
+          "webhooks",
+          "presenceTimeoutMs"
+        ],
+        "properties" : {
+          "entities" : {
+            "type" : "array",
+            "items" : {
+              "$ref" : "#/components/schemas/AppSchemaEntity"
+            }
+          },
+          "commands" : {
+            "type" : "array",
+            "items" : {
+              "$ref" : "#/components/schemas/AppSchemaCommand"
+            }
+          },
+          "secrets" : {
+            "type" : "array",
+            "items" : {
+              "$ref" : "#/components/schemas/AppSchemaSecret"
+            }
+          },
+          "crons" : {
+            "type" : "array",
+            "items" : {
+              "$ref" : "#/components/schemas/AppSchemaCron"
+            }
+          },
+          "queries" : {
+            "type" : "array",
+            "items" : {
+              "$ref" : "#/components/schemas/AppSchemaQuery"
+            }
+          },
+          "webhooks" : {
+            "type" : "array",
+            "items" : {
+              "$ref" : "#/components/schemas/AppSchemaWebhook"
+            }
+          },
+          "presenceTimeoutMs" : {
+            "description" : "The app's presence timeout in milliseconds.",
+            "type" : "integer",
+            "format" : "int64"
+          }
+        }
+      },
+      "AppSchemaCommand" : {
+        "title" : "AppSchemaCommand",
+        "type" : "object",
+        "required" : [
+          "name"
+        ],
+        "properties" : {
+          "name" : {
+            "type" : "string"
+          }
+        }
+      },
+      "AppSchemaCron" : {
+        "title" : "AppSchemaCron",
+        "type" : "object",
+        "required" : [
+          "key",
+          "schedule",
+          "produces",
+          "priority",
+          "remainingRuns"
+        ],
+        "properties" : {
+          "key" : {
+            "type" : "string"
+          },
+          "schedule" : {
+            "type" : "string"
+          },
+          "produces" : {
+            "type" : "array",
+            "items" : {
+              "type" : "string"
+            }
+          },
+          "priority" : {
+            "type" : "integer",
+            "format" : "int32"
+          },
+          "remainingRuns" : {
+            "type" : [
+              "integer",
+              "null"
+            ],
+            "format" : "int32"
+          }
+        }
+      },
+      "AppSchemaEntity" : {
+        "title" : "AppSchemaEntity",
+        "description" : "One entity; uniqueness and fieldConstraints are omitted when empty.",
+        "type" : "object",
+        "required" : [
+          "name",
+          "version",
+          "fields"
+        ],
+        "properties" : {
+          "name" : {
+            "type" : "string"
+          },
+          "version" : {
+            "type" : "integer",
+            "format" : "int32"
+          },
+          "fields" : {
+            "$ref" : "#/components/schemas/Map_FieldDef"
+          },
+          "uniqueness" : {
+            "type" : "array",
+            "items" : {
+              "$ref" : "#/components/schemas/UniqueKey"
+            }
+          },
+          "fieldConstraints" : {
+            "$ref" : "#/components/schemas/Map_List_FieldConstraint"
+          },
+          "visibility" : {
+            "type" : "string"
+          }
+        }
+      },
+      "AppSchemaQuery" : {
+        "title" : "AppSchemaQuery",
+        "type" : "object",
+        "required" : [
+          "name"
+        ],
+        "properties" : {
+          "name" : {
+            "type" : "string"
+          }
+        }
+      },
+      "AppSchemaSecret" : {
+        "title" : "AppSchemaSecret",
+        "type" : "object",
+        "required" : [
+          "name",
+          "description",
+          "present",
+          "masked"
+        ],
+        "properties" : {
+          "name" : {
+            "type" : "string"
+          },
+          "description" : {
+            "type" : "string"
+          },
+          "present" : {
+            "description" : "Whether the app booted with a value.",
+            "type" : "boolean"
+          },
+          "masked" : {
+            "type" : "boolean"
+          }
+        }
+      },
+      "AppSchemaWebhook" : {
+        "title" : "AppSchemaWebhook",
+        "type" : "object",
+        "required" : [
+          "name",
+          "path",
+          "handshake"
+        ],
+        "properties" : {
+          "name" : {
+            "type" : "string"
+          },
+          "path" : {
+            "type" : "string"
+          },
+          "handshake" : {
+            "type" : "string",
+            "enum" : [
+              "none",
+              "metaHub",
+              "slackUrlVerification"
+            ]
+          }
+        }
+      },
+      "Arg" : {
+        "title" : "Arg",
+        "oneOf" : [
+          {
+            "$ref" : "#/components/schemas/ArgCount"
+          },
+          {
+            "$ref" : "#/components/schemas/ArgDate"
+          },
+          {
+            "$ref" : "#/components/schemas/ArgInstant"
+          },
+          {
+            "$ref" : "#/components/schemas/ArgMoney"
+          },
+          {
+            "$ref" : "#/components/schemas/ArgNumber"
+          },
+          {
+            "$ref" : "#/components/schemas/ArgText"
+          },
+          {
+            "$ref" : "#/components/schemas/ArgTranslated"
+          }
+        ],
+        "discriminator" : {
+          "propertyName" : "kind",
+          "mapping" : {
+            "count" : "#/components/schemas/ArgCount",
+            "date" : "#/components/schemas/ArgDate",
+            "instant" : "#/components/schemas/ArgInstant",
+            "money" : "#/components/schemas/ArgMoney",
+            "number" : "#/components/schemas/ArgNumber",
+            "text" : "#/components/schemas/ArgText",
+            "translated" : "#/components/schemas/ArgTranslated"
+          }
+        }
+      },
+      "ArgCount" : {
+        "title" : "ArgCount",
+        "type" : "object",
+        "required" : [
+          "value",
+          "kind"
+        ],
+        "properties" : {
+          "value" : {
+            "type" : "integer",
+            "format" : "int64"
+          },
+          "kind" : {
+            "type" : "string",
+            "const" : "count"
+          }
+        }
+      },
+      "ArgDate" : {
+        "title" : "ArgDate",
+        "type" : "object",
+        "required" : [
+          "value",
+          "kind"
+        ],
+        "properties" : {
+          "value" : {
+            "type" : "string",
+            "format" : "date"
+          },
+          "kind" : {
+            "type" : "string",
+            "const" : "date"
+          }
+        }
+      },
+      "ArgInstant" : {
+        "title" : "ArgInstant",
+        "type" : "object",
+        "required" : [
+          "value",
+          "kind"
+        ],
+        "properties" : {
+          "value" : {
+            "type" : "integer",
+            "format" : "int64"
+          },
+          "kind" : {
+            "type" : "string",
+            "const" : "instant"
+          }
+        }
+      },
+      "ArgMoney" : {
+        "title" : "ArgMoney",
+        "type" : "object",
+        "required" : [
+          "cents",
+          "currency",
+          "kind"
+        ],
+        "properties" : {
+          "cents" : {
+            "type" : "integer",
+            "format" : "int64"
+          },
+          "currency" : {
+            "type" : "string"
+          },
+          "kind" : {
+            "type" : "string",
+            "const" : "money"
+          }
+        }
+      },
+      "ArgNumber" : {
+        "title" : "ArgNumber",
+        "type" : "object",
+        "required" : [
+          "value",
+          "kind"
+        ],
+        "properties" : {
+          "value" : {
+            "type" : "number"
+          },
+          "kind" : {
+            "type" : "string",
+            "const" : "number"
+          }
+        }
+      },
+      "ArgText" : {
+        "title" : "ArgText",
+        "type" : "object",
+        "required" : [
+          "value",
+          "kind"
+        ],
+        "properties" : {
+          "value" : {
+            "type" : "string"
+          },
+          "monthFormat" : {
+            "type" : "string",
+            "enum" : [
+              "monthYear",
+              "shortMonthYear"
+            ]
+          },
+          "kind" : {
+            "type" : "string",
+            "const" : "text"
+          }
+        }
+      },
+      "ArgTranslated" : {
+        "title" : "ArgTranslated",
+        "type" : "object",
+        "required" : [
+          "value",
+          "kind"
+        ],
+        "properties" : {
+          "value" : {
+            "type" : "string"
+          },
+          "kind" : {
+            "type" : "string",
+            "const" : "translated"
+          }
+        }
+      },
+      "BootstrapCredentialsRejectedResponse" : {
+        "title" : "BootstrapCredentialsRejectedResponse",
+        "description" : "The app rejected the credentials; the message is its sentence for the user.",
+        "type" : "object",
+        "required" : [
+          "error",
+          "message"
+        ],
+        "properties" : {
+          "error" : {
+            "type" : "string",
+            "enum" : [
+              "PASSWORD_REQUIRED",
+              "PASSWORD_TOO_SHORT",
+              "NO_LOGIN_METHOD"
+            ]
+          },
+          "message" : {
+            "type" : "string"
+          }
+        }
+      },
+      "BootstrapForbiddenResponse" : {
+        "title" : "BootstrapForbiddenResponse",
+        "description" : "The app does not allow this bootstrap: BOOTSTRAP_NOT_NEEDED when it needs no first admin, BOOTSTRAP_NOT_CONFIGURED when it has no bootstrap token, INVALID_BOOTSTRAP_TOKEN when the token does not match, METHOD_NOT_ENABLED for a password without email sign-in.",
+        "type" : "object",
+        "required" : [
+          "error"
+        ],
+        "properties" : {
+          "error" : {
+            "type" : "string",
+            "enum" : [
+              "BOOTSTRAP_NOT_NEEDED",
+              "BOOTSTRAP_NOT_CONFIGURED",
+              "INVALID_BOOTSTRAP_TOKEN",
+              "METHOD_NOT_ENABLED"
+            ]
+          }
+        }
+      },
+      "BootstrapRequest" : {
+        "title" : "BootstrapRequest",
+        "type" : "object",
+        "required" : [
+          "token",
+          "email"
+        ],
+        "properties" : {
+          "token" : {
+            "type" : "string"
+          },
+          "email" : {
+            "description" : "Email address; surrounding whitespace is trimmed and letters are lowercased",
+            "type" : "string"
+          },
+          "password" : {
+            "type" : [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "BootstrapResponse" : {
+        "title" : "BootstrapResponse",
+        "oneOf" : [
+          {
+            "$ref" : "#/components/schemas/BootstrapResponseClaimed"
+          },
+          {
+            "$ref" : "#/components/schemas/BootstrapResponseSignedIn"
+          }
+        ]
+      },
+      "BootstrapResponseClaimed" : {
+        "title" : "BootstrapResponseClaimed",
+        "type" : "object",
+        "required" : [
+          "ok",
+          "user"
+        ],
+        "properties" : {
+          "ok" : {
+            "type" : "boolean",
+            "enum" : [
+              true
+            ]
+          },
+          "user" : {
+            "$ref" : "#/components/schemas/User"
+          }
+        }
+      },
+      "BootstrapResponseSignedIn" : {
+        "title" : "BootstrapResponseSignedIn",
+        "type" : "object",
+        "required" : [
+          "user",
+          "token"
+        ],
+        "properties" : {
+          "user" : {
+            "$ref" : "#/components/schemas/User"
+          },
+          "token" : {
+            "type" : "string"
+          }
+        }
+      },
+      "BootstrapStatusResponse" : {
+        "title" : "BootstrapStatusResponse",
+        "type" : "object",
+        "required" : [
+          "needsFirstAdmin",
+          "claimMode",
+          "socialMethods",
+          "emailEnabled"
+        ],
+        "properties" : {
+          "needsFirstAdmin" : {
+            "description" : "Whether the app still needs its first admin to be created or claimed.",
+            "type" : "boolean"
+          },
+          "claimMode" : {
+            "description" : "Whether the app declares its first-admin scopes: the first admin is granted those scopes by email, and the app needs one until a user holds all of them.",
+            "type" : "boolean"
+          },
+          "socialMethods" : {
+            "description" : "The enabled social login methods, sorted by name.",
+            "type" : "array",
+            "items" : {
+              "$ref" : "#/components/schemas/LoginMethod"
+            }
+          },
+          "emailEnabled" : {
+            "description" : "Whether email and password sign-in is enabled.",
+            "type" : "boolean"
+          }
+        }
+      },
+      "EntryOverview" : {
+        "title" : "EntryOverview",
+        "oneOf" : [
+          {
+            "$ref" : "#/components/schemas/EntryOverviewApprovalRequired"
+          },
+          {
+            "$ref" : "#/components/schemas/EntryOverviewInviteOnly"
+          },
+          {
+            "$ref" : "#/components/schemas/EntryOverviewOpenSignUp"
+          }
+        ],
+        "discriminator" : {
+          "propertyName" : "kind",
+          "mapping" : {
+            "ApprovalRequired" : "#/components/schemas/EntryOverviewApprovalRequired",
+            "InviteOnly" : "#/components/schemas/EntryOverviewInviteOnly",
+            "OpenSignUp" : "#/components/schemas/EntryOverviewOpenSignUp"
+          }
+        }
+      },
+      "EntryOverviewApprovalRequired" : {
+        "title" : "EntryOverviewApprovalRequired",
+        "type" : "object",
+        "required" : [
+          "roles",
+          "deciderRoles",
+          "kind"
+        ],
+        "properties" : {
+          "roles" : {
+            "type" : "array",
+            "items" : {
+              "type" : "string"
+            }
+          },
+          "deciderRoles" : {
+            "type" : "array",
+            "items" : {
+              "type" : "string"
+            }
+          },
+          "kind" : {
+            "type" : "string",
+            "const" : "ApprovalRequired"
+          }
+        }
+      },
+      "EntryOverviewInviteOnly" : {
+        "title" : "EntryOverviewInviteOnly",
+        "type" : "object",
+        "required" : [
+          "kind"
+        ],
+        "properties" : {
+          "kind" : {
+            "type" : "string",
+            "const" : "InviteOnly"
+          }
+        }
+      },
+      "EntryOverviewOpenSignUp" : {
+        "title" : "EntryOverviewOpenSignUp",
+        "type" : "object",
+        "required" : [
+          "roles",
+          "kind"
+        ],
+        "properties" : {
+          "roles" : {
+            "type" : "array",
+            "items" : {
+              "type" : "string"
+            }
+          },
+          "kind" : {
+            "type" : "string",
+            "const" : "OpenSignUp"
+          }
+        }
+      },
+      "FieldConstraint" : {
+        "title" : "FieldConstraint",
+        "oneOf" : [
+          {
+            "$ref" : "#/components/schemas/FieldConstraintBetween"
+          },
+          {
+            "$ref" : "#/components/schemas/FieldConstraintEmail"
+          },
+          {
+            "$ref" : "#/components/schemas/FieldConstraintHexColor"
+          },
+          {
+            "$ref" : "#/components/schemas/FieldConstraintLocalTime"
+          },
+          {
+            "$ref" : "#/components/schemas/FieldConstraintMaxLength"
+          },
+          {
+            "$ref" : "#/components/schemas/FieldConstraintMinLength"
+          },
+          {
+            "$ref" : "#/components/schemas/FieldConstraintNonBlank"
+          },
+          {
+            "$ref" : "#/components/schemas/FieldConstraintNonNegative"
+          },
+          {
+            "$ref" : "#/components/schemas/FieldConstraintPhone"
+          },
+          {
+            "$ref" : "#/components/schemas/FieldConstraintPositive"
+          },
+          {
+            "$ref" : "#/components/schemas/FieldConstraintSlug"
+          },
+          {
+            "$ref" : "#/components/schemas/FieldConstraintUrl"
+          },
+          {
+            "$ref" : "#/components/schemas/FieldConstraintYearMonth"
+          },
+          {
+            "$ref" : "#/components/schemas/FieldConstraintYearWeek"
+          }
+        ],
+        "discriminator" : {
+          "propertyName" : "kind",
+          "mapping" : {
+            "between" : "#/components/schemas/FieldConstraintBetween",
+            "email" : "#/components/schemas/FieldConstraintEmail",
+            "hexColor" : "#/components/schemas/FieldConstraintHexColor",
+            "localTime" : "#/components/schemas/FieldConstraintLocalTime",
+            "maxLength" : "#/components/schemas/FieldConstraintMaxLength",
+            "minLength" : "#/components/schemas/FieldConstraintMinLength",
+            "nonBlank" : "#/components/schemas/FieldConstraintNonBlank",
+            "nonNegative" : "#/components/schemas/FieldConstraintNonNegative",
+            "phone" : "#/components/schemas/FieldConstraintPhone",
+            "positive" : "#/components/schemas/FieldConstraintPositive",
+            "slug" : "#/components/schemas/FieldConstraintSlug",
+            "url" : "#/components/schemas/FieldConstraintUrl",
+            "yearMonth" : "#/components/schemas/FieldConstraintYearMonth",
+            "yearWeek" : "#/components/schemas/FieldConstraintYearWeek"
+          }
+        }
+      },
+      "FieldConstraintBetween" : {
+        "title" : "FieldConstraintBetween",
+        "type" : "object",
+        "required" : [
+          "min",
+          "max",
+          "kind"
+        ],
+        "properties" : {
+          "min" : {
+            "type" : "integer",
+            "format" : "int32"
+          },
+          "max" : {
+            "type" : "integer",
+            "format" : "int32"
+          },
+          "kind" : {
+            "type" : "string",
+            "const" : "between"
+          }
+        }
+      },
+      "FieldConstraintEmail" : {
+        "title" : "FieldConstraintEmail",
+        "type" : "object",
+        "required" : [
+          "kind"
+        ],
+        "properties" : {
+          "kind" : {
+            "type" : "string",
+            "const" : "email"
+          }
+        }
+      },
+      "FieldConstraintHexColor" : {
+        "title" : "FieldConstraintHexColor",
+        "description" : "Requires # followed by exactly six ASCII hex digits; uppercase is accepted.",
+        "type" : "object",
+        "required" : [
+          "kind"
+        ],
+        "properties" : {
+          "kind" : {
+            "type" : "string",
+            "const" : "hexColor"
+          }
+        }
+      },
+      "FieldConstraintLocalTime" : {
+        "title" : "FieldConstraintLocalTime",
+        "type" : "object",
+        "required" : [
+          "kind"
+        ],
+        "properties" : {
+          "kind" : {
+            "type" : "string",
+            "const" : "localTime"
+          }
+        }
+      },
+      "FieldConstraintMaxLength" : {
+        "title" : "FieldConstraintMaxLength",
+        "type" : "object",
+        "required" : [
+          "n",
+          "kind"
+        ],
+        "properties" : {
+          "n" : {
+            "type" : "integer",
+            "format" : "int32"
+          },
+          "kind" : {
+            "type" : "string",
+            "const" : "maxLength"
+          }
+        }
+      },
+      "FieldConstraintMinLength" : {
+        "title" : "FieldConstraintMinLength",
+        "type" : "object",
+        "required" : [
+          "n",
+          "kind"
+        ],
+        "properties" : {
+          "n" : {
+            "type" : "integer",
+            "format" : "int32"
+          },
+          "kind" : {
+            "type" : "string",
+            "const" : "minLength"
+          }
+        }
+      },
+      "FieldConstraintNonBlank" : {
+        "title" : "FieldConstraintNonBlank",
+        "type" : "object",
+        "required" : [
+          "kind"
+        ],
+        "properties" : {
+          "kind" : {
+            "type" : "string",
+            "const" : "nonBlank"
+          }
+        }
+      },
+      "FieldConstraintNonNegative" : {
+        "title" : "FieldConstraintNonNegative",
+        "type" : "object",
+        "required" : [
+          "kind"
+        ],
+        "properties" : {
+          "kind" : {
+            "type" : "string",
+            "const" : "nonNegative"
+          }
+        }
+      },
+      "FieldConstraintPhone" : {
+        "title" : "FieldConstraintPhone",
+        "type" : "object",
+        "required" : [
+          "kind"
+        ],
+        "properties" : {
+          "kind" : {
+            "type" : "string",
+            "const" : "phone"
+          }
+        }
+      },
+      "FieldConstraintPositive" : {
+        "title" : "FieldConstraintPositive",
+        "type" : "object",
+        "required" : [
+          "kind"
+        ],
+        "properties" : {
+          "kind" : {
+            "type" : "string",
+            "const" : "positive"
+          }
+        }
+      },
+      "FieldConstraintSlug" : {
+        "title" : "FieldConstraintSlug",
+        "type" : "object",
+        "required" : [
+          "kind"
+        ],
+        "properties" : {
+          "kind" : {
+            "type" : "string",
+            "const" : "slug"
+          }
+        }
+      },
+      "FieldConstraintUrl" : {
+        "title" : "FieldConstraintUrl",
+        "type" : "object",
+        "required" : [
+          "kind"
+        ],
+        "properties" : {
+          "kind" : {
+            "type" : "string",
+            "const" : "url"
+          }
+        }
+      },
+      "FieldConstraintYearMonth" : {
+        "title" : "FieldConstraintYearMonth",
+        "description" : "Requires a strict ISO yyyy-MM month; malformed months fail validation.",
+        "type" : "object",
+        "required" : [
+          "kind"
+        ],
+        "properties" : {
+          "kind" : {
+            "type" : "string",
+            "const" : "yearMonth"
+          }
+        }
+      },
+      "FieldConstraintYearWeek" : {
+        "title" : "FieldConstraintYearWeek",
+        "description" : "Requires an ISO week from 0001-W01 through 275760-W37.",
+        "type" : "object",
+        "required" : [
+          "kind"
+        ],
+        "properties" : {
+          "kind" : {
+            "type" : "string",
+            "const" : "yearWeek"
+          }
+        }
+      },
+      "FieldDefinition" : {
+        "title" : "FieldDefinition",
+        "oneOf" : [
+          {
+            "$ref" : "#/components/schemas/FieldDefinitionBoolean"
+          },
+          {
+            "$ref" : "#/components/schemas/FieldDefinitionDate"
+          },
+          {
+            "$ref" : "#/components/schemas/FieldDefinitionDateInterval"
+          },
+          {
+            "$ref" : "#/components/schemas/FieldDefinitionDatetime"
+          },
+          {
+            "$ref" : "#/components/schemas/FieldDefinitionDatetimeInterval"
+          },
+          {
+            "$ref" : "#/components/schemas/FieldDefinitionDuration"
+          },
+          {
+            "$ref" : "#/components/schemas/FieldDefinitionEnum"
+          },
+          {
+            "$ref" : "#/components/schemas/FieldDefinitionFile"
+          },
+          {
+            "$ref" : "#/components/schemas/FieldDefinitionInteger"
+          },
+          {
+            "$ref" : "#/components/schemas/FieldDefinitionJson"
+          },
+          {
+            "$ref" : "#/components/schemas/FieldDefinitionMoney"
+          },
+          {
+            "$ref" : "#/components/schemas/FieldDefinitionMonthInterval"
+          },
+          {
+            "$ref" : "#/components/schemas/FieldDefinitionNumber"
+          },
+          {
+            "$ref" : "#/components/schemas/FieldDefinitionRef"
+          },
+          {
+            "$ref" : "#/components/schemas/FieldDefinitionString"
+          },
+          {
+            "$ref" : "#/components/schemas/FieldDefinitionTimeOfDayInterval"
+          }
+        ],
+        "discriminator" : {
+          "propertyName" : "kind",
+          "mapping" : {
+            "boolean" : "#/components/schemas/FieldDefinitionBoolean",
+            "date" : "#/components/schemas/FieldDefinitionDate",
+            "dateInterval" : "#/components/schemas/FieldDefinitionDateInterval",
+            "datetime" : "#/components/schemas/FieldDefinitionDatetime",
+            "datetimeInterval" : "#/components/schemas/FieldDefinitionDatetimeInterval",
+            "duration" : "#/components/schemas/FieldDefinitionDuration",
+            "enum" : "#/components/schemas/FieldDefinitionEnum",
+            "file" : "#/components/schemas/FieldDefinitionFile",
+            "integer" : "#/components/schemas/FieldDefinitionInteger",
+            "json" : "#/components/schemas/FieldDefinitionJson",
+            "money" : "#/components/schemas/FieldDefinitionMoney",
+            "monthInterval" : "#/components/schemas/FieldDefinitionMonthInterval",
+            "number" : "#/components/schemas/FieldDefinitionNumber",
+            "ref" : "#/components/schemas/FieldDefinitionRef",
+            "string" : "#/components/schemas/FieldDefinitionString",
+            "timeOfDayInterval" : "#/components/schemas/FieldDefinitionTimeOfDayInterval"
+          }
+        }
+      },
+      "FieldDefinitionBoolean" : {
+        "title" : "FieldDefinitionBoolean",
+        "type" : "object",
+        "required" : [
+          "required",
+          "default",
+          "kind"
+        ],
+        "properties" : {
+          "required" : {
+            "type" : "boolean"
+          },
+          "default" : {
+            "type" : [
+              "boolean",
+              "null"
+            ]
+          },
+          "kind" : {
+            "type" : "string",
+            "const" : "boolean"
+          }
+        }
+      },
+      "FieldDefinitionDate" : {
+        "title" : "FieldDefinitionDate",
+        "type" : "object",
+        "required" : [
+          "required",
+          "default",
+          "kind"
+        ],
+        "properties" : {
+          "required" : {
+            "type" : "boolean"
+          },
+          "default" : {
+            "type" : [
+              "string",
+              "null"
+            ]
+          },
+          "kind" : {
+            "type" : "string",
+            "const" : "date"
+          }
+        }
+      },
+      "FieldDefinitionDateInterval" : {
+        "title" : "FieldDefinitionDateInterval",
+        "type" : "object",
+        "required" : [
+          "required",
+          "end",
+          "default",
+          "kind"
+        ],
+        "properties" : {
+          "required" : {
+            "type" : "boolean"
+          },
+          "end" : {
+            "$ref" : "#/components/schemas/IntervalEnd"
+          },
+          "default" : {
+            "description" : "The end is the day after the last day, so it is after the start.",
+            "type" : [
+              "object",
+              "null"
+            ],
+            "required" : [
+              "start",
+              "end"
+            ],
+            "properties" : {
+              "start" : {
+                "type" : "string",
+                "pattern" : "^(?:[0-9]{4}|\\+[0-9]{5,10}|-[0-9]{4,10})-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12][0-9]|3[01])$"
+              },
+              "end" : {
+                "type" : "string",
+                "pattern" : "^(?:[0-9]{4}|\\+[0-9]{5,10}|-[0-9]{4,10})-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12][0-9]|3[01])$"
+              }
+            }
+          },
+          "kind" : {
+            "type" : "string",
+            "const" : "dateInterval"
+          }
+        }
+      },
+      "FieldDefinitionDatetime" : {
+        "title" : "FieldDefinitionDatetime",
+        "type" : "object",
+        "required" : [
+          "required",
+          "default",
+          "kind"
+        ],
+        "properties" : {
+          "required" : {
+            "type" : "boolean"
+          },
+          "default" : {
+            "type" : [
+              "integer",
+              "null"
+            ],
+            "format" : "int64"
+          },
+          "kind" : {
+            "type" : "string",
+            "const" : "datetime"
+          }
+        }
+      },
+      "FieldDefinitionDatetimeInterval" : {
+        "title" : "FieldDefinitionDatetimeInterval",
+        "type" : "object",
+        "required" : [
+          "required",
+          "default",
+          "kind"
+        ],
+        "properties" : {
+          "required" : {
+            "type" : "boolean"
+          },
+          "default" : {
+            "description" : "The end is exclusive and after the start.",
+            "type" : [
+              "object",
+              "null"
+            ],
+            "required" : [
+              "start",
+              "end"
+            ],
+            "properties" : {
+              "start" : {
+                "description" : "Milliseconds since the Unix epoch",
+                "type" : "integer",
+                "format" : "int64"
+              },
+              "end" : {
+                "description" : "Milliseconds since the Unix epoch",
+                "type" : "integer",
+                "format" : "int64"
+              }
+            }
+          },
+          "kind" : {
+            "type" : "string",
+            "const" : "datetimeInterval"
+          }
+        }
+      },
+      "FieldDefinitionDuration" : {
+        "title" : "FieldDefinitionDuration",
+        "type" : "object",
+        "required" : [
+          "required",
+          "default",
+          "kind"
+        ],
+        "properties" : {
+          "required" : {
+            "type" : "boolean"
+          },
+          "default" : {
+            "type" : [
+              "integer",
+              "null"
+            ],
+            "format" : "int64"
+          },
+          "kind" : {
+            "type" : "string",
+            "const" : "duration"
+          }
+        }
+      },
+      "FieldDefinitionEnum" : {
+        "title" : "FieldDefinitionEnum",
+        "type" : "object",
+        "required" : [
+          "required",
+          "enumName",
+          "values",
+          "default",
+          "kind"
+        ],
+        "properties" : {
+          "required" : {
+            "type" : "boolean"
+          },
+          "enumName" : {
+            "description" : "The Scala enum's name.",
+            "type" : "string"
+          },
+          "values" : {
+            "type" : "array",
+            "items" : {
+              "type" : "string"
+            }
+          },
+          "default" : {
+            "type" : [
+              "string",
+              "null"
+            ]
+          },
+          "kind" : {
+            "type" : "string",
+            "const" : "enum"
+          }
+        }
+      },
+      "FieldDefinitionFile" : {
+        "title" : "FieldDefinitionFile",
+        "type" : "object",
+        "required" : [
+          "required",
+          "kind"
+        ],
+        "properties" : {
+          "required" : {
+            "type" : "boolean"
+          },
+          "kind" : {
+            "type" : "string",
+            "const" : "file"
+          }
+        }
+      },
+      "FieldDefinitionInteger" : {
+        "title" : "FieldDefinitionInteger",
+        "type" : "object",
+        "required" : [
+          "required",
+          "default",
+          "kind"
+        ],
+        "properties" : {
+          "required" : {
+            "type" : "boolean"
+          },
+          "default" : {
+            "type" : [
+              "number",
+              "null"
+            ],
+            "format" : "double"
+          },
+          "kind" : {
+            "type" : "string",
+            "const" : "integer"
+          }
+        }
+      },
+      "FieldDefinitionJson" : {
+        "title" : "FieldDefinitionJson",
+        "type" : "object",
+        "required" : [
+          "required",
+          "kind"
+        ],
+        "properties" : {
+          "required" : {
+            "type" : "boolean"
+          },
+          "kind" : {
+            "type" : "string",
+            "const" : "json"
+          }
+        }
+      },
+      "FieldDefinitionMoney" : {
+        "title" : "FieldDefinitionMoney",
+        "type" : "object",
+        "required" : [
+          "required",
+          "currency",
+          "default",
+          "kind"
+        ],
+        "properties" : {
+          "required" : {
+            "type" : "boolean"
+          },
+          "currency" : {
+            "type" : "string"
+          },
+          "default" : {
+            "type" : [
+              "integer",
+              "null"
+            ],
+            "format" : "int64"
+          },
+          "kind" : {
+            "type" : "string",
+            "const" : "money"
+          }
+        }
+      },
+      "FieldDefinitionMonthInterval" : {
+        "title" : "FieldDefinitionMonthInterval",
+        "type" : "object",
+        "required" : [
+          "required",
+          "end",
+          "default",
+          "kind"
+        ],
+        "properties" : {
+          "required" : {
+            "type" : "boolean"
+          },
+          "end" : {
+            "$ref" : "#/components/schemas/IntervalEnd"
+          },
+          "default" : {
+            "description" : "The end is the month after the last month, so it is after the start.",
+            "type" : [
+              "object",
+              "null"
+            ],
+            "required" : [
+              "start",
+              "end"
+            ],
+            "properties" : {
+              "start" : {
+                "type" : "string",
+                "pattern" : "^(?:[0-9]{4}|\\+[0-9]{5,10}|-[0-9]{4,10})-(?:0[1-9]|1[0-2])$"
+              },
+              "end" : {
+                "type" : "string",
+                "pattern" : "^(?:[0-9]{4}|\\+[0-9]{5,10}|-[0-9]{4,10})-(?:0[1-9]|1[0-2])$"
+              }
+            }
+          },
+          "kind" : {
+            "type" : "string",
+            "const" : "monthInterval"
+          }
+        }
+      },
+      "FieldDefinitionNumber" : {
+        "title" : "FieldDefinitionNumber",
+        "type" : "object",
+        "required" : [
+          "required",
+          "default",
+          "kind"
+        ],
+        "properties" : {
+          "required" : {
+            "type" : "boolean"
+          },
+          "default" : {
+            "type" : [
+              "number",
+              "null"
+            ],
+            "format" : "double"
+          },
+          "kind" : {
+            "type" : "string",
+            "const" : "number"
+          }
+        }
+      },
+      "FieldDefinitionRef" : {
+        "title" : "FieldDefinitionRef",
+        "type" : "object",
+        "required" : [
+          "required",
+          "entity",
+          "kind"
+        ],
+        "properties" : {
+          "required" : {
+            "type" : "boolean"
+          },
+          "entity" : {
+            "type" : "string"
+          },
+          "onDelete" : {
+            "$ref" : "#/components/schemas/OnDeleteRule"
+          },
+          "kind" : {
+            "type" : "string",
+            "const" : "ref"
+          }
+        }
+      },
+      "FieldDefinitionString" : {
+        "title" : "FieldDefinitionString",
+        "type" : "object",
+        "required" : [
+          "required",
+          "default",
+          "kind"
+        ],
+        "properties" : {
+          "required" : {
+            "type" : "boolean"
+          },
+          "default" : {
+            "type" : [
+              "string",
+              "null"
+            ]
+          },
+          "kind" : {
+            "type" : "string",
+            "const" : "string"
+          }
+        }
+      },
+      "FieldDefinitionTimeOfDayInterval" : {
+        "title" : "FieldDefinitionTimeOfDayInterval",
+        "type" : "object",
+        "required" : [
+          "required",
+          "default",
+          "kind"
+        ],
+        "properties" : {
+          "required" : {
+            "type" : "boolean"
+          },
+          "default" : {
+            "description" : "The end is exclusive and differs from the start; an end before the start is on the next day.",
+            "type" : [
+              "object",
+              "null"
+            ],
+            "required" : [
+              "start",
+              "end"
+            ],
+            "properties" : {
+              "start" : {
+                "type" : "string",
+                "pattern" : "^(?:[01][0-9]|2[0-3]):[0-5][0-9](?::[0-5][0-9](?:\\.[0-9]{0,9})?)?$"
+              },
+              "end" : {
+                "type" : "string",
+                "pattern" : "^(?:[01][0-9]|2[0-3]):[0-5][0-9](?::[0-5][0-9](?:\\.[0-9]{0,9})?)?$"
+              }
+            }
+          },
+          "kind" : {
+            "type" : "string",
+            "const" : "timeOfDayInterval"
+          }
+        }
+      },
+      "InspectedPerson" : {
+        "title" : "InspectedPerson",
+        "type" : "object",
+        "required" : [
+          "email",
+          "standing",
+          "roles",
+          "heldScopes",
+          "signInMethods"
+        ],
+        "properties" : {
+          "email" : {
+            "description" : "Email address; surrounding whitespace is trimmed and letters are lowercased",
+            "type" : "string"
+          },
+          "standing" : {
+            "$ref" : "#/components/schemas/InspectedStanding"
+          },
+          "roles" : {
+            "description" : "App roles held, invited with, or held before removal, by scope identifier.",
+            "type" : "array",
+            "items" : {
+              "type" : "string"
+            }
+          },
+          "heldScopes" : {
+            "description" : "Every scope on the person's User, reserved ones included; inert unless Active.",
+            "type" : "array",
+            "items" : {
+              "type" : "string"
+            }
+          },
+          "signInMethods" : {
+            "description" : "A password, when one is set, and each linked provider.",
+            "type" : "array",
+            "items" : {
+              "$ref" : "#/components/schemas/SignInMethod"
+            }
+          }
+        }
+      },
+      "InspectedStanding" : {
+        "title" : "InspectedStanding",
+        "oneOf" : [
+          {
+            "$ref" : "#/components/schemas/InspectedStandingActive"
+          },
+          {
+            "$ref" : "#/components/schemas/InspectedStandingAwaitingApproval"
+          },
+          {
+            "$ref" : "#/components/schemas/InspectedStandingBlocked"
+          },
+          {
+            "$ref" : "#/components/schemas/InspectedStandingDeclined"
+          },
+          {
+            "$ref" : "#/components/schemas/InspectedStandingInvited"
+          },
+          {
+            "$ref" : "#/components/schemas/InspectedStandingNeverAdmitted"
+          },
+          {
+            "$ref" : "#/components/schemas/InspectedStandingRemoved"
+          }
+        ],
+        "discriminator" : {
+          "propertyName" : "kind",
+          "mapping" : {
+            "Active" : "#/components/schemas/InspectedStandingActive",
+            "AwaitingApproval" : "#/components/schemas/InspectedStandingAwaitingApproval",
+            "Blocked" : "#/components/schemas/InspectedStandingBlocked",
+            "Declined" : "#/components/schemas/InspectedStandingDeclined",
+            "Invited" : "#/components/schemas/InspectedStandingInvited",
+            "NeverAdmitted" : "#/components/schemas/InspectedStandingNeverAdmitted",
+            "Removed" : "#/components/schemas/InspectedStandingRemoved"
+          }
+        }
+      },
+      "InspectedStandingActive" : {
+        "title" : "InspectedStandingActive",
+        "type" : "object",
+        "required" : [
+          "kind"
+        ],
+        "properties" : {
+          "kind" : {
+            "type" : "string",
+            "const" : "Active"
+          }
+        }
+      },
+      "InspectedStandingAwaitingApproval" : {
+        "title" : "InspectedStandingAwaitingApproval",
+        "type" : "object",
+        "required" : [
+          "kind"
+        ],
+        "properties" : {
+          "kind" : {
+            "type" : "string",
+            "const" : "AwaitingApproval"
+          }
+        }
+      },
+      "InspectedStandingBlocked" : {
+        "title" : "InspectedStandingBlocked",
+        "type" : "object",
+        "required" : [
+          "kind"
+        ],
+        "properties" : {
+          "kind" : {
+            "type" : "string",
+            "const" : "Blocked"
+          }
+        }
+      },
+      "InspectedStandingDeclined" : {
+        "title" : "InspectedStandingDeclined",
+        "type" : "object",
+        "required" : [
+          "kind"
+        ],
+        "properties" : {
+          "kind" : {
+            "type" : "string",
+            "const" : "Declined"
+          }
+        }
+      },
+      "InspectedStandingInvited" : {
+        "title" : "InspectedStandingInvited",
+        "type" : "object",
+        "required" : [
+          "delivery",
+          "kind"
+        ],
+        "properties" : {
+          "delivery" : {
+            "$ref" : "#/components/schemas/InvitationDelivery"
+          },
+          "kind" : {
+            "type" : "string",
+            "const" : "Invited"
+          }
+        }
+      },
+      "InspectedStandingNeverAdmitted" : {
+        "title" : "InspectedStandingNeverAdmitted",
+        "type" : "object",
+        "required" : [
+          "kind"
+        ],
+        "properties" : {
+          "kind" : {
+            "type" : "string",
+            "const" : "NeverAdmitted"
+          }
+        }
+      },
+      "InspectedStandingRemoved" : {
+        "title" : "InspectedStandingRemoved",
+        "type" : "object",
+        "required" : [
+          "kind"
+        ],
+        "properties" : {
+          "kind" : {
+            "type" : "string",
+            "const" : "Removed"
+          }
+        }
+      },
+      "InternalErrorResponse" : {
+        "title" : "InternalErrorResponse",
+        "description" : "The app failed unexpectedly; its log has the cause.",
+        "type" : "object",
+        "required" : [
+          "error",
+          "message"
+        ],
+        "properties" : {
+          "error" : {
+            "type" : "string",
+            "enum" : [
+              "INTERNAL_ERROR",
+              "REGISTER_LOOKUP_FAILED"
+            ]
+          },
+          "message" : {
+            "type" : "string"
+          }
+        }
+      },
+      "IntervalEnd" : {
+        "title" : "IntervalEnd",
+        "description" : "Which end a person names: the last one included, or the one it ends on.",
+        "type" : "string",
+        "enum" : [
+          "inclusive",
+          "exclusive"
+        ]
+      },
+      "InvalidRequestBodyResponse" : {
+        "title" : "InvalidRequestBodyResponse",
+        "description" : "The app could not read the request body; the message names the problem.",
+        "type" : "object",
+        "required" : [
+          "error",
+          "message"
+        ],
+        "properties" : {
+          "error" : {
+            "type" : "string",
+            "enum" : [
+              "INVALID_REQUEST_BODY"
+            ]
+          },
+          "message" : {
+            "type" : "string"
+          }
+        }
+      },
+      "InvitationDelivery" : {
+        "title" : "InvitationDelivery",
+        "type" : "string",
+        "enum" : [
+          "Pending",
+          "Sent",
+          "Failed"
+        ]
+      },
+      "LoginMethod" : {
+        "title" : "LoginMethod",
+        "type" : "string",
+        "enum" : [
+          "email",
+          "google",
+          "github"
+        ]
+      },
+      "ManagementReach" : {
+        "title" : "ManagementReach",
+        "type" : "string",
+        "enum" : [
+          "Nobody",
+          "WithinAssignableRoles",
+          "Everyone"
+        ]
+      },
+      "Map_Arg" : {
+        "title" : "Map_Arg",
+        "type" : "object",
+        "additionalProperties" : {
+          "$ref" : "#/components/schemas/Arg"
+        }
+      },
+      "Map_FieldDef" : {
+        "title" : "Map_FieldDef",
+        "type" : "object",
+        "additionalProperties" : {
+          "$ref" : "#/components/schemas/FieldDefinition"
+        }
+      },
+      "Map_List_FieldConstraint" : {
+        "title" : "Map_List_FieldConstraint",
+        "type" : "object",
+        "additionalProperties" : {
+          "type" : "array",
+          "items" : {
+            "$ref" : "#/components/schemas/FieldConstraint"
+          }
+        }
+      },
+      "Message" : {
+        "title" : "Message",
+        "oneOf" : [
+          {
+            "$ref" : "#/components/schemas/MessagePlural"
+          },
+          {
+            "$ref" : "#/components/schemas/MessageText"
+          }
+        ],
+        "discriminator" : {
+          "propertyName" : "kind",
+          "mapping" : {
+            "plural" : "#/components/schemas/MessagePlural",
+            "text" : "#/components/schemas/MessageText"
+          }
+        }
+      },
+      "MessagePlural" : {
+        "title" : "MessagePlural",
+        "type" : "object",
+        "required" : [
+          "count",
+          "one",
+          "other",
+          "kind"
+        ],
+        "properties" : {
+          "count" : {
+            "type" : "integer",
+            "format" : "int64"
+          },
+          "one" : {
+            "type" : "string"
+          },
+          "other" : {
+            "type" : "string"
+          },
+          "args" : {
+            "$ref" : "#/components/schemas/Map_Arg"
+          },
+          "context" : {
+            "type" : "string"
+          },
+          "kind" : {
+            "type" : "string",
+            "const" : "plural"
+          }
+        }
+      },
+      "MessageText" : {
+        "title" : "MessageText",
+        "type" : "object",
+        "required" : [
+          "source",
+          "kind"
+        ],
+        "properties" : {
+          "source" : {
+            "type" : "string"
+          },
+          "args" : {
+            "$ref" : "#/components/schemas/Map_Arg"
+          },
+          "context" : {
+            "type" : "string"
+          },
+          "kind" : {
+            "type" : "string",
+            "const" : "text"
+          }
+        }
+      },
+      "MissingScopeResponse" : {
+        "title" : "MissingScopeResponse",
+        "description" : "The signed-in user does not hold the scope the route requires.",
+        "type" : "object",
+        "required" : [
+          "error",
+          "scope"
+        ],
+        "properties" : {
+          "error" : {
+            "type" : "string",
+            "enum" : [
+              "MISSING_SCOPE"
+            ]
+          },
+          "scope" : {
+            "type" : "string"
+          }
+        }
+      },
+      "NextWakeResponse" : {
+        "title" : "NextWakeResponse",
+        "type" : "object",
+        "required" : [
+          "nextWakeAt",
+          "activeAttempts"
+        ],
+        "properties" : {
+          "nextWakeAt" : {
+            "description" : "The earliest pending job deadline in epoch milliseconds; null when none is pending.",
+            "type" : [
+              "integer",
+              "null"
+            ],
+            "format" : "int64"
+          },
+          "activeAttempts" : {
+            "type" : "integer",
+            "format" : "int32"
+          }
+        }
+      },
+      "OnDeleteRule" : {
+        "title" : "OnDeleteRule",
+        "type" : "string",
+        "enum" : [
+          "cascade",
+          "restrict",
+          "nullify"
+        ]
+      },
+      "OperationError" : {
+        "title" : "OperationError",
+        "oneOf" : [
+          {
+            "$ref" : "#/components/schemas/OperationErrorConflict"
+          },
+          {
+            "$ref" : "#/components/schemas/OperationErrorDefect"
+          },
+          {
+            "$ref" : "#/components/schemas/OperationErrorField"
+          },
+          {
+            "$ref" : "#/components/schemas/OperationErrorForm"
+          },
+          {
+            "$ref" : "#/components/schemas/OperationErrorPermission"
+          },
+          {
+            "$ref" : "#/components/schemas/OperationErrorReference"
+          }
+        ],
+        "discriminator" : {
+          "propertyName" : "kind",
+          "mapping" : {
+            "conflict" : "#/components/schemas/OperationErrorConflict",
+            "defect" : "#/components/schemas/OperationErrorDefect",
+            "field" : "#/components/schemas/OperationErrorField",
+            "form" : "#/components/schemas/OperationErrorForm",
+            "permission" : "#/components/schemas/OperationErrorPermission",
+            "reference" : "#/components/schemas/OperationErrorReference"
+          }
+        }
+      },
+      "OperationErrorConflict" : {
+        "title" : "OperationErrorConflict",
+        "type" : "object",
+        "required" : [
+          "code",
+          "message",
+          "kind"
+        ],
+        "properties" : {
+          "field" : {
+            "type" : "string"
+          },
+          "code" : {
+            "type" : "string"
+          },
+          "message" : {
+            "$ref" : "#/components/schemas/Message"
+          },
+          "text" : {
+            "type" : "string"
+          },
+          "kind" : {
+            "type" : "string",
+            "const" : "conflict"
+          }
+        }
+      },
+      "OperationErrorDefect" : {
+        "title" : "OperationErrorDefect",
+        "type" : "object",
+        "required" : [
+          "code",
+          "message",
+          "kind"
+        ],
+        "properties" : {
+          "code" : {
+            "type" : "string"
+          },
+          "message" : {
+            "$ref" : "#/components/schemas/Message"
+          },
+          "text" : {
+            "type" : "string"
+          },
+          "kind" : {
+            "type" : "string",
+            "const" : "defect"
+          }
+        }
+      },
+      "OperationErrorField" : {
+        "title" : "OperationErrorField",
+        "type" : "object",
+        "required" : [
+          "field",
+          "code",
+          "message",
+          "kind"
+        ],
+        "properties" : {
+          "field" : {
+            "type" : "string"
+          },
+          "code" : {
+            "type" : "string"
+          },
+          "message" : {
+            "$ref" : "#/components/schemas/Message"
+          },
+          "text" : {
+            "type" : "string"
+          },
+          "kind" : {
+            "type" : "string",
+            "const" : "field"
+          }
+        }
+      },
+      "OperationErrorForm" : {
+        "title" : "OperationErrorForm",
+        "type" : "object",
+        "required" : [
+          "code",
+          "message",
+          "kind"
+        ],
+        "properties" : {
+          "code" : {
+            "type" : "string"
+          },
+          "message" : {
+            "$ref" : "#/components/schemas/Message"
+          },
+          "text" : {
+            "type" : "string"
+          },
+          "kind" : {
+            "type" : "string",
+            "const" : "form"
+          }
+        }
+      },
+      "OperationErrorPermission" : {
+        "title" : "OperationErrorPermission",
+        "type" : "object",
+        "required" : [
+          "code",
+          "message",
+          "kind"
+        ],
+        "properties" : {
+          "code" : {
+            "type" : "string"
+          },
+          "message" : {
+            "$ref" : "#/components/schemas/Message"
+          },
+          "text" : {
+            "type" : "string"
+          },
+          "kind" : {
+            "type" : "string",
+            "const" : "permission"
+          }
+        }
+      },
+      "OperationErrorReference" : {
+        "title" : "OperationErrorReference",
+        "type" : "object",
+        "required" : [
+          "entity",
+          "ref",
+          "code",
+          "message",
+          "kind"
+        ],
+        "properties" : {
+          "entity" : {
+            "type" : "string"
+          },
+          "ref" : {
+            "type" : "string"
+          },
+          "code" : {
+            "type" : "string"
+          },
+          "message" : {
+            "$ref" : "#/components/schemas/Message"
+          },
+          "text" : {
+            "type" : "string"
+          },
+          "kind" : {
+            "type" : "string",
+            "const" : "reference"
+          }
+        }
+      },
+      "OperationErrorsResponse" : {
+        "title" : "OperationErrorsResponse",
+        "description" : "The bootstrap command was rejected; each error carries its code.",
+        "type" : "object",
+        "required" : [
+          "errors"
+        ],
+        "properties" : {
+          "errors" : {
+            "type" : "array",
+            "items" : {
+              "$ref" : "#/components/schemas/OperationError"
+            }
+          }
+        }
+      },
+      "PeopleAuthority" : {
+        "title" : "PeopleAuthority",
+        "type" : "object",
+        "required" : [
+          "role",
+          "grants"
+        ],
+        "properties" : {
+          "role" : {
+            "type" : "string"
+          },
+          "grants" : {
+            "$ref" : "#/components/schemas/PeopleGrants"
+          }
+        }
+      },
+      "PeopleGrants" : {
+        "title" : "PeopleGrants",
+        "type" : "object",
+        "required" : [
+          "canInvite",
+          "assignableRoles",
+          "management"
+        ],
+        "properties" : {
+          "canInvite" : {
+            "type" : "boolean"
+          },
+          "assignableRoles" : {
+            "type" : "array",
+            "items" : {
+              "type" : "string"
+            }
+          },
+          "management" : {
+            "$ref" : "#/components/schemas/ManagementReach"
+          }
+        }
+      },
+      "PermissionScopes" : {
+        "title" : "PermissionScopes",
+        "type" : "object",
+        "required" : [
+          "values"
+        ],
+        "properties" : {
+          "values" : {
+            "type" : "array",
+            "items" : {
+              "type" : "string"
+            }
+          }
+        }
+      },
+      "PromotionFailedResponse" : {
+        "title" : "PromotionFailedResponse",
+        "description" : "Promotion did not complete and the app refuses writes. After NOT_WRITTEN the canonical log does not hold the app's boot state; after QUIESCED_BEFORE_PROMOTION it does not either, unless an earlier promote answered OUTCOME_UNKNOWN. After QUIESCED or WRITER_FAILED it does, and a WRITER_FAILED app stops. After OUTCOME_UNKNOWN it may, and promoting again settles it. The app logs the cause.",
+        "type" : "object",
+        "required" : [
+          "error"
+        ],
+        "properties" : {
+          "error" : {
+            "type" : "string",
+            "enum" : [
+              "QUIESCED_BEFORE_PROMOTION",
+              "QUIESCED",
+              "NOT_WRITTEN",
+              "OUTCOME_UNKNOWN",
+              "WRITER_FAILED"
+            ]
+          }
+        }
+      },
+      "PromotionResponse" : {
+        "title" : "PromotionResponse",
+        "description" : "Whether the app is its writer: it admits writes and runs jobs only once promoted. A quiesced app was promoted and refuses writes until it is un-quiesced; an app quiesced before promotion never admits writes.",
+        "type" : "object",
+        "required" : [
+          "status"
+        ],
+        "properties" : {
+          "status" : {
+            "type" : "string",
+            "enum" : [
+              "awaitingPromotion",
+              "promoted",
+              "quiesced",
+              "quiescedBeforePromotion"
+            ]
+          }
+        }
+      },
+      "RegisteredScope" : {
+        "title" : "RegisteredScope",
+        "type" : "object",
+        "required" : [
+          "scope",
+          "origin"
+        ],
+        "properties" : {
+          "scope" : {
+            "type" : "string"
+          },
+          "origin" : {
+            "$ref" : "#/components/schemas/ScopeOrigin"
+          }
+        }
+      },
+      "RequiresLoginResponse" : {
+        "title" : "RequiresLoginResponse",
+        "description" : "The request carries no valid session cookie or bearer token.",
+        "type" : "object",
+        "required" : [
+          "error"
+        ],
+        "properties" : {
+          "error" : {
+            "type" : "string",
+            "enum" : [
+              "REQUIRES_LOGIN"
+            ]
+          }
+        }
+      },
+      "ScopeOrigin" : {
+        "title" : "ScopeOrigin",
+        "type" : "string",
+        "enum" : [
+          "App",
+          "Framework"
+        ]
+      },
+      "SignInMethod" : {
+        "title" : "SignInMethod",
+        "oneOf" : [
+          {
+            "$ref" : "#/components/schemas/SignInMethodRecognized"
+          },
+          {
+            "$ref" : "#/components/schemas/SignInMethodUnrecognized"
+          }
+        ],
+        "discriminator" : {
+          "propertyName" : "kind",
+          "mapping" : {
+            "Recognized" : "#/components/schemas/SignInMethodRecognized",
+            "Unrecognized" : "#/components/schemas/SignInMethodUnrecognized"
+          }
+        }
+      },
+      "SignInMethodRecognized" : {
+        "title" : "SignInMethodRecognized",
+        "type" : "object",
+        "required" : [
+          "method",
+          "kind"
+        ],
+        "properties" : {
+          "method" : {
+            "$ref" : "#/components/schemas/LoginMethod"
+          },
+          "kind" : {
+            "type" : "string",
+            "const" : "Recognized"
+          }
+        }
+      },
+      "SignInMethodUnrecognized" : {
+        "title" : "SignInMethodUnrecognized",
+        "type" : "object",
+        "required" : [
+          "provider",
+          "kind"
+        ],
+        "properties" : {
+          "provider" : {
+            "type" : "string"
+          },
+          "kind" : {
+            "type" : "string",
+            "const" : "Unrecognized"
+          }
+        }
+      },
+      "SupervisorOnlyResponse" : {
+        "title" : "SupervisorOnlyResponse",
+        "description" : "Only App Supervision's token may call the route; no signed-in user may.",
+        "type" : "object",
+        "required" : [
+          "error"
+        ],
+        "properties" : {
+          "error" : {
+            "type" : "string",
+            "enum" : [
+              "SUPERVISOR_ONLY"
+            ]
+          }
+        }
+      },
+      "UniqueKey" : {
+        "title" : "UniqueKey",
+        "type" : "object",
+        "required" : [
+          "fields"
+        ],
+        "properties" : {
+          "fields" : {
+            "type" : "array",
+            "items" : {
+              "type" : "string"
+            }
+          },
+          "normalized" : {
+            "type" : "boolean",
+            "enum" : [
+              true
+            ]
+          }
+        }
+      },
+      "User" : {
+        "title" : "User",
+        "type" : "object",
+        "required" : [
+          "id",
+          "createdAt",
+          "updatedAt",
+          "email",
+          "isActive",
+          "scopes"
+        ],
+        "properties" : {
+          "id" : {
+            "type" : "string"
+          },
+          "createdAt" : {
+            "description" : "Milliseconds since the Unix epoch",
+            "type" : "integer",
+            "format" : "int64"
+          },
+          "updatedAt" : {
+            "description" : "Milliseconds since the Unix epoch",
+            "type" : "integer",
+            "format" : "int64"
+          },
+          "email" : {
+            "description" : "Email address; surrounding whitespace is trimmed and letters are lowercased",
+            "type" : "string"
+          },
+          "isActive" : {
+            "type" : "boolean"
+          },
+          "scopes" : {
+            "$ref" : "#/components/schemas/PermissionScopes"
+          }
+        }
+      }
+    }
+  }
+}

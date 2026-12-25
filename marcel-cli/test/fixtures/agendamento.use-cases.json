@@ -1,0 +1,1727 @@
+{
+  "$schema": "./use-cases.schema.json",
+  "schemaVersion": 13,
+  "app": "Appointment Scheduling",
+  "identity": "mixed",
+  "accessPolicy": {
+    "entry": {
+      "kind": "invite-only"
+    },
+    "authorities": [],
+    "builderRoles": [
+      "owner"
+    ]
+  },
+  "description": "Customers book on their own through a public link; the owner manages services, professionals, business hours and the agenda, with confirmation, reminder and cancellation by email.",
+  "model": {
+    "entities": [
+      {
+        "id": "service",
+        "title": "Service",
+        "ref": "Service",
+        "description": "Something the business sells by the hour (a haircut, a beard trim…), with a duration and a price.",
+        "fields": [
+          {
+            "name": "name",
+            "label": "Name",
+            "type": {
+              "kind": "text",
+              "minLength": 1
+            },
+            "required": true,
+            "description": null,
+            "default": null
+          },
+          {
+            "name": "description",
+            "label": "Description",
+            "type": {
+              "kind": "text",
+              "maxLength": 200
+            },
+            "required": false,
+            "description": null,
+            "default": null
+          },
+          {
+            "name": "duration",
+            "label": "Duration",
+            "type": {
+              "kind": "enum",
+              "enum": "service-duration"
+            },
+            "required": true,
+            "description": null,
+            "default": null
+          },
+          {
+            "name": "priceCents",
+            "label": "Price",
+            "type": {
+              "kind": "money",
+              "currency": "BRL"
+            },
+            "required": true,
+            "description": null,
+            "default": null
+          },
+          {
+            "name": "active",
+            "label": "Active",
+            "type": {
+              "kind": "boolean"
+            },
+            "required": true,
+            "description": null,
+            "default": null
+          }
+        ],
+        "unique": [],
+        "visibility": {
+          "kind": "public"
+        },
+        "boundedness": "bounded",
+        "ownership": null,
+        "recordKind": "current-state",
+        "durability": "durable"
+      },
+      {
+        "id": "professional",
+        "title": "Professional",
+        "ref": "Professional",
+        "description": "A person who performs services and occupies the agenda.",
+        "fields": [
+          {
+            "name": "name",
+            "label": "Name",
+            "type": {
+              "kind": "text",
+              "minLength": 1
+            },
+            "required": true,
+            "description": null,
+            "default": null
+          },
+          {
+            "name": "avatar",
+            "label": "Avatar",
+            "type": {
+              "kind": "text",
+              "minLength": 1
+            },
+            "required": true,
+            "description": null,
+            "default": null
+          },
+          {
+            "name": "active",
+            "label": "Active",
+            "type": {
+              "kind": "boolean"
+            },
+            "required": true,
+            "description": null,
+            "default": null
+          }
+        ],
+        "unique": [],
+        "visibility": {
+          "kind": "public"
+        },
+        "boundedness": "bounded",
+        "ownership": null,
+        "recordKind": "current-state",
+        "durability": "durable"
+      },
+      {
+        "id": "professional-service",
+        "title": "ProfessionalService",
+        "ref": "ProfessionalService",
+        "description": "ProfessionalService entity.",
+        "fields": [
+          {
+            "name": "professionalId",
+            "label": "Professional",
+            "type": {
+              "kind": "reference",
+              "entity": "professional"
+            },
+            "required": true,
+            "description": null,
+            "default": null
+          },
+          {
+            "name": "serviceId",
+            "label": "Service",
+            "type": {
+              "kind": "reference",
+              "entity": "service"
+            },
+            "required": true,
+            "description": null,
+            "default": null
+          }
+        ],
+        "unique": [],
+        "visibility": {
+          "kind": "public"
+        },
+        "boundedness": "bounded",
+        "ownership": null,
+        "recordKind": "current-state",
+        "durability": "durable"
+      },
+      {
+        "id": "business-hours",
+        "title": "Business hours",
+        "ref": "BusinessHours",
+        "description": "The opening and closing interval of one weekday, with an optional lunch break.",
+        "fields": [
+          {
+            "name": "dayOfWeek",
+            "label": "Day of week",
+            "type": {
+              "kind": "enum",
+              "enum": "weekday"
+            },
+            "required": true,
+            "description": null,
+            "default": null
+          },
+          {
+            "name": "openMinutes",
+            "label": "Opening",
+            "type": {
+              "kind": "integer",
+              "min": 0,
+              "max": 1440
+            },
+            "required": true,
+            "description": null,
+            "default": null
+          },
+          {
+            "name": "closeMinutes",
+            "label": "Closing",
+            "type": {
+              "kind": "integer",
+              "min": 0,
+              "max": 1440
+            },
+            "required": true,
+            "description": null,
+            "default": null
+          },
+          {
+            "name": "lunchStartMinutes",
+            "label": "Lunch start",
+            "type": {
+              "kind": "integer",
+              "min": 0,
+              "max": 1440
+            },
+            "required": false,
+            "description": null,
+            "default": null
+          },
+          {
+            "name": "lunchEndMinutes",
+            "label": "Lunch end",
+            "type": {
+              "kind": "integer",
+              "min": 0,
+              "max": 1440
+            },
+            "required": false,
+            "description": null,
+            "default": null
+          }
+        ],
+        "unique": [
+          {
+            "fields": [
+              "dayOfWeek"
+            ],
+            "normalized": false
+          }
+        ],
+        "visibility": {
+          "kind": "public"
+        },
+        "boundedness": "bounded",
+        "ownership": null,
+        "recordKind": "current-state",
+        "durability": "durable"
+      },
+      {
+        "id": "booking",
+        "title": "Booking",
+        "ref": "Booking",
+        "description": "A slot reserved with a professional for a service, made by a customer.",
+        "fields": [
+          {
+            "name": "serviceId",
+            "label": "Service",
+            "type": {
+              "kind": "reference",
+              "entity": "service"
+            },
+            "required": true,
+            "description": null,
+            "default": null,
+            "referenceSemantics": {
+              "kind": "capture",
+              "onDelete": "restrict",
+              "capturedFields": [
+                {
+                  "source": "name",
+                  "target": "serviceName"
+                },
+                {
+                  "source": "duration",
+                  "target": "serviceDuration"
+                },
+                {
+                  "source": "priceCents",
+                  "target": "servicePriceCents"
+                }
+              ]
+            }
+          },
+          {
+            "name": "professionalId",
+            "label": "Professional",
+            "type": {
+              "kind": "reference",
+              "entity": "professional"
+            },
+            "required": true,
+            "description": null,
+            "default": null,
+            "referenceSemantics": {
+              "kind": "capture",
+              "onDelete": "restrict",
+              "capturedFields": [
+                {
+                  "source": "name",
+                  "target": "professionalName"
+                }
+              ]
+            }
+          },
+          {
+            "name": "serviceName",
+            "label": "Booked service name",
+            "type": {
+              "kind": "text",
+              "minLength": 1
+            },
+            "required": true,
+            "description": null,
+            "default": null
+          },
+          {
+            "name": "serviceDuration",
+            "label": "Booked duration",
+            "type": {
+              "kind": "enum",
+              "enum": "service-duration"
+            },
+            "required": true,
+            "description": null,
+            "default": null
+          },
+          {
+            "name": "servicePriceCents",
+            "label": "Booked price",
+            "type": {
+              "kind": "money",
+              "currency": "BRL"
+            },
+            "required": true,
+            "description": null,
+            "default": null
+          },
+          {
+            "name": "professionalName",
+            "label": "Booked professional name",
+            "type": {
+              "kind": "text",
+              "minLength": 1
+            },
+            "required": true,
+            "description": null,
+            "default": null
+          },
+          {
+            "name": "startAt",
+            "label": "Start",
+            "type": {
+              "kind": "datetime"
+            },
+            "required": true,
+            "description": null,
+            "default": null
+          },
+          {
+            "name": "endAt",
+            "label": "End",
+            "type": {
+              "kind": "datetime"
+            },
+            "required": true,
+            "description": null,
+            "default": null
+          },
+          {
+            "name": "customerName",
+            "label": "Customer name",
+            "type": {
+              "kind": "text",
+              "minLength": 1
+            },
+            "required": true,
+            "description": null,
+            "default": null
+          },
+          {
+            "name": "customerPhone",
+            "label": "Customer phone",
+            "type": {
+              "kind": "text",
+              "minLength": 1
+            },
+            "required": true,
+            "description": null,
+            "default": null
+          },
+          {
+            "name": "customerEmail",
+            "label": "Customer email",
+            "type": {
+              "kind": "text",
+              "format": "email"
+            },
+            "required": true,
+            "description": null,
+            "default": null
+          },
+          {
+            "name": "status",
+            "label": "Status",
+            "type": {
+              "kind": "enum",
+              "enum": "booking-status"
+            },
+            "required": true,
+            "description": null,
+            "default": null
+          },
+          {
+            "name": "note",
+            "label": "Note",
+            "type": {
+              "kind": "text",
+              "maxLength": 300
+            },
+            "required": false,
+            "description": null,
+            "default": null
+          }
+        ],
+        "unique": [],
+        "visibility": {
+          "kind": "authenticated"
+        },
+        "boundedness": "bounded",
+        "lifecycle": {
+          "field": "status",
+          "enum": "booking-status",
+          "initial": "confirmed",
+          "transitions": [
+            {
+              "id": "cancel",
+              "from": [
+                "confirmed"
+              ],
+              "to": "cancelled",
+              "ref": "BookingCancelCommand",
+              "access": {
+                "kind": "authenticated"
+              },
+              "rules": [],
+              "facts": []
+            },
+            {
+              "id": "complete",
+              "from": [
+                "confirmed"
+              ],
+              "to": "completed",
+              "ref": "BookingCompleteCommand",
+              "access": {
+                "kind": "authenticated"
+              },
+              "rules": [],
+              "facts": []
+            },
+            {
+              "id": "mark-no-show",
+              "from": [
+                "confirmed"
+              ],
+              "to": "no-show",
+              "ref": "BookingMarkNoShowCommand",
+              "access": {
+                "kind": "authenticated"
+              },
+              "rules": [],
+              "facts": []
+            }
+          ]
+        },
+        "ownership": null,
+        "recordKind": "lifecycle-record",
+        "durability": "durable"
+      }
+    ],
+    "enums": [
+      {
+        "id": "weekday",
+        "title": "Weekday",
+        "ref": "Weekday",
+        "description": "Weekday values.",
+        "values": [
+          {
+            "id": "mon",
+            "title": "Mon",
+            "ref": "Mon",
+            "description": "Mon"
+          },
+          {
+            "id": "tue",
+            "title": "Tue",
+            "ref": "Tue",
+            "description": "Tue"
+          },
+          {
+            "id": "wed",
+            "title": "Wed",
+            "ref": "Wed",
+            "description": "Wed"
+          },
+          {
+            "id": "thu",
+            "title": "Thu",
+            "ref": "Thu",
+            "description": "Thu"
+          },
+          {
+            "id": "fri",
+            "title": "Fri",
+            "ref": "Fri",
+            "description": "Fri"
+          },
+          {
+            "id": "sat",
+            "title": "Sat",
+            "ref": "Sat",
+            "description": "Sat"
+          },
+          {
+            "id": "sun",
+            "title": "Sun",
+            "ref": "Sun",
+            "description": "Sun"
+          }
+        ]
+      },
+      {
+        "id": "service-duration",
+        "title": "ServiceDuration",
+        "ref": "ServiceDuration",
+        "description": "ServiceDuration values.",
+        "values": [
+          {
+            "id": "min15",
+            "title": "Min15",
+            "ref": "Min15",
+            "description": "Min15"
+          },
+          {
+            "id": "min30",
+            "title": "Min30",
+            "ref": "Min30",
+            "description": "Min30"
+          },
+          {
+            "id": "min45",
+            "title": "Min45",
+            "ref": "Min45",
+            "description": "Min45"
+          },
+          {
+            "id": "min60",
+            "title": "Min60",
+            "ref": "Min60",
+            "description": "Min60"
+          },
+          {
+            "id": "min90",
+            "title": "Min90",
+            "ref": "Min90",
+            "description": "Min90"
+          }
+        ]
+      },
+      {
+        "id": "booking-status",
+        "title": "BookingStatus",
+        "ref": "BookingStatus",
+        "description": "BookingStatus values.",
+        "values": [
+          {
+            "id": "confirmed",
+            "title": "Confirmed",
+            "ref": "Confirmed",
+            "description": "An active booking."
+          },
+          {
+            "id": "cancelled",
+            "title": "Cancelled",
+            "ref": "Cancelled",
+            "description": "The booking was undone; the slot is freed."
+          },
+          {
+            "id": "completed",
+            "title": "Completed",
+            "ref": "Completed",
+            "description": "The appointment took place."
+          },
+          {
+            "id": "no-show",
+            "title": "No show",
+            "ref": "NoShow",
+            "description": "The customer did not show up."
+          }
+        ]
+      },
+      {
+        "id": "booking-email-kind",
+        "title": "BookingEmailKind",
+        "ref": "BookingEmailKind",
+        "description": "BookingEmailKind values.",
+        "values": [
+          {
+            "id": "confirmation",
+            "title": "Confirmation",
+            "ref": "Confirmation",
+            "description": "Confirmation"
+          },
+          {
+            "id": "cancellation",
+            "title": "Cancellation",
+            "ref": "Cancellation",
+            "description": "Cancellation"
+          },
+          {
+            "id": "reminder",
+            "title": "Reminder",
+            "ref": "Reminder",
+            "description": "Reminder"
+          }
+        ]
+      }
+    ],
+    "roles": [
+      {
+        "id": "owner",
+        "title": "Owner",
+        "scope": "owner",
+        "description": "The only user with a login; manages the business and the agenda."
+      }
+    ]
+  },
+  "domains": [
+    {
+      "id": "agendamento-publico",
+      "title": "Public booking",
+      "description": "What the customer does alone, without a login, through the public link.",
+      "cases": [
+        {
+          "id": "agendar",
+          "title": "Booking page",
+          "type": "navigation",
+          "ref": "BookingPage",
+          "description": "A mobile-first flow in 4 steps: service, professional (or anyone), day and free slot, customer details. It ends with a submitted summary, email confirmation and business contact instructions.",
+          "access": {
+            "kind": "public"
+          },
+          "rules": [],
+          "subcases": [],
+          "route": "/",
+          "shows": [
+            "service",
+            "professional"
+          ],
+          "triggers": [
+            "criar-agendamento"
+          ],
+          "uses": [
+            "available-slots"
+          ],
+          "precondition": null,
+          "postcondition": null,
+          "args": [],
+          "result": null,
+          "effects": []
+        },
+        {
+          "id": "criar-agendamento",
+          "title": "Book an appointment",
+          "type": "command",
+          "ref": "CreateBookingCommand",
+          "description": "Reserves a free slot for the customer, either picking the professional or letting the system take the first one available.",
+          "precondition": "The slot is free and inside business hours.",
+          "postcondition": "The customer sees the submitted summary, receives confirmation by email, and the slot shows as taken in the owner's agenda.",
+          "access": {
+            "kind": "public"
+          },
+          "schedule": "delayed",
+          "rules": [
+            "sem-conflito",
+            "antecedencia"
+          ],
+          "subcases": [],
+          "args": [
+            {
+              "name": "serviceId",
+              "label": "Service",
+              "type": {
+                "kind": "reference",
+                "entity": "service"
+              },
+              "required": true,
+              "description": null,
+              "default": null
+            },
+            {
+              "name": "professionalId",
+              "label": "Professional",
+              "type": {
+                "kind": "reference",
+                "entity": "professional"
+              },
+              "required": false,
+              "description": null,
+              "default": null
+            },
+            {
+              "name": "startAt",
+              "label": "Start",
+              "type": {
+                "kind": "datetime"
+              },
+              "required": true,
+              "description": null,
+              "default": null
+            },
+            {
+              "name": "customerName",
+              "label": "Customer name",
+              "type": {
+                "kind": "text",
+                "minLength": 1
+              },
+              "required": true,
+              "description": null,
+              "default": null
+            },
+            {
+              "name": "customerPhone",
+              "label": "Customer phone",
+              "type": {
+                "kind": "text",
+                "minLength": 1
+              },
+              "required": true,
+              "description": null,
+              "default": null
+            },
+            {
+              "name": "customerEmail",
+              "label": "Customer email",
+              "type": {
+                "kind": "text",
+                "format": "email"
+              },
+              "required": true,
+              "description": null,
+              "default": null
+            },
+            {
+              "name": "note",
+              "label": "Note",
+              "type": {
+                "kind": "text",
+                "maxLength": 300
+              },
+              "required": false,
+              "description": null,
+              "default": null
+            }
+          ],
+          "effects": [
+            {
+              "kind": "create",
+              "entity": "booking",
+              "cardinality": {
+                "min": 0,
+                "max": 1
+              }
+            }
+          ],
+          "result": null,
+          "shows": [],
+          "triggers": [],
+          "route": null
+        }
+      ],
+      "rules": [
+        {
+          "id": "sem-conflito",
+          "title": "Never accept a slot conflict",
+          "description": "Two bookings of the same professional cannot overlap in time, counting the service duration.",
+          "appliesTo": [
+            "criar-agendamento"
+          ],
+          "severity": "blocking",
+          "enforcement": {
+            "kind": "validation",
+            "code": "SEM_CONFLITO"
+          }
+        },
+        {
+          "id": "antecedencia",
+          "title": "Minimum notice",
+          "description": "Booking in the past, or less than 1 hour ahead, is not possible.",
+          "appliesTo": [
+            "criar-agendamento"
+          ],
+          "severity": "blocking",
+          "enforcement": {
+            "kind": "validation",
+            "code": "ANTECEDENCIA"
+          }
+        },
+        {
+          "id": "professional-performs-service",
+          "title": "The professional performs the service",
+          "description": "Every booking must point at a professional enabled for the chosen service.",
+          "appliesTo": [
+            "criar-agendamento"
+          ],
+          "severity": "blocking",
+          "enforcement": [
+            {
+              "kind": "validation",
+              "code": "PROFESSIONAL_DOES_NOT_PERFORM"
+            },
+            {
+              "kind": "write-constraint",
+              "code": "PROFESSIONAL_DOES_NOT_PERFORM",
+              "entity": "booking",
+              "verbs": [
+                "create",
+                "update"
+              ],
+              "fields": [
+                "professionalId",
+                "serviceId"
+              ]
+            }
+          ]
+        },
+        {
+          "id": "booking-within-business-hours",
+          "title": "Booking inside business hours",
+          "description": "Every booking must fit the day's opening hours without crossing the lunch break.",
+          "appliesTo": [
+            "criar-agendamento"
+          ],
+          "severity": "blocking",
+          "enforcement": [
+            {
+              "kind": "validation",
+              "code": "SLOT_OUTSIDE_HOURS"
+            },
+            {
+              "kind": "write-constraint",
+              "code": "SLOT_OUTSIDE_HOURS",
+              "entity": "booking",
+              "verbs": [
+                "create",
+                "update"
+              ],
+              "fields": [
+                "startAt",
+                "endAt"
+              ]
+            }
+          ]
+        }
+      ],
+      "diagrams": [
+        {
+          "id": "ciclo-agendamento",
+          "type": "state-machine",
+          "title": "Booking lifecycle",
+          "mermaid": "stateDiagram-v2\n  Confirmed: Confirmed\n  Cancelled: Cancelled\n  Completed: Completed\n  NoShow: No show\n  [*] --> Confirmed: book\n  Confirmed --> Cancelled: cancel\n  Confirmed --> Completed: complete\n  Confirmed --> NoShow: no show",
+          "refs": [
+            "booking"
+          ],
+          "description": null
+        }
+      ]
+    },
+    {
+      "id": "agenda-admin",
+      "title": "Owner's agenda",
+      "description": "The day's agenda and the actions on its bookings.",
+      "cases": [
+        {
+          "id": "ver-agenda",
+          "title": "Agenda for the day",
+          "type": "navigation",
+          "ref": "AgendaPage",
+          "description": "The day seen as columns per professional, blocks coloured per service, day-by-day navigation. New bookings appear without a reload.",
+          "access": {
+            "kind": "authenticated"
+          },
+          "rules": [],
+          "subcases": [],
+          "route": "/admin",
+          "shows": [
+            "booking"
+          ],
+          "triggers": [
+            "concluir",
+            "nao-compareceu",
+            "cancelar-dono"
+          ],
+          "precondition": null,
+          "postcondition": null,
+          "args": [],
+          "result": null,
+          "effects": []
+        },
+        {
+          "id": "concluir",
+          "title": "Complete a booking",
+          "type": "command",
+          "ref": "CompleteBookingCommand",
+          "precondition": "The booking's slot has passed and it is Confirmed.",
+          "description": null,
+          "access": {
+            "kind": "authenticated"
+          },
+          "rules": [
+            "acao-apos-horario"
+          ],
+          "subcases": [],
+          "args": [
+            {
+              "name": "bookingId",
+              "label": "Booking",
+              "type": {
+                "kind": "reference",
+                "entity": "booking"
+              },
+              "required": true,
+              "description": null,
+              "default": null
+            }
+          ],
+          "effects": [
+            {
+              "kind": "transition",
+              "entity": "booking",
+              "cardinality": {
+                "min": 0,
+                "max": 1
+              },
+              "transition": "complete"
+            }
+          ],
+          "postcondition": null,
+          "result": null,
+          "shows": [],
+          "triggers": [],
+          "route": null
+        },
+        {
+          "id": "nao-compareceu",
+          "title": "Mark a no show",
+          "type": "command",
+          "ref": "MarkNoShowBookingCommand",
+          "precondition": "The booking's slot has passed and it is Confirmed.",
+          "description": null,
+          "access": {
+            "kind": "authenticated"
+          },
+          "rules": [
+            "acao-apos-horario"
+          ],
+          "subcases": [],
+          "args": [
+            {
+              "name": "bookingId",
+              "label": "Booking",
+              "type": {
+                "kind": "reference",
+                "entity": "booking"
+              },
+              "required": true,
+              "description": null,
+              "default": null
+            }
+          ],
+          "effects": [
+            {
+              "kind": "transition",
+              "entity": "booking",
+              "cardinality": {
+                "min": 0,
+                "max": 1
+              },
+              "transition": "mark-no-show"
+            }
+          ],
+          "postcondition": null,
+          "result": null,
+          "shows": [],
+          "triggers": [],
+          "route": null
+        },
+        {
+          "id": "cancelar-dono",
+          "title": "Cancel a booking (owner)",
+          "type": "command",
+          "ref": "CancelBookingAdminCommand",
+          "description": null,
+          "access": {
+            "kind": "authenticated"
+          },
+          "rules": [],
+          "subcases": [],
+          "args": [
+            {
+              "name": "bookingId",
+              "label": "Booking",
+              "type": {
+                "kind": "reference",
+                "entity": "booking"
+              },
+              "required": true,
+              "description": null,
+              "default": null
+            }
+          ],
+          "effects": [
+            {
+              "kind": "transition",
+              "entity": "booking",
+              "cardinality": {
+                "min": 0,
+                "max": 1
+              },
+              "transition": "cancel"
+            }
+          ],
+          "precondition": null,
+          "postcondition": null,
+          "result": null,
+          "shows": [],
+          "triggers": [],
+          "route": null
+        },
+        {
+          "id": "relatorio",
+          "title": "Monthly report",
+          "type": "navigation",
+          "ref": "ReportPage",
+          "description": "The month's bookings by status, estimated revenue (the sum of the completed ones) and the no-show rate.",
+          "access": {
+            "kind": "authenticated"
+          },
+          "rules": [],
+          "subcases": [],
+          "route": "/admin/relatorio",
+          "shows": [
+            "booking"
+          ],
+          "triggers": [],
+          "precondition": null,
+          "postcondition": null,
+          "args": [],
+          "result": null,
+          "effects": []
+        }
+      ],
+      "rules": [
+        {
+          "id": "acao-apos-horario",
+          "title": "Complete/no show only after the slot",
+          "description": "The owner can only mark completed or no show after the booking's slot.",
+          "appliesTo": [
+            "concluir",
+            "nao-compareceu"
+          ],
+          "severity": "blocking",
+          "enforcement": {
+            "kind": "validation",
+            "code": "ACAO_APOS_HORARIO"
+          }
+        }
+      ],
+      "diagrams": []
+    },
+    {
+      "id": "catalogo",
+      "title": "Catalogue",
+      "description": "Services, professionals and business hours.",
+      "cases": [
+        {
+          "id": "ver-servicos",
+          "title": "Services",
+          "type": "navigation",
+          "ref": "ServicesPage",
+          "description": null,
+          "access": {
+            "kind": "authenticated"
+          },
+          "rules": [],
+          "subcases": [],
+          "route": "/admin/servicos",
+          "shows": [
+            "service"
+          ],
+          "triggers": [
+            "criar-servico",
+            "editar-servico"
+          ],
+          "precondition": null,
+          "postcondition": null,
+          "args": [],
+          "result": null,
+          "effects": []
+        },
+        {
+          "id": "criar-servico",
+          "title": "Create a service",
+          "type": "command",
+          "ref": "CreateServiceCommand",
+          "description": null,
+          "access": {
+            "kind": "authenticated"
+          },
+          "rules": [],
+          "subcases": [],
+          "args": [
+            {
+              "name": "name",
+              "label": "Name",
+              "type": {
+                "kind": "text",
+                "minLength": 1
+              },
+              "required": true,
+              "description": null,
+              "default": null
+            },
+            {
+              "name": "description",
+              "label": "Description",
+              "type": {
+                "kind": "text",
+                "maxLength": 200
+              },
+              "required": false,
+              "description": null,
+              "default": null
+            },
+            {
+              "name": "duration",
+              "label": "Duration",
+              "type": {
+                "kind": "enum",
+                "enum": "service-duration"
+              },
+              "required": true,
+              "description": null,
+              "default": null
+            },
+            {
+              "name": "priceCents",
+              "label": "Price",
+              "type": {
+                "kind": "money",
+                "currency": "BRL"
+              },
+              "required": true,
+              "description": null,
+              "default": null
+            },
+            {
+              "name": "active",
+              "label": "Active",
+              "type": {
+                "kind": "boolean"
+              },
+              "required": true,
+              "description": null,
+              "default": null
+            }
+          ],
+          "effects": [
+            {
+              "kind": "update",
+              "entity": "service",
+              "cardinality": {
+                "min": 0,
+                "max": 1
+              }
+            }
+          ],
+          "precondition": null,
+          "postcondition": null,
+          "result": null,
+          "shows": [],
+          "triggers": [],
+          "route": null
+        },
+        {
+          "id": "editar-servico",
+          "title": "Edit a service",
+          "type": "command",
+          "ref": "UpdateServiceCommand",
+          "description": "Updates the service's data; deactivating hides it from the public page but preserves the history.",
+          "access": {
+            "kind": "authenticated"
+          },
+          "rules": [],
+          "subcases": [],
+          "args": [
+            {
+              "name": "serviceId",
+              "label": "Service",
+              "type": {
+                "kind": "reference",
+                "entity": "service"
+              },
+              "required": true,
+              "description": null,
+              "default": null
+            },
+            {
+              "name": "name",
+              "label": "Name",
+              "type": {
+                "kind": "text",
+                "minLength": 1
+              },
+              "required": true,
+              "description": null,
+              "default": null
+            },
+            {
+              "name": "description",
+              "label": "Description",
+              "type": {
+                "kind": "text",
+                "maxLength": 200
+              },
+              "required": false,
+              "description": null,
+              "default": null
+            },
+            {
+              "name": "duration",
+              "label": "Duration",
+              "type": {
+                "kind": "enum",
+                "enum": "service-duration"
+              },
+              "required": true,
+              "description": null,
+              "default": null
+            },
+            {
+              "name": "priceCents",
+              "label": "Price",
+              "type": {
+                "kind": "money",
+                "currency": "BRL"
+              },
+              "required": true,
+              "description": null,
+              "default": null
+            },
+            {
+              "name": "active",
+              "label": "Active",
+              "type": {
+                "kind": "boolean"
+              },
+              "required": true,
+              "description": null,
+              "default": null
+            }
+          ],
+          "effects": [
+            {
+              "kind": "update",
+              "entity": "service",
+              "cardinality": {
+                "min": 0,
+                "max": 1
+              }
+            }
+          ],
+          "precondition": null,
+          "postcondition": null,
+          "result": null,
+          "shows": [],
+          "triggers": [],
+          "route": null
+        },
+        {
+          "id": "ver-profissionais",
+          "title": "Professionals",
+          "type": "navigation",
+          "ref": "ProfessionalsPage",
+          "description": null,
+          "access": {
+            "kind": "authenticated"
+          },
+          "rules": [],
+          "subcases": [],
+          "route": "/admin/profissionais",
+          "shows": [
+            "professional"
+          ],
+          "triggers": [
+            "criar-profissional",
+            "editar-profissional",
+            "definir-servico-profissional"
+          ],
+          "precondition": null,
+          "postcondition": null,
+          "args": [],
+          "result": null,
+          "effects": []
+        },
+        {
+          "id": "criar-profissional",
+          "title": "Create a professional",
+          "type": "command",
+          "ref": "CreateProfessionalCommand",
+          "description": null,
+          "access": {
+            "kind": "authenticated"
+          },
+          "rules": [],
+          "subcases": [],
+          "args": [
+            {
+              "name": "name",
+              "label": "Name",
+              "type": {
+                "kind": "text",
+                "minLength": 1
+              },
+              "required": true,
+              "description": null,
+              "default": null
+            },
+            {
+              "name": "avatar",
+              "label": "Avatar",
+              "type": {
+                "kind": "text",
+                "minLength": 1
+              },
+              "required": true,
+              "description": null,
+              "default": null
+            },
+            {
+              "name": "active",
+              "label": "Active",
+              "type": {
+                "kind": "boolean"
+              },
+              "required": true,
+              "description": null,
+              "default": null
+            }
+          ],
+          "effects": [
+            {
+              "kind": "update",
+              "entity": "professional",
+              "cardinality": {
+                "min": 0,
+                "max": 1
+              }
+            }
+          ],
+          "precondition": null,
+          "postcondition": null,
+          "result": null,
+          "shows": [],
+          "triggers": [],
+          "route": null
+        },
+        {
+          "id": "editar-profissional",
+          "title": "Edit a professional",
+          "type": "command",
+          "ref": "UpdateProfessionalCommand",
+          "description": null,
+          "access": {
+            "kind": "authenticated"
+          },
+          "rules": [],
+          "subcases": [],
+          "args": [
+            {
+              "name": "professionalId",
+              "label": "Professional",
+              "type": {
+                "kind": "reference",
+                "entity": "professional"
+              },
+              "required": true,
+              "description": null,
+              "default": null
+            },
+            {
+              "name": "name",
+              "label": "Name",
+              "type": {
+                "kind": "text",
+                "minLength": 1
+              },
+              "required": true,
+              "description": null,
+              "default": null
+            },
+            {
+              "name": "avatar",
+              "label": "Avatar",
+              "type": {
+                "kind": "text",
+                "minLength": 1
+              },
+              "required": true,
+              "description": null,
+              "default": null
+            },
+            {
+              "name": "active",
+              "label": "Active",
+              "type": {
+                "kind": "boolean"
+              },
+              "required": true,
+              "description": null,
+              "default": null
+            }
+          ],
+          "effects": [
+            {
+              "kind": "update",
+              "entity": "professional",
+              "cardinality": {
+                "min": 0,
+                "max": 1
+              }
+            }
+          ],
+          "precondition": null,
+          "postcondition": null,
+          "result": null,
+          "shows": [],
+          "triggers": [],
+          "route": null
+        },
+        {
+          "id": "definir-servico-profissional",
+          "title": "Set the professional's services",
+          "type": "command",
+          "ref": "SetProfessionalServiceCommand",
+          "description": null,
+          "access": {
+            "kind": "authenticated"
+          },
+          "rules": [],
+          "subcases": [],
+          "args": [
+            {
+              "name": "professionalId",
+              "label": "Professional",
+              "type": {
+                "kind": "reference",
+                "entity": "professional"
+              },
+              "required": true,
+              "description": null,
+              "default": null
+            },
+            {
+              "name": "serviceId",
+              "label": "Service",
+              "type": {
+                "kind": "reference",
+                "entity": "service"
+              },
+              "required": true,
+              "description": null,
+              "default": null
+            },
+            {
+              "name": "enabled",
+              "label": "Enabled",
+              "type": {
+                "kind": "boolean"
+              },
+              "required": true,
+              "description": null,
+              "default": null
+            }
+          ],
+          "effects": [
+            {
+              "kind": "update",
+              "entity": "service",
+              "cardinality": {
+                "min": 0,
+                "max": 1
+              }
+            },
+            {
+              "kind": "update",
+              "entity": "professional",
+              "cardinality": {
+                "min": 0,
+                "max": 1
+              }
+            }
+          ],
+          "precondition": null,
+          "postcondition": null,
+          "result": null,
+          "shows": [],
+          "triggers": [],
+          "route": null
+        },
+        {
+          "id": "ver-horarios",
+          "title": "Business hours",
+          "type": "navigation",
+          "ref": "HoursPage",
+          "description": null,
+          "access": {
+            "kind": "authenticated"
+          },
+          "rules": [],
+          "subcases": [],
+          "route": "/admin/horarios",
+          "shows": [
+            "business-hours"
+          ],
+          "triggers": [
+            "definir-horario"
+          ],
+          "precondition": null,
+          "postcondition": null,
+          "args": [],
+          "result": null,
+          "effects": []
+        },
+        {
+          "id": "definir-horario",
+          "title": "Set the day's hours",
+          "type": "command",
+          "ref": "SetBusinessHoursCommand",
+          "description": null,
+          "access": {
+            "kind": "authenticated"
+          },
+          "rules": [],
+          "subcases": [],
+          "args": [
+            {
+              "name": "dayOfWeek",
+              "label": "Day of week",
+              "type": {
+                "kind": "enum",
+                "enum": "weekday"
+              },
+              "required": true,
+              "description": null,
+              "default": null
+            },
+            {
+              "name": "openMinutes",
+              "label": "Opening",
+              "type": {
+                "kind": "integer",
+                "min": 0,
+                "max": 1440
+              },
+              "required": true,
+              "description": null,
+              "default": null
+            },
+            {
+              "name": "closeMinutes",
+              "label": "Closing",
+              "type": {
+                "kind": "integer",
+                "min": 0,
+                "max": 1440
+              },
+              "required": true,
+              "description": null,
+              "default": null
+            },
+            {
+              "name": "lunchStartMinutes",
+              "label": "Lunch start",
+              "type": {
+                "kind": "integer",
+                "min": 0,
+                "max": 1440
+              },
+              "required": false,
+              "description": null,
+              "default": null
+            },
+            {
+              "name": "lunchEndMinutes",
+              "label": "Lunch end",
+              "type": {
+                "kind": "integer",
+                "min": 0,
+                "max": 1440
+              },
+              "required": false,
+              "description": null,
+              "default": null
+            }
+          ],
+          "effects": [
+            {
+              "kind": "update",
+              "entity": "business-hours",
+              "cardinality": {
+                "min": 0,
+                "max": 1
+              }
+            }
+          ],
+          "precondition": null,
+          "postcondition": null,
+          "result": null,
+          "shows": [],
+          "triggers": [],
+          "route": null
+        }
+      ],
+      "rules": [],
+      "diagrams": []
+    },
+    {
+      "id": "consultas",
+      "title": "Queries",
+      "description": "The queries the application exposes.",
+      "cases": [
+        {
+          "id": "available-slots",
+          "title": "Query available slots",
+          "type": "external-query",
+          "ref": "AvailableSlotsQuery",
+          "description": "Returns the available slots data.",
+          "precondition": null,
+          "postcondition": null,
+          "args": [
+            {
+              "name": "serviceId",
+              "label": "Service",
+              "type": {
+                "kind": "reference",
+                "entity": "service"
+              },
+              "required": true,
+              "description": null,
+              "default": null
+            },
+            {
+              "name": "professionalId",
+              "label": "Professional",
+              "type": {
+                "kind": "reference",
+                "entity": "professional"
+              },
+              "required": false,
+              "description": null,
+              "default": null
+            },
+            {
+              "name": "date",
+              "label": "Date",
+              "type": {
+                "kind": "date"
+              },
+              "required": true,
+              "description": null,
+              "default": null
+            }
+          ],
+          "result": {
+            "kind": "object",
+            "fields": [
+              {
+                "name": "slots",
+                "label": "slots",
+                "type": {
+                  "kind": "list",
+                  "items": {
+                    "kind": "datetime"
+                  }
+                },
+                "required": true,
+                "description": null,
+                "default": null
+              }
+            ]
+          },
+          "access": {
+            "kind": "public"
+          },
+          "effects": [],
+          "shows": [],
+          "triggers": [],
+          "route": null,
+          "rules": [],
+          "subcases": []
+        }
+      ],
+      "rules": [],
+      "diagrams": []
+    }
+  ],
+  "temporalRules": []
+}

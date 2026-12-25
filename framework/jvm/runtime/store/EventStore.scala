@@ -1,0 +1,490 @@
+package marcel.runtime.store
+
+import marcel.runtime.*
+
+import cats.effect.std.{Dispatcher, Mutex}
+import cats.effect.{IO, Resource}
+import cats.syntax.either.*
+import io.circe.parser.decode
+import io.circe.syntax.*
+import marcel.core.*
+import marcel.evolution.*
+import marcel.read.*
+import marcel.write.*
+import marcel.codec.Codecs.given
+
+import java.nio.file.{Files as JFiles, Path}
+import java.sql.{Connection, DriverManager, PreparedStatement}
+
+/** Per-app event store backed by a single SQLite file (`data/app.db`).
+  *
+  * One `events` table: `seq` (rowid alias — physical commit order), `id` (envelope UUIDv7, unique),
+  * `payload` (the circe-encoded Event JSON, unchanged from the JSONL era — storage stays JSON; only
+  * the container changed from lines-in-a-file to rows-in-a-table).
+  *
+  * Durability: WAL + `synchronous=FULL` fsyncs the WAL on every commit — same fsync-per-transaction
+  * guarantee the old JSONL writer enforced by hand, but torn-write recovery is now SQLite's
+  * problem, not ours. A multi-event `append` is one SQLite transaction, so a batch is
+  * all-or-nothing.
+  *
+  * Concurrency: writes are serialized, reads never wait on a write, and `readRecordHistory` never
+  * waits on another kind of read.
+  */
+trait EventStore:
+  /** Every event in commit order. Boot replay reads this once. */
+  def readAll: IO[List[Event]]
+
+  /** Append a batch atomically. Durable (fsynced) when the IO completes. Returns the contiguous
+    * `seq` range assigned to the batch — `Some((firstSeq, lastSeq))` — or `None` for an empty
+    * batch. The range is gap-free because the table is INSERT-only and a single writer holds the
+    * write lock; Stage B's ship fiber keys each S3 segment on it.
+    */
+  def append(events: List[Event]): IO[Option[(Long, Long)]]
+
+  /** Events strictly after `cursor`, in commit order. `None` when the cursor is unknown to this
+    * store (client of a recreated app, or the empty boot cursor) — callers fall back to a full
+    * snapshot. Indexed range query: id → seq via the unique index, then a B-tree scan of the tail.
+    */
+  def eventsSince(cursor: EventId): IO[Option[List[Event]]]
+
+  /** Exactly the events `EntityHistory.rows(entityDef, ref, log).selects` selects from the log up
+    * to and including `cursor`, in log order: the input `EntityHistory.of` needs for the record.
+    * Reads O(record events + their origins) rows through indexes and sees every local commit, so
+    * `cursor` may be ahead of the canonical durable cursor. The empty cursor reads an empty log; a
+    * cursor this store does not hold is corrupted state and raises.
+    */
+  private[marcel] def readRecordHistory[E](
+      entityDef: EntityDef[E],
+      ref: RefTo[E],
+      cursor: EventId
+  ): IO[List[Event]]
+
+  /** The events of the transaction that accepted the command `id`, in log order. Reads through
+    * indexes and sees every local commit, published or not.
+    */
+  private[marcel] def readCommand(id: ClientReqId): IO[Option[List[Event]]]
+
+  /** The first `limit` events after `afterSeq`, in log order; empty past the end of the log. */
+  private[marcel] def readPage(afterSeq: Long, limit: Int): IO[List[(Long, Event)]]
+
+  /** Bounded operator read, clamped to the supplied durable cursor. Filtered reads are oldest
+    * first; an unfiltered tail is newest first and honors `beforeSeq`.
+    */
+  private[marcel] def readAdminPage(
+      durableCursor: EventId,
+      query: Runtime.OperatorEventLogQuery
+  ): IO[List[(Long, Event)]]
+
+  /** Replace the ENTIRE store with `events` in one transaction — the Stage B step-4 materialize.
+    * The local SQLite is a disposable cache rebuilt from the S3 canonical tail at boot, so on a
+    * fresh box (empty) OR a same-machine restart (stale local-only tail) the local rows are
+    * discarded and re-seeded from S3 (CD-11). `seq` restarts at 1 (the table's `INTEGER PRIMARY
+    * KEY` rowid is reused from 1 once the table is empty — no AUTOINCREMENT), gap-free, so
+    * afterward local `maxSeq == events.size == the S3 tail's lastSeq`, and the next live append
+    * continues the global seq. Local-only; these events are ALREADY durable in S3 — never
+    * re-shipped.
+    */
+  def replaceAllWith(events: List[Event]): IO[Unit]
+
+/** The store's log for positioned dbs. Blocks the calling thread. */
+private[marcel] final class EventStoreLog(
+    store: EventStore,
+    migrations: MigrationRegistry,
+    dispatcher: Dispatcher[IO]
+) extends CommittedLog:
+  def history[E](entityDef: EntityDef[E], ref: RefTo[E], cursor: EventId)(using
+      HasHistory[E]
+  ): Either[HistoryReadFailure, List[HistoryEntry[E]]] =
+    // History folds with the same migration registry as replay.
+    Either
+      .catchNonFatal(dispatcher.unsafeRunSync(store.readRecordHistory(entityDef, ref, cursor)))
+      .leftMap(HistoryReadFailure.Unreadable(_))
+      .flatMap(
+        EntityHistory.of(entityDef, ref, _, migrations).leftMap(HistoryReadFailure.Corrupted(_))
+      )
+
+object EventStore:
+
+  /** Store-format version stamped into the SQLite header (`PRAGMA user_version`). Bump when the
+    * layout changes (snapshot table, traces, generated columns) and migrate in [[open]].
+    */
+  private val FormatVersion = 1
+
+  def open(path: Path): Resource[IO, EventStore] =
+    for
+      writer <- connection(path, readOnly = false)
+      _ <- Resource.eval(IO.blocking(initSchema(writer)))
+      reader <- connection(path, readOnly = true)
+      historyReader <- connection(path, readOnly = true)
+      // Command lookups run under the runtime's writer lock.
+      commandReader <- connection(path, readOnly = true)
+      writeMutex <- Resource.eval(Mutex[IO])
+      readMutex <- Resource.eval(Mutex[IO])
+      historyMutex <- Resource.eval(Mutex[IO])
+      commandMutex <- Resource.eval(Mutex[IO])
+    yield new EventStore:
+
+      def readAll: IO[List[Event]] =
+        readMutex.lock
+          .surround {
+            IO.blocking {
+              selectRows(reader, "SELECT seq, payload FROM events ORDER BY seq")(_ => ())
+                .map(_.event)
+            }
+          }
+          .flatTap(events => IO.println(s"[storage] readAll path=$path events=${events.size}"))
+
+      def append(events: List[Event]): IO[Option[(Long, Long)]] =
+        if events.isEmpty then IO.pure(Option.empty[(Long, Long)])
+        else
+          writeMutex.lock.surround {
+            IO.println(s"[storage] append path=$path events=${events.size}") *>
+              IO.blocking {
+                // INSERT ... RETURNING seq per row: read each assigned rowid back from the insert
+                // rather than deriving it from last_insert_rowid(), which is connection-scoped and
+                // would race a second appender. The write lock + single writer connection serialize
+                // appenders and the table is INSERT-only, so one batch's seqs are gap-free and
+                // contiguous (firstSeq..lastSeq); a rolled-back batch consumes none.
+                val st = writer.prepareStatement(
+                  "INSERT INTO events (id, payload) VALUES (?, ?) RETURNING seq"
+                )
+                try
+                  val seqs = List.newBuilder[Long]
+                  events.foreach { ev =>
+                    st.setString(1, ev.envelope.id.value)
+                    st.setString(2, ev.asJson.noSpaces)
+                    val rs = st.executeQuery()
+                    try if rs.next() then seqs += rs.getLong(1)
+                    finally rs.close()
+                  }
+                  writer.commit()
+                  val assigned = seqs.result()
+                  // RETURNING must yield exactly one seq per inserted row. A short or empty result
+                  // (a JDBC driver not forwarding RETURNING, or a partial population) would
+                  // otherwise crash on head/last or hand back wrong firstSeq/lastSeq bounds — fail
+                  // loudly with an actionable message instead.
+                  if assigned.size != events.size then
+                    throw new IllegalStateException(
+                      s"INSERT ... RETURNING seq returned ${assigned.size} seqs for a " +
+                        s"${events.size}-event batch — the SQLite JDBC driver may not be " +
+                        "forwarding RETURNING results"
+                    )
+                  Some((assigned.head, assigned.last))
+                catch
+                  case e: Throwable =>
+                    // If rollback itself throws (connection invalidated, I/O error) the original
+                    // `e` is the real cause — keep it as primary, attach the rollback failure.
+                    try writer.rollback()
+                    catch case re: Throwable => e.addSuppressed(re)
+                    throw e
+                finally st.close()
+              }
+          }
+
+      def replaceAllWith(events: List[Event]): IO[Unit] =
+        writeMutex.lock.surround {
+          IO.println(s"[storage] replaceAllWith path=$path events=${events.size}") *>
+            IO.blocking {
+              // DELETE-all + re-INSERT in ONE transaction (the writer connection is autocommit=off):
+              // either the cache is fully swapped to the S3 tail or untouched. seq reseeds from 1
+              // because the emptied `INTEGER PRIMARY KEY` rowid table reuses ids from 1.
+              try
+                val del = writer.prepareStatement("DELETE FROM events")
+                try del.executeUpdate(): Unit
+                finally del.close()
+                val ins = writer.prepareStatement("INSERT INTO events (id, payload) VALUES (?, ?)")
+                try
+                  events.foreach { ev =>
+                    ins.setString(1, ev.envelope.id.value)
+                    ins.setString(2, ev.asJson.noSpaces)
+                    ins.executeUpdate(): Unit
+                  }
+                finally ins.close()
+                writer.commit()
+              catch
+                case e: Throwable =>
+                  try writer.rollback()
+                  catch case re: Throwable => e.addSuppressed(re)
+                  throw e
+            }
+        }
+
+      def eventsSince(cursor: EventId): IO[Option[List[Event]]] =
+        if cursor.value.isEmpty then IO.pure(None)
+        else
+          readMutex.lock.surround {
+            IO.blocking {
+              seqOf(reader, cursor).map { seq =>
+                selectRows(reader, "SELECT seq, payload FROM events WHERE seq > ? ORDER BY seq")(
+                  _.setLong(1, seq)
+                ).map(_.event)
+              }
+            }
+          }
+
+      private[marcel] def readRecordHistory[E](
+          entityDef: EntityDef[E],
+          ref: RefTo[E],
+          cursor: EventId
+      ): IO[List[Event]] =
+        if cursor.value.isEmpty then IO.pure(Nil)
+        else
+          historyMutex.lock.surround {
+            IO.blocking {
+              val cursorSeq = seqOf(historyReader, cursor).getOrElse(
+                throw new IllegalStateException(
+                  s"history cursor ${cursor.value} is not in the event store at $path"
+                )
+              )
+              val userId = Option.when(entityDef.name == Projection.UserEntity)(ref.value)
+              val recordRows = selectRows(historyReader, RecordRowsSql) { statement =>
+                statement.setLong(1, cursorSeq)
+                statement.setString(2, entityDef.name.value)
+                statement.setString(3, ref.value)
+                statement.setString(4, userId.orNull)
+              }
+              val selection = EntityHistory.rows(entityDef, ref, recordRows.map(_.event))
+              val originRows = selectRows(historyReader, OriginRowsSql) { statement =>
+                statement.setLong(1, cursorSeq)
+                statement.setString(2, selection.causes.map(_.value).asJson.noSpaces)
+                statement.setString(3, selection.migrationTxns.map(_.value).asJson.noSpaces)
+              }
+              (recordRows ++ originRows)
+                .distinctBy(_.seq)
+                .sortBy(_.seq)
+                .map(_.event)
+                .filter(selection.selects)
+            }
+          }
+
+      private[marcel] def readCommand(id: ClientReqId): IO[Option[List[Event]]] =
+        commandMutex.lock.surround {
+          IO.blocking {
+            val rows = selectRows(commandReader, CommandRowsSql)(_.setString(1, id.value))
+            Option.when(rows.nonEmpty)(rows.map(_.event))
+          }
+        }
+
+      private[marcel] def readPage(afterSeq: Long, limit: Int): IO[List[(Long, Event)]] =
+        historyMutex.lock.surround {
+          IO.blocking {
+            selectRows(
+              historyReader,
+              "SELECT seq, payload FROM events WHERE seq > ? ORDER BY seq LIMIT ?"
+            ) { statement =>
+              statement.setLong(1, afterSeq)
+              statement.setInt(2, limit)
+            }.map(row => row.seq -> row.event)
+          }
+        }
+
+      private[marcel] def readAdminPage(
+          durableCursor: EventId,
+          query: Runtime.OperatorEventLogQuery
+      ): IO[List[(Long, Event)]] =
+        if durableCursor.value.isEmpty then IO.pure(Nil)
+        else
+          readMutex.lock.surround {
+            IO.blocking {
+              val (filterSql, stringValues, seqValue, order) = query.filter match
+                case Runtime.OperatorEventFilter.Transaction(value) =>
+                  ("AND json_extract(payload, '$.txn') = ?", List(value), Option.empty[Long], "ASC")
+                case Runtime.OperatorEventFilter.EntityInstance(entity, ref) =>
+                  (
+                    "AND json_extract(payload, '$.entity') = ? AND json_extract(payload, '$.ref') = ?",
+                    List(entity, ref),
+                    Option.empty[Long],
+                    "ASC"
+                  )
+                case Runtime.OperatorEventFilter.NoMatches =>
+                  ("AND 0", Nil, Option.empty[Long], "ASC")
+                case Runtime.OperatorEventFilter.Tail(beforeSeq) =>
+                  (beforeSeq.fold("")(_ => "AND seq < ?"), Nil, beforeSeq, "DESC")
+              val sql = s"SELECT seq, payload FROM events WHERE seq <= " +
+                "(SELECT seq FROM events WHERE id = ?) " +
+                s"$filterSql ORDER BY seq $order LIMIT ?"
+              selectRows(reader, sql) { statement =>
+                statement.setString(1, durableCursor.value)
+                stringValues.zipWithIndex.foreach { case (value, index) =>
+                  statement.setString(index + 2, value)
+                }
+                seqValue.foreach(statement.setLong(stringValues.size + 2, _))
+                val valueCount = stringValues.size + seqValue.size
+                statement.setInt(valueCount + 2, query.limit)
+              }.map(row => row.seq -> row.event)
+            }
+          }
+
+  /** Test/tooling convenience: open, read everything, close. The runtime holds a long-lived store
+    * instead — do not use this on a hot path.
+    */
+  def readAll(path: Path): IO[List[Event]] =
+    open(path).use(_.readAll)
+
+  /** Test/tooling convenience: open, append one batch, close. */
+  def appendTo(path: Path)(events: List[Event]): IO[Unit] =
+    open(path).use(_.append(events).void)
+
+  /** Test/tooling convenience: the raw persisted JSON payloads, in commit order. Lets callers
+    * assert on exactly what was stored without a decode/re-encode round trip. Opens a writer
+    * connection and runs `initSchema` (idempotent) so a path never written returns an empty list
+    * rather than a "no such table" error.
+    */
+  def readAllPayloads(path: Path): IO[List[String]] =
+    connection(path, readOnly = false).use { conn =>
+      IO.blocking {
+        initSchema(conn)
+        val st = conn.createStatement()
+        try
+          val rs = st.executeQuery(
+            "SELECT payload FROM events ORDER BY seq"
+          )
+          val buf = List.newBuilder[String]
+          while rs.next() do buf += rs.getString(1)
+          buf.result()
+        finally st.close()
+      }
+    }
+
+  private final case class StoredRow(seq: Long, event: Event)
+
+  private val RequestedJobRow = "json_extract(payload, '$.kind') = 'job.requested'"
+  private val MigrationRecordRow =
+    "json_extract(payload, '$.entity') = '" + HistoryLog.MigrationRecordDef.name.value + "'"
+
+  private[marcel] val RecordRowsSql =
+    """SELECT seq, payload FROM events WHERE seq <= ?1 AND (
+      |  (json_extract(payload, '$.entity') = ?2 AND json_extract(payload, '$.ref') = ?3)
+      |  OR json_extract(payload, '$.userId') = ?4
+      |)""".stripMargin
+
+  // INDEXED BY: unhinted, SQLite looks migration rows up by entity alone.
+  private[marcel] val OriginRowsSql =
+    s"""SELECT seq, payload FROM events WHERE seq <= ?1 AND (
+      |  id IN (SELECT value FROM json_each(?2))
+      |  OR (
+      |    $RequestedJobRow
+      |    AND json_extract(payload, '$$.trackedJobId') IN (SELECT value FROM json_each(?2))
+      |  )
+      |)
+      |UNION ALL
+      |SELECT seq, payload FROM events INDEXED BY idx_events_migration_txn
+      |WHERE seq <= ?1 AND $MigrationRecordRow
+      |  AND json_extract(payload, '$$.txn') IN (SELECT value FROM json_each(?3))""".stripMargin
+
+  private[marcel] val CommandRowsSql =
+    """SELECT seq, payload FROM events WHERE json_extract(payload, '$.txn') = (
+      |  SELECT json_extract(payload, '$.txn') FROM events
+      |  WHERE json_extract(payload, '$.clientReqId') = ?1 ORDER BY seq DESC LIMIT 1
+      |) ORDER BY seq""".stripMargin
+
+  private def seqOf(connection: Connection, id: EventId): Option[Long] =
+    val statement = connection.prepareStatement("SELECT seq FROM events WHERE id = ?")
+    try
+      statement.setString(1, id.value)
+      val rows = statement.executeQuery()
+      if rows.next() then Some(rows.getLong(1)) else None
+    finally statement.close()
+
+  private def selectRows(connection: Connection, sql: String)(
+      bind: PreparedStatement => Unit
+  ): List[StoredRow] =
+    val statement = connection.prepareStatement(sql)
+    try
+      bind(statement)
+      val rows = statement.executeQuery()
+      val result = List.newBuilder[StoredRow]
+      while rows.next() do result += StoredRow(rows.getLong(1), decodePayload(rows.getString(2)))
+      result.result()
+    finally statement.close()
+
+  private def decodePayload(payload: String): Event =
+    decode[Event](payload) match
+      case Right(ev) => ev
+      // A row that does not decode is mid-store corruption (or a codec regression) — throw, don't
+      // paper over. Same posture the JSONL reader took for newline-terminated lines.
+      case Left(err) => throw new RuntimeException(s"corrupted event row: $err — $payload")
+
+  private def connection(path: Path, readOnly: Boolean): Resource[IO, Connection] =
+    Resource.make(
+      IO.blocking {
+        Option(path.getParent).foreach(JFiles.createDirectories(_))
+        val conn = DriverManager.getConnection(s"jdbc:sqlite:$path")
+        val st = conn.createStatement()
+        try
+          // WAL is persistent (stored in the db header) but setting it is idempotent and makes
+          // each connection independent of which one arrived first. busy_timeout covers the brief
+          // writer/writer contention windows (e.g. a test helper appending while a runtime holds
+          // its own store open).
+          st.execute("PRAGMA journal_mode=WAL")
+          st.execute("PRAGMA busy_timeout=5000")
+          if readOnly then st.execute("PRAGMA query_only=ON")
+          else
+            // FULL fsyncs the WAL on every commit — the fsync-per-txn durability principle.
+            st.execute("PRAGMA synchronous=FULL")
+        finally st.close()
+        conn
+      }
+    )(conn => IO.blocking(conn.close()))
+
+  private def initSchema(connection: Connection): Unit =
+    val statement = connection.createStatement()
+    try
+      // Read the format stamp BEFORE touching anything, so we never silently overwrite a store
+      // written by a different build. Fresh databases report 0.
+      val currentVersion =
+        val rows = statement.executeQuery("PRAGMA user_version")
+        try if rows.next() then rows.getInt(1) else 0
+        finally rows.close()
+      if currentVersion > FormatVersion then
+        throw new IllegalStateException(
+          s"event store is at format version $currentVersion but this build only supports up to " +
+            s"$FormatVersion — upgrade the framework (the log is never auto-downgraded)"
+        )
+      if currentVersion != 0 && currentVersion < FormatVersion then
+        // Dormant today (FormatVersion == 1, so the only prior value is 0 = fresh). When the
+        // layout changes, bump FormatVersion AND replace this throw with the actual in-place
+        // migration from `currentVersion` to `FormatVersion` before the stamp below.
+        throw new IllegalStateException(
+          s"event store migration required: found version $currentVersion, need $FormatVersion " +
+            "(no migration is implemented for this build)"
+        )
+      statement.execute(
+        """CREATE TABLE IF NOT EXISTS events (
+          |  seq     INTEGER PRIMARY KEY,
+          |  id      TEXT    NOT NULL UNIQUE,
+          |  payload TEXT    NOT NULL
+          |) STRICT""".stripMargin
+      )
+      // Adding an index needs no FormatVersion bump.
+      statement.execute(
+        "CREATE INDEX IF NOT EXISTS idx_events_txn ON events(json_extract(payload, '$.txn'))"
+      )
+      statement.execute(
+        "CREATE INDEX IF NOT EXISTS idx_events_entity_ref " +
+          "ON events(json_extract(payload, '$.entity'), json_extract(payload, '$.ref'))"
+      )
+      statement.execute(
+        "CREATE INDEX IF NOT EXISTS idx_events_user_id ON events(json_extract(payload, '$.userId')) " +
+          "WHERE json_extract(payload, '$.userId') IS NOT NULL"
+      )
+      statement.execute(
+        "CREATE INDEX IF NOT EXISTS idx_events_client_req_id " +
+          "ON events(json_extract(payload, '$.clientReqId')) " +
+          "WHERE json_extract(payload, '$.clientReqId') IS NOT NULL"
+      )
+      statement.execute(
+        "CREATE INDEX IF NOT EXISTS idx_events_requested_job " +
+          "ON events(json_extract(payload, '$.trackedJobId')) " +
+          s"WHERE $RequestedJobRow"
+      )
+      statement.execute(
+        "CREATE INDEX IF NOT EXISTS idx_events_migration_txn " +
+          s"ON events(json_extract(payload, '$$.txn')) WHERE $MigrationRecordRow"
+      )
+      // Stamp only a fresh DB; re-stamping an already-current store is a redundant write.
+      if currentVersion == 0 then statement.execute(s"PRAGMA user_version=$FormatVersion"): Unit
+    finally statement.close()
+    // Schema DDL ran in autocommit; from here on the writer connection is transactional —
+    // `append` commits explicitly, one transaction per batch.
+    connection.setAutoCommit(false)

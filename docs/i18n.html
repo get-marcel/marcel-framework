@@ -1,0 +1,430 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Language and formatting — Marcel Docs</title>
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<nav class="toc" id="docs-nav" aria-label="Documentation navigation"></nav>
+<main>
+<section id="i18n">
+<h2><span class="off">0010</span>Language and formatting</h2>
+
+<p>
+BookIt is written in English and read in Portuguese. Not "translated afterwards": the app is
+<em>authored</em> in English — entity names, error messages, page copy, email bodies, the
+AppContract's text — and the language a person actually sees comes from a
+<strong>catalog</strong>, a JSON file that is data, never a compile input. One source, one
+presentation boundary, and changing what a user reads never touches Scala.
+</p>
+
+<aside class="box analogy"><span class="tag">If you know…</span>
+gettext: the key <em>is</em> the English sentence, so a missing entry degrades to readable English
+instead of to <code>booking.title</code>, and the catalog is legible to a non-programmer. Unlike
+gettext there is no <code>.po</code> toolchain — the catalog is plain JSON the CLI writes.
+</aside>
+
+<h3 id="two-files">10.1 Two files, both data</h3>
+
+<table>
+<tr><th>File</th><th>Holds</th><th>Read by</th></tr>
+<tr>
+  <td><code>web/i18n/&lt;locale&gt;.json</code></td>
+  <td>runtime copy: messages + enum labels</td>
+  <td>the app at boot; the browser boots from <code>GET /__marcel/i18n</code> (the reader's locale), and <code>GET /__marcel/i18n/&lt;locale&gt;.json</code> serves one catalog</td>
+</tr>
+<tr>
+  <td><code>.studio/app-contract.&lt;locale&gt;.json</code></td>
+  <td>the AppContract's translatable text, keyed by stable contract id</td>
+  <td>the Studio only — the runtime never opens it</td>
+</tr>
+</table>
+
+<p>
+<code>web/**</code> is the only app-owned tree that reaches production unchanged (the S3 bundle is
+<code>app.jar</code> + <code>web/**</code>), it is already checkpointed and already published, and
+it is never compiled. That is why the catalog lives there: a turn that changes only translations
+reuses the up-to-date build, and its publication only prepares the served page again.
+</p>
+<p>
+Each publication runs a preparer from the app's own <code>app.jar</code> over a copy of
+<code>web/</code>. It writes one page per language, <code>web/index/&lt;tag&gt;.html</code>, into the
+published web files, and leaves <code>web/index.html</code> as written. The runtime serves the page
+for the language it resolves, adding only a <code>&lt;base href&gt;</code> for the app's public
+path. A language whose catalog fails to load gets no page; an
+app that serves that language refuses to boot on the same catalog. The page names the revision of the catalog the browser should boot with. A browser that
+already holds exactly that catalog renders without fetching it. One holding an older revision for
+the language the page names renders with it at once and swaps in the current catalog when its fetch
+lands. Until then, copy new in that publication shows its English source and changed copy its older
+wording. The swap re-renders views without re-initializing the page, so only text a view translates
+while rendering takes the current wording; text translated earlier and kept, such as a toast or a
+string in a page model, keeps the older wording. One holding no revisioned catalog for that language
+fetches the current catalog before the first page renders; when that fetch fails, it renders with a
+catalog it kept for that language, else the English source.
+</p>
+
+<figure class="code">
+<figcaption>web/i18n/pt-BR.json</figcaption>
+<pre><code>{
+  "locale": "pt-BR",
+  "messages": {
+    "Book an appointment": "Agendar horário",
+    "Hello, {name}!": "Olá, {name}!",
+    "{n} booking": { "one": "{n} agendamento", "other": "{n} agendamentos" },
+    "verb|Open": "Abrir",
+    "The {time} slot is already taken.": "O horário {time} já está ocupado.",
+    "Must have at least {min} characters": "Precisa ter pelo menos {min} caracteres"
+  },
+  "enums": {
+    "BookingStatus": { "Pending": "Pendente", "Confirmed": "Confirmado", "Cancelled": "Cancelado" }
+  }
+}</code></pre>
+</figure>
+
+<p class="footnote">
+Keys are the exact source strings, and they come from the app's own copy manifest — see
+<a href="#cli">10.5</a>. A <code>{name}</code> placeholder set must match the source's. A plural
+entry is an object with <code>one</code>/<code>other</code> (<code>zero</code> optional). Enum
+entries are keyed by the Scala enum's simple type name and case name — <em>not</em> by their
+English label, because "Active" translates to <em>Ativo</em> or <em>Ativa</em> depending on which
+enum it belongs to. "To be translated" has three spellings, one per shape: <code>null</code> for a
+message, <code>{"one": null, "other": null}</code> for a plural, <code>""</code> for an enum label.
+An unknown top-level section is a boot error; a half-scaffolded catalog is not — an app whose
+translations are pending still boots and renders English. An entry no definition asks for any more
+is an ORPHAN, and the next <code>translate</code> drops it.
+</p>
+
+<h3 id="wrapping">10.2 One manifest, and nothing else</h3>
+
+<p>
+Every English sentence the app authors is DECLARED once, in a cross-compiled
+<code>shared/Copy.scala</code>, and named at its call sites. No framework entry point takes an
+English literal any more, so there is no second way to author copy and no tool has to go looking
+for it: <code>Copy.definitions</code> is the inventory, and it is an ordinary value the built
+artifact carries.
+</p>
+
+<figure class="code">
+<figcaption>shared/Copy.scala</figcaption>
+<pre><code class="scala">package app
+
+import marcel.i18n.*
+
+object Copy:
+  val bookAnAppointment = copy("Book an appointment")
+  val greeting = copy("Hello, {name}!")
+  val bookingCount = plural(one = "{n} booking", other = "{n} bookings")
+  val openAction = copy("Open", context = "verb")     // when one word means two things
+  val slotTaken = copy("The {time} slot is already taken.")
+  val shopClosed = copy("The shop is closed that day.")
+  val tooManyGuests = copy("At most {max} guests")
+
+  // Enum labels: the humanised case name unless `.withLabels(...)` overrides it.
+  given bookingStatus: EnumCopy[BookingStatus] = enumCopy[BookingStatus]
+
+  // Always the final declaration in this object.
+  val definitions = CopyCatalog.complete[Schema](
+    bookAnAppointment, greeting, bookingCount, openAction,
+    slotTaken, shopClosed, tooManyGuests, bookingStatus
+  )</code></pre>
+</figure>
+
+<figure class="code">
+<figcaption>js/pages/BookingPage.scala + shared/Errors.scala</figcaption>
+<pre><code class="scala">import marcel.i18n.{t, tn, fmt}                     // client (js/)
+import marcel.i18n.{Message, Arg}                   // shared/ + jvm/
+import app.Copy.given                               // the EnumCopy instances
+
+// 1. plain copy, with placeholders for anything dynamic
+h1(text(t(Copy.bookAnAppointment)))
+text(t(Copy.greeting, "name" -> customer.name.value))
+
+// 2. counts — {n} is injected by the renderer, never an argument
+text(tn(bookings.size, Copy.bookingCount))
+
+// 3. enums label themselves; the UI never carries a label table
+enum BookingStatus derives EnumCodec:
+  case Confirmed, Cancelled, Completed, NoShow
+text(t(booking.status))                                        // "Confirmado"
+Select.forEnum[Msg, BookingStatus](
+  state = model.statusSelection,
+  elemId = "booking-status",
+  onChange = StatusChanged(_)
+)
+
+// 4. every server-side message is a definition, or a Message built from one
+OperationError.Field("startAt", RuleErrors.SlotTaken,
+  Message(Copy.slotTaken, "time" -> Arg.Instant(startAt)))
+OperationError.Form("SERVICE_CLOSED", Copy.shopClosed)
+val TooManyGuests = ValidationCode.custom("TOO_MANY_GUESTS", Copy.tooManyGuests)
+
+// 5. formatting is locale-aware — never a hand-rolled pattern
+text(fmt.dateTime(booking.startAt))          // NOT DateTimeFormatter.ofPattern("dd/MM/yyyy")
+text(fmt.money(service.priceCents.value, "BRL"))   // NOT s"R$ ${cents / 100}"
+
+// 6. typed copy: placeholders declared with types, called by position
+//    in Copy: val reviewMonth =
+//      copy("Review: {period}", "period" -> param[YearMonth](DateFormat.MonthYear))
+text(Copy.reviewMonth(month))                                   // "Revisão: novembro de 2026"
+text(Copy.reviewMonth(Arg(month, DateFormat.ShortMonthYear)))   // "Revisão: nov de 2026"
+OperationError.Form("REVIEW_CLOSED", Copy.reviewMonth.message(month))</code></pre>
+</figure>
+
+<p>
+A typed copy (<code>TypedCopy</code>) is registered like any other text definition: same catalog
+key, same entry. Its call takes a <code>given Messages</code>; in the browser the
+<code>Messages</code> companion supplies the catalog installed when the call runs, under the same
+construction-time rule as <code>t</code>, and JVM code binds its own. A <code>param</code>'s type
+fixes what the call accepts, and a <code>DateFormat</code> applies only to the value types it can
+show, so a month never takes the day-dependent <code>DateFormat.Date</code>. The format rides the
+<code>Message</code> as <code>Arg.Month</code>, so a persisted or relayed message renders with the
+same choice in every locale.
+</p>
+
+<p class="footnote">
+<code>copy</code>, <code>plural</code>, <code>enumCopy</code> and
+<code>CopyCatalog.complete</code> are macros, and so are <code>t</code>, <code>tn</code> and
+<code>Message</code>. They are PURE macros: they read no files and write none, so a compile changes
+nothing in the workspace. What they do is refuse, at the call site, everything below.
+</p>
+
+<aside class="box refuses"><span class="tag">Refused at compile</span>
+<ul>
+<li><strong>A raw English literal.</strong> There is no overload that takes one, at
+<code>t</code>/<code>tn</code>, at <code>Message</code>, at <code>OperationError.*</code>,
+<code>ValidationCode.custom</code>, <code>AccessRule.deny</code>, <code>Invariant.row</code>,
+<code>findOrReject</code>'s reason or <code>WriteConstraint.reject*</code>. Declare it in
+<code>Copy</code> and pass the definition.</li>
+<li><strong>A source that is not a literal.</strong> <code>copy(status.label)</code> cannot become
+a catalog key. Dynamic content is a <code>{placeholder}</code>.</li>
+<li><strong>Placeholders that do not match the arguments</strong>, in either direction.
+<code>t(Copy.greeting)</code> would render a literal <code>{name}</code>;
+<code>t(Copy.bookAnAppointment, "name" -&gt; x)</code> would drop the value silently.</li>
+<li><strong>Translated text as an argument.</strong> <code>t</code>, <code>tn</code>,
+<code>Messages</code>, enum labels and <code>fmt</code>'s weekday and month names return
+<code>Translated</code>, a <code>String</code> that no placeholder, <code>Arg.Text</code> or
+<code>Arg.from</code> accepts, nor text computed from it (<code>.toLowerCase</code>,
+interpolation, <code>mkString</code>). The check reads declared types: a value or helper declared
+<code>String</code> is data to it, so a helper that returns translated text declares
+<code>Translated</code> (<code>import marcel.i18n.Translated</code>). A placeholder carries
+data (a name, a number, a date, an amount), never a word: the words around it agree with it, so an
+enum label reused in two sentences reads "abaixo de o limite" in one of them. Wording that varies by a value is one
+<code>copy</code> per case, picked with <code>match</code>.</li>
+<li><strong>A plural whose two forms declare different placeholders.</strong> One catalog entry
+translates both, so <code>{n} booking for {who}</code> / <code>{n} bookings</code> cannot pair
+up.</li>
+<li><strong>A definition you declared and did not register</strong>, one registered twice, one that
+is not a <code>val</code> or a named <code>given</code>, and a <code>definitions</code> that is not
+the object's last field. Two definitions that would land on the same catalog entry are rejected
+too — give one of them a <code>context</code>.</li>
+<li><strong>An enum the schema stores with no <code>EnumCopy</code>.</strong>
+<code>CopyCatalog.complete[Schema](...)</code> knows the schema's enums and names the missing
+one.</li>
+<li><strong>A <code>t</code>/<code>tn</code>/<code>fmt</code> in a field evaluated when its owner is
+CONSTRUCTED.</strong> A page object's <code>val</code>s run before the shell installs the fetched
+catalog, so that copy would freeze as the English source for the whole session — and
+<code>lazy val</code> only moves the freeze to the first render. Use a <code>def</code>; a lambda
+or a local <code>def</code> inside the field is fine.</li>
+</ul>
+</aside>
+
+<aside class="box does"><span class="tag">The framework does</span>
+<ul>
+<li>Ship its own catalog for everything it owns — the client shell, the UI kit, validation codes,
+writer rejections, the auth pages. An app is never asked to translate <code>MIN_LENGTH</code>.</li>
+<li>Render a raw <code>ValidationError</code> as a sentence: <code>ValidationCode</code> carries a
+copy definition (<code>MIN_LENGTH</code> → <em>"Must have at least {min} characters"</em>), so a
+form field stops showing <code>MUST_BE_NON_EMPTY</code> to a human.</li>
+<li>Hold itself to the same rule. Every framework sentence is a <code>FrameworkCopy</code>
+definition, with no raw-string path left to build a <code>Message</code>. A refusal the app user
+cannot resolve, such as a handler that threw or a missing secret, is a <em>defect</em>: the screen
+shows one translated sentence (<em>"Something went wrong on the server."</em>), and the developer's
+diagnostic stays in the app log, the incident ring and the simulator, and in the event log when
+the refusal is a persisted <code>command.rejected</code>.</li>
+<li>Resolve a <code>Message</code> at the <em>presentation</em> boundary only — the client render,
+the HTTP error body, the email. The wire and the event log carry
+<code>{source, args}</code>, which is locale-independent.</li>
+</ul>
+</aside>
+
+<h3 id="messages">10.3 Why <code>Message</code> and not <code>String</code></h3>
+
+<p>
+An <code>OperationError</code>'s <code>message</code> is a <code>Message(source, args)</code>. The
+point is not ceremony — it is that the error is <em>persisted</em>. A rejected command's message
+rides the event log, and a rendered sentence there would freeze one language and one date format
+into history forever. The same reasoning governs effect payloads: capture the
+<code>Instant</code>, never the string you formatted from it.
+</p>
+
+<figure class="code">
+<figcaption>shared/effects/BookingEmailRequested.scala + jvm/effects/BookingEmailHandler.scala</figcaption>
+<pre><code class="scala">case class BookingEmailRequested(
+    bookingId: RefTo[Booking],
+    to: Email,
+    customerName: NonEmptyString,
+    startAt: Instant,             // the INSTANT — not a "whenLabel: String"
+    consultationCode: String
+) extends EffectRequested derives MarcelCodec
+
+def execute(req: BookingEmailRequested, ctx: EffectCtx, ports: Ports)(using NonIdempotentWriteEffect) =
+  val m = ctx.i18n.default                                    // the app's catalog
+  val subject = m(Message(Copy.bookingConfirmedWhen, "when" -> Arg.Instant(req.startAt)))
+  ports.emailSender.send_!(
+    to = req.to,
+    subject = subject,
+    html = EmailLayout(m.locale, subject)(                    // the layout sets <html lang>
+      p(m(Message(Copy.slotIsBooked, "name" -> req.customerName.value)))),
+    text = …)</code></pre>
+</figure>
+
+<p class="footnote">
+<code>Arg</code> is a small closed vocabulary — <code>Text</code>, <code>Count</code>,
+<code>Number</code>, <code>Instant</code>, <code>Date</code>, <code>Money(cents, currency)</code> —
+and the <em>renderer</em>, which knows the locale, decides how each one looks. The same persisted
+<code>Arg.Instant</code> reads <em>20/08/2026 às 14:00</em> in pt-BR and <em>Aug 20, 2026 at
+2:00 PM</em> in English.
+</p>
+
+<h3 id="formatting">10.4 <code>fmt</code>: the per-app <code>Formatting.scala</code> is gone</h3>
+
+<p>
+Every generated app used to hand-roll the same file: a <code>"dd/MM/yyyy"</code> pattern, an
+<code>R$</code> string concatenation, a weekday array. <code>marcel.i18n.LocaleFormat</code> —
+reachable as <code>fmt</code> in the client and as <code>messages.format</code> on the server —
+owns all of it: <code>date</code>, <code>time</code>, <code>dateTime</code>, <code>weekday</code>,
+<code>weekdayShort</code>, <code>month</code>, <code>monthNames</code>,
+<code>weekdayNamesMondayFirst</code>, <code>money</code>, <code>number</code>, <code>count</code>,
+<code>duration</code> (<code>1 h 30 min</code>, <code>7 dias</code>).
+</p>
+
+<p class="footnote">
+The tables are hand-written on purpose: <code>java.util.Locale</code> and the locale-dependent
+letters of <code>DateTimeFormatter.ofPattern</code> (<code>EEEE</code>, <code>MMMM</code>,
+<code>a</code>) need locale data Scala.js does not ship, so they work on the server and silently
+break in the browser. Instants are always read in <code>AppTime.zone</code> — timezone and language
+are separate problems, and <code>LocaleFormat</code> owns only the language half.
+</p>
+
+<aside class="box side"><span class="tag">Side quest</span>
+Not everything belongs in <code>fmt</code>. A clock POSITION inside a day (minutes-from-midnight as
+<code>HH:MM</code>, which an <code>&lt;input type="time"&gt;</code> round-trips) is neither an instant
+nor a date; it stays an app-local helper whose text goes through <code>t(...)</code> like any other
+copy.
+</aside>
+
+<h3 id="cli">10.5 The manifest owns the keys, <code>marcel i18n</code> owns the values</h3>
+
+<p>
+Editing a translation VALUE must never need a rebuild — that is the whole point of putting the
+catalog in <code>web/</code>. But adding or rewording a DEFINITION <em>is</em> a code change, and it
+does recompile. So the two halves have different owners.
+</p>
+
+<p>
+<strong>The app owns the code side, in one value.</strong> <code>Copy.definitions</code> is the
+authoritative inventory of everything the app says: the English source, the optional
+<code>context</code>, a plural's <em>both</em> forms, the placeholder names, and each enum label
+after <code>withLabels</code>. It is compiled into the artifact like any other value.
+</p>
+
+<p>
+<strong><code>marcel i18n</code> owns the JSON side.</strong> For a full run it reads that value out
+of the PACKAGED assembly — <code>marcel.i18n.CopyCatalogPrinter</code> runs in a separate JVM
+against <code>--jar</code> and prints a versioned document — so the command still never compiles the
+app and never reads a line of its code. That is execution of a pure interface, not a TASTy walk, and
+it is what makes a translations-only turn genuinely free.
+</p>
+
+<figure class="code">
+<figcaption>terminal</figcaption>
+<pre><code># Full run: needs the assembly, so it comes AFTER packaging.
+marcel i18n check     --jar data/app.jar [--json]   # analysis only — the publish gate
+marcel i18n translate --jar data/app.jar [--json]   # reconcile both files, then translate
+
+# Spec phase, before any artifact exists — the contract translation file alone.
+marcel i18n check     --contract-only [--json]
+marcel i18n translate --contract-only [--json]</code></pre>
+</figure>
+
+<p>
+Exactly one of <code>--jar PATH</code> and <code>--contract-only</code> is required. Which artifact
+was just built is the caller's knowledge — guessing between <code>data/app.jar</code> and an
+atelier's build output is how a stale jar gets reported as the truth.
+</p>
+
+<p>
+<code>check</code> decodes the catalog through the framework's own strict reader, compares it with
+the manifest, and compares the contract translation file to the contract's entries by stable id. <code>translate</code>
+reconciles both files against their source of truth — a missing text scaffolded as
+<code>null</code>, a missing plural as <code>{"one": null, "other": null}</code>, a missing enum case
+as <code>""</code>, an entry nothing asks for dropped, an existing translation kept under the same
+key AND shape (with a human-written plural <code>zero</code>) — then fills every pending entry in
+BOTH files through a small model (<code>ANTHROPIC_API_KEY</code>, <code>MARCEL_I18N_MODEL</code>),
+validating every answer's placeholders and plural shape. Anything invalid stays pending and is
+reported, and the run ends by re-running the same comparison <code>check</code> reports, so the
+report describes the files now on disk.
+</p>
+
+<p>
+Three rules live in the framework, not the CLI. <code>CatalogCoverage.of</code> is the one
+comparison <code>check</code> reports and the runtime fallback assumes, so "missing" means the same
+in both. <code>Catalog.render</code> writes sorted JSON through the codec that reads it back, so a
+one-value change is a one-line diff. A file that is not JSON, or JSON the codec refuses
+(<code>CatalogUnreadable</code>), is reported and never overwritten, and pending entries boot and
+render as English — only problems no fallback repairs, such as placeholder mismatches, fail the load.
+</p>
+
+<aside class="box refuses"><span class="tag">Refused at the publish gate</span>
+<ul>
+<li><code>I18N_MISSING</code> — a definition the catalog has no entry for.</li>
+<li><code>I18N_SHAPE_MISMATCH</code> — a plural translated as a single value, or the reverse.</li>
+<li><code>I18N_PLACEHOLDER_MISMATCH</code> — a translation whose <code>{name}</code> set differs
+from the definition's.</li>
+<li><code>I18N_FILE_INVALID</code> — a catalog that does not decode: an unknown section, a broken
+plural shape, a <code>locale</code> that contradicts the file name.</li>
+<li><code>TRANSLATION_MISSING</code> — a contract entry the translation file does not carry at
+all: the two have drifted apart.</li>
+</ul>
+<p class="footnote">
+<strong>Pending is not invalid.</strong> <code>I18N_PENDING</code>, <code>I18N_ORPHAN</code>,
+<code>TRANSLATION_PENDING</code> and <code>I18N_TRANSLATOR_UNAVAILABLE</code> are warnings — they
+are exactly what a <code>translate</code> with no API key writes, and failing on them would fail every
+run made without one. The turn publishes with English fallbacks and the next <code>translate</code>
+retries. A translation file that does not exist at all is pending too, not an error: an app before its first
+spec phase has not drifted from anything.
+</p>
+</aside>
+
+<p class="footnote">
+Rewording an English sentence creates a NEW key and orphans the old one, and the old translation is
+deliberately not migrated onto it: changed English may mean changed meaning, so the translator is
+asked again. A catalog that did not decode is never rewritten — a human's only copy of that work is
+not ours to destroy in order to recover automatically.
+</p>
+
+<h3 id="tests">10.6 Tests run in English</h3>
+
+<p>
+The test gate boots the app with <code>MARCEL_LOCALE=en</code>, so a browser spec asserts the
+English source the code carries — never a translation nobody has read. Write
+<code>page.getByText("Book an appointment")</code>. Portuguese coverage is
+<code>marcel i18n check</code>'s job, and it is a different question: not "does the copy look
+right" but "is every string reachable in the reader's language".
+</p>
+
+<p class="footnote">
+<code>MARCEL_LOCALE</code> shows one PROCESS in another of the languages the app can render; the
+source locale is always available. It is a knob for the gate, not a per-user setting — per-user
+locale switching (a cookie, <code>Accept-Language</code>, a switcher in the shell) is a later
+phase. Today an app declares its languages with <code>Locales.only(Locale.PtBr)</code> — or
+<code>Locales.of(default, supported)</code>, which rejects a default outside the supported set —
+and the skeleton declares nothing at all.
+</p>
+</section>
+</main>
+<script src="assets/docs.js"></script>
+</body>
+</html>

@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>App file map — Marcel Docs</title>
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<nav class="toc" id="docs-nav" aria-label="Documentation navigation"></nav>
+<main>
+<section id="filemap">
+<h2><span class="off">0012</span>Where does X go? The app file map</h2>
+
+<div class="tablewrap">
+<table>
+<tr><th>File</th><th>Owns</th></tr>
+<tr><td><code>shared/Entities.scala</code></td><td><code>Schema</code>, entities, enums, workflow declarations, <code>New*</code> shapes, the <code>Db</code>/<code>Public</code>/<code>Authed</code> aliases</td></tr>
+<tr><td><code>shared/Commands.scala</code></td><td>args case classes + <code>CommandSpec</code>s (access · validate · optimisticHint)</td></tr>
+<tr><td><code>shared/Access.scala</code></td><td><code>AppReadPolicy</code>, <code>AppWritePolicy</code>, <code>AppScope</code>, <code>AppAccess</code> domain helpers</td></tr>
+<tr><td><code>shared/Invariants.scala</code></td><td>declared cross-row invariants (exhaustive)</td></tr>
+<tr><td><code>shared/Copy.scala</code></td><td>the copy manifest: every user-facing English sentence, named once (<a href="i18n.html">0010</a>)</td></tr>
+<tr><td><code>shared/Errors.scala</code></td><td>every <code>OperationError</code> this app can produce</td></tr>
+<tr><td><code>shared/Events.scala</code></td><td><code>AppEvent</code>s and <code>EffectRequested</code> wire types + metas</td></tr>
+<tr><td><code>shared/TemporalRules.scala</code></td><td>declarative per-row timers</td></tr>
+<tr><td><code>shared/Queries.scala</code></td><td>ServerQuery and live-query specs (args + result + access)</td></tr>
+<tr><td><code>shared/ContractPolicies.scala</code>, <code>shared/RuleErrors.scala</code>, <code>shared/ContractAccess.scala</code></td><td><em>generated</em> by <code>marcel app scaffold</code> from the AppContract — record kinds and captures, one constant per blocking rule's error code, and the <code>accessPolicy</code>. Never edited by hand</td></tr>
+<tr><td><code>shared/repositories/*Repository.scala</code></td><td>pure reads, one file per root aggregate — never writes</td></tr>
+<tr><td><code>jvm/Handlers.scala</code></td><td>command handlers, event handlers, query handlers</td></tr>
+<tr><td><code>jvm/services/*Service.scala</code></td><td>authoritative write logic per root aggregate; handlers delegate</td></tr>
+<tr><td><code>jvm/effects/*.scala</code></td><td>effect ports (trait + Live) and async effect handlers</td></tr>
+<tr><td><code>jvm/CommandPorts.scala</code>, <code>jvm/Ports.scala</code></td><td>the ports registries: the command-safe view, and the full set async handlers receive</td></tr>
+<tr><td><code>jvm/AppMain.scala</code></td><td>the wiring: handlers, eventHandlers, effectHandlers, crons, temporalRules, invariants, writeConstraints, readPolicy, writePolicy, scopeRegistry, queries, liveQueries, webhooks, migrations, copy, locales</td></tr>
+<tr><td><code>js/App.scala</code></td><td>shell only: <code>Page</code>/<code>PageMsg</code> enums, view/update dispatch, the app's menu in <code>viewApp</code></td></tr>
+<tr><td><code>js/AppRoutes.scala</code></td><td>the route table, <code>AppRoutes.table</code>; every link is <code>AppRoutes.table.urlFor[Page.X](…)</code></td></tr>
+<tr><td><code>js/pages/*Page.scala</code></td><td>one object per page — model, msg, init, update, view</td></tr>
+<tr><td><code>js/widgets/</code>, <code>js/ports/</code></td><td>the two escape hatches out of page code: custom elements that own a browser resource, and imperative browser work with no DOM</td></tr>
+<tr><td><code>test/</code>, <code>test-js/</code></td><td>JVM command and scenario specs; Scala.js page specs</td></tr>
+<tr><td><code>app.css.src</code>, <code>web/index.html</code></td><td>theme tokens and document metadata (the only editable UI chrome files)</td></tr>
+<tr><td><code>web/i18n/&lt;locale&gt;.json</code></td><td>the runtime catalog — messages + enum labels. Its keys come from <code>Copy.definitions</code>; <code>marcel i18n translate</code> scaffolds them and fills the values; never a compile input itself (<a href="i18n.html">0010</a>)</td></tr>
+<tr><td><code>.studio/app-contract.json</code></td><td>the canonical AppContract — Phase 1 territory, gated by the CLI (anatomy and legacy-read rule in <a href="agent-environment.html#contract">§11.2</a>)</td></tr>
+<tr><td><code>.studio/app-contract.&lt;locale&gt;.json</code></td><td>the ContractTranslation: ContractText fields by stable id, read by the Studio only</td></tr>
+</table>
+</div>
+
+<figure class="code">
+<figcaption>jvm/AppMain.scala — BookIt's wiring, condensed</figcaption>
+<pre><code class="scala">object AppMain extends MarcelApp[Schema, AuthContext, CommandPorts, Ports, Handlers]:
+  override val handlers = (CreateBookingHandler, CancelBookingHandler, BlockSlotHandler /* … */)
+  override val eventHandlers  = List(new DayClosedHandler)
+  override val effectHandlers = List(new BookingConfirmationHandler, new BookingReminderHandler)
+  override val crons = List(AppCron.dailyAt(hour = 23, minute = 55, key = "close-day",
+    // the event and the bookings its handler completes
+    systemWriteScope = AsyncWriteScope(
+      entities = Set(EntityName("booking")),
+      appEvents = Set(summon[AppEventMeta[DayClosed]].eventType)))(
+    DayClosed().produced))                       // payload-free template — see §7.3
+  override def temporalRules  = AppTemporalRules
+  override val invariants: InvariantSet = AppInvariants
+  override val writePolicy    = AppWritePolicy
+  override def scopeRegistry  = summon[ScopeRegistry[AppAccess.AppScope]]
+  override def liveQueries = List(AvailabilityHandler)</code></pre>
+</figure>
+</section>
+</main>
+<script src="assets/docs.js"></script>
+</body>
+</html>

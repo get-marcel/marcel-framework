@@ -1,0 +1,83 @@
+{
+  "$schema": "./use-cases.schema.json",
+  "schemaVersion": 13,
+  "app": "Scoped scaffold",
+  "description": "Exercises role-backed scoped access, including a lifecycle edge no use case owns, in a fresh skeleton.",
+  "identity": "logged-in",
+  "accessPolicy": {
+    "entry": { "kind": "approval-required", "initialRoles": [], "approvers": ["admin"] },
+    "authorities": [{ "role": "admin", "canInvite": true, "assignableRoles": ["admin"], "management": "within-assignable-roles" }],
+    "builderRoles": ["admin"]
+  },
+  "model": {
+    "entities": [
+      {
+        "id": "note",
+        "title": "Note",
+        "ref": "Note",
+        "description": "An administrative note.",
+        "recordKind": "current-state",
+        "durability": "durable",
+        "fields": [{ "name": "archived", "label": "Archived", "type": { "kind": "boolean" }, "required": true, "description": null, "default": null, "referenceSemantics": null }],
+        "unique": [], "ownership": null, "visibility": { "kind": "authenticated" },
+        "boundedness": "bounded", "lifecycle": null
+      },
+      {
+        "id": "ticket",
+        "title": "Ticket",
+        "ref": "Ticket",
+        "description": "A request that only administrators archive.",
+        "recordKind": "lifecycle-record",
+        "durability": "durable",
+        "fields": [{ "name": "status", "label": "Status", "type": { "kind": "enum", "enum": "ticket-status" }, "required": true, "description": null, "default": null, "referenceSemantics": null }],
+        "unique": [], "ownership": null, "visibility": { "kind": "authenticated" },
+        "boundedness": "bounded",
+        "lifecycle": {
+          "field": "status",
+          "enum": "ticket-status",
+          "initial": "open",
+          "transitions": [
+            { "id": "archive", "from": ["open"], "to": "archived", "ref": "TicketArchiveCommand", "access": { "kind": "scoped", "roles": ["admin"], "mode": "all" } }
+          ]
+        }
+      }
+    ],
+    "enums": [
+      {
+        "id": "ticket-status",
+        "title": "Ticket status",
+        "ref": "TicketStatus",
+        "description": "Where a ticket is.",
+        "values": [
+          { "id": "open", "title": "Open", "ref": "Open", "description": "Still open." },
+          { "id": "archived", "title": "Archived", "ref": "Archived", "description": "Archived by an administrator." }
+        ]
+      }
+    ],
+    "roles": [
+      { "id": "admin", "title": "Administrator", "scope": "admin", "description": "Administers notes." }
+    ]
+  },
+  "domains": [
+    {
+      "id": "notes",
+      "cases": [
+        {
+          "id": "archive-note",
+          "title": "Archive note",
+          "type": "command",
+          "ref": "ArchiveNoteCommand",
+          "description": null, "precondition": null, "postcondition": null,
+          "args": [{ "name": "noteId", "label": "Note", "type": { "kind": "reference", "entity": "note" }, "required": true, "description": null, "default": null, "referenceSemantics": null }],
+          "result": null,
+          "access": { "kind": "scoped", "roles": ["admin"], "mode": "all" },
+          "effects": [{ "kind": "update", "entity": "note", "fields": ["archived"] }],
+          "shows": [], "triggers": [], "route": null, "rules": [], "subcases": []
+        }
+      ],
+      "rules": [],
+      "diagrams": [], "title": null, "description": null
+    }
+  ],
+  "temporalRules": []
+}

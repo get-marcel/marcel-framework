@@ -1,0 +1,25 @@
+{
+  "blank": [
+    { "text": "", "characters": "nothing" },
+    { "text": "   ", "characters": "spaces (Zs)" },
+    { "text": "\n\t", "characters": "line feed and tab (Cc)" },
+    { "text": "\u00a0", "characters": "no-break space (Zs)" },
+    { "text": "\u2003\u3000", "characters": "em space and ideographic space (Zs)" },
+    { "text": "\u2028\u2029", "characters": "line and paragraph separators (Zl, Zp)" },
+    { "text": "\u0001\u0085", "characters": "start of heading and next line (Cc)" },
+    { "text": "\ufeff", "characters": "byte order mark (Cf)" },
+    { "text": "\u200b\u00ad", "characters": "zero-width space and soft hyphen (Cf)" },
+    { "text": "\udb40\udc01", "characters": "language tag (Cf, outside the BMP)" }
+  ],
+  "nonBlank": [
+    { "text": "a.", "characters": "a letter and a full stop" },
+    { "text": "\u3164", "characters": "Hangul filler (Lo), invisible yet not blank" },
+    { "text": "\u2800", "characters": "blank braille pattern (So), invisible yet not blank" },
+    { "text": "\ufe0f", "characters": "variation selector-16 (Mn), invisible yet not blank" },
+    { "text": "\u034f", "characters": "combining grapheme joiner (Mn), invisible yet not blank" },
+    { "text": " padded ", "characters": "a word between spaces" },
+    { "text": "\u2003\u00e9\u2003", "characters": "an accented letter between em spaces" },
+    { "text": "\ud83d\ude00", "characters": "an emoji outside the Basic Multilingual Plane (So)" },
+    { "text": "\u200d\ud83d\ude00", "characters": "a zero-width joiner before an emoji" }
+  ]
+}

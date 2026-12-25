@@ -1,0 +1,72 @@
+{
+  "$schema": "./use-cases.schema.json",
+  "schemaVersion": 13,
+  "app": "Reference scaffold",
+  "description": "Exercises generated forward resolvers and inverse back-reference accessors.",
+  "identity": "logged-in",
+  "accessPolicy": { "entry": { "kind": "invite-only" }, "authorities": [], "builderRoles": [] },
+  "model": {
+    "entities": [
+      {
+        "id": "service",
+        "title": "Service",
+        "ref": "Service",
+        "description": "A service offered to customers.",
+        "recordKind": "current-state",
+        "durability": "durable",
+        "fields": [
+          { "name": "name", "label": "Name", "type": { "kind": "text" }, "required": true, "description": null, "default": null, "referenceSemantics": null },
+          { "name": "professionalServices", "label": "Legacy service label", "type": { "kind": "text" }, "required": true, "description": null, "default": null, "referenceSemantics": null }
+        ],
+        "unique": [], "ownership": null, "visibility": { "kind": "authenticated" },
+        "boundedness": "bounded", "lifecycle": null
+      },
+      {
+        "id": "professional",
+        "title": "Professional",
+        "ref": "Professional",
+        "description": "A professional who offers services.",
+        "recordKind": "current-state",
+        "durability": "durable",
+        "fields": [{ "name": "name", "label": "Name", "type": { "kind": "text" }, "required": true, "description": null, "default": null, "referenceSemantics": null }],
+        "unique": [], "ownership": null, "visibility": { "kind": "authenticated" },
+        "boundedness": "bounded", "lifecycle": null
+      },
+      {
+        "id": "professional-service",
+        "title": "Professional service",
+        "ref": "ProfessionalService",
+        "description": "A professional's association with a service.",
+        "recordKind": "current-state",
+        "durability": "durable",
+        "fields": [
+          { "name": "serviceId", "label": "Service", "type": { "kind": "reference", "entity": "service" }, "required": true, "description": null, "default": null, "referenceSemantics": null },
+          { "name": "professionalId", "label": "Professional", "type": { "kind": "reference", "entity": "professional" }, "required": true, "description": null, "default": null, "referenceSemantics": null }
+        ],
+        "unique": [], "ownership": null, "visibility": { "kind": "authenticated" },
+        "boundedness": "bounded", "lifecycle": null
+      }
+    ],
+    "enums": [],
+    "roles": []
+  },
+  "domains": [
+    {
+      "id": "home",
+      "cases": [
+        {
+          "id": "home",
+          "title": "Home",
+          "type": "navigation",
+          "ref": "HomePage",
+          "description": null, "precondition": null, "postcondition": null,
+          "args": [], "result": null,
+          "access": { "kind": "public" },
+          "effects": [], "shows": [], "triggers": [], "route": "/", "rules": [], "subcases": []
+        }
+      ],
+      "rules": [], "diagrams": [], "title": null, "description": null
+    }
+  ],
+  "temporalRules": []
+}

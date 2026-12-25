@@ -1,0 +1,60 @@
+{
+  "schemaVersion": 1,
+  "vocabulary": {
+    "operationError": "OperationError",
+    "handlerTechnicalDetail": "OperationError.detail"
+  },
+  "deprecatedVocabulary": [
+    "CommandError"
+  ],
+  "paths": [
+    {
+      "path": "app.css.src",
+      "ownership": "editable",
+      "source": "framework/.skeleton/app.css.src",
+      "purpose": "Theme values only: token values, font and shadow variables, and keyframes"
+    },
+    {
+      "path": "web/index.html",
+      "ownership": "editable",
+      "source": "framework/.skeleton/web/index.html",
+      "purpose": "Document metadata, HTML theme attributes, external font links, and script tags for vendored libraries under web/assets/vendor/"
+    },
+    {
+      "path": "tailwind.config.js",
+      "ownership": "framework-managed",
+      "source": "framework/.skeleton/tailwind.config.js",
+      "purpose": "Framework token mapping and Tailwind content paths"
+    },
+    {
+      "path": "web/app.css",
+      "ownership": "generated",
+      "producer": "infra/build-app.sh",
+      "purpose": "Tailwind output built from app.css.src by the app build"
+    },
+    {
+      "path": "web/auth-<page>.html",
+      "ownership": "optional-shadow",
+      "purpose": "Optional app override for a framework auth page: login, register, oauth-finish, forgot-password, reset-password, accept-invitation, access-status or people"
+    }
+  ],
+  "commands": [
+    {
+      "capability": "verify",
+      "examples": ["scala-cli compile", "scala-cli test"],
+      "purpose": "Compile and test app code without starting the app"
+    },
+    {
+      "capability": "skill-diagnostic",
+      "examples": ["rg", "python3", "sqlite3", "tail"],
+      "purpose": "Read-only diagnosis or scaffold generation explicitly prescribed by a loaded skill"
+    }
+  ],
+  "sourceValues": [
+    {
+      "name": "scalaJsVersion",
+      "source": "framework/app-project/js/project.scala.template",
+      "pattern": "//> using jsVersion ([0-9.]+)"
+    }
+  ]
+}

@@ -1,0 +1,180 @@
+{
+  "jobs": [
+    {
+      "id": "01a22876-8ae7-743d-bcdd-9dcdbe581c69",
+      "createdAt": 1795975187166,
+      "updatedAt": 1795975187195,
+      "jobType": "__marcel.EffectExecution",
+      "payload": {
+        "trackedEffectId": "01a22876-8ae1-7e49-99ea-0bef72775a42"
+      },
+      "context": [],
+      "runAt": 1795975187166,
+      "groupKey": "",
+      "priority": 0,
+      "status": {
+        "Failed": {
+          "reason": "provider outcome unknown",
+          "at": 1795975187163
+        }
+      },
+      "attempts": [
+        {
+          "attemptNumber": 1,
+          "workerId": "test-worker",
+          "startedAt": 1795975187162,
+          "leaseUntil": 1795975188162,
+          "outcome": {
+            "FailedAttempt": {
+              "error": "provider outcome unknown",
+              "at": 1795975187163
+            }
+          }
+        }
+      ],
+      "principalKind": {
+        "Actor": {}
+      },
+      "principalActorId": null,
+      "principalSystemScope": {
+        "entities": [],
+        "appEvents": [],
+        "effects": [],
+        "jobs": []
+      },
+      "dataMode": {
+        "FrameworkCarrier": {}
+      },
+      "preparedPayload": null,
+      "preparedVersion": null,
+      "preparedSchemaFingerprint": null,
+      "preparedPayloadFingerprint": null,
+      "materializedAt": null,
+      "originalJobId": null,
+      "trackedEffect": {
+        "id": "01a22876-8ae1-7e49-99ea-0bef72775a42",
+        "createdAt": 1795975187166,
+        "updatedAt": 1795975187195,
+        "effectType": "AdminEffectRequested",
+        "deliveryMode": {
+          "AtMostOnce": {}
+        },
+        "providerIdempotencyKey": null,
+        "payload": {
+          "note": "charge"
+        },
+        "context": [],
+        "status": {
+          "NeedsReconciliation": {
+            "reason": "provider outcome unknown",
+            "at": 1795975187163
+          }
+        },
+        "activeExecutionJobId": null,
+        "activeExecutionAttemptNumber": null,
+        "attempts": [
+          {
+            "attemptNumber": 1,
+            "startedAt": 1795975187162,
+            "outcome": {
+              "OutcomeUnknown": {
+                "reason": "provider outcome unknown",
+                "at": 1795975187163,
+                "recovery": null
+              }
+            }
+          }
+        ],
+        "localCompletionFailure": null,
+        "reconciledThroughAttempt": null,
+        "principalKind": {
+          "Actor": {}
+        },
+        "principalActorId": null,
+        "principalSystemScope": {
+          "entities": [],
+          "appEvents": [],
+          "effects": [],
+          "jobs": []
+        },
+        "dataMode": {
+          "CapturedAtRequest": {}
+        },
+        "preparedPayload": null,
+        "preparedVersion": null,
+        "preparedSchemaFingerprint": null,
+        "preparedPayloadFingerprint": null,
+        "materializedAt": null,
+        "allowedResolutions": [
+          "confirmedSucceeded",
+          "confirmedFailed",
+          "refire"
+        ]
+      }
+    }
+  ],
+  "effects": [
+    {
+      "id": "01a22876-8ae1-7e49-99ea-0bef72775a42",
+      "createdAt": 1795975187166,
+      "updatedAt": 1795975187195,
+      "effectType": "AdminEffectRequested",
+      "deliveryMode": {
+        "AtMostOnce": {}
+      },
+      "providerIdempotencyKey": null,
+      "payload": {
+        "note": "charge"
+      },
+      "context": [],
+      "status": {
+        "NeedsReconciliation": {
+          "reason": "provider outcome unknown",
+          "at": 1795975187163
+        }
+      },
+      "activeExecutionJobId": null,
+      "activeExecutionAttemptNumber": null,
+      "attempts": [
+        {
+          "attemptNumber": 1,
+          "startedAt": 1795975187162,
+          "outcome": {
+            "OutcomeUnknown": {
+              "reason": "provider outcome unknown",
+              "at": 1795975187163,
+              "recovery": null
+            }
+          }
+        }
+      ],
+      "localCompletionFailure": null,
+      "reconciledThroughAttempt": null,
+      "principalKind": {
+        "Actor": {}
+      },
+      "principalActorId": null,
+      "principalSystemScope": {
+        "entities": [],
+        "appEvents": [],
+        "effects": [],
+        "jobs": []
+      },
+      "dataMode": {
+        "CapturedAtRequest": {}
+      },
+      "preparedPayload": null,
+      "preparedVersion": null,
+      "preparedSchemaFingerprint": null,
+      "preparedPayloadFingerprint": null,
+      "materializedAt": null,
+      "allowedResolutions": [
+        "confirmedSucceeded",
+        "confirmedFailed",
+        "refire"
+      ]
+    }
+  ],
+  "crons": [],
+  "appEvents": []
+}

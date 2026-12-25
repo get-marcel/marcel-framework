@@ -1,0 +1,4 @@
+{
+  "kind": "request-effect",
+  "ref": "CreateStripeCheckoutRequested"
+}

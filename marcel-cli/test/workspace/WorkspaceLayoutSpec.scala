@@ -1,0 +1,130 @@
+package marcel.cli.workspace
+
+import marcel.i18n.Locale
+import munit.FunSuite
+
+import java.nio.charset.StandardCharsets
+import java.nio.file.{Files, Path}
+
+class WorkspaceLayoutSpec extends FunSuite:
+
+  private def freshWorkspace(): WorkspaceLayout =
+    WorkspaceLayout(Files.createTempDirectory("marcel-workspace-layout"))
+
+  test("the root is absolute and normalized") {
+    assertEquals(WorkspaceLayout(Path.of("/work/app/../app")).root, Path.of("/work/app"))
+    assertEquals(
+      WorkspaceLayout(Path.of("app/../app")).root,
+      Path.of("app").toAbsolutePath
+    )
+  }
+
+  test("each workspace file sits at its own relative path") {
+    val workspace = WorkspaceLayout(Path.of("/work/app"))
+    assertEquals(workspace.appContract, Path.of("/work/app/.studio/app-contract.json"))
+    assertEquals(
+      workspace.structuredRequirements,
+      Path.of("/work/app/.studio/structured-requirements.json")
+    )
+    assertEquals(workspace.breakerManifest, Path.of("/work/app/.studio/breaker-manifest.json"))
+    assertEquals(workspace.sourceRoot(SourceRoot.TestJs), Path.of("/work/app/test-js"))
+    assertEquals(workspace.compileOutputs, Path.of("/work/app/.scala-build/marcel-contract"))
+  }
+
+  test("AppContract reads fall back only when canonical files are absent") {
+    val workspace = freshWorkspace()
+    workspace.write(WorkspaceLayout.LegacyAppContractFile, "legacy")
+    workspace.write(WorkspaceLayout.legacyAppContractTranslationFile(Locale.PtBr), "legacy-i18n")
+
+    assertEquals(
+      workspace.appContractForRead,
+      workspace.resolve(WorkspaceLayout.LegacyAppContractFile)
+    )
+    assertEquals(
+      workspace.appContractTranslationFileForRead(Locale.PtBr),
+      WorkspaceLayout.legacyAppContractTranslationFile(Locale.PtBr)
+    )
+
+    workspace.write(WorkspaceLayout.AppContractFile, "canonical")
+    workspace.write(WorkspaceLayout.appContractTranslationFile(Locale.PtBr), "canonical-i18n")
+
+    assertEquals(workspace.appContractForRead, workspace.appContract)
+    assertEquals(
+      workspace.appContractTranslationFileForRead(Locale.PtBr),
+      WorkspaceLayout.appContractTranslationFile(Locale.PtBr)
+    )
+  }
+
+  test("a file's relative path joins its segments with a slash") {
+    val workspace = WorkspaceLayout(Path.of("/work/app"))
+    assertEquals(
+      workspace.relativePath(Path.of("/work/app/jvm/services/OrderService.scala")),
+      "jvm/services/OrderService.scala"
+    )
+  }
+
+  test("an absent file reads as None and a written one reads back") {
+    val workspace = freshWorkspace()
+    assertEquals(workspace.read("shared/Notes.scala"), None)
+    workspace.write("shared/Notes.scala", "package app\n")
+    assertEquals(workspace.read("shared/Notes.scala"), Some("package app\n"))
+    workspace.write("shared/Notes.scala", "package app.notes\n")
+    assertEquals(workspace.read("shared/Notes.scala"), Some("package app.notes\n"))
+    assertEquals(
+      WorkspaceLayout.filesUnder(workspace.resolve("shared")).map(workspace.relativePath),
+      List("shared/Notes.scala")
+    )
+  }
+
+  test("a directory reads as no file") {
+    val workspace = freshWorkspace()
+    Files.createDirectories(workspace.resolve("shared/Notes.scala"))
+    assertEquals(workspace.read("shared/Notes.scala"), None)
+  }
+
+  test("files under a directory are the regular files at any depth, sorted by path") {
+    val workspace = freshWorkspace()
+    List("jvm/b/Two.scala", "jvm/One.scala", "jvm/a/notes.txt").foreach(relative =>
+      workspace.write(relative, "")
+    )
+    Files.createDirectories(workspace.resolve("jvm/empty"))
+    assertEquals(
+      WorkspaceLayout.filesUnder(workspace.sourceRoot(SourceRoot.Jvm)).map(workspace.relativePath),
+      List("jvm/One.scala", "jvm/a/notes.txt", "jvm/b/Two.scala")
+    )
+  }
+
+  test("an absent directory has no files") {
+    assertEquals(WorkspaceLayout.filesUnder(freshWorkspace().resolve("missing")), Nil)
+  }
+
+  test("a source root's Scala sources leave other files out") {
+    val workspace = freshWorkspace()
+    Files.writeString(
+      Files.createDirectories(workspace.resolve("shared")).resolve("README.md"),
+      "",
+      StandardCharsets.UTF_8
+    )
+    workspace.write("shared/Entities.scala", "")
+    assertEquals(
+      workspace.scalaSources(SourceRoot.Shared).map(workspace.relativePath),
+      List("shared/Entities.scala")
+    )
+  }
+
+  test("a Scala source is a file named .scala") {
+    assert(WorkspaceLayout.isScalaSource(Path.of("shared/Entities.scala")))
+    assert(!WorkspaceLayout.isScalaSource(Path.of("shared/scala/README.md")))
+  }
+
+  test("the per-locale files are named for the locale's tag") {
+    assertEquals(
+      WorkspaceLayout.appContractTranslationFile(Locale.PtBr),
+      ".studio/app-contract.pt-BR.json"
+    )
+    assertEquals(WorkspaceLayout.appCatalogFile(Locale.En), "web/i18n/en.json")
+  }
+
+  test("a web file sits under the web directory") {
+    assertEquals(WorkspaceLayout.webFile("login.html"), "web/login.html")
+  }

@@ -1,0 +1,99 @@
+{
+  "$schema": "./use-cases.schema.json",
+  "schemaVersion": 13,
+  "app": "Prediction pool",
+  "description": "Exercises an entity whose derived accessor is a Scala keyword and a declared entity that points at a pending one.",
+  "identity": "logged-in",
+  "accessPolicy": { "entry": { "kind": "invite-only" }, "authorities": [], "builderRoles": [] },
+  "model": {
+    "entities": [
+      {
+        "id": "match",
+        "title": "Match",
+        "ref": "Match",
+        "description": "One fixture of the pool, with its kickoff instant and the competition it belongs to.",
+        "recordKind": "current-state",
+        "durability": "durable",
+        "fields": [
+          { "name": "type", "label": "Type", "type": { "kind": "text" }, "required": true, "description": null, "default": null, "referenceSemantics": null },
+          { "name": "kickoffAt", "label": "Kickoff", "type": { "kind": "datetime" }, "required": true, "description": null, "default": null, "referenceSemantics": null }
+        ],
+        "unique": [], "ownership": null, "visibility": { "kind": "authenticated" },
+        "boundedness": "bounded", "lifecycle": null
+      },
+      {
+        "id": "prediction",
+        "title": "Prediction",
+        "ref": "Prediction",
+        "description": "One person's predicted score for one match, owned by whoever submitted it.",
+        "recordKind": "current-state",
+        "durability": "durable",
+        "fields": [
+          { "name": "matchId", "label": "Match", "type": { "kind": "reference", "entity": "match" }, "required": true, "description": null, "default": null, "referenceSemantics": null },
+          { "name": "ownerId", "label": "Owner", "type": { "kind": "reference", "entity": "user" }, "required": true, "description": null, "default": null, "referenceSemantics": null },
+          { "name": "homeGoals", "label": "Home goals", "type": { "kind": "integer", "min": 0, "max": 99 }, "required": true, "description": null, "default": null, "referenceSemantics": null }
+        ],
+        "unique": [], "ownership": { "ownerField": "ownerId" }, "visibility": { "kind": "authenticated" },
+        "boundedness": "bounded", "lifecycle": null
+      }
+    ],
+    "enums": [],
+    "roles": []
+  },
+  "domains": [
+    {
+      "id": "pool",
+      "cases": [
+        {
+          "id": "register-match",
+          "title": "Register match",
+          "type": "command",
+          "ref": "RegisterMatchCommand",
+          "description": null, "precondition": null, "postcondition": null,
+          "args": [
+            { "name": "type", "label": "Type", "type": { "kind": "text" }, "required": true, "description": null, "default": null, "referenceSemantics": null },
+            { "name": "kickoffAt", "label": "Kickoff", "type": { "kind": "datetime" }, "required": true, "description": null, "default": null, "referenceSemantics": null }
+          ],
+          "result": null,
+          "access": { "kind": "authenticated" },
+          "effects": [{ "kind": "create", "entity": "match" }],
+          "schedule": "none",
+          "shows": [], "triggers": [], "route": null, "rules": [], "subcases": []
+        },
+        {
+          "id": "cancel-match",
+          "title": "Cancel match",
+          "type": "command",
+          "ref": "CancelMatchCommand",
+          "description": null, "precondition": null, "postcondition": null,
+          "args": [
+            { "name": "matchId", "label": "Match", "type": { "kind": "reference", "entity": "match" }, "required": true, "description": null, "default": null, "referenceSemantics": null }
+          ],
+          "result": null,
+          "access": { "kind": "authenticated" },
+          "effects": [{ "kind": "delete", "entity": "match" }],
+          "schedule": "none",
+          "shows": [], "triggers": [], "route": null, "rules": [], "subcases": []
+        },
+        {
+          "id": "submit-prediction",
+          "title": "Submit prediction",
+          "type": "command",
+          "ref": "SubmitPredictionCommand",
+          "description": null, "precondition": null, "postcondition": null,
+          "args": [
+            { "name": "matchId", "label": "Match", "type": { "kind": "reference", "entity": "match" }, "required": true, "description": null, "default": null, "referenceSemantics": null },
+            { "name": "homeGoals", "label": "Home goals", "type": { "kind": "integer", "min": 0, "max": 99 }, "required": true, "description": null, "default": null, "referenceSemantics": null }
+          ],
+          "result": null,
+          "access": { "kind": "authenticated" },
+          "effects": [{ "kind": "create", "entity": "prediction" }],
+          "schedule": "none",
+          "shows": [], "triggers": [], "route": null, "rules": [], "subcases": []
+        }
+      ],
+      "rules": [], "diagrams": [], "title": null, "description": null
+    }
+  ],
+  "temporalRules": []
+}

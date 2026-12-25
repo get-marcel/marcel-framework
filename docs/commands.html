@@ -1,0 +1,285 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Writes: commands — Marcel Docs</title>
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<nav class="toc" id="docs-nav" aria-label="Documentation navigation"></nav>
+<main>
+<section id="writes">
+<h2><span class="off">0004</span>Writes: commands</h2>
+
+<p>
+A command is two declarations: an args case class + a <strong>spec</strong> (wire name, access,
+validation, optimistic behavior) in <code>shared/</code>, and a <strong>handler</strong> (the only
+place effects happen) in <code>jvm/</code>.
+</p>
+
+<h3 id="spec">4.1 The spec: <code>CommandSpec</code></h3>
+
+<figure class="code">
+<figcaption>shared/Commands.scala</figcaption>
+<pre><code class="scala">case class CreateBookingCommand(
+    serviceId: RefTo[Service],
+    professionalId: RefTo[Professional],
+    startAt: Instant,
+    customerName: NonEmptyString,
+    customerEmail: Email
+) derives MarcelCodec
+
+// shared/Entities.scala declares the app's two spec aliases once:
+//   type Public[A] = CommandSpec[Schema, AuthContext, A, Unit]   // proof: Unit
+//   type Authed[A] = CommandSpec[Schema, AuthContext, A, User]   // proof: a verified User
+// (AuthContext = the app's precomputed access facts for the viewer — defined in Part 6)
+object CreateBookingCommand extends Public[CreateBookingCommand]:
+
+  // Anyone may book — public is an explicit, deliberate choice, never a default.
+  def access = AccessRule.public
+
+  // Command-local checks against current state. The BROWSER runs this same
+  // function before dispatch (fail-fast UX); the SERVER re-runs it before handle.
+  def validate(args: CreateBookingCommand, db: Db, clock: Clock) =
+    db.services.find(args.serviceId) match
+      case Some(s) if !s.active => List(Errors.serviceInactive)
+      case _                    => Nil
+
+  // The browser can preview the create because the booking contains only ordinary domain data.
+  def optimisticHint(args: CreateBookingCommand, db: Db) =
+    db.services.find(args.serviceId)
+      .map(service => Booking.create(NewBooking.from(args, service)).draft)
+      .toList</code></pre>
+</figure>
+
+<p>Three members, three distinct jobs:</p>
+<ul>
+  <li><strong><code>access</code></strong> answers <em>who may invoke this</em> — and produces a typed
+  <strong>proof</strong> the handler receives: <code>authenticated</code> → a hydrated <code>User</code>,
+  <code>public</code> → <code>Unit</code>. The handler never sees a raw
+  <code>Option[User]</code> or a JWT. The alias
+  <em>is</em> the contract: flip <code>Public</code> to <code>Authed</code> and every handler that
+  reads <code>proof</code> stops compiling until it handles a <code>User</code>.</li>
+  <li><strong><code>validate(args, db, clock)</code></strong> answers <em>does this request make sense against
+  current state</em> — shared code, so the same rule rejects a keystroke in the browser and a raw
+  <code>curl</code> POST identically. There is no bypass and no need to re-check in the handler.
+  <code>clock</code> is the command's instant: the one <code>handle</code> reads on the server, the
+  device's time in the browser.</li>
+  <li><strong><code>optimisticHint</code></strong> mirrors the handler's events so the UI updates
+  instantly. If you've used React Query or SWR, this is <code>onMutate</code> + automatic rollback:
+  the shell applies the predicted rows immediately and reverts them if the server rejects — you only
+  declare the prediction, never the bookkeeping.</li>
+</ul>
+
+<h3 id="handler">4.2 The handler: synchronous, effectful, re-runnable</h3>
+
+<figure class="code">
+<figcaption>jvm/Handlers.scala</figcaption>
+<pre><code class="scala">object CreateBookingHandler extends Handler(CreateBookingCommand):
+  def handle(args: CreateBookingCommand, proof: Unit, ports: CommandPorts)(using db: Db) =
+    db.services.findOrReject(args.serviceId, "SERVICE_NOT_FOUND", Copy.serviceNotFound).map: service =>
+      val Created(booking, draft) = Booking.create(NewBooking(
+        serviceId         = args.serviceId,
+        professionalId    = args.professionalId,
+        startAt           = args.startAt,
+        serviceDuration   = service.duration,
+        status            = BookingStatus.Confirmed,
+        customerName      = args.customerName,
+        customerEmail     = args.customerEmail,
+        serviceName       = service.name,
+        servicePriceCents = service.priceCents
+      ))
+
+      List(
+        draft,
+        BookingConfirmationRequested(booking.id, args.customerEmail, service.name.value)
+      )</code></pre>
+</figure>
+
+<p>The semantics that make this shape safe:</p>
+<ul>
+  <li><strong>Synchronous by design.</strong> <code>handle</code> returns
+  <code>Either[OperationError, List[EventDraft]]</code> directly. Blocking SDK/HTTP calls are fine —
+  the runtime invokes handlers on a virtual-thread pool. No <code>Future</code>/<code>IO</code>
+  ever propagates upward (the macro rejects async return types). A throw becomes a
+  <code>HANDLER_THREW</code> rejection; nothing is persisted.</li>
+  <li><strong>Handlers may run more than once per command.</strong> They execute <em>outside</em> the
+  writer lock against a snapshot; if a concurrent commit touched something the handler read, the
+  runtime transparently re-evaluates against fresh state. The mental model is optimistic concurrency
+  (STM-style): your handler ran against a snapshot, someone committed first, so it re-runs. Every
+  external call is made again, and a discarded evaluation's calls still happened, so a command
+  handler holds only <code>ReadEffect</code>: it reads, decides, and emits. Its calls carry no
+  provider idempotency key: only a write capability has <code>idempotencyKey</code>. A write
+  it decides happens after its batch commits: an idempotent one in the handler of an event it
+  emits, and charges, messages and new provider records in a
+  <a href="effects.html#tracked">tracked effect</a>. The clock and random draws
+  stay the same across re-runs. This is <em>the</em> reason all external IO goes through
+  <code>ports</code>.</li>
+  <li><strong>After three conflicting evaluations the command runs under the writer lock.</strong>
+  Its port calls run live inside the lock, so every app write waits out their latency. Declare
+  <code>serializationKey</code> on a command that calls slow ports and writes a contended
+  entity.</li>
+  <li><strong><code>serializationKey</code> queues a hot aggregate.</strong> Commands whose args
+  derive the same key (<code>Some(s"cart:${args.cartId}")</code>) run strict FIFO, like one Kafka
+  partition. The key orders command evaluations only, not the handlers that make the writes a
+  command emits. A race on external state (check remote stock, then decrement it) is one
+  <a href="effects.html#tracked">tracked effect</a> that makes both calls; the worker runs one job
+  at a time per group, the first reference the request carries, counting optional and list
+  reference fields in declaration order, so the contended resource is declared before every other
+  reference-bearing field.</li>
+</ul>
+
+<h4>The draft vocabulary</h4>
+<figure class="code">
+<figcaption>everything a handler can emit</figcaption>
+<pre><code class="scala">Booking.create(NewBooking(…))                   // Created(previewEntity, draft)
+booking.update(_.copy(status = …))              // Updated(preview, draft) — runtime-diffed patch
+booking.delete                                  // delete draft (cascade applies)
+EventDraft.updateEntity(patch)                  // only the fields a Patch sets or clears
+SomeAppEvent(…).produced                        // domain event → event handler after commit
+SomeEffectRequested(…)                          // tracked effect (implicit lift to draft)
+StoredFileRef.upload(content)                   // return .draft with the change storing .file
+EventDraft.emitAt(draft, instant)
+Cron.every(interval)(drafts*)                   // dynamic recurrence born from user data</code></pre>
+</figure>
+
+<p>
+For pure CRUD where the canonical events are exactly the spec's <code>optimisticHint</code>,
+skip the body entirely: <code>object RenameServiceHandler extends PureHandler(RenameServiceCommand)</code>
+— zero lines, and <code>handle</code> is <code>final</code> so IO physically can't sneak in.
+</p>
+
+<h3 id="pipeline">4.3 The pipeline, end to end</h3>
+
+<figure class="diagram">
+<div class="diag-scroll">
+<svg viewBox="0 0 940 330" role="img" aria-label="The command pipeline: codec and validator, access, validate, then handle run outside the writer lock against a snapshot; cascade expansion, write policy, workflow legality, invariants, and unique keys run inside the lock; any rejection is persisted as CommandRejected; a snapshot conflict transparently re-runs the pipeline, making its port calls again." style="color:var(--ink)">
+  <defs>
+    <marker id="arr3" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0 0 L10 5 L0 10 z" fill="currentColor"/>
+    </marker>
+    <marker id="arr3d" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0 0 L10 5 L0 10 z" fill="var(--danger)"/>
+    </marker>
+  </defs>
+
+  <!-- outside-lock lane -->
+  <rect x="20" y="40" width="440" height="120" rx="8" fill="none" stroke="currentColor" stroke-width="1" stroke-dasharray="6 4"/>
+  <text x="30" y="30" font-size="11" font-style="italic" fill="currentColor">outside the lock — snapshot, re-runnable</text>
+
+  <rect x="35" y="70" width="95" height="58" rx="5" fill="none" stroke="currentColor" stroke-width="1.2"/>
+  <text x="82" y="94" text-anchor="middle" font-size="11" fill="currentColor">args codec +</text>
+  <text x="82" y="109" text-anchor="middle" font-size="11" fill="currentColor">MarcelValidator</text>
+
+  <rect x="150" y="70" width="75" height="58" rx="5" fill="none" stroke="currentColor" stroke-width="1.2"/>
+  <text x="187" y="94" text-anchor="middle" font-size="11" fill="currentColor">access</text>
+  <text x="187" y="109" text-anchor="middle" font-size="10" fill="currentColor">→ proof</text>
+
+  <rect x="245" y="70" width="85" height="58" rx="5" fill="none" stroke="currentColor" stroke-width="1.2"/>
+  <text x="287" y="94" text-anchor="middle" font-size="11" fill="currentColor">validate</text>
+  <text x="287" y="109" text-anchor="middle" font-size="10" fill="currentColor">(args, db)</text>
+
+  <rect x="350" y="70" width="95" height="58" rx="5" fill="none" stroke="currentColor" stroke-width="1.2"/>
+  <text x="397" y="90" text-anchor="middle" font-size="11" fill="currentColor">handle</text>
+  <text x="397" y="105" text-anchor="middle" font-size="10" fill="currentColor">ports → world</text>
+  <text x="397" y="119" text-anchor="middle" font-size="10" fill="currentColor">(traced)</text>
+
+  <!-- inside-lock lane -->
+  <rect x="490" y="40" width="430" height="120" rx="8" fill="none" stroke="var(--amber)" stroke-width="1.6"/>
+  <text x="500" y="30" font-size="11" font-style="italic" fill="var(--amber)">inside the single-writer lock — race-free by construction</text>
+
+  <rect x="505" y="70" width="80" height="58" rx="5" fill="none" stroke="currentColor" stroke-width="1.2"/>
+  <text x="545" y="94" text-anchor="middle" font-size="11" fill="currentColor">cascade</text>
+  <text x="545" y="109" text-anchor="middle" font-size="10" fill="currentColor">expansion</text>
+
+  <rect x="600" y="70" width="80" height="58" rx="5" fill="none" stroke="currentColor" stroke-width="1.2"/>
+  <text x="640" y="94" text-anchor="middle" font-size="11" fill="currentColor">write policy</text>
+  <text x="640" y="109" text-anchor="middle" font-size="10" fill="currentColor">row rules</text>
+
+  <rect x="695" y="70" width="80" height="58" rx="5" fill="none" stroke="currentColor" stroke-width="1.2"/>
+  <text x="735" y="94" text-anchor="middle" font-size="11" fill="currentColor">workflow +</text>
+  <text x="735" y="109" text-anchor="middle" font-size="11" fill="currentColor">record kinds</text>
+
+  <rect x="790" y="70" width="115" height="58" rx="5" fill="none" stroke="currentColor" stroke-width="1.2"/>
+  <text x="847" y="94" text-anchor="middle" font-size="11" fill="currentColor">invariants +</text>
+  <text x="847" y="109" text-anchor="middle" font-size="11" fill="currentColor">unique keys</text>
+
+  <!-- chain arrows -->
+  <line x1="130" y1="99" x2="143" y2="99" stroke="currentColor" stroke-width="1.2" marker-end="url(#arr3)"/>
+  <line x1="225" y1="99" x2="238" y2="99" stroke="currentColor" stroke-width="1.2" marker-end="url(#arr3)"/>
+  <line x1="330" y1="99" x2="343" y2="99" stroke="currentColor" stroke-width="1.2" marker-end="url(#arr3)"/>
+  <line x1="445" y1="99" x2="498" y2="99" stroke="currentColor" stroke-width="1.2" marker-end="url(#arr3)"/>
+  <text x="470" y="90" text-anchor="middle" font-size="10" fill="currentColor">drafts</text>
+  <line x1="585" y1="99" x2="593" y2="99" stroke="currentColor" stroke-width="1.2" marker-end="url(#arr3)"/>
+  <line x1="680" y1="99" x2="688" y2="99" stroke="currentColor" stroke-width="1.2" marker-end="url(#arr3)"/>
+  <line x1="775" y1="99" x2="783" y2="99" stroke="currentColor" stroke-width="1.2" marker-end="url(#arr3)"/>
+
+  <!-- append -->
+  <line x1="847" y1="128" x2="847" y2="185" stroke="var(--amber)" stroke-width="1.5" marker-end="url(#arr3)"/>
+  <rect x="782" y="190" width="130" height="44" rx="5" fill="none" stroke="var(--amber)" stroke-width="1.5"/>
+  <text x="847" y="209" text-anchor="middle" font-size="11.5" font-weight="700" fill="var(--amber)">fsync append</text>
+  <text x="847" y="225" text-anchor="middle" font-size="10" fill="currentColor">→ projection → WS</text>
+
+  <!-- rejection lane -->
+  <rect x="35" y="250" width="500" height="44" rx="5" fill="none" stroke="var(--danger)" stroke-width="1.3"/>
+  <text x="285" y="269" text-anchor="middle" font-size="11.5" font-weight="700" fill="var(--danger)">any stage rejects → CommandRejected (persisted, typed OperationError)</text>
+  <text x="285" y="285" text-anchor="middle" font-size="10" fill="currentColor">optimistic UI rolls back; the error lands on the form handle (Part 8)</text>
+  <line x1="187" y1="128" x2="187" y2="243" stroke="var(--danger)" stroke-width="1" marker-end="url(#arr3d)"/>
+  <line x1="287" y1="128" x2="287" y2="243" stroke="var(--danger)" stroke-width="1" marker-end="url(#arr3d)"/>
+  <line x1="640" y1="128" x2="640" y2="180 " stroke="var(--danger)" stroke-width="1"/>
+  <path d="M 640 180 C 640 230, 560 262, 542 268" fill="none" stroke="var(--danger)" stroke-width="1" marker-end="url(#arr3d)"/>
+
+  <!-- rerun loop -->
+  <path d="M 700 234 C 640 310, 200 320, 82 135" fill="none" stroke="currentColor" stroke-width="1.1" stroke-dasharray="5 4" marker-end="url(#arr3)"/>
+  <text x="430" y="318" text-anchor="middle" font-size="10.5" font-style="italic" fill="currentColor">snapshot changed under the handler → transparent re-run (port calls run again)</text>
+</svg>
+</div>
+<figcaption><strong>Figure 3.</strong> One rule, declared once, rejects a browser dispatch and a raw
+<code>curl</code> identically — the client just gets to fail faster. Cascade, workflow legality,
+record kinds, invariants, and unique keys also run for migrations, event handlers, and scheduled
+drafts; the write-policy row rules gate command-driven writes (system paths run with framework
+authority, bounded by their declared <code>AsyncWriteScope</code> — Part 7).</figcaption>
+</figure>
+
+<h3 id="errors">4.4 Errors: one file, two channels</h3>
+
+<p>
+Every <code>OperationError</code> the app can produce lives as a named member of
+<code>shared/Errors.scala</code> — codes stay unique, copy stays consistent, and "everything this
+app may reject" is auditable in one screen. Each failure carries <em>both</em> channels at once:
+</p>
+
+<figure class="code">
+<figcaption>shared/Errors.scala</figcaption>
+<pre><code class="scala">object Errors:
+  // The sentence is a DEFINITION from shared/Copy.scala (0010) — never an English literal, which
+  // no overload here accepts. It is persisted and rendered in the reader's language at the
+  // presentation boundary, so a definition with nothing to substitute passes straight through.
+  val serviceInactive =
+    OperationError.Field("serviceId", "SERVICE_INACTIVE", Copy.serviceInactive)
+
+  // dynamic values are ARGs, never interpolated: translators need the sentence
+  def slotTaken(startAt: Instant) =
+    OperationError.Conflict(Some("startAt"), RuleErrors.SlotTaken,
+      Message(Copy.slotTaken, "time" -> Arg.Instant(startAt)))
+
+  // `def` when the failure has runtime context worth logging — the detail rides
+  // on the error itself; the framework logs it with cmd.rejected. NEVER println.
+  def emailUnavailable(detail: String) =
+    OperationError.Form("EMAIL_UNAVAILABLE", Message(Copy.emailUnavailable), detail = Some(detail))</code></pre>
+</figure>
+
+<p class="footnote">
+User-facing message: short, plain, no stack traces, and English — the source language every app is
+written in, declared once in <code>shared/Copy.scala</code>. Technical <code>detail</code>:
+everything a developer wants in the log, server-only, never on the wire. A handler that feels the urge to <code>println</code> is really asking for a
+<code>detail</code>. A contract rule's error code is a constant from the scaffolded
+<code>shared/RuleErrors.scala</code>. How the message reaches a Portuguese reader:
+<a href="i18n.html">0010</a>.
+</p>
+</section>
+</main>
+<script src="assets/docs.js"></script>
+</body>
+</html>

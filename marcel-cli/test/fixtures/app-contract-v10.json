@@ -1,0 +1,103 @@
+{
+  "$schema": "./app-contract.schema.json",
+  "schemaVersion": 10,
+  "app": "Agenda",
+  "description": "Books appointments and reminds people before they start.",
+  "identity": "logged-in",
+  "accessPolicy": { "entry": { "kind": "invite-only" }, "authorities": [], "builderRoles": [] },
+  "model": {
+    "entities": [
+      {
+        "id": "appointment",
+        "title": "Appointment",
+        "ref": "Appointment",
+        "description": "A booked appointment.",
+        "recordKind": "current-state",
+        "durability": "durable",
+        "fields": [
+          { "name": "startsAt", "label": "Starts at", "type": { "kind": "datetime" }, "required": true },
+          { "name": "opensAt", "label": "Desk opens at", "type": { "kind": "time" }, "required": true },
+          {
+            "name": "breaks",
+            "label": "Breaks",
+            "type": { "kind": "list", "items": { "kind": "time" } },
+            "required": true
+          },
+          {
+            "name": "metadata",
+            "label": "Metadata",
+            "type": { "kind": "json", "description": "Integration payload." },
+            "required": false,
+            "default": { "kind": "time", "anchorField": "startsAt" }
+          }
+        ],
+        "visibility": { "kind": "authenticated" }
+      }
+    ],
+    "enums": [],
+    "roles": []
+  },
+  "domains": [
+    {
+      "id": "booking",
+      "title": "Booking",
+      "description": "Booking appointments.",
+      "cases": [
+        {
+          "id": "book-appointment",
+          "title": "Book appointment",
+          "type": "command",
+          "ref": "BookAppointmentCommand",
+          "description": "Books an appointment at least two hours ahead.",
+          "args": [
+            { "name": "startsAt", "label": "Starts at", "type": { "kind": "datetime" }, "required": true },
+            { "name": "opensAt", "label": "Desk opens at", "type": { "kind": "time" }, "required": true }
+          ],
+          "effects": [{ "kind": "create", "entity": "appointment" }],
+          "rules": ["book-ahead"],
+          "schedule": "none"
+        },
+        {
+          "id": "remind-appointment",
+          "title": "Remind appointment",
+          "type": "command",
+          "ref": "RemindAppointmentCommand",
+          "description": "Reminds the person one hour before the appointment starts.",
+          "effects": [{ "kind": "emit-event", "ref": "AppointmentReminded" }],
+          "schedule": "temporal-rule"
+        }
+      ],
+      "rules": [
+        {
+          "id": "book-ahead",
+          "title": "Book two hours ahead",
+          "description": "An appointment is booked at least two hours before it starts.",
+          "appliesTo": ["book-appointment"],
+          "severity": "blocking",
+          "enforcement": {
+            "kind": "min-time-before",
+            "code": "TOO_LATE_TO_BOOK",
+            "entity": "appointment",
+            "anchorField": "startsAt",
+            "atLeast": { "amount": 2, "unit": "hours" }
+          }
+        }
+      ],
+      "diagrams": []
+    }
+  ],
+  "temporalRules": [
+    {
+      "id": "remind-before-start",
+      "title": "Remind before start",
+      "description": "Reminds the person one hour before the appointment starts.",
+      "appliesTo": ["remind-appointment"],
+      "entity": "appointment",
+      "key": "remind/before-start",
+      "anchorField": "startsAt",
+      "whenAlreadyPast": "skip",
+      "offset": { "kind": "before", "amount": 1, "unit": "hours" },
+      "action": { "kind": "emit", "emits": [{ "ref": "AppointmentReminded" }] }
+    }
+  ]
+}

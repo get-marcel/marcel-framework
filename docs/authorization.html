@@ -1,0 +1,335 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Authorization — Marcel Docs</title>
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<nav class="toc" id="docs-nav" aria-label="Documentation navigation"></nav>
+<main>
+<section id="authz">
+<h2><span class="off">0006</span>Authorization: four declared surfaces</h2>
+
+<p>
+All of it lives in <code>shared/Access.scala</code>, side by side, so asymmetries ("can't see it
+but can delete it") are visible in one screen. The runtime builds one <code>AuthContext</code>
+(precomputed access facts for the viewer) and uses the <em>same</em> value for read visibility and
+command authorization — a "same organization" rule is written once and can't drift between sides.
+</p>
+
+<h3 id="read-policy">6.1 Read policy — which rows reach this browser</h3>
+
+<figure class="code">
+<figcaption>shared/Access.scala</figcaption>
+<pre><code class="scala">object AppAccess:
+  case class AuthContext(actor: Option[User]) derives MarcelCodec
+  def buildAuthContext(actor: Option[User])(using db: Db): AuthContext = AuthContext(actor)
+
+object AppReadPolicy extends ReadPolicy[Schema]:
+  type AuthContext = AppAccess.AuthContext
+  def buildAuthContext(actor: Option[User])(using db: Db): AuthContext =
+    AppAccess.buildAuthContext(actor)
+
+  def rules =
+    ReadRules.exhaustive[Schema, AuthContext](
+      ReadRuleEntry.of[Schema, AuthContext, Service](ReadRule.public),        // the landing page IS the catalog
+      ReadRuleEntry.of[Schema, AuthContext, Professional](ReadRule.public),
+      ReadRuleEntry.of[Schema, AuthContext, Booking](ReadRule.hidden),        // customer PII never syncs to browsers;
+                                                                              // availability goes through a server query
+      ReadRuleEntry.of[Schema, AuthContext, BookingCancellation](ReadRule.hidden)
+    )</code></pre>
+</figure>
+
+<p>
+Row-level in V1: visible row → the whole JSON row may reach the browser (in <code>/__marcel/db</code> and WS
+patches); hidden → it never appears. The vocabulary: <code>public</code>, <code>authenticated</code>,
+<code>hidden</code>, <code>sameUser(_.ownerId)</code>, <code>ReadPredicate.auth((row, auth) ⇒ …)</code>, and
+<code>ReadPredicate.viaRef(_.projectId)(inner)</code> — the last one derives the live-update
+invalidation edge for you (hand-rolling the join in a lambda is a stale-WebSocket hazard).
+</p>
+
+<h3 id="write-policy">6.2 Write policy — which rows may this actor mutate</h3>
+
+<p>
+The write policy is Marcel's row-level security. Like Postgres RLS <code>WITH CHECK</code>
+policies, it runs <em>underneath</em> your application code, so forgetting a check in a handler
+can't ship an IDOR. One caveat to the analogy: it applies to <strong>command-driven</strong>
+writes (the command's own events, cascade-expanded children, and scheduled drafts it enqueues);
+immediate boot-time migration writes bypass actor authorization. Durable work enqueued by
+migrations and system event/job handlers is bounded by its declared
+<code>AsyncWriteScope</code> (Part&nbsp;7).
+</p>
+
+<p>
+A headless account migration creates a <code>User</code>, an Active
+<code>AppMembership</code> linked by User ID, and a matching login credential in one atomic batch.
+Provider shells omit the credential until their first verified provider sign-in. Roles, including
+<code>marcel:admin</code>, must be granted explicitly. The writer still rejects invalid identity,
+reference and uniqueness data, and reassignment of linked identities.
+A repair migration targets existing account IDs and explicitly changes admission and history;
+it does not edit an applied seed or identify an account by mutable email. The migration marker
+prevents a later boot from repeating the seed after removal or block.
+</p>
+
+<figure class="code">
+<figcaption>shared/Access.scala (continued)</figcaption>
+<pre><code class="scala">val AppWritePolicy: WriteRules[Schema, AuthContext] =
+  WriteRules.exhaustive[Schema, AuthContext](
+    WriteRule.requireScope[Service](AppScope.ManageCatalog),
+    WriteRule.requireScope[Professional](AppScope.ManageCatalog),
+    WriteRule.public[Booking],               // public creation is deliberate; command access
+                                             // still gates every existing-row mutation
+    WriteRule.requireScope[BookingCancellation](AppScope.ManageBookings)
+  )</code></pre>
+</figure>
+
+<p>
+Updates/deletes are authorized against the <strong>pre-state</strong> row (what the row <em>is</em>,
+not what the patch would make it); cascaded child deletes against the <strong>root actor</strong>
+(deleting a parent can't launder privileges). Deliberate cross-user admin commands opt out per
+command with <code>override def overridesWritePolicy = true</code>, making <code>access</code> the
+only gate.
+</p>
+
+<aside class="box side"><span class="tag">Side quest — @ownedBy</span>
+<p>For per-user rows ("my tasks"), the owner field becomes framework-managed:</p>
+<pre style="border-radius:6px"><code class="scala">@ownedBy("ownerId")
+case class Task(
+    id: RefTo[Task], createdAt: Instant, updatedAt: Instant,
+    title: NonEmptyString,
+    ownerId: RefTo[User]
+) extends Entity[Task] derives MarcelCodec, MarcelEntity:
+  def owner(using db: Db): Option[User] = ownerId.resolve
+
+case class NewTask(title: NonEmptyString) derives MarcelCodec  // ownerId here = compile error</code></pre>
+<p>Owner spoofing becomes <em>unrepresentable</em>: <code>New</code>-shapes and patches can't carry
+the field, the runtime stamps it from the logged-in actor (the optimistic client stamps it
+identically), it's immutable through updates, and <code>WriteRule.ownedBy[Task]</code> closes the
+loop. Decision test: session determines the user → <code>@ownedBy</code>; user <em>picks</em> the
+user (assignee, approver) → plain domain field.</p>
+</aside>
+
+<h3 id="scopes">6.3 Scopes — coarse role checks as a sealed catalog</h3>
+
+<figure class="code">
+<figcaption>shared/Access.scala + shared/Copy.scala + jvm/AppMain.scala</figcaption>
+<pre><code class="scala">object AppAccess:
+  import Copy.given
+
+  enum AppScope extends MarcelScope derives ScopeRegistry:
+    case ManageCatalog, ManageBookings
+
+object Copy:
+  given appScope: EnumCopy[AppAccess.AppScope] = enumCopy[AppAccess.AppScope]
+  val definitions = CopyCatalog.complete[Schema](appScope)
+
+// AppMain:
+override def scopeRegistry = summon[ScopeRegistry[AppAccess.AppScope]]
+// the contract's builderRoles go to the email the Studio user names in the Studio UI</code></pre>
+</figure>
+
+<p>
+No string literals anywhere — the wire value is the case name, so a typo'd scope is a compile
+error. <code>derives ScopeRegistry</code> requires the enum's <code>EnumCopy</code>: the People
+page shows each role by its label in the app's locale, never by the case name. Granting is capability-gated: a granting command's <em>handler</em> extends
+<code>ScopeGrantingHandler</code>, declares the <em>exact</em> scopes it may hand out
+(<code>grantable</code>), and mints grants through a capability the framework passes in — a
+"promote to accountant" command is structurally unable to grant admin. Who may grant at all is one
+more declared rule (<code>.userScopesGrantedBy(…)</code>), re-checked inside the lock on every
+append.
+</p>
+
+<aside class="box refuses"><span class="tag">Refused at compile / boot</span>
+<ul>
+<li><code>user.update(_.copy(scopes = …))</code> → <code>SYSTEM_ENTITY_NOT_WRITABLE</code>. Grants are native events, never field updates.</li>
+<li><code>Password.hash("hunter2")</code> with a literal → <strong>compile error</strong> (inline macro). There is no way to hardcode a first admin; the Studio grants the builder through its builder bootstrap.</li>
+<li>An app scope named <code>marcel:*</code> → boot failure (reserved prefix).</li>
+<li>Event/job handlers and scheduled drafts can never grant scopes — no grantor to judge.</li>
+</ul>
+</aside>
+
+<h3 id="public-booking">6.4 Public booking, authenticated management</h3>
+
+<p>
+BookIt's customers can create a booking without an account. That public command is intentionally
+narrow: it creates a new row and sends confirmation facts to the submitted email address. It does
+not grant later read or mutation authority over the row. Existing bookings remain hidden from
+anonymous readers, and cancellation or rescheduling uses an authenticated staff command guarded by
+<code>AppScope.ManageBookings</code>. Customers request changes through the shop's published email or
+WhatsApp contact.
+</p>
+
+<aside class="box does"><span class="tag">The framework does</span>
+<p><code>AccessRule.public</code> is explicit at the command boundary, so no-login creation is easy
+to audit. It does not imply ownership, a customer session, or access to any row after creation.</p>
+</aside>
+
+<h3 id="origin-check">6.5 Cross-site defense: the origin check</h3>
+
+<p>
+The browser authenticates with an <code>httpOnly</code>, <code>SameSite=Lax</code> session cookie.
+<code>SameSite</code> stops a POST from an unrelated <em>site</em> — but every app of the fleet is a
+sibling subdomain of one registrable domain, and siblings count as the same site. So one app could
+auto-submit a form (or open a WebSocket) at another and the browser would attach the victim's
+cookie. The framework closes that with an <strong>origin check</strong>, applied before any route runs:
+</p>
+
+<ul>
+  <li>It applies to <strong>state-changing</strong> requests only: any non-safe method
+  (<code>POST</code>/<code>PUT</code>/<code>PATCH</code>/<code>DELETE</code>) plus the
+  <code>/__marcel/ws/commits</code> upgrade — a <code>GET</code> that hands back a live authenticated feed.</li>
+  <li>It applies to <strong>cookie-authenticated</strong> requests only. An
+  <code>Authorization: Bearer</code> caller (API client, the supervisor's admin token) and an
+  anonymous caller (inbound provider webhook, <code>POST /__marcel/auth/login</code>) are not forgeable this way
+  and pass untouched.</li>
+  <li>The allowed origin is the app's <strong>own</strong> origin, reconstructed per request from
+  <code>X-Forwarded-Host</code>/<code>X-Forwarded-Proto</code> — so
+  <code>&lt;slug&gt;.&lt;domain&gt;</code>, the Studio preview iframe and local dev all work with no
+  configuration. The match is <em>exact</em>, down to the loopback spelling: to a browser
+  <code>http://localhost:8081</code> and <code>http://127.0.0.1:8081</code> are two different
+  origins, so a mismatch between the address in the URL bar and the host the proxy forwards is a
+  403, not a near miss. <code>MARCEL_ALLOWED_ORIGINS</code> (comma-separated
+  <code>scheme://host[:port]</code>) covers that, and a deployment that genuinely serves one app
+  under a second hostname. Unparseable entries are ignored and warned about at boot.</li>
+  <li><code>Origin</code> is authoritative; <code>Referer</code> is the fallback only when
+  <code>Origin</code> is absent. Neither present on a cookie-carrying state change ⇒
+  <strong>refused</strong> (<code>403 ORIGIN_REQUIRED</code>), because failing open would make the
+  whole check opt-out by omitting a header.</li>
+</ul>
+
+<h3 id="failure-budget">6.6 Abuse protection: password login</h3>
+
+<p>
+The framework rate-limits <code>POST /__marcel/auth/login</code> before password verification. Per-client and
+app-wide budgets bound automated guessing, while a slowdown-only per-account budget avoids handing
+an attacker a lockout primitive for any email address they know. Refused attempts never reach the
+login handler, and unknown accounts receive the same answer as wrong passwords.
+</p>
+
+<p>
+The caller address comes from <code>X-Forwarded-For</code>, read <strong>from the right</strong>
+against a configured trusted-hop depth (<code>MARCEL_TRUSTED_PROXY_HOPS</code>; the supervisor sets
+it). The leftmost entry is whatever the caller typed, so keying on it is the classic way to build a
+limiter that a single header defeats. Counting from the right is also what makes a forged header
+harmless: a CDN that appends rather than replaces simply pushes the forgery further left, and a
+caller who bypasses the CDN entirely has their forgery discarded by the next proxy. Each hop in the
+deployment must be configured to preserve the chain, or the value degrades to that proxy's own
+address — a group of users rather than one, which is coarse but never attacker-controlled. Addresses bucket per <code>/32</code> (IPv4) and
+<code>/64</code> (IPv6) — per-address limiting on IPv6 is decorative, since one subscriber holds
+2<sup>64</sup> of them.
+</p>
+
+<h3 id="password-reset">6.7 Password reset: the framework owns it</h3>
+
+<p>
+An app cannot write <code>User</code> or <code>UserCredential</code>, so it cannot build password
+reset. The framework serves it for every app with email login:
+<code>POST /__marcel/auth/forgot-password</code> answers <code>202</code> whether or not the email has an
+account. It is rate-limited per client (<code>429</code> when one client asks too often). The email
+comes from <code>&lt;app name&gt; &lt;platform address&gt;</code>, in the app's default language,
+with fixed wording. Its link opens <code>/auth/reset-password</code>, is valid for one hour and is
+single use: the token is signed over the account's current password hash, so any password change
+spends it. The token travels in the URL fragment, which the browser never sends to a server or a
+referrer.
+<code>POST /__marcel/auth/reset-password</code> sets the new password and answers <code>200</code> with the
+same body and cookie as login, so the user is signed in. A bad, expired or spent link answers
+<code>400</code> (<code>RESET_LINK_INVALID</code>, <code>RESET_LINK_EXPIRED</code>,
+<code>RESET_LINK_USED</code>), and a password under 8 characters answers
+<code>422 PASSWORD_TOO_SHORT</code>.
+</p>
+
+<p>
+The login page links to it only when <code>GET /__marcel/auth/config</code> reports
+<code>canResetPassword</code>: email login is on, the platform can send email, and the app's public
+URL is known. Otherwise <code>POST /__marcel/auth/forgot-password</code> answers
+<code>403 METHOD_NOT_ENABLED</code>.
+</p>
+
+<aside class="box refuses"><span class="tag">Refused at boot</span>
+<ul>
+<li>An app command named <code>MarcelRequestPasswordReset</code> or
+<code>MarcelResetPassword</code> → boot failure (collides with a framework system handler).</li>
+</ul>
+</aside>
+
+<p>
+The reset email is a framework effect that an app can neither send nor replace (reserved
+effect types: 7.2).
+</p>
+
+<h3 id="error-bodies">6.8 What an error body may say</h3>
+
+<p>
+An app is a public attack surface, so an <em>unexpected</em> failure never answers the caller with
+the exception that caused it. <code>HANDLER_THREW</code> and <code>QUERY_THREW</code> keep their code
+(a client still needs to tell "the server broke" from a validation rejection) but carry one fixed
+message; the class, the message and the stack trace go to the app log and the
+<code>marcel:admin</code>-gated incident ring instead. Errors your handler returns deliberately are
+untouched — they are what the caller is meant to act on.
+</p>
+
+<h3 id="membership">6.9 Membership: a valid token is not admission</h3>
+
+<p>
+Every request is authenticated against the app's <em>current</em> membership, not only the token. A
+verified token whose person is not an <strong>Active</strong> member (Invited, Awaiting approval or
+Removed), or has no membership at all, such as a blocked applicant, leaves the request anonymous:
+there is no actor, so commands, queries, database reads, subscriptions, uploads and framework
+administration all refuse it exactly as they refuse a
+caller with no token. Declared public operations still answer, and they never create a membership.
+Roles in <code>User.scopes</code> count only while the membership is Active, and
+<code>marcel:admin</code> is no exception. App Supervision's internal-admin token names no person
+and is checked on its own.
+</p>
+
+<p>
+Live connections follow the same rule. A connection keeps the verified person and the read policy
+checks membership on every commit, so a person approved or restored while connected starts receiving
+rows, and delivery of protected rows stops on the commit that removes them. A client that reconnects
+with an old cursor receives a fresh snapshot when it has no admitted actor (removed or expired
+credentials) or when membership changed meanwhile, so it clears or loads the protected state. Jobs and effects started on behalf of a person who is no longer Active stop as well.
+Reset links follow membership too: only Active, invited and waiting people get a reset email,
+whatever the account's own disabled flag says.
+</p>
+
+<h3 id="entry">6.10 Entry: who may become a member</h3>
+
+<p>
+Membership is declared, not coded. The contract's <code>accessPolicy</code> picks one entry mode,
+<strong>invite-only</strong>, <strong>open sign-up</strong> or <strong>approval-required</strong>,
+names the roles each mode grants, and says which roles may invite, assign roles and manage people.
+<code>marcel app scaffold</code> turns it into <code>shared/ContractAccess.scala</code>, which the
+runtime enforces; an app declares no admission entity or gate of its own, and the scaffold check
+flags a custom rule that guards every signed-in operation.
+</p>
+
+<p>
+The framework serves the whole experience. An invitee opens the emailed link at
+<code>/auth/accept-invitation</code>; when password login is enabled they set a first password there
+and start a session, and otherwise the first provider sign-in adopts the invitation. A signed-in person who cannot act
+yet lands on <code>/auth/access-status</code>, which shows waiting, declined, invited or no access,
+and offers to apply again when the entry mode allows it. People who run the app use
+<code>/auth/people</code> to invite, resend, decide applications, block, change roles, remove and
+restore, and see only the actions their declared authority allows. Invitations are emailed by the framework's platform email integration
+(<code>MARCEL_PLATFORM_RESEND_API_KEY</code> and <code>MARCEL_PLATFORM_EMAIL_FROM</code>), not by the
+app's own email configuration; a failed send leaves the person invited and shows as a failed
+delivery with a resend. Link tokens travel in the URL fragment, never in a path or query.
+</p>
+
+<p>
+The model, its decisions and the reasons are in
+<a href="adr/0001-app-access-model.md">ADR 0001</a>, with a
+<a href="app-access-model.html">visual companion</a>. Two limits matter to an app author: email
+uniqueness is per app and compares addresses only after trimming and lower-casing, so a
+<code>+tag</code> or dotted variant is a different person and the same address in another app is
+unrelated, and
+removing someone stops fresh requests and live delivery at once but does not revoke a session that
+is already open beyond that.
+</p>
+</section>
+</main>
+<script src="assets/docs.js"></script>
+</body>
+</html>

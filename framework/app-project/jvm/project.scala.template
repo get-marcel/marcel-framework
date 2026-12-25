@@ -1,0 +1,3 @@
+//> using target.platform jvm
+
+//> using dep "dev.marcel::marcel-framework::@FRAMEWORK_VERSION@"

@@ -1,0 +1,117 @@
+{
+  "$schema": "./app-contract.schema.json",
+  "schemaVersion": 12,
+  "app": "Retreats",
+  "description": "Books retreat stays and reminds guests before their session starts.",
+  "identity": "logged-in",
+  "accessPolicy": { "entry": { "kind": "invite-only" }, "authorities": [], "builderRoles": [] },
+  "model": {
+    "entities": [
+      {
+        "id": "stay",
+        "title": "Stay",
+        "ref": "Stay",
+        "description": "A guest's stay at the retreat.",
+        "recordKind": "current-state",
+        "durability": "durable",
+        "fields": [
+          { "name": "nights", "label": "Nights", "type": { "kind": "date-interval", "end": "exclusive" }, "required": true },
+          { "name": "season", "label": "Season", "type": { "kind": "month-interval", "end": "inclusive" }, "required": true },
+          { "name": "session", "label": "Session", "type": { "kind": "datetime-interval" }, "required": true },
+          { "name": "quietHours", "label": "Quiet hours", "type": { "kind": "timeofday-interval" }, "required": true },
+          { "name": "checkInOpensAt", "label": "Check-in opens at", "type": { "kind": "timeofday" }, "required": true },
+          { "name": "massage", "label": "Massage", "type": { "kind": "datetime-interval" }, "required": false }
+        ],
+        "visibility": { "kind": "authenticated" }
+      }
+    ],
+    "enums": [],
+    "roles": []
+  },
+  "domains": [
+    {
+      "id": "stays",
+      "title": "Stays",
+      "description": "Booking stays.",
+      "cases": [
+        {
+          "id": "book-stay",
+          "title": "Book stay",
+          "type": "command",
+          "ref": "BookStayCommand",
+          "description": "Books a stay at least one day before its session starts.",
+          "args": [
+            { "name": "nights", "label": "Nights", "type": { "kind": "date-interval", "end": "exclusive" }, "required": true },
+            { "name": "season", "label": "Season", "type": { "kind": "month-interval", "end": "inclusive" }, "required": true },
+            { "name": "session", "label": "Session", "type": { "kind": "datetime-interval" }, "required": true },
+            { "name": "quietHours", "label": "Quiet hours", "type": { "kind": "timeofday-interval" }, "required": true },
+            { "name": "checkInOpensAt", "label": "Check-in opens at", "type": { "kind": "timeofday" }, "required": true }
+          ],
+          "effects": [{ "kind": "create", "entity": "stay" }],
+          "rules": ["book-a-day-ahead"],
+          "schedule": "none"
+        },
+        {
+          "id": "remind-session",
+          "title": "Remind session",
+          "type": "command",
+          "ref": "RemindSessionCommand",
+          "description": "Reminds the guest one hour before the session starts.",
+          "effects": [{ "kind": "emit-event", "ref": "SessionReminded" }],
+          "schedule": "temporal-rule"
+        },
+        {
+          "id": "remind-massage",
+          "title": "Remind massage",
+          "type": "command",
+          "ref": "RemindMassageCommand",
+          "description": "Tells the guest when the massage ends.",
+          "effects": [{ "kind": "emit-event", "ref": "MassageEnded" }],
+          "schedule": "temporal-rule"
+        }
+      ],
+      "rules": [
+        {
+          "id": "book-a-day-ahead",
+          "title": "Book a day ahead",
+          "description": "A stay is booked at least one day before its session starts.",
+          "appliesTo": ["book-stay"],
+          "severity": "blocking",
+          "enforcement": {
+            "kind": "min-time-before",
+            "code": "TOO_LATE_TO_BOOK",
+            "entity": "stay",
+            "anchor": { "field": "session", "endpoint": "start" },
+            "atLeast": { "amount": 1, "unit": "days" }
+          }
+        }
+      ],
+      "diagrams": []
+    }
+  ],
+  "temporalRules": [
+    {
+      "id": "remind-before-session",
+      "title": "Remind before session",
+      "description": "Reminds the guest one hour before the session starts.",
+      "appliesTo": ["remind-session"],
+      "entity": "stay",
+      "key": "remind/before-session",
+      "anchor": { "field": "session", "endpoint": "start" },
+      "whenAlreadyPast": "skip",
+      "offset": { "kind": "before", "amount": 1, "unit": "hours" },
+      "action": { "kind": "emit", "emits": [{ "ref": "SessionReminded" }] }
+    },
+    {
+      "id": "massage-ended",
+      "title": "Massage ended",
+      "description": "Tells the guest when the massage ends.",
+      "appliesTo": ["remind-massage"],
+      "entity": "stay",
+      "key": "massage/ended",
+      "anchor": { "field": "massage", "endpoint": "end" },
+      "whenAlreadyPast": "skip",
+      "action": { "kind": "emit", "emits": [{ "ref": "MassageEnded" }] }
+    }
+  ]
+}

@@ -1,0 +1,433 @@
+# Framework — AGENTS.md
+
+Loaded when you work inside `framework/`. Repo-wide principles and
+conventions live in the root `AGENTS.md` and still apply.
+
+**Not to be confused with `framework/APP-CODER-AGENTS.md`.** That one is not for
+you: it is the reference + skill router inlined into the Studio's coder
+system prompt, addressed to the agent that writes *apps on top of* Marcel. This file is
+for whoever changes the framework itself.
+
+## Scala conventions
+
+These conventions apply to all repository Scala in `framework/`,
+`app-supervision/`, and `marcel-cli/`.
+
+- **Use Scala 3 syntax.** Use indentation, `if then else`, and
+  `for ... yield`, without braces around control structures.
+- **Parse at the boundary into Scala domain types.** Use types such as
+  `RefTo[E]`, `NonEmptyString`, and `MoneyCents` where raw input enters, then
+  trust those types downstream.
+- **Centralize environment access.** Each process reads and parses its
+  environment in its owning configuration module at startup and fails when a
+  required variable is missing. Keep `sys.env` and `System.getenv` there, and
+  migrate a scattered read when touching its file.
+- **Model absence with `Option` and actionable failure with `Either`.** Return
+  `Option[A]` when a lookup may normally find nothing. Return
+  `Either[DomainError, A]` for failures the caller must distinguish or act on,
+  using a domain-specific sealed trait or enum rather than `String`. A missing
+  value required by the operation is such a failure; convert it at that
+  boundary with `option.toRight(DomainError.NotFound)`. Use
+  `Either[DomainError, Option[A]]` only when both failure and normal absence
+  are possible: `Left(error)` is failure, `Right(None)` is a successful lookup
+  with no result, and `Right(Some(value))` is a successful lookup with a
+  result. `map`, `flatMap`, and `for` preserve `Left`; do not erase an
+  actionable error into `None`. Prefer these standard types over custom
+  outcome enums such as `Found(value) | NotFound | OtherFailure` that express
+  the same contract. Use a custom outcome enum only when the domain has
+  outcomes beyond presence, absence, and failure. `Found` outcome cases should
+  therefore be rare. Equivalent enums in this codebase are legacy; replace
+  them and migrate their callers when they fall within the current change's
+  safely relevant scope.
+- **Encode Scala states in the type.** Put state-dependent fields only in the
+  relevant enum or sealed-trait case. Use an enum for every fixed value set.
+- **Use Cats non-empty collections when emptiness is invalid.** Prefer
+  `NonEmptyList` and `NonEmptySet` wherever the domain permits.
+- **Encode typed HTTP responses at the boundary.** Define a response DTO,
+  derive its Circe encoder or codec, and pass the value to the http4s or
+  framework response encoder. Do not assemble responses with `Json.obj`,
+  maps, or JSON strings.
+- **Keep Scala immutable.** Use no `var` or mutable collections outside a
+  measured hot path. Keep any exception local and state its reason in a
+  comment that follows the root comment rule.
+- **The `$` I/O suffix is TypeScript-only.** Do not add it to Scala method or
+  function names, including Scala.js. Existing Scala names with this suffix
+  are legacy, not precedent.
+- **Keep `/*` out of Scaladoc text.** Scala 3 treats comments as nested, so
+  `/apps/<uuid>/*` opens another comment and fails parsing. Write
+  `/apps/<uuid>/...` or another spelling.
+
+Framework builds use `-Wvalue-discard` and `-Wnonunit-statement` under
+`-Wconf:any:error` in `project/FrameworkBuild.scala`, so silently dropping a `Left` is a
+compile error.
+
+`framework/shared/` is pure by construction, so the root rule on direct unit
+tests covers its projections, validations, migrations, and policies.
+
+`UrlString.parse` is the one URL rule for the decoder, `FieldConstraint.Url`
+and `UrlString("...")` literals. A saved URL it rejects is bad data to fix,
+never a reason for a looser read. The contract schema pattern documents a
+looser superset.
+
+## Code layout
+
+Packages follow folders: every file under `shared/`, `jvm/` and `js/` sits
+in a subpackage named for its folder, with no root-package file, alias or
+forwarder. Apps import the app-facing packages they use
+(`import marcel.core.*`); `framework/API-CHEATSHEET.md` lists each area's
+imports.
+
+- **`framework/shared/`** (cross jvm+scala-js, pure): what backend and
+  frontend reuse identically. App-facing: `core`, `entity`, `values`,
+  `forms`, `read`, `policy`, `rules`, `async`, `evolution`, `routes`,
+  `codec`, `effects`, `events`, `jobs`, `appaccess`, `i18n`, `llm`, `extras`,
+  and `testkit` for tests. Internal, never imported by app source: `macros`,
+  `write`, `schema`, `sync`, `native`, `transport` and the shared half of
+  `auth`. System entity `User` (in `entity`) carries no secrets.
+- **`framework/test-shared/`**: specs that run on both the JVM and Scala.js.
+- **`framework/jvm/`** (JVM-only): `boot` (`MarcelApp`, startup), `handlers`,
+  `runtime` (the `Runtime[IO]` and its log storage), `server` (http4s routes,
+  per-app entrypoint), `auth` (app-facing: credentials and user registration),
+  `effects` (ports and their fakes), `simulator`
+  (`MarcelSimulator` runs a `Scenario` in process, with a fake for every port
+  and a loud refusal for any port that has none). Generated apps get a seeded
+  `test/ScenarioSpec.scala` and the doctrine in the `tests` skill; the publish
+  gate runs their suite, so a broken use case blocks the app update.
+- **`framework/jvm/contracts/`** (`marcel.contracts`): `CustomTypeSchemas`,
+  the one owner of Tapir `Schema`s for framework custom types (domain
+  primitives, `Email`, `RefTo`, `User`, `PermissionScopes`, `LocalTime`).
+  `LocalDate` and ISO `Instant` keep Tapir's `date` and `date-time` formats.
+  A schema documents every raw value the type's Circe decoder accepts, so a
+  normalizing decoder (`Email`, `PhoneNumber`, `UrlString`, `Slug`) gets a
+  looser schema than its canonical output. Numeric strings are the
+  exception: Circe's `Int` and `Long` decoders accept `"5"`, but the contract
+  documents only JSON numbers. Patterns spell whitespace out as explicit
+  classes, so Java and ECMA-262 regexes agree. A `MarcelCodec` DTO derives its
+  schema under `import MarcelCodecSchemas.given`, which adds the epoch-millis
+  `Instant`; under `CustomTypeSchemas.given` alone, Tapir documents `Instant`
+  as ISO text. Give a new custom type its schema here and a case in
+  `framework/test/CustomTypeSchemasSpec.scala`, covering encoded values and raw
+  inputs the decoder accepts. `AppServedSchemas` is the exception: its
+  `LoginMethod`, `OperationError`, `Message` and `Arg` schemas document what
+  apps write, since only responses carry them. A fixed-string enum extends
+  `WireNames`; a schema whose fields are listed rather than derived uses
+  `ProductSchemas`. Tapir is a dependency of
+  `frameworkJvmSettings` in `project/FrameworkBuild.scala` only: code under `shared/` and `js/` never
+  imports `sttp.tapir`, so it stays out of every Scala.js bundle.
+- **App server paths:** routes that only Marcel calls live under
+  `/__marcel/`. Only the `/auth/<page>` HTML pages, `/webhooks/<name>` and
+  `/assets/**` live outside it, because people and providers open those URLs.
+  `framework/test/ReservedNamespacesSpec.scala` enforces both rules.
+- **App-served contract endpoints** (endpoints the platform calls on an app):
+  each is a Tapir endpoint beside its route (`auth/BootstrapContract.scala`,
+  `SchemaContract.scala`, `SupervisorControlContract.scala`,
+  `AccessOverviewContract.scala`), served
+  through `AppServedContract.routes`, or `actorRoutes` when the endpoint
+  reads the signed-in actor, and listed in
+  `AppServedContract.documentedEndpoints`, which `./generate-contracts.sh`
+  renders as `contracts/openapi/framework-app-served.openapi.json`. Its DTOs
+  describe the wire apps send, and the controller and router decode app
+  responses with them; the router reads `/__marcel/schema` into its narrower
+  `CachedSchema`. Every route that requires `marcel:admin`, DSL or Tapir,
+  takes its error responses from `AdminAccessContract`. A JSON request body
+  uses `JsonRequestBody`, whose 400 messages match the floor apps, which
+  decode with http4s. Apps stay pinned, so load
+  `.agents/skills/cross-service-breaking-changes/SKILL.md` before changing
+  one: the floor payloads in `contracts/floor/` must keep decoding. Give each
+  new status or variant an example in
+  `framework/test/AppServedContractConformanceSpec.scala`.
+- **`framework/shared/extras/`** (`marcel.extras.<area>`, cross jvm+scala-js):
+  `marcel-extras` — domain-flavored helpers that recur across apps but are not
+  a boundary every app crosses. **Two rules**, enforced by
+  `framework/test/ExtrasBoundarySpec.scala`: extras may import only
+  `marcel` packages and the std lib (no circe/iron/cats/http4s), and core —
+  `framework/{shared,jvm,js}` outside `extras/` — must never reference
+  `marcel.extras`.
+- **`framework/js/`**: Scala.js-only (Tyrian), with every file in a
+  subpackage. App code imports `marcel.shell` (`MarcelTyrianApp`),
+  `marcel.page` (page wiring and handles), `marcel.interop` and `marcel.i18n`
+  beside the shared subpackages; the Scala.js `marcel.runtime` and
+  `marcel.http` are shell internals no app imports. No framework package may
+  be named `app`, the root package of every app.
+  `marcel.platform`, under both `js/` and `jvm/`, holds the platform halves of
+  `shared/` types. `js/` also carries the two escape hatches out of page code
+  — `ImperativeWidget`/`Widget` for anything owning a browser resource or JS
+  library instance, `RequestPort`/`SubscriptionPort` for imperative work with
+  no DOM of its own. An app writes them under `js/widgets/` and `js/ports/`;
+  everywhere else under `js/` sees only Scala values, which `marcel app
+  verify` enforces (`marcel-cli/AGENTS.md`).
+- `framework/APP-CODER-AGENTS.md` — reference + skill router for the agent
+  that writes an app.
+  `framework/.skeleton/` — template copied to every new app, with
+  `.agents/skills/` (auto-discovered skills).
+- **Guidance code compiles.** Every ```` ```scala ```` block in
+  `APP-CODER-AGENTS.md` takes `<!-- compile-check -->` and compiles against
+  `framework/scripts/.skill-snippets/preambleAppCoder.scala`, the parts of
+  its running app the guide never shows; an anti-example goes in a `text`
+  fence, since the check refuses skip markers in this guide. A new or edited
+  ```` ```scala ```` block in any `*.md` under a skill directory (the
+  generated `ui-kit/references/` aside) takes `<!-- compile-check -->`,
+  `<!-- compile-check-js -->` or `<!-- compile-check-skip: reason -->` and
+  compiles against the skills' fixture in the same directory; older unmarked
+  skill blocks are tracked in `unmarked-blocks.txt`, which only shrinks.
+  `framework/scripts/check-skill-snippets.sh` compiles both and
+  `framework/scripts/check-unmarked-skill-blocks.sh origin/main` checks the
+  ratchet.
+- **Generated guidance.** CI runs these on every `framework/` change; rerun
+  one without `--check` after changing its source.
+  `scripts/compile-guidance.py` writes the compiled-guidance block of
+  `APP-CODER-AGENTS.md` from `guidance/capabilities.json`;
+  `scripts/gen-api-cheatsheet.py` writes `API-CHEATSHEET.md` and
+  `api-cheatsheet/` from public signatures; `scripts/gen-ui-kit.py` writes the
+  `ui-kit` skill from `js/ui` Scaladoc. `scripts/check-guidance.py` lints the
+  agent-facing guidance for deprecated vocabulary and for instructions to edit
+  framework-managed or generated app paths.
+- **Upgrade guides.** A change gets an `UPGRADING-*.md` only when an existing
+  app needs at least one migration step that compiler diagnostics cannot
+  identify, such as a persisted data or configuration change, or changed
+  behavior in code that still compiles. Compiler-reported member renames or
+  removals, argument or model type changes, and ordinary signature errors
+  alone do not need a guide; put current contracts and examples in the owning
+  API docs. Put each qualifying guide beside the owning skill, and have the
+  skill name the failures that call for it in a paragraph opening "After a
+  framework upgrade, if". One guide covers one release's migration: a later
+  release's hand migration gets a new guide, never new steps in an old one.
+  State in the guide the `version.txt` release that ships its migration, so a
+  tool that upgrades apps can tell which ones need it.
+
+## Framework-owned effects
+
+The framework registers its own tracked effects through
+`RuntimeOptions.frameworkEffects`, beside the app's `effectHandlers`, and one
+registry resolves both. Their types start with `Marcel` and an uppercase letter,
+a prefix boot refuses for app effect types. Only a framework system command may
+request one, directly in its own batch; any other writer, and any delayed or
+cron schedule, is rejected with `EFFECT_TYPE_RESERVED`. Dispatch hands them
+`FrameworkEffectPorts`, guarded like app ports, and never the app's `Ports`.
+Keep those ports out of command ports: command port calls are traced with
+their arguments.
+
+The framework sends its own email through one Resend integration, shared with the
+app's `EmailSender`. Framework email handlers extend `FrameworkEmailEffectHandler`,
+return the message to send (or a `FrameworkEmailError`), and never touch the
+port: the base sends it through the framework email port, keeps delivery
+provider-idempotent, and settles an unknown outcome as `Failed` with an
+`OutcomeUnknown` attempt and no terminal hook. The base also keeps the
+retry budget far shorter than the hour-long `RetryPolicy.default`, because a
+reset link it carries expires after one hour.
+
+## State and durability
+
+Application state has one canonical logical source: the append-only event history.
+
+- **Production:** S3 is canonical. It stores a fenced HEAD and write-once event segments per app.
+  A lease epoch enforces one active writer. SQLite is a disposable local materialization rebuilt
+  from S3 during boot. A segment is canonical only once HEAD covers it: writers PUT the segment,
+  then CAS HEAD over it, and readers and compaction stop at HEAD. A writer repeats the same ship
+  for up to five minutes while S3 does not answer, then stops; it stops at once when HEAD belongs
+  to another writer or S3 refuses the request.
+- **Promotion:** a served app writes nothing canonical until its supervisor promotes it;
+  in-process runtimes, and apps served with `MARCEL_PROMOTION=at-boot`, promote themselves.
+- **Development without the S3 bucket:** local SQLite is canonical. The `events` table is append-only
+  on the live path, uses WAL and `synchronous=FULL`, and commits a multi-event batch atomically.
+- **Projection:** in-memory state is a pure fold of the event history, optionally seeded by a
+  validated snapshot and followed by the tail.
+- **Snapshots:** snapshots are caches, keyed by schema and migration metadata. A missing, corrupt,
+  or incompatible snapshot falls back to replay.
+
+- **Stored uploads:** an upload under `marcel-uploads/` is referenced only while an entity's
+  `FieldDef.File` field in current state holds its key; nothing else protects it. Once a day by the
+  wall clock, `StoredFileSweep` deletes each upload older than an hour that no such field holds and
+  no handler of this process has in flight. The batch that declares an upload must store it in a
+  file field, so a new way to keep an upload key elsewhere (a job payload, a JSON field) gets the
+  file deleted. The sweep runs only in the writer of an app with a file field, after a boot that
+  replayed up to the S3 HEAD, on per-app storage.
+
+One qualification is important: current S3 recovery selects the longest contiguous surviving
+segment chain and can stop at a gap. It does not yet have an immutable manifest/digest chain that
+proves the canonical history is complete. Silent gap truncation must be replaced with loud
+corruption failure before the strongest durability claim is justified.
+
+## Versioning (`version.txt`) + publishing + app upgrades
+
+`framework/version.txt` is the **framework's semver**. An app's framework version is
+that of its live checkpoint (`checkpoints.framework_version`), recorded from the
+framework the Atelier linked for the build. The controller never builds an app.
+A deployment starts its own checkpoint as a candidate; every other start runs the
+latest live deployment. The version therefore moves only through a deployment of a
+new checkpoint, such as a framework-upgrade Turn's. A breaking framework deploy therefore
+doesn't touch an app that's already running.
+
+- **When to bump:** every change to the paths `framework-version.sh inputs`
+  lists, comments and internal refactors included: CI fails such a PR when
+  `version.txt` is unchanged (`check-version-bump.sh`). Choose the part by the
+  effect on generated apps: **major** = breaking, **minor** =
+  backward-compatible feature, **patch** = fix or no app-visible change.
+- **Why:** a published version is immutable. `infra/publish-framework.sh`
+  records `framework-version.sh fingerprint` per version and fails a deploy
+  whose version is already published with other content.
+- **The jar carries its version.** Every framework artifact (Maven, the prebuilt
+  `marcel-framework-{jvm,js}.jar`, local builds) contains the resource
+  `marcel/framework-version.txt`: `X.Y.Z` for CI, Maven, Atelier image and deploy builds
+  (`--release`), `X.Y.Z+dev.<hash>` for local ones (`--dev`). `framework/scripts/framework-version.sh`
+  owns it; its usage lists the subcommands. Build scripts call its `package` and `publish`
+  instead of sbt's `packageBin` and `publish`, which would leave the resource out,
+  and its `print` for the version a tree derives. The dev hash covers the content of `inputs`,
+  ordered by path, so equal sources hash equally on any machine. `inputs` lists the framework
+  sources and the build definition. App assemblies include the resource,
+  and `marcel app verify` rejects an app that ships its own. `marcel.server.FrameworkVersion`
+  (`Release | Dev`) parses it; the runtime stamps state snapshots with
+  `FrameworkVersion.embedded` and ignores one written by another version.
+- **The app project template.** `app-project/` holds the `project.scala`, `jvm/project.scala`
+  and `js/project.scala` of an app workspace; each platform template has one
+  `@FRAMEWORK_VERSION@` placeholder in `using dep "dev.marcel::marcel-framework::..."`. The
+  published POM supplies the dependencies, so the framework version alone fixes the build
+  environment, and the template is one of `inputs`. The files end in `.template` so that no
+  build reads them as sources. `framework-version.sh render --release|--dev <absolute workspace>`
+  renders it for the version it derives from the tree, and `render-pinned <version> <workspace>`
+  for a given release or dev version. `scripts/check-app-project-resolution.sh --release|--dev`
+  compiles a rendered probe app on both platforms. The builders that render it are
+  `infra/build-app.sh`, `test-skeleton.sh`, `marcel-cli/smoke-assembly.sh`,
+  `scripts/check-skill-snippets.sh` and the Atelier (`studio/atelier-server/framework-link.ts`
+  and `infra/atelier/warm-skeleton.sh`).
+  `framework-version.sh publish --dev --local` publishes both platforms to ivy-local
+  (`MARCEL_IVY2_HOME` moves its root), and `publish --release|--dev <dir>` to a Maven directory;
+  both skip a complete publication and end with the published version on the last line.
+- **Vendored dependencies.** `vendor/` holds the dependencies no public repository serves, such
+  as the snabbdom fork Tyrian renders through (`vendor/README.md`). `project/FrameworkBuild.scala`
+  resolves them from `vendor/maven`, and every `publish` first copies them into its destination,
+  so each consumer of a publication resolves them with no repository of its own. Tyrian's own
+  snabbdom is excluded there and again in `app-project/js`, because published POMs carry no
+  exclusions; `check-app-project-resolution.sh` fails unless an app links the fork alone.
+- **Build scripts resolve the framework from one place.** `infra/build-app.sh`,
+  `test-skeleton.sh` and `check-skill-snippets.sh` source `scripts/use-framework-repository.sh`:
+  a `--dev` build uses ivy-local; otherwise (a `--release` build, or `MARCEL_FRAMEWORK_REPOSITORY`
+  set) the framework is published into that file repository, or into the caller's scratch
+  directory when none is set, and `COURSIER_REPOSITORIES` becomes
+  `ivy2Local|central|file://<repository>`. `MARCEL_FRAMEWORK_VERSION_KIND` picks `--release` or
+  `--dev` (the default).
+- **Repositories are configured per environment.** `COURSIER_REPOSITORIES` keeps
+  `ivy2Local|central` and adds one: the Atelier image sets a file repository filled at image
+  build and checked offline. A local stack adds none: the local Atelier publishes its dev build to
+  ivy-local before it links it (`studio/atelier-server/framework-link.ts`).
+
+## Touching User / auth
+
+User is a **system entity** — same category as `MigrationRecord`. Apps
+don't declare it in `Schema` and don't write to it directly via
+handlers; only framework system commands and trusted migrations write to it.
+Custom data belongs in an app-declared
+`UserProfile`. The password hash and linked social identities are NOT on
+`User`: they live in `UserCredential` (`framework/jvm/auth/UserCredential.scala`),
+a JVM-only system entity keyed by `userId`, read through `UserCredentials`.
+Keep it that way — a `User` is serialized into every app's `AuthContext`, so
+anything put on it reaches the browser.
+An app entity that reuses a system entity's name with a different definition
+fails boot; the framework's own `User` listed in a `Schema` is tolerated.
+
+Password reset is framework-owned. Its link carries the token in the URL
+fragment, never the query. Its token is the email-proof mechanism (see App
+access) with the current email and password state as marker and a one-hour
+lifetime, so changing the email or the password spends it. The writer
+re-checks the marker before rotating the password. The request command mints
+the token, and the persisted `MarcelPasswordResetEmailRequested.resetLink`
+carries it in the fragment URL, so the event log holds a live reset link until
+it expires or the marker changes. Reset is available when email login and
+platform email are on and the auth secret is non-empty; the link is built from
+the app public URL, which every serving process has. An eligible passwordless
+account can set its first password through this flow. A passwordless builder
+bootstrap requests `MarcelFirstPasswordEmailRequested` in the same batch as the
+account, Active membership, and bootstrap marker; that effect persists no
+link and derives the token when it sends. Unknown addresses and accounts whose
+membership standing forbids reset create no event.
+
+The app process requires `MARCEL_APP_PUBLIC_URL` and stops at boot when it is
+missing or not an absolute http(s) URL. Platform email is
+`MARCEL_PLATFORM_RESEND_API_KEY` and `MARCEL_PLATFORM_EMAIL_FROM` together or
+neither: one alone, or a sender that is not a mailbox, also stops boot.
+
+Authentication is parsed at the HTTP boundary. Authorization rules produce the
+typed proof a handler receives; handlers never inspect raw JWTs or optional
+actors. Browser WebSockets use the httpOnly auth cookie plus the origin guard,
+while non-browser clients use bearer auth; credentials never travel in query
+parameters. The JWT secret is generated and owned per app by App Supervision.
+Read `docs/authorization.html` before changing this flow.
+
+## App access
+
+`marcel.appaccess` owns app admission: pure rules in `shared/appaccess/`,
+JVM-only commands and storage in `jvm/appaccess/`, routes and email proof in
+`jvm/auth/`. `docs/adr/0001-app-access-model.md` owns the product rules
+(lifecycle, entry modes, authority, email proof, builder, trusted migrations,
+existing apps); read it before changing this area. The code keeps these
+invariants:
+
+- **Admission is the membership; roles are `User.scopes`.** Roles count only
+  while the membership is Active, and only an invitation holds roles of its
+  own until acceptance. `User.isActive` gates login and is never admission.
+  A registered person's admission and history follow the app-local User ID;
+  only an invitation for someone without an account keeps an email identity
+  until account creation links it.
+- **One rule decides who may act:** `AccessStanding.canAct`, an Active
+  membership with no exception for a missing row. `AuthMiddleware` resolves
+  every request to a `Session`, routes read the actor only through
+  `AuthMiddleware.session`, and `requireVerifiedSubject` is the one reader of
+  a verified subject who is not admitted. Command hydration, async work (when
+  it is appended and when it is claimed), the read policy and open WebSockets
+  resolve admission through `AdmittedUsers`. A reconnecting client whose auth
+  facts may have changed gets a fresh snapshot. Lifecycle commands
+  (`ActorRequirement.SignedInUser`) run unadmitted only for in-process
+  callers; `/__marcel/commands` never exposes them.
+- **Refusals come before events.** People routes, invitation acceptance and
+  access requests decide against current state before they invoke their
+  command, so a refused request appends nothing.
+  Authority is checked before a refusal can reveal a person's standing, and
+  self-service callers get applicant wording (`AccessRefusal.toApplicantError`).
+- **People transitions write through `AppPeople.drafts`:** membership rows,
+  app roles and the invitation email intent persist in one batch, instants
+  come from the command's server clock, a role change touches only roles
+  inside the actor's assignable budget, and no people operation changes a
+  framework-reserved scope such as `marcel:admin`.
+- **Email-proof tokens stay out of the log,** except the password-reset link
+  above. Each flow derives its token from `authSecret` under its own key type;
+  invitation delivery re-derives it at send time, and `SensitiveValue` redacts
+  tokens from command arguments.
+- **The framework chooses the async principal** (`FrameworkAsyncWork`); a
+  handler never picks its own.
+- **Boot reconciles pending applications on entry-mode changes.** The
+  reconciliation persists as events. A User row alone confers no membership.
+- **The builder bootstrap happens once per app:** a later attempt gets
+  `ALREADY_BOOTSTRAPPED`, so it never undoes a people decision.
+- `GET /__marcel/admin/access` answers only App Supervision's token; everyone
+  else, `marcel:admin` holders included, gets 403 `SUPERVISOR_ONLY`.
+- `AppAccessLifecycleSpec` proves the lifecycle through the real auth routes,
+  across restarts; a new transition extends it.
+
+## Language: English source, translated at runtime
+
+Generated apps are authored **entirely in English** and shown in another
+language through runtime catalogs. App copy definitions live in the single
+`app.Copy` manifest; framework copy lives in `FrameworkCopy`. Framework code
+builds every `Message` from a definition too; only the codec reads a legacy
+bare-string message from the event log. Catalogs are data,
+not compile inputs, so translation values can change without rebuilding the
+app. Locale configuration is parsed once at boot and an undeclared locale is a
+boot error. Read `docs/i18n.html` before changing this boundary.
+
+## Cross-site defense, abuse protection, and what an error body may say
+
+Three invariants of the HTTP boundary, all in `framework/jvm`:
+
+- **Origin defense precedes every route.** Cookie-authenticated mutations and
+  WebSocket upgrades require an allowed origin reconstructed from trusted
+  forwarded host/protocol headers. Keep `OriginPolicy.decide` pure and directly
+  tested.
+- **Unexpected failures are opaque on the wire.** A refusal the App user
+  cannot resolve is an `OperationError.Defect`, which the wire renders as the
+  fixed `FrameworkCopy.serverError` sentence; route every throwable-backed
+  response through `ClientFacingErrors`. Diagnostics belong only in the event
+  log, server logs, the incident ring and the simulator.
+- **Failure budgets run before invocation.** Refused guesses must not reach the
+  runtime or create durable rejection events. Client identity is derived from
+  the trusted right side of the forwarded chain; per-account and app-wide
+  limits must not become attacker-controlled lockouts.

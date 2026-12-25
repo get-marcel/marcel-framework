@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Server queries — Marcel Docs</title>
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<nav class="toc" id="docs-nav" aria-label="Documentation navigation"></nav>
+<main>
+<section id="queries">
+<h2><span class="off">0009</span>Server queries: reads that need the server</h2>
+
+<p>
+BookIt hides <code>Booking</code> rows from browsers (PII), yet the public page must show free
+slots. A <strong>live query</strong> answers it: typed args + access + a <code>run</code> that
+reads only the server's full <code>db</code>, its arguments and the proof its access rule
+returned. The page reads it in
+<code>view</code>; the server runs it again after a commit changes what it read and pushes the new
+result over the sync connection — no HTTP route, no events:
+</p>
+
+<figure class="code">
+<figcaption>shared/Queries.scala + jvm/Handlers.scala + the page view</figcaption>
+<pre><code class="scala">case class AvailabilityQuery(professionalId: RefTo[Professional], day: java.time.LocalDate) derives MarcelCodec
+case class Availability(freeSlots: List[Instant]) derives MarcelCodec
+
+object AvailabilityQuery extends PublicLiveQuery[AvailabilityQuery, Availability]:
+  def access = AccessRule.public
+
+object AvailabilityHandler extends PublicLiveQueryHandler(AvailabilityQuery):
+  def run(args: AvailabilityQuery)(using db: Db) =
+    val taken = BookingRepository.confirmedFor(args.professionalId, args.day)
+    Availability(Slots.free(args.day, taken))
+
+AvailabilityQuery
+  .watch(AvailabilityQuery(model.professionalId, model.day))
+  .fold(SliceView.skeleton(3))(availability => slotList(availability.freeSlots))</code></pre>
+</figure>
+
+<p>
+<code>run</code> reads the bookings the browser never sees. It takes no ports and no clock: the
+day is an argument the page supplies, so every run gives the same answer for the same data. In
+the page's <code>view</code>, <code>watch</code> reads <code>Pending</code> until the first
+result, then <code>Ready(value)</code>.
+</p>
+
+<p>
+A <strong>ServerQuery</strong> is for a read through a port, a secret or a third-party API — the
+read-side twin of a command: typed args + access + a synchronous <code>run</code> that calls
+<code>ports</code> (and may read <code>db</code>) and returns a result, <em>never appending
+events, never taking the writer lock</em>:
+</p>
+
+<figure class="code">
+<figcaption>shared/Queries.scala + jvm/Handlers.scala</figcaption>
+<pre><code class="scala">case class AddressLookupArgs(postalCode: String) derives MarcelCodec
+case class Address(street: String, city: String) derives MarcelCodec
+
+object AddressLookupQuerySpec extends PublicQuery[AddressLookupArgs, Address]:
+  def access = AccessRule.public
+
+object AddressLookupQuery extends ServerQuery(AddressLookupQuerySpec):
+  def run(args: AddressLookupArgs, proof: Unit, ports: CommandPorts)(using db: Db) =
+    ports.postalCodes.lookup_!(args.postalCode)
+      .left.map(_ => Errors.addressUnavailable)</code></pre>
+</figure>
+
+<p class="footnote">
+Pages drive a ServerQuery with a <code>QueryHandle</code> (<code>isLoading</code>, <code>resultFor(currentArgs)</code>,
+<code>resolvedArgs</code>, <code>lastError</code>; the shell does the round-trip), and its result
+stays as fetched until it runs again. Rule of thumb: browser can compute it over its synced slice → plain
+shared repository, no round-trip. Needs only app data the browser does not hold → live query.
+Needs a secret, a port or a third-party API → ServerQuery.
+Wants to <em>persist</em> what it read → that's a command, and the read happens inside its handler.
+</p>
+</section>
+</main>
+<script src="assets/docs.js"></script>
+</body>
+</html>

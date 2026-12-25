@@ -1,0 +1,378 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>The agent's environment — Marcel Docs</title>
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<nav class="toc" id="docs-nav" aria-label="Documentation navigation"></nav>
+<main>
+<section id="environment">
+<h2><span class="off">0011</span>The agent's environment</h2>
+
+<p>
+The framework is only half the machine. The other half is everything wrapped around the agent
+while it writes an app — prompt, skills, contract, compiler, and the feedback loops between them.
+</p>
+
+<figure class="diagram">
+<div class="diag-scroll">
+<svg viewBox="0 0 940 400" role="img" aria-label="The agent loop: the system prompt is assembled from a header, APP-CODER-AGENTS.md, PLANNING-DECISIONS.md, and the API cheatsheet; per-app skills load on demand; the agent edits the app workspace; the marcel CLI validates the contract; the app build (inside an Atelier) compiles under -Werror with macro checks; build errors, validator errors, contract reports, and the Reviewer's findings are injected back into the agent's next prompt." style="color:var(--ink)">
+  <defs>
+    <marker id="arr6" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0 0 L10 5 L0 10 z" fill="currentColor"/>
+    </marker>
+    <marker id="arr6d" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0 0 L10 5 L0 10 z" fill="var(--danger)"/>
+    </marker>
+  </defs>
+
+  <!-- prompt -->
+  <rect x="20" y="40" width="230" height="100" rx="6" fill="none" stroke="currentColor" stroke-width="1.3"/>
+  <text x="135" y="63" text-anchor="middle" font-size="12.5" font-weight="700" fill="currentColor">system prompt</text>
+  <text x="135" y="82" text-anchor="middle" font-size="10.5" fill="currentColor">2-phase header (propose → implement)</text>
+  <text x="135" y="97" text-anchor="middle" font-size="10.5" fill="currentColor">+ APP-CODER-AGENTS.md inlined</text>
+  <text x="135" y="112" text-anchor="middle" font-size="10.5" fill="currentColor">+ PLANNING-DECISIONS.md inlined</text>
+  <text x="135" y="127" text-anchor="middle" font-size="10.5" fill="currentColor">+ API-CHEATSHEET on demand</text>
+
+  <!-- skills -->
+  <rect x="20" y="170" width="230" height="66" rx="6" fill="none" stroke="currentColor" stroke-width="1" stroke-dasharray="5 4"/>
+  <text x="135" y="193" text-anchor="middle" font-size="12" font-weight="700" fill="currentColor">per-app skills</text>
+  <text x="135" y="210" text-anchor="middle" font-size="10.5" fill="currentColor">.agents/skills/ — loaded when the</text>
+  <text x="135" y="225" text-anchor="middle" font-size="10.5" fill="currentColor">request matches a trigger</text>
+
+  <!-- agent -->
+  <rect x="330" y="90" width="180" height="90" rx="6" fill="none" stroke="var(--accent)" stroke-width="1.8"/>
+  <text x="420" y="122" text-anchor="middle" font-size="13.5" font-weight="700" fill="var(--accent)">the agent</text>
+  <text x="420" y="141" text-anchor="middle" font-size="10.5" fill="currentColor">Claude / Codex in Studio</text>
+  <text x="420" y="158" text-anchor="middle" font-size="10.5" fill="currentColor">edits one app workspace</text>
+
+  <!-- contract -->
+  <rect x="590" y="40" width="330" height="88" rx="6" fill="none" stroke="currentColor" stroke-width="1.3"/>
+  <text x="755" y="62" text-anchor="middle" font-size="12.5" font-weight="700" fill="currentColor">AppContract v13 · marcel CLI</text>
+  <text x="755" y="81" text-anchor="middle" font-size="10.5" fill="currentColor">.studio/app-contract.json is the spec boundary</text>
+  <text x="755" y="97" text-anchor="middle" font-size="10.5" fill="currentColor">marcel contract validate → semantic checks</text>
+  <text x="755" y="113" text-anchor="middle" font-size="10.5" fill="currentColor">marcel app verify → TASTy vs contract, publish gate</text>
+
+  <!-- compiler -->
+  <rect x="590" y="170" width="330" height="88" rx="6" fill="none" stroke="currentColor" stroke-width="1.3"/>
+  <text x="755" y="192" text-anchor="middle" font-size="12.5" font-weight="700" fill="currentColor">App build (in an Atelier)</text>
+  <text x="755" y="211" text-anchor="middle" font-size="10.5" fill="currentColor">-Werror · exhaustiveness macros · lints with</text>
+  <text x="755" y="227" text-anchor="middle" font-size="10.5" fill="currentColor">copy-pasteable fixes · effect-boundary TASTy check</text>
+  <text x="755" y="243" text-anchor="middle" font-size="10.5" fill="currentColor">→ publish immutable artifact (framework version pinned)</text>
+
+  <!-- feedback -->
+  <rect x="330" y="300" width="590" height="66" rx="6" fill="none" stroke="var(--danger)" stroke-width="1.3"/>
+  <text x="625" y="324" text-anchor="middle" font-size="12" font-weight="700" fill="var(--danger)">runtime prompt injections — feedback the agent cannot ignore</text>
+  <text x="625" y="344" text-anchor="middle" font-size="10.5" fill="currentColor">[SYSTEM] build error, Reviewer findings · [VALIDATOR] blocking spec error</text>
+  <text x="625" y="358" text-anchor="middle" font-size="10.5" fill="currentColor">[CONTRACT] sync report · [SYNC HANDOFF] · [REVIEWER] open review items</text>
+
+  <!-- arrows -->
+  <line x1="250" y1="110" x2="323" y2="120" stroke="currentColor" stroke-width="1.2" marker-end="url(#arr6)"/>
+  <line x1="250" y1="195" x2="323" y2="160" stroke="currentColor" stroke-width="1.1" stroke-dasharray="5 4" marker-end="url(#arr6)"/>
+  <line x1="510" y1="110" x2="583" y2="92" stroke="currentColor" stroke-width="1.2" marker-end="url(#arr6)"/>
+  <text x="548" y="90" text-anchor="middle" font-size="10" fill="currentColor">spec edits</text>
+  <line x1="510" y1="160" x2="583" y2="200" stroke="currentColor" stroke-width="1.2" marker-end="url(#arr6)"/>
+  <text x="540" y="192" text-anchor="middle" font-size="10" fill="currentColor">code edits</text>
+  <line x1="755" y1="128" x2="755" y2="163" stroke="currentColor" stroke-width="1.1" marker-end="url(#arr6)"/>
+  <line x1="755" y1="258" x2="755" y2="293" stroke="var(--danger)" stroke-width="1.1" marker-end="url(#arr6d)"/>
+  <path d="M 330 333 C 260 333, 230 260, 350 182" fill="none" stroke="var(--danger)" stroke-width="1.2" marker-end="url(#arr6d)"/>
+  <text x="255" y="290" text-anchor="middle" font-size="10" fill="var(--danger)">next user turn</text>
+</svg>
+</div>
+<figcaption><strong>Figure 6.</strong> The loop that shapes every generated line. Nothing relies on the
+agent "remembering" — the environment re-asserts itself through injections and gates.</figcaption>
+</figure>
+
+<h3 id="twophase">11.1 The 2-phase flow</h3>
+<p>
+Every behavior change follows <strong>propose → implement</strong>. Phase 1 clarifies the request,
+edits <em>only</em> <code>.studio/app-contract.json</code> — the <strong>AppContract</strong> (next
+section) — runs <code>marcel contract validate --json</code>, fixes every error by JSON path, and
+emits <code>[SPEC_READY]</code>, which ends with a proposal card the user approves. A change with no
+behavior change (bug fix, refactor, layout) leaves the contract untouched, implements in the same
+Turn, and emits <code>[SPEC_UNCHANGED]</code>. Phase 2 runs after approval and translates the
+validated contract into code — never touching its managed comments, and amending the contract
+only under the exception rule in the prompt — and finishes only when <code>marcel app verify</code> is clean (§11.3).
+</p>
+
+<p>
+Two more executors surround the Coder when it implements an approved contract, each with its own prompt under
+<code>framework/</code>. Before implementation, the <strong>Breaker</strong>
+(<code>BREAKER.md</code>) writes an adversarial test suite from the approved contract without
+seeing the code; the suite is frozen, and <code>marcel app verify</code> fails on any change to it.
+After implementation, the <strong>Reviewer</strong>
+(<code>REVIEWER.md</code>) reviews the diff; a blocking verdict prevents publication. Their findings
+return to the Coder as <code>[SYSTEM]</code> sections, so it fixes each gap or answers it with a
+technical reason.
+</p>
+
+<h3 id="contract">11.2 Inside <code>app-contract.json</code>: the AppContract</h3>
+
+<p>
+<code>.studio/app-contract.json</code> is the canonical file. Readers open the legacy
+<code>.studio/use-cases.json</code> only when the canonical file is absent, which keeps older saved
+apps readable. A read or parse error in the canonical file is reported instead of falling back,
+and every new write uses the canonical name. ContractTranslation files follow the same rule with
+<code>.studio/app-contract.&lt;locale&gt;.json</code> and the legacy
+<code>.studio/use-cases.&lt;locale&gt;.json</code>.
+</p>
+
+<p>
+Think of the AppContract as an OpenAPI spec fused with a PRD — with the arrow reversed. It is not
+documentation generated <em>from</em> the code that slowly drifts; it is the authoritative
+<em>input</em>, and the CLI proves the code still matches it. One strict JSON file
+(<code>schemaVersion: 13</code>, validated by a closed JSON Schema — <code>additionalProperties:
+false</code> everywhere, so there is no freeform escape hatch) holds the app's product intent and
+its entire public interface. Here is BookIt's, abridged, with teaching comments:
+</p>
+
+<figure class="code">
+<figcaption>.studio/app-contract.json — abridged</figcaption>
+<pre><code>{
+  "schemaVersion": 13,
+  "app": "BookIt",
+  "identity": "mixed",               // public-only | logged-in | mixed
+  "accessPolicy": {                  // required once initialized: who may enter, who manages people
+    "entry": { "kind": "invite-only" },          // invite-only | open-sign-up | approval-required
+    "authorities": [ { "role": "manage-bookings", "canInvite": true,
+                       "assignableRoles": [ "manage-bookings" ], "management": "within-assignable-roles" } ],
+    "builderRoles": [ "manage-catalog", "manage-bookings" ] },   // marcel:admin is implicit
+
+  "model": {
+    "entities": [
+      { "id": "booking",                       // stable kebab-case machine id — all cross-refs use ids
+        "title": "Booking",                    // English ContractText; the ContractTranslation carries the PT the Studio shows
+        "description": "A slot reserved with a professional.",
+        "ref": "Booking",                      // the EXACT Scala type app scaffold will look for
+        "recordKind": "lifecycle-record",      // current-state | immutable-record | lifecycle-record
+        "durability": "durable",               // durable | ephemeral
+        "fields": [                            // id/createdAt/updatedAt are implicit — NEVER listed
+          { "name": "serviceId", "label": "Service",
+            "type": { "kind": "reference", "entity": "service" },
+            "referenceSemantics": {            // every ref on a durable record decides its meaning
+              "kind": "capture",               // identity | capture
+              "onDelete": "restrict",          // restrict | cascade | nullify
+              "capturedFields": [
+                { "source": "name",       "target": "serviceName" },
+                { "source": "priceCents", "target": "servicePriceCents" },
+                { "source": "duration",   "target": "serviceDuration" } ] } },
+          { "name": "startAt", "label": "Start",  "type": { "kind": "datetime" } },
+          { "name": "status",  "label": "Status", "type": { "kind": "enum", "enum": "booking-status" } },
+          { "name": "customerEmail", "label": "Email",
+            "type": { "kind": "text", "format": "email" } }
+        ],
+        "lifecycle": { /* status field, transitions incl. "cancel", which requires exactly one
+                          booking-cancellation fact in the same transaction */ } },
+      { "id": "booking-cancellation", "ref": "BookingCancellation",
+        "recordKind": "immutable-record", "durability": "durable", /* … */ }
+    ],
+    "enums": [ { "id": "booking-status", /* ordered values, each: id + English text + Scala case ref */ } ],
+    "roles": [
+      { "id": "manage-catalog", /* roles ARE authorization scopes, nothing else */ },
+      { "id": "manage-bookings", /* authenticated staff who change existing bookings */ }
+    ]
+  },
+
+  "domains": [ { "id": "bookings", "cases": [
+    { "id": "create-booking", "type": "command", "ref": "CreateBookingCommand",
+      "title": "Create a booking",
+      "access": { "kind": "public" },          // public | authenticated | scoped | owner | custom
+      "args": [ /* same typed field shapes as entity fields */ ],
+      "effects": [                             // the ALLOWED write footprint — not the algorithm
+        { "kind": "create", "entity": "booking" },
+        { "kind": "request-effect", "ref": "BookingConfirmationRequested" } ],
+      "rules": [ "no-double-booking" ] },      // rule ids; each rule names ONE enforcement owner
+
+    { "id": "cancel-booking", "type": "command", "ref": "CancelBookingCommand",
+      "access": { "kind": "scoped", "roles": [ "manage-bookings" ] },
+      "effects": [
+        { "kind": "transition", "entity": "booking", "transition": "cancel" },
+        { "kind": "create", "entity": "booking-cancellation" } ] }
+  ] } ],
+
+  "temporalRules": [                           // top-level, structurally compared with the Scala rule
+    { "id": "booking-reminder", "title": "Booking reminder",
+      "description": "Remind the customer two hours before the booking.",
+      "entity": "booking", "key": "reminder",
+      "anchor": { "field": "startAt" },
+      "whenAlreadyPast": "fire-now",           // required: what a past instant does
+      "offset": { "kind": "before", "amount": 2, "unit": "hours" },
+      "appliesTo": [ "create-booking" ],
+      "action": { "kind": "emit", "emits": [ /* … */ ] } /* + conditions */ }
+  ],
+
+  "decisions": [ /* … */ ]
+}</code></pre>
+</figure>
+
+<p>The contract is <strong>English throughout</strong> — ContractText and machine fields alike — like
+every other file the agent writes. The Studio user still reads Portuguese: a ContractTranslation,
+<code>.studio/app-contract.&lt;locale&gt;.json</code>, mirrors the ContractText fields by stable id, and the
+Studio merges it on read. Nothing at runtime opens the ContractTranslation. See
+<a href="i18n.html">0010, Language and formatting</a>.</p>
+
+<p>The split that <em>is</em> strict is ContractText vs. identity. Titles, labels, descriptions,
+pre/postconditions are ContractText: translatable, and renaming them changes
+nothing. Ids (kebab-case), Scala <code>ref</code>s (PascalCase), field names (camelCase), scopes and
+enforcement codes are identity: never translated, and renaming one is an interface change. The
+ContractTranslation schema enforces exactly that boundary — a machine field cannot appear in it.</p>
+
+<p><strong>What must be in the contract</strong> (JSON owns the interface):</p>
+<ul>
+  <li>the app-wide <strong>identity posture</strong> and, per command, structured <strong>access</strong> — public creation is explicit, while existing-row changes declare authenticated, scoped, owner, or custom access;</li>
+  <li>the <strong>access policy</strong>: the entry mode (invite-only, open sign-up, or approval-required), which roles may invite and manage people, and the roles the builder starts with (<a href="authorization.html#entry">§6.10</a>);</li>
+  <li>the <strong>entity model</strong>: fields with a closed type vocabulary (<code>text</code> with format, <code>integer</code>/<code>decimal</code>/<code>money</code>/<code>duration</code> with bounds, <code>date/month/timeofday/datetime</code>, one interval value per span (<code>datetime-interval</code>, <code>date-interval</code>, <code>month-interval</code>, <code>timeofday-interval</code>), <code>reference</code>, <code>enum</code>, <code>file</code>, <code>list</code>, <code>object</code>, and <code>json</code> only for deliberately opaque payloads), plus <code>recordKind</code>, <code>durability</code>, uniqueness, ownership, visibility, boundedness, lifecycle;</li>
+  <li><strong>reference semantics</strong> per ref on a durable record: <code>identity</code> or <code>capture</code> (with exact source→target mappings) + the on-delete policy;</li>
+  <li>every <strong>command / external-query / live-query / navigation</strong> use case (an external-query is a read through an external service, a secret or a port; a live-query is a read of app data its reader does not fully hold, which the server keeps current on the page): typed args, typed result (the two query types only), the allowed <strong>effects footprint</strong> (<code>create/update/delete/transition/emit-event/request-effect</code> with cardinality), route shapes with typed holes (<code>/orders/:orderId</code>);</li>
+  <li><strong>rules</strong>, each with one or more enforcements, each naming its owner — <code>validation</code>, <code>invariant</code>, <code>write-constraint</code>, <code>workflow</code>, <code>access</code>, <code>min-time-before</code>, or <code>advisory</code>; every non-advisory enforcement carries a stable <code>UPPER_SNAKE_CASE</code> error code (this is what forces the "where does this rule live?" decision of §5.1 to happen at spec time);</li>
+  <li><strong>temporal rules</strong>' stable structure: entity, key, anchor (a datetime field, or one end of an interval: <code>{ "field": "period", "endpoint": "start" }</code>), offsets, steps;</li>
+  <li><strong>decisions</strong>: each choice the app rests on that the request did not make itself;</li>
+  <li>optionally, Mermaid <strong>diagrams</strong> whose <code>refs</code> must resolve to real contract ids.</li>
+</ul>
+
+<p><strong>What can never be in it</strong> (Scala owns the behavior):</p>
+<ul>
+  <li>the three framework fields (<code>id</code>/<code>createdAt</code>/<code>updatedAt</code>) — implicit, listing them is invalid;</li>
+  <li>handler algorithms, calculations, predicate lambdas, emitted-event <em>arguments</em> — these are "JSON-owned context" at best (prose), never checked structure;</li>
+  <li>effects as prose strings — the effect vocabulary is closed and structured;</li>
+  <li>a <code>result</code> on a command (commands have effects; queries have results — never both);</li>
+  <li>authorization by prose — only the structured <code>access</code> object authorizes.</li>
+</ul>
+
+<aside class="box refuses"><span class="tag">The validator refuses</span>
+<ul>
+<li>A command whose ContractText or labels contain temporal tokens (<em>schedule, reminder, deadline, expires, daily, cron, future, delay</em> — and their Portuguese equivalents, for contracts written before the English switch) but declares no <code>schedule</code> decision.</li>
+<li>A blocking access rule attached to a <code>public</code> command; declare non-public access when an access rule governs the operation.</li>
+<li>Dangling ids anywhere — every cross-reference (entity, enum, role, rule, use case, diagram ref) must resolve.</li>
+</ul>
+</aside>
+
+<h3 id="sync">11.3 <code>marcel app scaffold</code> and <code>marcel app verify</code>: how JSON and Scala stay honest</h3>
+
+<p>
+The closest analogy is <code>terraform plan</code>: a declared desired state (the contract), an
+inspected actual state (the compiled code), and a typed diff — plus a scaffolder for the safe
+subset and a CI gate for everything else. For a TypeScript reader: an OpenAPI-first workflow where
+server stubs are generated and CI fails on drift — except the "actual state" is read from compiled
+TASTy, not from annotations someone remembered to add. The run, step by step:
+</p>
+
+<ol>
+  <li><strong>Validate</strong> the contract (everything <code>contract validate</code> checks).</li>
+  <li><strong>Compile without running.</strong> The JVM and Scala.js surfaces compile into disposable
+  output directories (<code>scala-cli compile --destination</code>). <code>AppMain</code> is never
+  initialized — no database, no secrets, no effects. The app's <em>types</em> are the only thing
+  consulted.</li>
+  <li><strong>Inspect TASTy.</strong> The official TASTY Inspector reads the compiled trees and derives
+  the actual public interface: entities and their fields, command specs and arg shapes, queries,
+  routes, access declarations, workflow transitions, temporal-rule registrations. The comparison is
+  <em>semantic, not textual</em> — renaming locals or refactoring a handler body creates zero drift.
+  The flip side: contract-bearing declarations (access, routes) must stay literal framework DSL;
+  an access rule computed through arbitrary helpers is rejected as uninspectable rather than
+  half-evaluated.</li>
+  <li><strong>Diff by <code>ref</code></strong> — the Scala identifier is the join key. Each declaration
+  lands in one of three buckets:
+    <ul>
+      <li><strong>In JSON, missing in Scala → scaffold.</strong> The mechanically-complete subset is
+      generated <em>active</em>: entity + <code>New&lt;E&gt;</code> + ref accessors + Schema membership +
+      exhaustive read/write-policy entries + <code>Invariant.none</code> + <code>PureHandler</code>s for
+      exact CRUD commands, wired into <code>AppMain</code>. A contract that declares
+      <code>model.roles</code> also materializes the matching <code>AppScope</code> cases in
+      <code>shared/Access.scala</code>, the <code>scopeRegistry</code> override in
+      <code>AppMain</code> and, when it creates the enum, its <code>EnumCopy</code> given in
+      <code>shared/Copy.scala</code>, listed in <code>definitions</code>, with the
+      <code>import app.Copy.given</code> the enum needs — later scaffolds <em>append</em> newly declared cases and never rewrite the
+      ones already there, so a hand-written scope survives. Anything behavior-bearing (custom access,
+      non-CRUD effects, queries, pages) becomes an <em>inactive</em> <code>marcel-pending</code>
+      scaffold that <code>marcel app verify</code> rejects until the agent finishes it deliberately. Scaffold never
+      emits <code>???</code> and never auto-registers a handler it didn't fully generate.</li>
+      <li><strong>In both, but different</strong> (contract says <code>reference</code> to Service, Scala
+      has <code>String</code>) → a typed conflict diagnostic; scaffold changes <em>neither</em> side. In
+      Phase 2 the validated contract wins and the agent fixes the Scala; a deliberate code-first
+      product change goes back to Phase 1 instead.</li>
+      <li><strong>In Scala, absent from JSON → drift report.</strong> Never silently adopted into the
+      contract.</li>
+    </ul>
+  </li>
+  <li><strong>Regenerate managed comments.</strong>
+  <code>// marcel-contract:start &lt;Ref&gt; … end</code> blocks beside each declaration carry the
+  title, intent, effects, and rules — a one-way projection from the (English) JSON. The agent never
+  edits them; the next scaffold overwrites them.</li>
+  <li><strong>Rewrite the three scaffold-owned files</strong>, never edited by hand:
+  <code>shared/ContractPolicies.scala</code> (record kinds, capture mappings — which is how Part 2's
+  "declared in the contract, enforced by the writer" loop closes), <code>shared/RuleErrors.scala</code>
+  (one constant per blocking rule's error code, so app code and tests reject with the same value),
+  and <code>shared/ContractAccess.scala</code> (the contract's <code>accessPolicy</code>).
+  <code>marcel app verify</code> compares them byte for byte.</li>
+  <li><strong>Recompile and re-inspect.</strong> <code>marcel app scaffold</code> verifies its own output; the report
+  reflects the post-scaffold source, and a second run produces zero changes (idempotent).</li>
+</ol>
+
+<p>
+<code>marcel app verify</code> is the read-only publish gate over the same comparison: no scaffolds, no
+comment regeneration, just conformance diagnostics plus the boundary, completeness and frozen-suite
+checks. A clean scaffold does not mean it passes. The agent runs it before finishing a turn, and the
+publish pipeline runs it again as a hard gate — an app whose code disagrees with its contract does
+not ship.
+</p>
+
+<div class="tablewrap">
+<table>
+<tr><th>Structurally compared (drift = error)</th><th>JSON-owned context (never compared)</th></tr>
+<tr><td>registration + <code>ref</code>s/names, arg &amp; field shapes, access structure, routes, record kinds, capture mappings, effect footprint, temporal rules' entity/key/anchor/offsets/steps</td><td>ContractText, pre/postconditions, predicate lambdas, emitted-event arguments, handler calculations, Mermaid layout</td></tr>
+</table>
+</div>
+
+<aside class="box does"><span class="tag">Why it matters</span>
+<p>The contract is what makes the 2-phase flow real instead of aspirational: Phase 1 produces a
+machine-checkable spec, Studio runs the initial <code>marcel app scaffold</code> before Phase 2 (so the agent starts
+from wired scaffolds + a conflict report, not a blank file), and the publish gate guarantees the
+shipped app implements the spec the user approved — while everything genuinely behavioral stays in
+Scala, where <code>-Werror</code> and the macros own it.</p>
+</aside>
+
+<h3>11.4 Skills: workflows load on demand</h3>
+<p>
+Specific workflows (bootstrap-app, create-entity, add-field, external-effect, invariants,
+frontend-tyrian, …) do <em>not</em> live in the system prompt. Each app carries auto-discovered
+skills under <code>.agents/skills/</code>; the agent reads a skill's body when the request matches
+its trigger. APP-CODER-AGENTS.md's router table maps request shapes to skills ("capacity/limit per
+parent → <code>invariants</code>"). Skills are framework-owned: checkpoints omit them, and every
+Atelier workspace seed refreshes them from the framework skeleton it carries, so a changed skill
+reaches an app the next time its workspace is seeded from a skeleton containing the change.
+</p>
+
+<h3>11.5 The compiler as reviewer</h3>
+<p>
+Apps build under <code>-Werror</code>: unused values, discarded non-<code>Unit</code> results,
+shadowing, implausible patterns — all hard errors. On top of that, the framework's macros make the
+common mistakes <em>unrepresentable or loud</em>, with error messages written to be
+copy-pasteable fixes. A partial inventory of what's caught before the app ever runs:
+</p>
+<ul>
+  <li>missing framework fields, wrong codec derivation, missing <code>Entity[Self]</code> marker;</li>
+  <li>a schema entity absent from <code>ReadRules.exhaustive</code>, <code>WriteRules.exhaustive</code>, or <code>Invariants.exhaustive</code>;</li>
+  <li>a missing back-ref accessor; an ambiguous back-ref; a list-ref; <code>Nullify</code> on a required ref;</li>
+  <li>a <code>Page</code> case with no auth tier; an <code>ownerId</code> in a <code>New</code>-shape; a literal in <code>Password.hash</code>;</li>
+  <li>a <code>NonIdempotentWriteEffect</code> call inside a command/event/job handler; an async return type on a port;</li>
+  <li>a half-built temporal rule; an unregistered <code>AppEvent</code> (append/enqueue); a <code>marcel:*</code> scope name (boot).</li>
+</ul>
+
+<h3>11.6 Versioning and publish</h3>
+<p>
+<code>framework/version.txt</code> is the framework's semver; every framework change that touches
+generated apps must bump it (CI-enforced). An app's framework version is its live checkpoint's,
+recorded from the framework the atelier linked for that build — so a breaking framework deploy never
+touches an app that's already running. Publishing an app is atomic (build + bundle staged, marker
+written last); a published version is immutable. The build itself happens inside an atelier (the
+atelier server builds it, in production and in dev) and the app-controller only validates and commits
+the artifacts.
+</p>
+</section>
+</main>
+<script src="assets/docs.js"></script>
+</body>
+</html>

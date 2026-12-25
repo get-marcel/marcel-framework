@@ -1,0 +1,97 @@
+{
+  "openapi": "3.1.0",
+  "info": { "title": "fixture", "version": "1" },
+  "paths": {
+    "/grants": {
+      "post": {
+        "operationId": "createGrant",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": { "schema": { "$ref": "#/components/schemas/GrantRequest" } }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/Grant" } }
+            }
+          }
+        }
+      }
+    },
+    "/grants/{id}": {
+      "get": {
+        "operationId": "grant",
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/Grant" } }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "Grant": {
+        "title": "Grant",
+        "oneOf": [
+          { "$ref": "#/components/schemas/GrantClaimed" },
+          { "$ref": "#/components/schemas/GrantSignedIn" }
+        ],
+        "discriminator": {
+          "propertyName": "kind",
+          "mapping": {
+            "Claimed": "#/components/schemas/GrantClaimed",
+            "SignedIn": "#/components/schemas/GrantSignedIn"
+          }
+        }
+      },
+      "GrantClaimed": {
+        "title": "GrantClaimed",
+        "type": "object",
+        "required": ["user", "kind"],
+        "properties": {
+          "user": { "$ref": "#/components/schemas/User" },
+          "kind": { "type": "string", "const": "Claimed" }
+        }
+      },
+      "GrantRequest": {
+        "title": "GrantRequest",
+        "type": "object",
+        "required": ["email"],
+        "properties": {
+          "email": { "type": "string" },
+          "password": { "type": ["string", "null"] }
+        }
+      },
+      "GrantSignedIn": {
+        "title": "GrantSignedIn",
+        "type": "object",
+        "required": ["token", "user", "kind"],
+        "properties": {
+          "token": { "type": "string" },
+          "user": { "$ref": "#/components/schemas/User" },
+          "kind": { "type": "string", "const": "SignedIn" }
+        }
+      },
+      "User": {
+        "title": "User",
+        "type": "object",
+        "required": ["email", "loginMethods"],
+        "properties": {
+          "email": { "type": "string" },
+          "loginMethods": { "type": "array", "items": { "$ref": "#/components/schemas/LoginMethod" } }
+        }
+      },
+      "LoginMethod": { "title": "LoginMethod", "type": "string", "enum": ["email", "google"] }
+    }
+  }
+}
