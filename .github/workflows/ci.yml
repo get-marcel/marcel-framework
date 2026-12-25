@@ -104,6 +104,24 @@ jobs:
           curl -fsS --retry 30 --retry-delay 1 --retry-all-errors -o /dev/null \
             http://localhost:8080/ || { docker logs fresh-app; exit 1; }
 
+      - name: an app build rejects compiler warnings
+        if: ${{ !cancelled() }}
+        run: |
+          workspace="$(mktemp -d)"
+          cp -R framework/.skeleton/. "$workspace/"
+          cat > "$workspace/test/WarningPolicyProbe.scala" <<'EOF'
+          package generatedapp
+          import scala.collection.mutable
+          class WarningPolicyProbe
+          EOF
+          if bash infra/build-app.sh "$workspace" "$(mktemp -d)" > warning-probe.log 2>&1; then
+            echo "::error::the app build accepted a compiler warning"
+            exit 1
+          fi
+          cat warning-probe.log
+          grep -q "test/WarningPolicyProbe.scala" warning-probe.log
+          grep -q "unused import" warning-probe.log
+
       - name: ./test-skeleton.sh
         if: ${{ !cancelled() }}
         run: ./test-skeleton.sh
