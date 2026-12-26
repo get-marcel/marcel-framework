@@ -120,7 +120,7 @@ final case class AccessPolicyOverview(
     entry: EntryOverview,
     @description("The people authority each declared role grants while its holder is Active.")
     authorities: List[PeopleAuthority],
-    @description("Every scope the app builder receives, marcel:admin included.")
+    @description("Every scope the builder receives, marcel:admin included.")
     builderScopes: List[PermissionScope]
 ) derives MarcelCodec,
       Schema

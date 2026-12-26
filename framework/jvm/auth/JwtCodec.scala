@@ -15,36 +15,25 @@ import marcel.entity.User
 import java.time.Instant
 import scala.concurrent.duration.FiniteDuration
 
-/** JWT codec for the framework's auth flow. HMAC-SHA256 over a per-app secret managed by the Code
-  * Runner. Claims are minimal: `sub` is the User ref (the projection's UUIDv7 id), `iat`/`exp` are
-  * timestamps. No refresh tokens — clients re-login when expired.
+/** JWT codec for the framework's auth flow. HMAC-SHA256 over the app's auth secret. Claims are
+  * minimal: `sub` is the User ref (the projection's UUIDv7 id), `iat`/`exp` are timestamps. No
+  * refresh tokens — clients re-login when expired.
   */
 object JwtCodec:
 
   enum Error:
     case Expired, BadSignature, Malformed, Missing
 
-    /** A time claim the verifier rejected against ITS OWN clock — today only an `iat` in the
-      * future. Kept distinct from [[BadSignature]] because the two demand opposite responses and
-      * were indistinguishable for a month: a microVM restored with a frozen `CLOCK_REALTIME` reads
-      * a correctly-signed token as issued in its future, and `AppAdmin.verifyGuestAuthSecret` duly
-      * reported it as `!!! AUTH-SECRET MISMATCH` — sending the investigation after a stolen secret
-      * rather than a stale clock.
+    /** A time claim the verifier's own clock rejected, such as an `iat` in the future. The cause is
+      * a wrong clock, not a wrong secret as in [[BadSignature]].
       */
     case ClockRejected
 
   final case class Claims(userId: RefTo[User], iat: Option[Instant], exp: Option[Instant])
 
   /** @param withIssuedAt
-    *   emit the `iat` claim. Session tokens keep it. App Supervision's internal-admin token does
-    *   NOT, because it is the one token that crosses a CLOCK BOUNDARY: the router mints it from the
-    *   host clock and a microVM guest verifies it against its own, which a snapshot restore leaves
-    *   frozen at snapshot time. java-jwt validates `iat` by default with zero leeway, so that guest
-    *   rejects a perfectly valid token purely for having been minted "in its future" — which is
-    *   what made every wake a cold boot for a month. Omitting the claim removes the dependency
-    *   entirely (java-jwt only validates claims that are present) and costs nothing: `exp` is the
-    *   replay control, and `iat` has no readers. A frozen guest clock can only run BEHIND, and
-    *   `exp` is later than `iat`, so `exp` never fails spuriously in its place.
+    *   emit the `iat` claim. The supervisor's token omits it: a restored microVM's clock can run
+    *   behind the host's, and java-jwt rejects an `iat` in its future. `exp` is the replay control.
     *
     * Deliberately not solved by `ignoreIssuedAt()` inside [[verify]]: that would loosen every user
     * session token to fix a control-plane problem.

@@ -3778,7 +3778,7 @@ class EffectWorkerSpec extends CatsEffectSuite:
               trackedEffectId = effect.id,
               resolution = EffectReconciliationResolution.Refire,
               explanation = "the provider confirms nothing was sent",
-              resolvedBy = FrameworkPrincipal.StudioAdmin,
+              resolvedBy = FrameworkPrincipal.SupervisorAdmin,
               resolvedAt = refiredAt
             ),
           envelope =>

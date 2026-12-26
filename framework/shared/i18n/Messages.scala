@@ -134,7 +134,7 @@ final class Messages(
   */
 object Messages extends AmbientMessages:
   /** The identity renderer: English, no catalog. What the client uses before the catalog arrives,
-    * and what the test gate runs against (`MARCEL_LOCALE=en`).
+    * and what an app booted with `MARCEL_LOCALE=en` renders.
     */
   val source: Messages =
     new Messages(Locale.En, Catalog.empty(Locale.En), LocaleFormat.of(Locale.En), CopyCatalog.empty)

@@ -31,10 +31,9 @@ object Password:
   /** Hash a plaintext password. `plain` must NOT be a compile-time string constant —
     * `hash("literal")` is a compile error (see `PasswordHashMacro`): a hardcoded literal here is
     * almost always a mistake — either a stray dev credential the agent shouldn't be minting, or a
-    * first-admin bootstrap the operator should be doing through the Studio banner, which grants the
-    * contract's builder roles, instead. Non-constant arguments (a `val`, a request field, a
-    * resolved secret) expand to the real runtime hash unchanged — this is a tripwire against the
-    * naive literal, not dataflow analysis.
+    * first administrator, whom the bootstrap call should create with the contract's builder roles.
+    * Non-constant arguments (a `val`, a request field, a resolved secret) expand to the real
+    * runtime hash unchanged — this is a tripwire against the naive literal, not dataflow analysis.
     */
   inline def hash(inline plain: String): String = ${ PasswordHashMacro.hashImpl('plain) }
 

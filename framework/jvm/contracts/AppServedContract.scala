@@ -71,7 +71,7 @@ object JsonRequestBody:
         case Right(json) =>
           json.as[T].left.map(_ => s"Invalid message body: Could not decode JSON: $json")
 
-// The endpoints the platform calls on a framework app.
+// The endpoints a supervisor calls on an app.
 object AppServedContract:
 
   val Title: String = "Marcel framework app-served API"

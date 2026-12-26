@@ -7,7 +7,7 @@ status: accepted
 App admission and membership are framework concepts. Generated apps declare
 roles and entry policy, while the framework owns the membership lifecycle and
 enforces it before an app user reaches authenticated app behavior. This avoids
-parallel access models in generated code and gives Studio one vocabulary for
+parallel access models in generated code and gives Coders one vocabulary for
 planning and explaining access.
 
 Amended on 2026-10-15 for FEL-129 and on 2026-10-21 for the trusted
@@ -93,19 +93,20 @@ admitted twice.
 
 ### Authority
 
-Apps have no default role. The Studio user defines whether members of each role
+Apps have no default role. The builder defines whether members of each role
 may invite people and, separately, which roles they may assign. Invitation
 authority may permit an invitation without any role. App-defined commands for
 granting roles remain available for business workflows. They operate within
 the framework's membership model rather than creating another admission gate.
 For Approval-required sign-up, the original prompt also determines who may
-decide an application. Studio asks when that authority is missing or unclear.
-When the contract declares no role with approval authority, holders of
-`marcel:admin` may approve, decline, and block applications. That fallback
-covers those decisions only. Invitation, role-assignment, and people-management
-authority, which includes restore and unblock, exist only where the contract
-declares them. An app with no people-management authority cannot unblock
-inside the app, so the builder role must be given that authority.
+decide an application. The Coder asks when that authority is missing or
+unclear. When the contract declares no role with approval authority, holders
+of `marcel:admin` may approve, decline, and block applications. That fallback
+covers those decisions only. Invitation, role-assignment, and
+people-management authority, which includes restore and unblock, exist only
+where the contract declares them. An app with no people-management authority
+cannot unblock inside the app, so the builder role must be given that
+authority.
 
 The entry policy declares the initial roles: the roles it grants on admission
 through approval or Open sign-up, taken from the original prompt. Admission
@@ -226,15 +227,15 @@ shows the delivery failure and offers the resend operation.
 
 ### Builder
 
-Every new app starts with the builder inside it. At creation, Studio runs the
-existing bootstrap channel through the controller to the app with the builder's
-Studio email. It creates the User, an Active membership, the reserved
-`marcel:admin` permission, and the builder roles declared in the app contract.
-This membership is removable. The app creation prompt is the primary source for
-the builder's app-defined roles. If the prompt does not say, Studio asks. If
-Studio cannot obtain an answer, it declares the greatest access expressible by
-the declared roles. Builder roles do not bypass business rules. This bootstrap
-replaces `firstAdminScopes`, the claim banner, and the first-user claim flow.
+Every new app starts with the builder inside it. The platform, or the builder
+when the app is hosted on its own, makes the bootstrap call with the builder's
+email. It creates the User, an Active membership, the reserved `marcel:admin`
+permission, and the builder roles declared in the app contract. This
+membership is removable. The app creation prompt is the primary source for the
+builder's app-defined roles. If the prompt does not say, the Coder asks. If it
+cannot obtain an answer, it declares the greatest access expressible by the
+declared roles. Builder roles do not bypass business rules. This bootstrap
+replaces `firstAdminScopes` and the first-user claim flow.
 
 The bootstrap never grants anything to an existing account that has only a
 password. Password registration does not prove the email, so a stranger may
@@ -244,8 +245,8 @@ after a reset, so the stranger would keep an administrator session. The builder
 uses a different email. An active account linked to Google or GitHub, or one
 with no credential, is granted when an enabled login method can reach it.
 
-Studio infers the entry mode from the original prompt in almost all cases and
-includes it in the proposed contract. It asks the Studio user only when the
+The Coder infers the entry mode from the original prompt in almost all cases
+and includes it in the proposed contract. It asks the builder only when the
 prompt leaves the choice unclear.
 
 ### Trusted migrations
@@ -282,11 +283,11 @@ the resulting membership and application changes as events.
 
 Admission is a security boundary shared by every generated app. If an app
 invented an entity or custom gate for admission, framework authentication and
-app state could disagree about whether a person may enter. Role-only gating has
-the same flaw for approval flows because it cannot represent a person who has
-authenticated but must see only the waiting screen. One framework-owned
+app state could disagree about whether a person may enter. Role-only gating
+has the same flaw for approval flows because it cannot represent a person who
+has authenticated but must see only the waiting screen. One framework-owned
 membership lifecycle keeps admission consistent across HTTP entry, live
-updates, generated interfaces, and Studio changes.
+updates, generated interfaces, and app changes.
 
 Keeping roles in `User.scopes` leaves one role store. Removal and restoration
 change admission without copying roles, so no snapshot can disagree with the
@@ -306,14 +307,13 @@ fragment keeps the token out of server logs and request URLs.
 ## Deferred scope
 
 This decision does not define tenancy, shareable links, or how app data refers
-to people whose membership has not become Active. A general Studio path that
+to people whose membership has not become Active. A general path that
 diagnoses access problems instead of changing generated app code also remains
 future work.
 
-Dedicated Studio controls for direct people management remain a separate
+Dedicated platform controls for direct people management remain a separate
 later story. Trusted migrations use the existing typed event constructors.
 
 Session management beyond that live-connection invalidation, including session
 invalidation after a password reset, belongs to separate session security
-work. Brokering authentication email through App Supervision is a later
-hardening.
+work. Brokering authentication email through a platform is a later hardening.

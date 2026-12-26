@@ -131,7 +131,7 @@ class EventStoreSpec extends CatsEffectSuite:
     yield assertEquals(back, Nil)
   }
 
-  // seq range (append → (firstSeq, lastSeq) via RETURNING seq — Stage B step 2)
+  // seq range (append → (firstSeq, lastSeq) via RETURNING seq)
 
   test(
     "append returns the batch's contiguous seq range; ranges are gap-free and monotonic across batches"
@@ -176,7 +176,7 @@ class EventStoreSpec extends CatsEffectSuite:
       assertEquals(result._3, Some((3L, 3L)), "a rolled-back batch consumes no seq")
   }
 
-  // replaceAllWith (Stage B step 4 materialize: rebuild the local cache from the S3 tail, CD-11)
+  // replaceAllWith (rebuild the local cache from the S3 tail)
 
   test("replaceAllWith discards the stale local-only tail and re-seeds from the given events") {
     for

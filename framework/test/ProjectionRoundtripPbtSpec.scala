@@ -9,7 +9,7 @@ import munit.ScalaCheckSuite
 import org.scalacheck.Prop
 import org.scalacheck.Prop.forAll
 
-/** Phase 3 / replay determinism property: the projected state survives a wire round-trip.
+/** Replay determinism property: the projected state survives a wire round-trip.
   *
   * The interesting invariant is not `projectAll(E) == E.foldLeft(applyEvent)` — that's tautological
   * by definition of `projectAll`. The interesting one is:

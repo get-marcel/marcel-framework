@@ -38,27 +38,26 @@ gettext there is no <code>.po</code> toolchain — the catalog is plain JSON the
 <tr>
   <td><code>.studio/app-contract.&lt;locale&gt;.json</code></td>
   <td>the AppContract's translatable text, keyed by stable contract id</td>
-  <td>the Studio only — the runtime never opens it</td>
+  <td>the CLI, and a platform that shows the contract in the user's language — the runtime never opens it</td>
 </tr>
 </table>
 
 <p>
-<code>web/**</code> is the only app-owned tree that reaches production unchanged (the S3 bundle is
-<code>app.jar</code> + <code>web/**</code>), it is already checkpointed and already published, and
-it is never compiled. That is why the catalog lives there: a turn that changes only translations
-reuses the up-to-date build, and its publication only prepares the served page again.
+The catalog is data. The app build copies <code>web/</code> into its output beside
+<code>app.jar</code> and never compiles the catalogs in it, so a change to a translation changes no
+code.
 </p>
 <p>
-Each publication runs a preparer from the app's own <code>app.jar</code> over a copy of
-<code>web/</code>. It writes one page per language, <code>web/index/&lt;tag&gt;.html</code>, into the
-published web files, and leaves <code>web/index.html</code> as written. The runtime serves the page
+The app build runs a preparer from the app's own <code>app.jar</code> over that copy of
+<code>web/</code>. It writes one page per language, <code>web/index/&lt;tag&gt;.html</code>, into
+the copy, and leaves <code>web/index.html</code> as written. The runtime serves the page
 for the language it resolves, adding only a <code>&lt;base href&gt;</code> for the app's public
 path. A language whose catalog fails to load gets no page; an
 app that serves that language refuses to boot on the same catalog. The page names the revision of the catalog the browser should boot with. A browser that
 already holds exactly that catalog renders without fetching it. One holding an older revision for
 the language the page names renders with it at once and swaps in the current catalog when its fetch
-lands. Until then, copy new in that publication shows its English source and changed copy its older
-wording. The swap re-renders views without re-initializing the page, so only text a view translates
+lands. Until then, copy that is new in that revision shows its English source and changed copy its
+older wording. The swap re-renders views without re-initializing the page, so only text a view translates
 while rendering takes the current wording; text translated earlier and kept, such as a toast or a
 string in a page model, keeps the older wording. One holding no revisioned catalog for that language
 fetches the current catalog before the first page renders; when that fetch fails, it renders with a
@@ -335,7 +334,7 @@ after <code>withLabels</code>. It is compiled into the artifact like any other v
 of the PACKAGED assembly — <code>marcel.i18n.CopyCatalogPrinter</code> runs in a separate JVM
 against <code>--jar</code> and prints a versioned document — so the command still never compiles the
 app and never reads a line of its code. That is execution of a pure interface, not a TASTy walk, and
-it is what makes a translations-only turn genuinely free.
+a change to translations alone needs no new build to check.
 </p>
 
 <figure class="code">
@@ -351,8 +350,8 @@ marcel i18n translate --contract-only [--json]</code></pre>
 
 <p>
 Exactly one of <code>--jar PATH</code> and <code>--contract-only</code> is required. Which artifact
-was just built is the caller's knowledge — guessing between <code>data/app.jar</code> and an
-atelier's build output is how a stale jar gets reported as the truth.
+was just built is the caller's knowledge — guessing between <code>data/app.jar</code> and another
+build's output is how a stale jar gets reported as the truth.
 </p>
 
 <p>
@@ -392,7 +391,7 @@ all: the two have drifted apart.</li>
 <strong>Pending is not invalid.</strong> <code>I18N_PENDING</code>, <code>I18N_ORPHAN</code>,
 <code>TRANSLATION_PENDING</code> and <code>I18N_TRANSLATOR_UNAVAILABLE</code> are warnings — they
 are exactly what a <code>translate</code> with no API key writes, and failing on them would fail every
-run made without one. The turn publishes with English fallbacks and the next <code>translate</code>
+run made without one. The app ships with English fallbacks and the next <code>translate</code>
 retries. A translation file that does not exist at all is pending too, not an error: an app before its first
 spec phase has not drifted from anything.
 </p>
@@ -408,16 +407,16 @@ not ours to destroy in order to recover automatically.
 <h3 id="tests">10.6 Tests run in English</h3>
 
 <p>
-The test gate boots the app with <code>MARCEL_LOCALE=en</code>, so a browser spec asserts the
-English source the code carries — never a translation nobody has read. Write
-<code>page.getByText("Book an appointment")</code>. Portuguese coverage is
+The app build's test step sets <code>MARCEL_LOCALE=en</code>, so an app that a spec starts through
+<code>AppRunner</code> shows the English source the code carries — never a translation nobody has
+read. A browser spec asserts <code>page.getByText("Book an appointment")</code>. Portuguese coverage is
 <code>marcel i18n check</code>'s job, and it is a different question: not "does the copy look
 right" but "is every string reachable in the reader's language".
 </p>
 
 <p class="footnote">
 <code>MARCEL_LOCALE</code> shows one PROCESS in another of the languages the app can render; the
-source locale is always available. It is a knob for the gate, not a per-user setting — per-user
+source locale is always available. It is a knob for tests, not a per-user setting — per-user
 locale switching (a cookie, <code>Accept-Language</code>, a switcher in the shell) is a later
 phase. Today an app declares its languages with <code>Locales.only(Locale.PtBr)</code> — or
 <code>Locales.of(default, supported)</code>, which rejects a default outside the supported set —

@@ -5,8 +5,8 @@ import marcel.core.*
 import java.util.concurrent.atomic.AtomicReference
 
 /** Process-wide secrets registry. The runtime initializes it once at boot from the secrets bound to
-  * the app (sourced by App Supervision from `MARCEL_SECRETS`). After boot the registry is
-  * effectively read-only — handlers and any other JVM code call `Secrets.get("MY_KEY")`.
+  * the app (sourced from `MARCEL_SECRETS`). After boot the registry is effectively read-only —
+  * handlers and any other JVM code call `Secrets.get("MY_KEY")`.
   *
   * Secrets are never persisted to the event log. Each Marcel app runs in its own JVM process, so a
   * singleton here is per-app.

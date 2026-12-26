@@ -1,96 +1,61 @@
 ---
 name: cross-service-breaking-changes
-description: Change a cross-service HTTP contract (anything under contracts/openapi/, a Tapir contract endpoint or its DTOs, a response another service parses) without breaking a peer that runs an older version. Use before adding, removing, renaming, or retyping a field, variant, enum value, status, or endpoint; when check-contract-compatibility.sh fails; when adding a new contract document; or when changing the framework floor.
+description: Change the HTTP contract every app serves (contracts/openapi/, a Tapir contract endpoint or its DTOs) without breaking a supervisor that reads apps on older framework versions. Use before adding, removing, renaming, or retyping a field, variant, enum value, status, or endpoint; when check-contract-compatibility.sh fails; when adding a new contract document; or when changing the framework floor.
 ---
 
 # Cross-service breaking changes
 
-Services in Marcel never run the same version everywhere: a deploy restarts
-them one at a time, Studio drains old turns, Ateliers keep old images, and
-apps stay pinned to old framework versions. Every contract change must keep
-working for the older side of each edge. Breaking changes are rare and
-deliberate.
+A supervisor calls endpoints that every app serves, and each app stays pinned to
+the release it was built with. The platform must upgrade its supervisor to a
+release before it runs apps built with that release. Every contract change must
+therefore keep a supervisor on this release able to read apps on older ones.
+Breaking changes are rare and deliberate.
+
+Effect-trace files are the exception. Their lines stay on disk, so a supervisor
+that goes back to an older release can still meet lines a newer app wrote: keep
+them readable in both directions (`EffectTraceRecord`).
 
 ## Principles
 
 - **Postel's law.** A provider is strict in what it sends: exactly the
   documented shape. A reader is tolerant in what it accepts.
-- **Tolerant Reader.** Read only what you use, ignore unknown fields (the
-  generated Zod objects strip them), and handle every documented variant and
-  status, including the 404 an older app returns for an endpoint it lacks.
-- **Expand, then contract.** Every breaking change becomes a sequence of
-  PRs, each deployed before the next merges.
+- **Tolerant Reader.** Read only what you use, ignore unknown fields, and handle
+  every documented variant and status, including the 404 an older app returns
+  for an endpoint it lacks.
 
-## Who can be older on each edge
+## What the check compares
 
 `tools/contract-compatibility/directions.txt` maps each document in
 `contracts/openapi/` to the directions the check compares, one row per
-direction; each direction reads its severities from
-`<direction>.levels` beside it. A document without a row fails the check.
-The check takes the rows and severities from the merge base, so a PR's
-change to them applies once it merges. Choose the rows from who can run an
-older version:
+direction; each direction reads its severities from `<direction>.levels` beside
+it. A document without a row fails the check. The check takes the rows and
+severities from the merge base, so a PR's change to them applies once it merges.
 
-| Edge | Older side | Rows |
-|---|---|---|
-| Studio and Atelier → controller `/admin/...` (`controller-admin`) | Readers. Deploy restarts the controller before a new Studio starts and rejects backward deploys; an old Studio can drain running turns against the new controller for up to 10 minutes; a running Atelier keeps its image until it is recycled. | `forward` |
-| Controller, router, Studio → app-served framework endpoints | Providers. Apps stay pinned to their framework version; readers always run HEAD. | `inverted-app-served` |
-| Router ↔ controller internal protocol (`router-internal`, `controller-internal`) | Either. They call each other; the router restarts after the controller, and only when its scope or protocol changed. | `inverted` and `forward` |
+`framework-app-served` has the `inverted-app-served` row, because the provider
+can be older. It compares PR → merge base: this PR's reader meets an older app.
+Its change messages read backwards: "removed" means this PR added it.
 
-- **Forward** compares merge base → PR: an older reader meets this PR's
-  provider.
-- **Inverted** compares PR → merge base: this PR's reader meets an older
-  provider. Its change messages read backwards: "removed" means this PR
-  added it. `inverted-app-served` also passes an added endpoint.
+For a new document, choose the rows from who can run an older version:
+`inverted` when the provider can, `forward` (merge base → PR) when the reader
+can, both when either can.
 
 ## Safe and breaking changes
 
-| Change | Forward (older reader) | Inverted (older provider) |
-|---|---|---|
-| Add a response field (always required, `Option` included) | safe | breaks: older providers omit it |
-| Remove a response field | breaks | safe |
-| Add a variant or enum value to a response | breaks | safe |
-| Remove a variant or enum value | safe | breaks |
-| Add a success status | breaks | safe (demoted) |
-| Add an endpoint | safe | safe on app-served endpoints only; breaks on the internal protocol |
-| Remove an endpoint | safe once deprecated in an earlier PR; breaks otherwise | safe |
-| Add a required request field | breaks | safe |
-| Add an optional request field (`Option`) | safe | safe unless the older provider rejects unknown fields |
-| Stop sending a request field the older provider requires | safe | breaks |
+| Change to an app-served endpoint | Result |
+|---|---|
+| Add a response field (always required, `Option` included) | breaks: older apps omit it |
+| Remove a response field | safe |
+| Add a variant or enum value to a response | safe |
+| Remove a variant or enum value | breaks |
+| Add a success status | safe |
+| Add an endpoint | safe; an older app answers 404 |
+| Remove an endpoint | safe |
+| Add a required request field | safe |
+| Add an optional request field (`Option`) | safe unless older apps reject unknown fields |
+| Stop sending a request field older apps require | breaks |
 
-The `Option`-as-`null` and `kind` encodings are in
-`app-supervision/CONTRACT-ENDPOINTS.md` under Wire rules.
-
-## Recipes
-
-Update the reader first, deploy, then change the provider. A step marked
-**red** fails the check: it merges only after the user approves that break
-in the PR.
-
-- **New response variant, enum value, or success status on a forward edge.**
-  Studio's Zod is generated from the document, so a reader can handle the
-  value only once the provider's type declares it. PR 1 (**red**): declare
-  it in the provider's type and handle it in every reader (Studio's
-  exhaustive `switch` on `kind` fails `tsc` until it does); the provider does
-  not send it yet. PR 2, after PR 1 is deployed and old readers have
-  drained: the provider sends it. The document does not change, so PR 2 is
-  green.
-- **New response field on a forward edge.** Add it; an `Option` field reads
-  `T | null`.
-- **Rename or retype a field on a forward edge.** PR 1: add the new field
-  beside the old one and move every reader to it. PR 2 (**red**), after PR 1
-  is deployed and old readers have drained: stop sending the old field.
-- **Remove an endpoint.** PR 1: mark it deprecated (Tapir `.deprecated()`)
-  and move every reader off it. PR 2, after PR 1 is deployed and old readers
-  have drained: remove it. Removing a deprecated endpoint is green.
-
-These have no compatible sequence under the current rules; bring them to the
-user:
-
-- **New response field on an inverted edge.** Every response field is
-  documented required, `Option` included, so the check fails.
-- **New endpoint on the internal protocol.** Its inverted row fails in every
-  PR order: an older provider lacks the endpoint.
+A new response field has no compatible sequence, since every response field is
+documented required. Bring it to the user.
 
 ## The framework floor
 
@@ -136,10 +101,8 @@ branch; a stacked PR is checked against its parent until it is retargeted.
 
 A red contract check blocks merging.
 
-1. Read each `error` line and its direction against the tables above.
-2. If the break is accidental, it is yours to fix: rework the change into a
-   recipe sequence, with the reader updated first.
-3. If the break is deliberate (a **red** recipe step, or no recipe fits),
-   stop and bring it to the user in the PR: the edge, the older peers it
-   breaks, and the expand/contract plan. It merges only after the user
-   approves that break in the PR.
+1. Read each `error` line and its direction against the table above.
+2. If the break is accidental, it is yours to fix.
+3. If the break is deliberate, stop and bring it to the user in the PR: the
+   older apps it breaks and the floor raise it needs. It merges only after the
+   user approves that break in the PR.

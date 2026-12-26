@@ -542,12 +542,8 @@ class MigrationsSpec extends CatsEffectSuite:
         case Right(value) => fail(s"expected migration rejection, got $value")
       }
 
-  // Mixed batch via tempids — the central use case (chat-frances-10 shape)
+  // Mixed batch via tempids: each Note must end up with the new Tag's minted id
 
-  /** Creates a single Tag and rewires every Note with `tagId = None` to point at it. Mirrors the
-    * chat-frances-10 case: one new entity + N FieldUpdated linked via tempid in the SAME atomic
-    * batch, so the Note's `tagId` materializes pointing at the Tag's minted id.
-    */
   object BackfillNoteTagViaTempid extends Migration[Schema]:
     val date = LocalDate.of(2026, 5, 4)
     val slug = "backfill_note_tag_via_tempid"

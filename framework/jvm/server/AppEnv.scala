@@ -190,7 +190,7 @@ object AppPublicUrlEnv:
           .toRight(s"$EnvAppPublicUrl is not an absolute http(s) URL with a host: '$raw'")
       )
 
-/** `MARCEL_SECRETS` — the app's secret map, JSON-encoded by App Supervision. */
+/** `MARCEL_SECRETS` — the app's secret map, as one JSON object. */
 object SecretsEnv:
   val EnvSecrets = "MARCEL_SECRETS"
 
@@ -256,9 +256,7 @@ object FileStorageEnv:
         publicBaseUrl = EnvParsing.trimmed(env, S3FileStorage.EnvPublicBaseUrl),
         publicPrefix = publicPrefix
       ),
-      // Mirrors S3EventLogEnv: prefer the file-storage-specific var, then the standard
-      // MARCEL_AWS_REGION / AWS_REGION (already in prod's /run/marcel/env), then a default — so
-      // prod needs only the bucket var set, no extra region env.
+      // Falls back to the shared region vars, so the bucket alone is enough.
       region = EnvParsing.firstNonEmpty(
         env,
         List(S3FileStorage.EnvRegion, AwsRegionEnv.EnvMarcelRegion, AwsRegionEnv.EnvAwsRegion)
@@ -317,8 +315,7 @@ object S3EventLogEnv:
 
   /** Concurrency cap for the boot-time segment GETs and for compaction's repack reads. This is NOT
     * an S3 throttle (S3 sustains 5,500 GET/s per prefix); it bounds THIS process — the number of
-    * segment bodies held in flight (heap) and the SDK's HTTP connection pool. The default 48 sits
-    * mid of the design's 32–64 band.
+    * segment bodies held in flight (heap) and the SDK's HTTP connection pool.
     */
   val DefaultSegmentReadConcurrency = 48
 
@@ -330,9 +327,7 @@ object S3EventLogEnv:
       .map(bucket =>
         S3EventLogEnv(
           bucket = bucket,
-          // Trim+filter EACH branch before falling through — otherwise an empty/whitespace
-          // MARCEL_AWS_REGION would short-circuit and skip AWS_REGION (prod sets it to sa-east-1
-          // via /run/marcel/env, inherited by app processes), so prod needs NO extra region env.
+          // A blank MARCEL_AWS_REGION must not hide AWS_REGION.
           region = EnvParsing.firstNonEmpty(
             env,
             List(AwsRegionEnv.EnvMarcelRegion, AwsRegionEnv.EnvAwsRegion)
@@ -359,9 +354,7 @@ object S3EventLogEnv:
         )
       )
 
-  /** The lease/fence knobs alone. Split out because App Supervision's fenced prefix wipe
-    * (`S3EventLogConfig.fromEnv()`) needs the TTL without owning an app's whole log config.
-    */
+  /** The lease settings alone, which apply even when no bucket is set. */
   def leaseOf(env: Map[String, String]): S3EventLogConfig =
     S3EventLogConfig(
       ttlMs =
@@ -380,7 +373,7 @@ enum AuthSecretSource:
   /** `MARCEL_AUTH_SECRET` — base64-encoded raw bytes (dev / CI override). */
   case Inline(base64: String)
 
-  /** `MARCEL_AUTH_SECRET_PATH` — a file of raw bytes, what App Supervision points at per-app. */
+  /** `MARCEL_AUTH_SECRET_PATH` — a file of raw bytes, what a supervisor points at per app. */
   case File(path: Path)
 
   /** Neither set: a random ephemeral secret + WARN. Tests / single-app dev mode. */
@@ -391,9 +384,7 @@ object AuthSecretSource:
   val EnvSecretPath = "MARCEL_AUTH_SECRET_PATH"
 
   def parse(env: Map[String, String]): AuthSecretSource =
-    // A blank/whitespace value is treated as unset (same rule as BootstrapTokenSource): an empty
-    // `MARCEL_AUTH_SECRET=` in a systemd env file would otherwise pin a ZERO-LENGTH signing key —
-    // skipping the path App Supervision points at and only exploding at the first login.
+    // Blank means unset: an empty signing key fails only at the first login.
     EnvParsing.trimmed(env, EnvSecret) match
       case Some(base64) => Inline(base64)
       case None =>
@@ -419,8 +410,7 @@ object BootstrapTokenSource:
   val EnvBootstrapTokenPath = "MARCEL_BOOTSTRAP_TOKEN_PATH"
 
   def parse(env: Map[String, String]): BootstrapTokenSource =
-    // A blank/whitespace token is treated as unset, so it falls through to the path rather than
-    // pinning `Absent` and skipping the file App Supervision points at.
+    // Blank means unset, so the token path still applies.
     EnvParsing.trimmed(env, EnvBootstrapToken) match
       case Some(token) => Inline(token)
       case None =>
@@ -447,14 +437,7 @@ object AuthEnv:
       configuredLoginMethods = loginMethods
     )
 
-/** The OAuth broker wiring. `None` when the broker isn't deployed for this app.
-  *
-  * TWIN: `Config.parseOAuthBrokerPublicConfig` (app-supervision/shared/Config.scala) applies the
-  * same issuer-alone rule and the same "incomplete OAuth broker configuration; missing: …" message
-  * over DIFFERENT inputs (no `MARCEL_APP_ID`, no key parsing, different missing-list order).
-  * Folding the rule into one helper both sides call is worth doing once App Supervision's own env
-  * refactor settles — it needs a decision on which missing-list order becomes canonical.
-  */
+/** The OAuth broker wiring. `None` when the broker isn't deployed for this app. */
 object BrokerEnv:
   val EnvStartUrl = "MARCEL_BROKER_START_URL"
   val EnvIssuer = "MARCEL_BROKER_ISSUER"
@@ -517,23 +500,22 @@ object EnabledLoginMethodsEnv:
 
 /** The outermost HTTP layers' configuration (see `MarcelServer.secureApp`).
   *
-  * CORS is OFF by default. The Studio UI talks to the Studio BFF (:8081) and reaches the app only
-  * through App Supervision reverse proxy, where the iframe'd page and its fetch/WS calls share one
-  * origin — no cross-origin requests exist in the sanctioned architecture.
-  * `MARCEL_CORS_ALLOW_ALL=true` restores the old allow-all behavior for local experiments that hit
+  * CORS is OFF by default. The app's page and its fetch/WS calls share one origin, embedded in a
+  * platform's preview iframe or not, so no cross-origin request exists in the sanctioned
+  * architecture. `MARCEL_CORS_ALLOW_ALL=true` allows every origin, for local experiments that hit
   * an app port directly.
   *
   * The default CSP assumes the framework's app shape: same-origin scripts only (no inline —
   * index.html and the auth pages load external .js files), Tyrian's inline style attributes, Google
-  * Fonts, same-origin fetch/WS, and framing by the Studio Studio UI on localhost:8081. Override
-  * granularly with `MARCEL_CSP_FRAME_ANCESTORS` (e.g. when the studio runs on another host) or
-  * wholesale with `MARCEL_CSP`.
+  * Fonts, same-origin fetch/WS, and framing by a platform UI on localhost:8081. Override granularly
+  * with `MARCEL_CSP_FRAME_ANCESTORS` (e.g. when that UI runs on another host) or wholesale with
+  * `MARCEL_CSP`.
   *
   * `allowedOrigins` extends the CSRF origin check (see `OriginPolicy`) beyond the app's OWN origin.
   * Empty by default, and normally stays empty: in the sanctioned architecture the app's page and
   * its fetch/WS calls share one origin, whether it is reached as `<slug>.<domain>`, as
-  * `<domain>/apps/<slug>/...` in the Studio preview iframe, or as `localhost:<port>` in dev — the
-  * app reconstructs that origin per request from `X-Forwarded-Host`/`-Proto`. The var exists for
+  * `<domain>/apps/<slug>/...` in a preview iframe, or as `localhost:<port>` in dev — the app
+  * reconstructs that origin per request from `X-Forwarded-Host`/`-Proto`. The var exists for
   * deployments that legitimately serve one app under a second hostname.
   *
   * `rejectedAllowedOriginEntries` carries the entries of that var that did not parse. Parsing stays
@@ -557,11 +539,11 @@ object HttpSecurityEnv:
   val EnvTrustedProxyHops = "MARCEL_TRUSTED_PROXY_HOPS"
   val DefaultFrameAncestors = "'self' http://localhost:8081"
 
-  /** How many proxies between the browser and this process append to `X-Forwarded-For`. Production
-    * is Caddy + app-router = 2; a dev app reached through the router alone is 1, which is also the
-    * default — the safe one, since UNDER-counting hops lands on an entry a nearer proxy wrote
-    * (unspoofable) while over-counting would land on client-controlled text. Owned by App
-    * Supervision, which knows the topology; never read by app code. See [[ClientAddress]].
+  /** How many proxies between the browser and this process append to `X-Forwarded-For`. A TLS proxy
+    * in front of a router is 2; one proxy alone is 1, which is also the default — the safe one,
+    * since UNDER-counting hops lands on an entry a nearer proxy wrote (unspoofable) while
+    * over-counting would land on client-controlled text. Set by whoever deploys the app and knows
+    * the topology; never read by app code. See [[ClientAddress]].
     */
   val DefaultTrustedProxyHops: Int = 1
 

@@ -5,7 +5,7 @@ import marcel.cli.contract.*
 import marcel.cli.contract.model.*
 import munit.FunSuite
 
-/** The access policies Studio plans from a prompt, each as the contract it proposes. */
+/** Common access policies, each as the contract an agent proposes for it. */
 final class AppAccessScenariosSpec extends FunSuite:
   import ContractFixtures.*
   import EntryPolicyDeclaration.*

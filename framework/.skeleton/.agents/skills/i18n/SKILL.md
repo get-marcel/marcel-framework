@@ -467,6 +467,6 @@ So:
 
 ## Tests
 
-The test gate runs the app in English (`MARCEL_LOCALE=en`), so Playwright and
-`test-js` assert the copy you wrote, never a translation you have not seen.
-Assert `t(Copy.bookAnAppointment)`, not `"Agendar horário"`.
+The app build's test step sets `MARCEL_LOCALE=en`, so an app that a spec starts
+through `AppRunner` shows the copy you wrote, never a translation you have not
+seen. Assert `t(Copy.bookAnAppointment)`, not `"Agendar horário"`.

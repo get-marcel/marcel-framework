@@ -42,7 +42,7 @@ class AutoReconciliationRulesSpec extends FunSuite:
     )
     assertEquals(
       AutoReconciliationStart
-        .OperatorConfirmedSuccess("checked the dashboard", FrameworkPrincipal.StudioAdmin)
+        .OperatorConfirmedSuccess("checked the dashboard", FrameworkPrincipal.SupervisorAdmin)
         .trigger,
       AutoReconciliationTrigger.OperatorConfirmedSuccess("checked the dashboard")
     )

@@ -9,7 +9,7 @@ import java.nio.file.{Files, Path}
 import scala.jdk.CollectionConverters.*
 import scala.util.Using
 
-/** Shares the breaker manifest fixture with Studio. */
+/** Shares the breaker manifest fixture with the manifest's writer. */
 class AdversarialSuiteCheckSpec extends FunSuite:
 
   private val fixture: Path =

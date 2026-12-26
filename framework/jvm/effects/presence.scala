@@ -119,7 +119,7 @@ object PresenceRegistry:
     * `compute`, so it's race-safe against a concurrent `unbind` on the same subject. The returned
     * generation is read just before the increment; a wake-reset racing this exact window could
     * mis-stamp the binding, but on the live path it cannot happen — the reset fires during spawn,
-    * strictly BEFORE the router proxies any traffic, so no bind is ever concurrent with it.
+    * strictly BEFORE the supervisor routes any traffic, so no bind is ever concurrent with it.
     */
   def bind(subject: String): BindResult =
     val gen = wakeGeneration.get

@@ -12,7 +12,7 @@ class StoredFileRouteSpec extends FunSuite:
     )
   }
 
-  test("a mount the router serves the app under keeps its prefix, with one slash") {
+  test("a mount a proxy serves the app under keeps its prefix, with one slash") {
     assertEquals(
       StoredFileRoute.contentUrl("/apps/app-1/__marcel/files/", "uploads/café.png"),
       "/apps/app-1/__marcel/files/content/uploads/caf%C3%A9.png"
