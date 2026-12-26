@@ -1,0 +1,32 @@
+# Throwaway: runs on this branch only and is never merged.
+name: clean machine
+on:
+  push:
+    branches: [claude/project-thread-d1hh11]
+permissions:
+  contents: read
+env:
+  SBT_OPTS: -Xmx4g
+jobs:
+  pack:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with: { persist-credentials: false }
+      - uses: ./.github/actions/setup-scala-build
+      - run: bash infra/app-sdk/build-sdk.sh "$RUNNER_TEMP/sdk"
+      - run: mkdir out && cp "$RUNNER_TEMP"/sdk/*.tar.gz out/ && cp -R clean-test/. out/
+      - uses: actions/upload-artifact@v4
+        with: { name: outsider, path: out, include-hidden-files: true }
+  outsider:
+    needs: pack
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { name: outsider, path: in }
+      - name: a bare Ubuntu with nothing but the archive
+        run: |
+          docker run --rm --network host -v /var/run/docker.sock:/var/run/docker.sock \
+            -v "$PWD/in:/in:ro" ubuntu:24.04 bash /in/outsider.sh
