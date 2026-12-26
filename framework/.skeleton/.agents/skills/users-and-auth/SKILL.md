@@ -265,13 +265,13 @@ receives an Active membership, the contract's `builderRoles` and `marcel:admin`.
 
 A platform that hosts the app may make this call for the builder; its
 instructions say so. Otherwise the user makes it once, from their own
-terminal, before sharing the app's address.
+terminal, before sharing the app's address and before the builder registers
+with a password in the app.
 
 ⚠️ On an `open-sign-up` app anyone can register the builder's email without
-proving it is theirs, and the call then makes that account administrator, with
-the password it already has. If the address is already shared, the builder
-first signs in or signs up with that email. When an account they cannot enter
-holds it, do not make the call.
+proving it is theirs, so the call never makes an existing password-only
+account administrator. It answers `NO_LOGIN_METHOD`, whatever password it
+carries and even after a password reset. Use a different email.
 
 Give them the steps:
 
@@ -291,9 +291,10 @@ curl -X POST https://my-app.example.com/__marcel/auth/bootstrap \
 `password` is optional. Leave it out when the builder signs in with Google or
 GitHub, whose first sign-in adopts the pre-authorized account, or when the app
 can send email: an email/password app then emails a link to set the password.
-Otherwise send a password: without one the call still succeeds, but nobody can
-sign in and a second call is refused.
-On an account that already exists the password is ignored.
+Otherwise send a password: for a new email the call succeeds without one, but
+nobody can sign in and a second call is refused.
+An account linked to Google or GitHub keeps its credentials and ignores the
+password.
 
 The grant runs once: the app answers `ALREADY_BOOTSTRAPPED` after that, even
 if the builder later removes themselves. An app with no command that requires
@@ -315,10 +316,10 @@ participants register freely, the organizer manages rounds), declare
 `open-sign-up` entry and put the organizer role in `builderRoles`. The bootstrap
 grants it even after participants have already registered.
 
-This is find-or-create: if the builder's email already registered as an
-ordinary participant, it gets the builder roles granted onto its existing
-account (password kept as-is, hence the warning above); if it's new, the
-framework creates it.
+This is find-or-create: if the builder already signed in with Google or GitHub
+as an ordinary participant, that account gets the builder roles; if the email
+is new, the framework creates the account. An email registered with only a
+password is refused, as above.
 
 ### Headless / CI: a seed migration
 
