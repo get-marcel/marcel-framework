@@ -241,8 +241,8 @@ password. Password registration does not prove the email, so a stranger may
 have registered the builder's address first. Neither that account's password
 nor a password reset is accepted as proof: sessions already issued stay valid
 after a reset, so the stranger would keep an administrator session. The builder
-uses a different email. An account linked to Google or GitHub, or one with no
-credential, is granted.
+uses a different email. An active account linked to Google or GitHub, or one
+with no credential, is granted when an enabled login method can reach it.
 
 Studio infers the entry mode from the original prompt in almost all cases and
 includes it in the proposed contract. It asks the Studio user only when the

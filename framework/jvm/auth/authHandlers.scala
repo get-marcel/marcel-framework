@@ -166,9 +166,7 @@ object ChangePasswordHandler
   *     account is disabled or has only a password, whatever `hashedPassword` carries. `handle` does
   *     find-or-create: any other existing account gets `scopes` GRANTED onto it, keeps its
   *     credentials and ignores `hashedPassword`; a new email gets a freshly created row carrying
-  *     `scopes`, same as legacy. This lets an open-registration app (participants can register
-  *     before the operator claims ownership) still name a privileged owner, and lets a closed app
-  *     grant a non-superuser scope set.
+  *     `scopes`, same as legacy.
   *
   * `scopes` is computed by the route from the app's `ScopeRegistry`/`firstAdminScopes` (never from
   * client input), so a caller cannot smuggle in scopes outside the registry — and the writer would
@@ -227,7 +225,6 @@ object BootstrapFirstAdminCommand extends CommandSpec[Any, Any, BootstrapFirstAd
 
     def error: OperationError = OperationError.Conflict(field = None, code, message)
 
-  /** Why a claim may not grant `scopes` to `email`; `None` when it may. */
   private[auth] def claimRefusal(email: Email, scopes: PermissionScopes)(using
       TypedDb[Any]
   ): Option[ClaimRefusal] =
