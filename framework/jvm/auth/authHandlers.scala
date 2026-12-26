@@ -146,8 +146,7 @@ object ChangePasswordHandler
       )
     )
 
-/** Built-in command that bootstraps the app's first privileged user. The bootstrap route is its
-  * only caller.
+/** Built-in command that bootstraps the app's first privileged user.
   *
   * Two gates, both server-side: the route (`AuthRoutes`) checks the bootstrap token before invoking
   * (the token never reaches the browser), and this command's `validate` is the authoritative,
@@ -215,9 +214,7 @@ object BootstrapFirstAdminCommand extends CommandSpec[Any, Any, BootstrapFirstAd
           )
         )
       )
-    // Claiming onto a soft-disabled account is refused rather than silently granted: a disabled
-    // holder doesn't count for `existsHoldingAll`, so the grant would never flip the app to
-    // "claimed" — the banner would stay up and every retry would re-grant onto a dead account.
+    // A disabled holder never counts: the app would still report needsFirstAdmin.
     else if args.claimByScopes &&
       Users.findByEmail(args.email)(using db).exists(u => !u.isActive)
     then

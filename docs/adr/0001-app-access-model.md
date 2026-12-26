@@ -93,7 +93,7 @@ admitted twice.
 
 ### Authority
 
-Apps have no default role. The Builder defines whether members of each role
+Apps have no default role. The builder defines whether members of each role
 may invite people and, separately, which roles they may assign. Invitation
 authority may permit an invitation without any role. App-defined commands for
 granting roles remain available for business workflows. They operate within
@@ -227,18 +227,18 @@ shows the delivery failure and offers the resend operation.
 
 ### Builder
 
-Every new app starts with the Builder inside it. The platform, or the Builder
-when the app is hosted on its own, makes the bootstrap call with the Builder's
+Every new app starts with the builder inside it. The platform, or the builder
+when the app is hosted on its own, makes the bootstrap call with the builder's
 email. It creates the User, an Active membership, the reserved `marcel:admin`
 permission, and the builder roles declared in the app contract. This
 membership is removable. The app creation prompt is the primary source for the
-Builder's app-defined roles. If the prompt does not say, the Coder asks. If it
+builder's app-defined roles. If the prompt does not say, the Coder asks. If it
 cannot obtain an answer, it declares the greatest access expressible by the
 declared roles. Builder roles do not bypass business rules. This bootstrap
-replaces `firstAdminScopes`, the claim banner, and the first-user claim flow.
+replaces `firstAdminScopes` and the first-user claim flow.
 
 The Coder infers the entry mode from the original prompt in almost all cases
-and includes it in the proposed contract. It asks the Builder only when the
+and includes it in the proposed contract. It asks the builder only when the
 prompt leaves the choice unclear.
 
 ### Trusted migrations

@@ -8,16 +8,6 @@ import marcel.entity.*
 import org.scalacheck.Gen
 import marcel.i18n.TestMessages
 
-/** Reusable ScalaCheck generators for framework property-based tests.
-  *
-  * Extracted from CodecsSpec so other properties (replay determinism, optimisticHint convergence,
-  * recovery) share the same shape. Numeric ranges are bounded so generated values round-trip
-  * cleanly through the JSON codec — `Json.fromDoubleOrNull` only preserves doubles that are exactly
-  * representable, so we go through `Json.fromLong` for numbers.
-  *
-  * JVM-only for now. To test JVM/JS codec parity, lift this into `framework/test-shared/` and add
-  * scalacheck cross-build to the test deps.
-  */
 object Generators:
 
   /** Short alphanumeric, never empty. Used wherever a non-empty identifier is needed. */
@@ -36,6 +26,7 @@ object Generators:
 
   private val leafJson: Gen[Json] = Gen.oneOf(
     nonEmptyStr.map(Json.fromString),
+    // Not every double round-trips through the JSON codec.
     Gen.choose(-1000L, 1000L).map(Json.fromLong),
     Gen.const(Json.True),
     Gen.const(Json.False),

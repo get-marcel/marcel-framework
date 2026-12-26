@@ -11,17 +11,6 @@ import munit.ScalaCheckSuite
 import org.scalacheck.Prop.forAll
 import org.scalacheck.{Gen, Prop}
 
-/** Multi-error pass-through.
-  *
-  * `validate` returns `List[OperationError]` so a form with K bad fields can surface K errors at
-  * once, not "first error wins". That contract has two pieces and PBT pins both:
-  *
-  *   1. `validate` returns the *full* list a spec defines — not deduped, not truncated. 2.
-  *      `Optimistic.dispatch` passes the whole list through to its `Left`.
-  *
-  * Construct a synthetic spec whose `validate` returns a generated list of OperationErrors (sized
-  * 0..5), and check both.
-  */
 class MultiErrorPbtSpec extends ScalaCheckSuite:
 
   override def scalaCheckTestParameters =

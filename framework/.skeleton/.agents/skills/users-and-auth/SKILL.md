@@ -251,9 +251,9 @@ to retain access, follow `UPGRADING-LEGACY-MEMBERSHIP.md` beside this skill.
 
 ## Bootstrapping the first user
 
-An app needs its builder inside it, the person who runs it. One bootstrap call
-does that without app code: the builder's email receives an Active membership,
-the contract's `builderRoles` and `marcel:admin`.
+An app needs its builder inside it: the person who asks for it and decides how
+it works. One bootstrap call does that without app code: the builder's email
+receives an Active membership, the contract's `builderRoles` and `marcel:admin`.
 
 > **NEVER ask the user for a login email/password in conversation, and NEVER
 > seed or hardcode an admin "to have it ready".** Collecting credentials

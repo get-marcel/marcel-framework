@@ -17,8 +17,8 @@ Accordion()(
     AccordionContent()(text("Event-sourced, log-as-truth, …"))
   ),
   AccordionItem()(
-    AccordionTrigger()(text("Where do apps live?")),
-    AccordionContent()(text("~/.marcel/marcel-apps/<uuid>/"))
+    AccordionTrigger()(text("Where is the data?")),
+    AccordionContent()(text("In the app's event log."))
   )
 )
 ```

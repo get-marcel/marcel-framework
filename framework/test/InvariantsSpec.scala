@@ -14,12 +14,6 @@ import marcel.write.*
 import munit.FunSuite
 import IntervalTestSupport.built
 
-/** Unit tests for declared cross-entity invariants (`Invariants.validate` post-batch evaluation,
-  * touched-group collection, parent triggers, declared deps, and the boot backstop
-  * `Invariants.validateState`). Fixtures cover a wedding (capacity), bookings (no overlap) and
-  * tasks (row checks). Runtime integration (rejection through the writer chokepoint) lives in
-  * `WriteValidation`-level tests at the bottom.
-  */
 class InvariantsSpec extends FunSuite:
 
   case class Wedding(

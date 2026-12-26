@@ -23,7 +23,7 @@ final case class Incident(
 ) derives MarcelCodec
 
 object IncidentRing:
-  /** Ring capacity: enough to cover everything between two agent turns, small enough that a
+  /** Ring capacity: enough to cover everything between two reads of the feed, small enough that a
     * hot-looping handler can't grow memory (dedupe collapses it to one entry anyway).
     */
   val DefaultCapacity: Int = 100

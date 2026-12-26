@@ -75,11 +75,11 @@ trait EventStore:
       query: Runtime.OperatorEventLogQuery
   ): IO[List[(Long, Event)]]
 
-  /** Replace the ENTIRE store with `events` in one transaction, to materialize it. The local SQLite
-    * is a disposable cache rebuilt from the S3 canonical tail at boot, so on a fresh box (empty) OR
-    * a same-machine restart (stale local-only tail) the local rows are discarded and re-seeded from
-    * S3. `seq` restarts at 1 (the table's `INTEGER PRIMARY KEY` rowid is reused from 1 once the
-    * table is empty — no AUTOINCREMENT), gap-free, so afterward local
+  /** Replace the ENTIRE store with `events`, the S3 canonical tail, in one transaction. The local
+    * SQLite is a disposable cache rebuilt from the S3 canonical tail at boot, so on a fresh box
+    * (empty) OR a same-machine restart (stale local-only tail) the local rows are discarded and
+    * re-seeded from S3. `seq` restarts at 1 (the table's `INTEGER PRIMARY KEY` rowid is reused from
+    * 1 once the table is empty — no AUTOINCREMENT), gap-free, so afterward local
     * `maxSeq == events.size == the S3 tail's lastSeq`, and the next live append continues the
     * global seq. Local-only; these events are ALREADY durable in S3 — never re-shipped.
     */

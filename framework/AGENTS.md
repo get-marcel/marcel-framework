@@ -272,10 +272,10 @@ only when the app is rebuilt.
   `framework-version.sh render --release|--dev <absolute workspace>` renders it for the version it
   derives from the tree, and `render-pinned <version> <workspace>` for a given release or dev
   version. `scripts/check-app-project-resolution.sh --release|--dev` compiles a rendered probe app
-  on both platforms. The builders that render it are `infra/build-app.sh`, `test-skeleton.sh`,
-  `marcel-cli/smoke-assembly.sh` and `scripts/check-skill-snippets.sh`. `framework-version.sh
-  publish --dev --local` publishes both platforms to ivy-local (`MARCEL_IVY2_HOME` moves its
-  root), and `publish --release|--dev <dir>` to a Maven directory; both skip a complete
+  on both platforms. The scripts that render it are `infra/build-app.sh`,
+  `infra/app-sdk/new-app.sh`, `test-skeleton.sh`, `marcel-cli/smoke-assembly.sh` and
+  `scripts/check-skill-snippets.sh`. `framework-version.sh publish --dev --local` publishes both
+  platforms to ivy-local (`MARCEL_IVY2_HOME` moves its root), and `publish --release|--dev <dir>` to a Maven directory; both skip a complete
   publication and end with the published version on the last line.
 - **Vendored dependencies.** `vendor/` holds the dependencies no public repository serves, such
   as the snabbdom fork Tyrian renders through (`vendor/README.md`). `project/FrameworkBuild.scala`
@@ -290,9 +290,6 @@ only when the app is rebuilt.
   directory when none is set, and `COURSIER_REPOSITORIES` becomes
   `ivy2Local|central|file://<repository>`. `MARCEL_FRAMEWORK_VERSION_KIND` picks `--release` or
   `--dev` (the default).
-- **Repositories are configured per environment.** `COURSIER_REPOSITORIES` keeps
-  `ivy2Local|central` and adds the file repository that holds the framework, such as the SDK's
-  `sdk/maven`. A `--dev` build adds none, since it resolves from ivy-local.
 
 ## Touching User / auth
 

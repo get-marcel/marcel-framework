@@ -209,8 +209,8 @@ object EntitySchemaCheck:
     *   - `DateTime` (i.e. `Instant`) decoded as something non-number: nearly always means the
     *     entity derives `Codec.AsObject` directly, picking up circe's ISO-8601 string codec.
     *     `MarcelCodec` injects the epoch-millis codec.
-    *   - `Enum` decoded as something non-string: the chat-frances7 bug — derive `EnumCodec` on the
-    *     enum, not `Codec.AsObject`.
+    *   - `Enum` decoded as something non-string: derive `EnumCodec` on the enum, not
+    *     `Codec.AsObject`.
     *   - other / unknown path: generic hint.
     */
   private def decoderFailureHint(ed: EntityDef[?], path: String): String =

@@ -354,9 +354,7 @@ object S3EventLogEnv:
         )
       )
 
-  /** The lease/fence knobs alone. Split out because a supervisor's fenced prefix wipe
-    * (`S3EventLogConfig.fromEnv()`) needs the TTL without owning an app's whole log config.
-    */
+  /** The lease settings alone, which apply even when no bucket is set. */
   def leaseOf(env: Map[String, String]): S3EventLogConfig =
     S3EventLogConfig(
       ttlMs =

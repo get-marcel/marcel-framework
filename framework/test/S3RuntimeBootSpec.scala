@@ -26,14 +26,7 @@ import java.nio.file.Files as JFiles
 import java.util.UUID
 import scala.concurrent.duration.*
 
-/** A `Runtime` booted with a real S3 event log (MinIO) ships its writes to S3 and a fresh machine
-  * (a runtime on an empty local db, same appId + bucket) rebuilds its state from the S3 canonical
-  * tail. Unlike [[S3EventLogSpec]] (in-mem fake) and [[AwsS3OpsIntegrationSpec]] (the S3
-  * mechanics), this exercises the `Runtime.create` GLUE: lease acquire → materialize
-  * (`readContiguousTail` + `replaceAllWith`) → swap `Shipper.noop` → `S3EventLogShipper` → command
-  * ship → reboot rebuild.
-  *
-  * Env-gated on `MARCEL_S3_IT_ENDPOINT` (whole suite ignored without it — CI stays green). Run:
+/** Skipped unless `MARCEL_S3_IT_ENDPOINT` is set. Run:
   * {{{
   *   MARCEL_SBT_BATCH=1 MARCEL_S3_IT_ENDPOINT=http://localhost:9100 \
   *     scripts/sbt.sh 'frameworkTests/testOnly marcel.test.S3RuntimeBootSpec'

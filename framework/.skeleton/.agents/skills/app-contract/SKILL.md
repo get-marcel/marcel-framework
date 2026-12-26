@@ -84,9 +84,8 @@ the contract (`users-and-auth` skill).
   (an invitation may carry none of them), and whom they manage: `nobody`,
   `within-assignable-roles` (people whose roles are all assignable), or `everyone`. Declare a
   role's authority once, and only when it invites or manages people.
-- `builderRoles` are the app roles the builder, the person who runs the app, starts with. The
-  builder always holds
-  `marcel:admin`, which is never a contract role.
+- `builderRoles` are the app roles the builder, the person who asks for the app and decides how it
+  works, starts with. The builder always holds `marcel:admin`, which is never a contract role.
 - Admission is the framework's. Do not declare an entity (members, invitations, access
   requests) or a custom rule that decides who may use the app at all; `accessPolicy` holds that.
   A custom rule still decides what signed-in people may do with particular data, such as rows of

@@ -352,7 +352,7 @@ DTO name is fine. Two positions deriving one name is a contract error
 
 `.studio/structured-requirements.json` (`framework/contract/structured-requirements.schema.json`,
 located by `CliEnv`; without a schema file only decoding checks it) is one entry per quantitative,
-enumerable or decision-bearing clause of what the Builder asked for — extracted from the prompt,
+enumerable or decision-bearing clause of what the builder asked for — extracted from the prompt,
 the Phase-1 answers and the approved proposal and nothing else, before the contract exists. Its value
 kinds are named after the contract facets that answer them (`allowed-values`, `min-time-before`,
 `audience`, …), so the spec phase reads a clause and knows which facet to declare.

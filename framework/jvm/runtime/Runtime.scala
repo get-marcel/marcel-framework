@@ -563,16 +563,10 @@ object Runtime:
     given ReadEffect = ReadEffect.grant
     IO.blocking(EpochMillis.storable(clock.now_!()))
 
-  /** The acquired S3 lease + the per-app HEAD ETag ref + the fenced shipper, present when the
-    * event-log durability flip is ON (`MARCEL_S3_EVENT_LOG_BUCKET` set). `None` keeps the runtime
-    * on `Shipper.noop` + local replay. `bootEpoch` is the epoch acquired at boot, valid for
-    * boot-time consumers only (compaction kickoff, boot-delta ship) — `unquiesce` re-acquires at a
-    * HIGHER epoch, so anything long-lived must read the current epoch from `head` instead. `cfg` is
-    * kept so `unquiesce` can re-acquire with the same TTL/renew knobs.
-    */
   private[marcel] final case class S3LeaseState(
       s3log: S3EventLog,
       appId: String,
+      // Valid only during boot: unquiesce raises the epoch, so read it from head.
       bootEpoch: Long,
       head: CatsRef[IO, Head],
       shipper: S3EventLogShipper,

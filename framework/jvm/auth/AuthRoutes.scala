@@ -280,7 +280,7 @@ object AuthRoutes:
             })
     }
 
-  // The operator or its supervisor calls this with the bootstrap token.
+  // Bootstrap checks the bootstrap token; its status is public.
   private def contractRoutes(
       runtime: Runtime[IO, ?, ?, ?],
       messages: Messages,

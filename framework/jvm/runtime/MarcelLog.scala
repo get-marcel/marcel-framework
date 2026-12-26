@@ -2,10 +2,7 @@ package marcel.runtime
 
 import cats.effect.IO
 
-/** Single sink for runtime/server log lines. Plain `IO.println`, so the lines reach the process
-  * output. The `name` is the app name; when present lines are tagged `[marcel:<name>]`, otherwise
-  * just `[marcel]`.
-  */
+/** Writes log lines to the process output, tagged with the app `name` when there is one. */
 object MarcelLog:
   def line(name: Option[String], msg: String): IO[Unit] =
     val tag = name.fold("[marcel]")(n => s"[marcel:$n]")

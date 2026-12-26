@@ -375,7 +375,7 @@
             }
           },
           "builderScopes" : {
-            "description" : "Every scope the app builder receives, marcel:admin included.",
+            "description" : "Every scope the builder receives, marcel:admin included.",
             "type" : "array",
             "items" : {
               "type" : "string"

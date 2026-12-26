@@ -5,10 +5,15 @@ description: Change the HTTP contract every app serves (contracts/openapi/, a Ta
 
 # Cross-service breaking changes
 
-A supervisor calls endpoints that every app serves. It moves to a new framework
-release at once, while each app stays pinned to the release it was built with.
-Every contract change must keep a supervisor on this release able to read apps
-on older ones. Breaking changes are rare and deliberate.
+A supervisor calls endpoints that every app serves, and each app stays pinned to
+the release it was built with. The platform must upgrade its supervisor to a
+release before it runs apps built with that release. Every contract change must
+therefore keep a supervisor on this release able to read apps on older ones.
+Breaking changes are rare and deliberate.
+
+Effect-trace files are the exception. Their lines stay on disk, so a supervisor
+that goes back to an older release can still meet lines a newer app wrote: keep
+them readable in both directions (`EffectTraceRecord`).
 
 ## Principles
 

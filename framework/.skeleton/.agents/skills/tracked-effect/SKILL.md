@@ -963,7 +963,7 @@ handler directly with a fake port.
 
 - **Don't ship an id-only payload and have `prepare` join back to the
   aggregate to build the message body** — a later edit rewrites what the
-  customer was told. From a real benchmarked app:
+  customer was told. For example:
 
   <!-- compile-check-skip: the WRONG example is not meant to compile -->
   ```scala

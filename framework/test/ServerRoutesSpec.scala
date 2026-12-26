@@ -1017,10 +1017,7 @@ class ServerRoutesSpec extends CatsEffectSuite:
   }
 
   test("POST /__marcel/commands/:name with WriterError -> 422 errors[].code (INVALID_ENUM_VALUE)") {
-    // Reproduces the chat-frances7 failure: handler emits a non-string value for an enum field.
-    // Before the fix this raised mid-IO and returned a non-standard `{code, message}` body with
-    // no log/no persisted event. After the fix it flows through the rejection path and returns
-    // the same `errors[].code` shape every other rejection uses.
+    // The handler emits a non-string value for an enum field.
     for
       (_, app, _, _) <- stand()
       body = CommandRequest(args = Json.obj("content" -> "hi".asJson), clientReqId = "rid-enum")

@@ -40,8 +40,8 @@ nearest `AGENTS.md`: `framework/AGENTS.md` or `marcel-cli/AGENTS.md`.
   `.studio/app-contract.json`. Readers may fall back to legacy
   `.studio/use-cases.json` only when that file is absent.
 - **Effect job**: the job that runs a tracked effect.
-- **Builder**: the person an app is made for. The bootstrap call makes them its
-  first administrator.
+- **Builder**: the person who asks for an app and decides how it works. The
+  bootstrap call makes them its first administrator.
 - **Coder**: the agent, or person, that writes an app.
 - **Platform**: a product outside this repository that builds or hosts apps with
   a copy of the framework. It may drive the Coder.

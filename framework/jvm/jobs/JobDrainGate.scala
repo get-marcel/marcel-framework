@@ -175,10 +175,7 @@ final class JobDrainGate private (
       case _ => false
   }
 
-  /** A microVM RAM restore revives the old coordinator sleep along with this in-memory gate. Drop
-    * only a temporary page-out hold so due work resumes immediately after wake. Permanent reload
-    * quiesce remains fail-closed and must never be revived from a snapshot.
-    */
+  /** Drops a temporary hold that a microVM restore revived; a permanent quiesce stays closed. */
   def resetTemporaryAfterWake: IO[Boolean] =
     state
       .modify { current =>

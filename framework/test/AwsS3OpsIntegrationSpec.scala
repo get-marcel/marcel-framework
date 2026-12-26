@@ -198,7 +198,7 @@ class AwsS3OpsIntegrationSpec extends CatsEffectSuite:
         )
     }
 
-  // S3EventLog end-to-end over real MinIO (the step-1 layer, not just the SDK glue)
+  // S3EventLog end-to-end over real MinIO
 
   test("acquireLease over MinIO: absent → epoch 1; live → Held; expired → epoch+1"):
     withLog { (log, uuid) =>

@@ -5,5 +5,5 @@ import marcel.entity.*
 
 /** Framework-owned audit principals that are authenticated without an app `User` row. */
 private[marcel] object FrameworkPrincipal:
-  /** Stable principal for the supervisor's admin actions. The event log persists its value. */
+  // Event logs persist this value.
   val SupervisorAdmin: RefTo[User] = RefTo[User]("studio")

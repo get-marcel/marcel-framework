@@ -313,8 +313,9 @@ downstream handler can never widen its caller's authority; omitting the declarat
 <p class="footnote">
 A timer with a mutable anchor or a status condition is a temporal rule; <code>emitAt</code> is only
 for an instant nothing can move and no status can void. And a sub-hour cron that repeatedly asks
-"is it time yet?" for a target you already know is wrong design — it wakes the scale-to-zero
-microVM for nothing and adds latency. The 1-minute interval floor is a last defense, not a target.
+"is it time yet?" for a target you already know is wrong design — it adds latency, and on a
+platform that scales idle apps to zero it wakes the app for nothing. The 1-minute interval floor is
+a last defense, not a target.
 </p>
 
 <h3 id="temporal">7.5 Temporal rules: BookIt's reminder</h3>
