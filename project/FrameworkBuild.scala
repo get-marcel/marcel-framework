@@ -357,12 +357,11 @@ object FrameworkBuild:
     ThisBuild / scalaVersion := "3.9.0",
     ThisBuild / sourcesInBase := false,
     ThisBuild / organization := "dev.marcel",
-    // The production host and a rolled-back microVM may still run JDK 21.
-    ThisBuild / scalacOptions += "-java-output-version:21",
+    ThisBuild / scalacOptions += "-java-output-version:25",
     Global / serverIdleTimeout := Some(60.minutes),
     Global / onLoad := (Global / onLoad).value.andThen { state =>
       val javaVersion = sys.props("java.specification.version").toInt
-      if javaVersion < 21 then sys.error(s"Marcel needs JDK 21 or newer; this is JDK $javaVersion")
+      if javaVersion < 25 then sys.error(s"Marcel needs JDK 25 or newer; this is JDK $javaVersion")
       state
     },
     ThisBuild / resolvers += "framework-vendor" at
