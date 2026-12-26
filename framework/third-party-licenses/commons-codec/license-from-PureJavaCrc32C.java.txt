@@ -1,0 +1,4 @@
+From the header of org/apache/commons/codec/digest/PureJavaCrc32C.java.
+
+Some portions of this file Copyright (c) 2004-2006 Intel Corporation
+and licensed under the BSD license.
