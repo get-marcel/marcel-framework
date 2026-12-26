@@ -57,7 +57,7 @@ jobs:
       # The oldest Java the README accepts, and the current scala-cli.
       - uses: coursier/setup-action@v3
         with:
-          jvm: temurin:21
+          jvm: temurin:25
           apps: scala-cli
 
       - name: create, build and open an app
