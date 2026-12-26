@@ -22,7 +22,7 @@ and Docker. Download the SDK from
 an app:
 
 ```bash
-curl -fL https://github.com/get-marcel/marcel-framework/releases/download/v0.1.0/marcel-sdk.tar.gz | tar -xz
+curl -fL https://github.com/get-marcel/marcel-framework/releases/download/v0.1.0/marcel-sdk-0.1.0.tar.gz | tar -xz
 export PATH="$PWD/marcel-sdk:$PATH"
 marcel new my-app
 cd my-app
