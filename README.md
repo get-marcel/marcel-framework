@@ -12,22 +12,39 @@ Marcel is in early development, and its interfaces change without notice.
 
 ## Make an app
 
-With Java 21 or newer, sbt, [scala-cli](https://scala-cli.virtuslab.org/install)
-and Docker:
+You need macOS or Linux, Java 21 or newer,
+[scala-cli](https://scala-cli.virtuslab.org/install), `curl`, `unzip`, `openssl`
+and Docker. Download the SDK from the
+[latest release](https://github.com/get-marcel/marcel-framework/releases/latest)
+and create an app:
 
 ```bash
-infra/app-sdk/build-sdk.sh /tmp/marcel
-tar -xzf /tmp/marcel/marcel-sdk-*.tar.gz -C /tmp/marcel
-/tmp/marcel/marcel-sdk/marcel new ~/my-app
+curl -fL https://github.com/get-marcel/marcel-framework/releases/latest/download/marcel-sdk.tar.gz | tar -xz
+export PATH="$PWD/marcel-sdk:$PATH"
+marcel new my-app
+cd my-app
+marcel build --image my-app
+docker run --rm -p 8080:8080 -v my-app:/data \
+  -e MARCEL_APP_NAME=my-app -e MARCEL_APP_PUBLIC_URL=http://localhost:8080/ \
+  -e MARCEL_AUTH_SECRET="$(openssl rand -base64 32)" my-app
 ```
 
-[`infra/app-sdk/README.md`](infra/app-sdk/README.md) explains how to build and
-run it. [`infra/app-image/README.md`](infra/app-image/README.md) covers hosting.
-Open `docs/index.html` in a browser for the guide.
+Open <http://localhost:8080/>. The first build takes a few minutes, because it
+downloads libraries. For a real app, keep one secret: the command makes a new one
+each time, which signs everyone out.
+
+To make the app yours, open its folder in a coding agent and say what it should
+do.
+
+[`infra/app-sdk/README.md`](infra/app-sdk/README.md) says more about the SDK, and
+[`infra/app-image/README.md`](infra/app-image/README.md) covers hosting. The guide
+is in `docs/`: clone the repository and open `docs/index.html` in a browser.
 
 ## Work on the framework
 
-`AGENTS.md` holds the rules for people and agents.
+[`AGENTS.md`](AGENTS.md) holds the rules for people and agents, and
+[`CONTRIBUTING.md`](CONTRIBUTING.md) says how to take part. Building needs Java 21
+or newer, sbt, scala-cli and Python 3.
 
 | Path          | Contents                                                      |
 | ------------- | ------------------------------------------------------------- |
