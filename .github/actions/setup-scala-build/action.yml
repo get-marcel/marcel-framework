@@ -18,10 +18,10 @@ runs:
         jvm: temurin:25
         apps: sbt scala-cli:1.18.0
 
-    # Scala.js tests run on Node.
+    # Scala.js specs need Node 22: 24 accepts hosts UrlStringJsSpec refuses.
     - uses: actions/setup-node@v7
       with:
-        node-version: 24
+        node-version: 22
 
     # App builds and specs run scala-cli.
     - name: enable scala-cli power mode

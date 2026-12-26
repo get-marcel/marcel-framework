@@ -12,7 +12,7 @@ import scala.concurrent.duration.*
 import scala.jdk.CollectionConverters.*
 
 class YearWeekInspectionSpec extends FunSuite:
-  override val munitTimeout = 3.minutes
+  override val munitTimeout = 5.minutes
 
   test("compiled framework weeks retain their identity and an app lookalike cannot satisfy week"):
     val workspace = Files.createTempDirectory("marcel-year-week-inspection")

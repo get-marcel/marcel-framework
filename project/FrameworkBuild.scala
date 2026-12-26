@@ -178,7 +178,7 @@ object FrameworkBuild:
     )
   )
 
-  /** What compiles and runs the specs under `framework/test-support` and above. */
+  /** What compiles and runs JVM specs that use the helpers in `framework/test-support`. */
   val jvmSpecSettings = Def.settings(
     forkedTestsAtRoot,
     Test / unmanagedResourceDirectories := sourcesIn("framework/test/resources").value,

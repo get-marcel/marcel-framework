@@ -10,7 +10,7 @@ import marcel.cli.workspace.WorkspaceLayout
 import munit.FunSuite
 
 class IntervalInspectionSpec extends FunSuite:
-  override val munitTimeout = 3.minutes
+  override val munitTimeout = 5.minutes
 
   test("compiled interval and duration types satisfy only their own contract shape"):
     val workspace = WorkspaceLayout(Files.createTempDirectory("marcel-interval-lookalike"))

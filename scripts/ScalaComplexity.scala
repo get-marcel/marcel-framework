@@ -8,8 +8,6 @@ object ScalaComplexity:
   private val MaximumCyclomaticComplexity = 10
   private val MaximumCognitiveComplexity = 15
   private val BaselinePath = Paths.get("scripts/scala-complexity-baseline.txt")
-  private val SourceRoots =
-    List("framework/shared", "framework/jvm", "marcel-cli")
   private val ExcludedPathFragments =
     List("/test/", "/scripts/", "Macro.scala", "WorkflowMacros.scala", "UrlStringLiteral.scala")
   private val ComplexityAllowancePattern = ".*complexity-allow:\\s+\\S.*".r
@@ -93,22 +91,19 @@ object ScalaComplexity:
       .map("%02x".format(_))
       .mkString
 
-  private def productionScalaFiles(): List[Path] =
-    SourceRoots.flatMap { sourceRoot =>
-      val root = Paths.get(sourceRoot)
-      if !Files.exists(root) then Nil
-      else
-        Files
-          .walk(root)
-          .iterator
-          .asScala
-          .filter(path => path.toString.endsWith(".scala"))
-          .filterNot(path => ExcludedPathFragments.exists(path.toString.contains))
-          .toList
+  private def productionScalaFiles(sourceRoots: ::[String]): List[Path] =
+    sourceRoots.flatMap { sourceRoot =>
+      Files
+        .walk(Paths.get(sourceRoot))
+        .iterator
+        .asScala
+        .filter(path => path.toString.endsWith(".scala"))
+        .filterNot(path => ExcludedPathFragments.exists(path.toString.contains))
+        .toList
     }
 
-  private def methodsAboveThreshold(): List[MethodComplexity] =
-    productionScalaFiles()
+  private def methodsAboveThreshold(sourceRoots: ::[String]): List[MethodComplexity] =
+    productionScalaFiles(sourceRoots)
       .flatMap { path =>
         val source = Files.readString(path)
         val relativePath = path.toString
@@ -127,14 +122,14 @@ object ScalaComplexity:
     else
       Files.readAllLines(BaselinePath).asScala.filterNot(_.startsWith("#")).filter(_.nonEmpty).toSet
 
-  private def printBaseline(): Unit =
-    methodsAboveThreshold()
+  private def printBaseline(sourceRoots: ::[String]): Unit =
+    methodsAboveThreshold(sourceRoots)
       .sortBy(method => (method.path, method.line, method.name))
       .foreach(method => println(method.baselineKey))
 
-  private def check(): Unit =
+  private def check(sourceRoots: ::[String]): Unit =
     val baseline = baselineEntries()
-    val highComplexityMethods = methodsAboveThreshold()
+    val highComplexityMethods = methodsAboveThreshold(sourceRoots)
     val explicitlyAllowed = highComplexityMethods.filter(hasComplexityAllowance)
     explicitlyAllowed.foreach { method =>
       Console.err.println(
@@ -178,10 +173,10 @@ object ScalaComplexity:
   @main def checkScalaComplexity(arguments: String*): Unit =
     arguments.toList match
       case List("--self-test") => selfTest()
-      case List("--print-baseline") => printBaseline()
-      case List("--check") => check()
+      case "--print-baseline" :: (sourceRoots: ::[String]) => printBaseline(sourceRoots)
+      case "--check" :: (sourceRoots: ::[String]) => check(sourceRoots)
       case _ =>
         Console.err.println(
-          "Usage: ScalaComplexity.scala --self-test | --print-baseline | --check"
+          "Usage: ScalaComplexity.scala --self-test | (--print-baseline | --check) <source root>..."
         )
         sys.exit(2)

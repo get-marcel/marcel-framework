@@ -78,6 +78,211 @@ jobs:
       - name: test
         run: scripts/sbt.sh "${{ matrix.project }}/test"
 
+  coverage:
+    name: framework coverage
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      pull-requests: write
+      actions: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: ./.github/actions/setup-scala-build
+
+      - uses: actions/setup-python@v7
+        if: github.event_name == 'pull_request'
+        with:
+          python-version: '3.12'
+
+      - name: install the changed-lines checker
+        if: github.event_name == 'pull_request'
+        run: python -m pip install --disable-pip-version-check diff-cover==9.7.0
+
+      - name: test the coverage scripts
+        run: node --test scripts/*coverage*.test.mjs
+
+      - name: test with coverage instrumentation
+        env:
+          MARCEL_COVERAGE_OUT: ${{ github.workspace }}/coverage-data
+          MARCEL_SBT_BATCH: "1"
+        run: scripts/sbt.sh frameworkTests/test
+
+      - name: generate the coverage report
+        run: |
+          scripts/sbt.sh coverageReport/test \
+            "coverageReport/run coverage-data $GITHUB_WORKSPACE coverage-report"
+
+      - name: upload the coverage baseline
+        if: github.event_name == 'push'
+        uses: actions/upload-artifact@v7
+        with:
+          name: framework-coverage-main
+          path: coverage-report/summary.json
+          retention-days: 14
+
+      # The last step enforces both gates, after the comment shows the numbers.
+      - name: changed-lines gate
+        id: changed-lines
+        if: github.event_name == 'pull_request'
+        continue-on-error: true
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          # Macros run in the compiler, so no spec can cover their lines.
+          diff-cover coverage-report/cobertura.xml \
+            --compare-branch="$BASE_SHA" \
+            --fail-under=80 \
+            --show-uncovered \
+            --json-report coverage-report/diff-cover.json \
+            --exclude '*Macro.scala' '*Macros.scala' '*/UrlStringLiteral.scala'
+
+      - name: render changed-lines coverage
+        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+        continue-on-error: true
+        run: |
+          node scripts/render-diff-coverage.mjs \
+            --report coverage-report/diff-cover.json \
+            --fail-under 80 \
+            --title 'Coverage of changed lines' \
+            --out coverage-report/diff-coverage.md
+
+      # Prefer the base commit's baseline; else the newest one main still holds.
+      - name: find the coverage baseline
+        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+        id: baseline-run
+        uses: actions/github-script@v9
+        with:
+          script: |
+            const baseSha = context.payload.pull_request.base.sha;
+            const artifactName = "framework-coverage-main";
+
+            const firstRunHoldingBaseline = async (query) => {
+              const runs = await github.rest.actions.listWorkflowRuns({
+                ...context.repo,
+                workflow_id: "ci.yml",
+                branch: "main",
+                status: "success",
+                ...query,
+              });
+              for (const run of runs.data.workflow_runs) {
+                const artifacts = await github.rest.actions.listWorkflowRunArtifacts({
+                  ...context.repo,
+                  run_id: run.id,
+                  name: artifactName,
+                });
+                if (artifacts.data.artifacts.some((artifact) => !artifact.expired)) return run;
+              }
+              return null;
+            };
+
+            const baseRun = await firstRunHoldingBaseline({ head_sha: baseSha, per_page: 1 });
+            const run = baseRun ?? (await firstRunHoldingBaseline({ per_page: 10 }));
+
+            core.setOutput("run_id", run ? run.id : "");
+            core.setOutput(
+              "label",
+              run
+                ? `main @ ${run.head_sha.substring(0, 7)}${baseRun ? " (this PR's base commit)" : " (latest main holding a baseline; this PR's base commit has none)"}`
+                : ""
+            );
+            core.setOutput(
+              "reason",
+              run
+                ? ""
+                : `neither this PR's base commit (\`${baseSha.substring(0, 7)}\`) nor the 10 latest successful \`ci\` runs on \`main\` hold an unexpired \`${artifactName}\` artifact.`
+            );
+
+      - name: download the coverage baseline
+        if: ${{ !cancelled() && github.event_name == 'pull_request' && steps.baseline-run.outputs.run_id != '' }}
+        id: download-baseline
+        continue-on-error: true
+        uses: actions/download-artifact@v8
+        with:
+          name: framework-coverage-main
+          path: coverage-main
+          run-id: ${{ steps.baseline-run.outputs.run_id }}
+          github-token: ${{ github.token }}
+
+      - name: total coverage gate
+        id: total-coverage
+        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+        continue-on-error: true
+        run: |
+          node scripts/check-coverage-regression.mjs \
+            --current coverage-report/summary.json \
+            --baseline coverage-main/summary.json \
+            --max-drop-pp 0.5 \
+            --metric Statements=statementPct \
+            --metric Branches=branchPct
+
+      - name: render the coverage comment
+        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+        continue-on-error: true
+        env:
+          BASELINE_LABEL: ${{ steps.baseline-run.outputs.label }}
+          BASELINE_REASON: ${{ steps.baseline-run.outputs.reason }}
+          DOWNLOAD_OUTCOME: ${{ steps.download-baseline.outcome }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          node scripts/render-coverage-comment.mjs \
+            --current coverage-report/summary.json \
+            --baseline coverage-main/summary.json \
+            --changed-lines coverage-report/diff-coverage.md \
+            --baseline-label "$BASELINE_LABEL" \
+            --baseline-reason "$BASELINE_REASON" \
+            --download-outcome "$DOWNLOAD_OUTCOME" \
+            --run-id "$GITHUB_RUN_ID" \
+            --head-sha "$HEAD_SHA" \
+            --out coverage-report/comment.md
+
+      # A fork's read-only token cannot comment; the gates still apply.
+      - name: post the coverage comment
+        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+        continue-on-error: true
+        uses: actions/github-script@v9
+        with:
+          script: |
+            const marker = "<!-- framework-coverage-report-marker -->";
+            const report = require("fs").readFileSync("coverage-report/comment.md", "utf8");
+            const body = `${report}\n${marker}\n`;
+            const pullRequest = {
+              ...context.repo,
+              issue_number: context.payload.pull_request.number,
+            };
+            const comments = await github.paginate(github.rest.issues.listComments, pullRequest);
+            const posted = comments.find((comment) => comment.body?.includes(marker));
+            if (posted) {
+              await github.rest.issues.updateComment({
+                ...context.repo,
+                comment_id: posted.id,
+                body,
+              });
+            } else {
+              await github.rest.issues.createComment({ ...pullRequest, body });
+            }
+
+      - name: enforce the coverage gates
+        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+        env:
+          CHANGED_LINES_OUTCOME: ${{ steps.changed-lines.outcome }}
+          TOTAL_COVERAGE_OUTCOME: ${{ steps.total-coverage.outcome }}
+        run: |
+          failed=0
+          if [ "$CHANGED_LINES_OUTCOME" = "failure" ]; then
+            echo "::error title=Changed-lines coverage::Less than 80% of the lines this PR changes are covered; see the 'changed-lines gate' step."
+            failed=1
+          fi
+          if [ "$TOTAL_COVERAGE_OUTCOME" = "failure" ]; then
+            echo "::error title=Total coverage::Coverage fell more than 0.5 points below main; see the 'total coverage gate' step."
+            failed=1
+          fi
+          exit "$failed"
+
   app-builds:
     name: new apps build and run
     runs-on: ubuntu-latest
@@ -103,6 +308,24 @@ jobs:
             -e MARCEL_AUTH_SECRET="$(openssl rand -base64 32)" fresh-app
           curl -fsS --retry 30 --retry-delay 1 --retry-all-errors -o /dev/null \
             http://localhost:8080/ || { docker logs fresh-app; exit 1; }
+
+      - name: an app build rejects compiler warnings
+        if: ${{ !cancelled() }}
+        run: |
+          workspace="$(mktemp -d)"
+          cp -R framework/.skeleton/. "$workspace/"
+          cat > "$workspace/test/WarningPolicyProbe.scala" <<'EOF'
+          package generatedapp
+          import scala.collection.mutable
+          class WarningPolicyProbe
+          EOF
+          if bash infra/build-app.sh "$workspace" "$(mktemp -d)" > warning-probe.log 2>&1; then
+            echo "::error::the app build accepted a compiler warning"
+            exit 1
+          fi
+          cat warning-probe.log
+          grep -q "test/WarningPolicyProbe.scala" warning-probe.log
+          grep -q "unused import" warning-probe.log
 
       - name: ./test-skeleton.sh
         if: ${{ !cancelled() }}

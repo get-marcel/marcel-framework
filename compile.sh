@@ -11,7 +11,7 @@ framework/scripts/sync-contract-schema.sh --check
 
 echo "=== Scala complexity guardrail ==="
 scripts/sbt.sh "scalaComplexity/runMain checkScalaComplexity --self-test" \
-  "scalaComplexity/runMain checkScalaComplexity --check"
+  "scalaComplexity/runMain checkScalaComplexity --check framework/shared framework/jvm marcel-cli"
 
 echo "=== Framework (JVM and Scala.js) and browser fixtures ==="
 scripts/sbt.sh frameworkJVM/compile frameworkJS/compile \
