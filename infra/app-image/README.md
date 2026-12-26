@@ -19,6 +19,9 @@ docker build --platform linux/amd64 -t my-app -f infra/app-image/Dockerfile <out
 | `MARCEL_APP_PUBLIC_URL` | The URL people open, such as `https://my-app.fly.dev/`       |
 | `MARCEL_AUTH_SECRET`    | `openssl rand -base64 32`; keep it, changing it signs people out |
 
+People see the app in Portuguese, unless its `jvm/AppMain.scala` overrides
+`locales`. Set `MARCEL_LOCALE=en` to show one container in English.
+
 The image sets `MARCEL_PROMOTION=at-boot`: with no supervisor to promote it, the
 app starts accepting writes on its own. It refuses to boot without an auth
 secret.
@@ -36,7 +39,8 @@ docker run -d --restart unless-stopped -p 8080:8080 -v my-app:/data \
 
 **An S3-compatible bucket.** The bucket holds the canonical log and the local
 disk is disposable. The bucket must support conditional writes (`If-Match`,
-`If-None-Match`) with strong consistency.
+`If-None-Match`) with strong consistency. Its endpoint must also answer at
+`<bucket>.<endpoint host>`, which a self-hosted server may need to be told.
 
 | Variable                             | Value                                      |
 | ------------------------------------ | ------------------------------------------ |

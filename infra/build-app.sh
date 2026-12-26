@@ -99,6 +99,8 @@ cp "$STAGE/web/app.js" "$OUT_ABS/app.js"
 cp "$STAGE/web/app.css" "$OUT_ABS/app.css"
 rm -rf "$OUT_ABS/web"
 cp -R "$STAGE/web" "$OUT_ABS/web"
+# The image runs as another user, whatever this machine's umask is.
+chmod -R a+rX "$OUT_ABS/web" "$OUT_ABS/app.jar"
 log "done -> $OUT_ABS (app.jar app.js app.css schema.json web/)"
 ls -l "$OUT_ABS/app.jar" "$OUT_ABS/app.js" "$OUT_ABS/app.css" "$OUT_ABS/schema.json" \
   "$OUT_ABS/web/index"

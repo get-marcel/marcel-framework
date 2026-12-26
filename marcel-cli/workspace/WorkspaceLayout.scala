@@ -3,7 +3,14 @@ package marcel.cli.workspace
 import marcel.i18n.Locale
 
 import java.nio.charset.StandardCharsets
-import java.nio.file.{AtomicMoveNotSupportedException, Files, Path, StandardCopyOption}
+import java.nio.file.{
+  AtomicMoveNotSupportedException,
+  Files,
+  Path,
+  StandardCopyOption,
+  StandardOpenOption
+}
+import java.util.UUID
 import scala.jdk.CollectionConverters.*
 import scala.util.Using
 
@@ -48,8 +55,10 @@ final case class WorkspaceLayout private (root: Path):
   def write(relativePath: String, content: String): Unit =
     val file = resolve(relativePath)
     val _ = Files.createDirectories(file.getParent)
-    val temporary = Files.createTempFile(file.getParent, file.getFileName.toString, ".tmp")
-    val _ = Files.writeString(temporary, content, StandardCharsets.UTF_8)
+    // createTempFile would leave the file readable by its owner alone.
+    val temporary = file.resolveSibling(s"${file.getFileName}.${UUID.randomUUID}.tmp")
+    val _ =
+      Files.writeString(temporary, content, StandardCharsets.UTF_8, StandardOpenOption.CREATE_NEW)
     try
       val _ = Files.move(
         temporary,
