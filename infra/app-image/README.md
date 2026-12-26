@@ -19,7 +19,8 @@ docker build --platform linux/amd64 -t my-app -f infra/app-image/Dockerfile <out
 | `MARCEL_APP_PUBLIC_URL` | The URL people open, such as `https://my-app.fly.dev/`       |
 | `MARCEL_AUTH_SECRET`    | `openssl rand -base64 32`; keep it, changing it signs people out |
 
-People see the app in Portuguese. Set `MARCEL_LOCALE=en` to show it in English.
+People see the app in Portuguese, unless its `jvm/AppMain.scala` overrides
+`locales`. Set `MARCEL_LOCALE=en` to show one container in English.
 
 The image sets `MARCEL_PROMOTION=at-boot`: with no supervisor to promote it, the
 app starts accepting writes on its own. It refuses to boot without an auth

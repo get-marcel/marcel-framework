@@ -302,6 +302,8 @@ jobs:
           tar -xzf "$RUNNER_TEMP"/sdk/marcel-sdk-*.tar.gz -C "$RUNNER_TEMP/sdk"
           marcel="$RUNNER_TEMP/sdk/marcel-sdk/marcel"
           "$marcel" new "$RUNNER_TEMP/fresh-app"
+          # The image runs as another user and must still read this file.
+          chmod 600 "$RUNNER_TEMP/fresh-app/web/i18n/pt-BR.json"
           "$marcel" build --workspace "$RUNNER_TEMP/fresh-app" --image fresh-app
           docker run -d --name fresh-app -p 127.0.0.1:8080:8080 \
             -e MARCEL_APP_NAME=fresh-app -e MARCEL_APP_PUBLIC_URL=http://localhost:8080/ \
