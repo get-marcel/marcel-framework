@@ -171,6 +171,9 @@ Building an app needs scala-cli's power mode, once per machine:
   behavior through the module's interface.
 - A change to a path that `framework/scripts/framework-version.sh inputs` lists
   bumps `framework/version.txt` in the same pull request.
+- A change to a Maven dependency needs `./generate-third-party-libraries.sh`. It
+  names each library version whose license notice is neither in its jar nor
+  recorded in `project/ThirdPartyLibraries.scala`.
 - A change to an endpoint every app serves needs `./generate-contracts.sh`.
   Read `.agents/skills/cross-service-breaking-changes/SKILL.md` first.
 

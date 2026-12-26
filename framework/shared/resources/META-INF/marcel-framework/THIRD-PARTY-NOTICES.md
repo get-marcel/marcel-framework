@@ -14,6 +14,8 @@
   of [Snabbdom](https://github.com/snabbdom/snabbdom). Version 0.4.1-marcel.1 is
   modified by `framework/vendor/snabbdom-preserve-live-value.patch`. The license
   text is in `LICENSES/Apache-2.0.txt`, in the repository and in the SDK.
+- `THIRD-PARTY-LIBRARIES.txt`, under `META-INF/marcel-framework` in the framework
+  jars, holds the notices of the Maven libraries.
 - In the source repository only, `.agents/skills/THIRD-PARTY-NOTICES.md` covers
   the skills in `.agents/skills`.
 
