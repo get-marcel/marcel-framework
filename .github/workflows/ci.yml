@@ -55,6 +55,11 @@ jobs:
           ./generate-contracts.sh
           git diff --exit-code -- contracts/openapi
 
+      - name: the third-party library notices are current
+        run: |
+          ./generate-third-party-libraries.sh
+          git diff --exit-code -- framework/shared/resources
+
       - name: sbt wrapper and skill block tooling
         run: |
           bash scripts/test-sbt.sh
@@ -116,7 +121,10 @@ jobs:
         env:
           MARCEL_COVERAGE_OUT: ${{ github.workspace }}/coverage-data
           MARCEL_SBT_BATCH: "1"
-        run: scripts/sbt.sh frameworkTests/test
+        # Use two sbt processes: the one that compiles loses macro coverage.
+        run: |
+          scripts/sbt.sh frameworkJVM/compile
+          scripts/sbt.sh frameworkTests/test
 
       - name: generate the coverage report
         run: |
@@ -312,12 +320,31 @@ jobs:
           chmod 600 "$RUNNER_TEMP/fresh-app/web/i18n/pt-BR.json"
           "$marcel" build --workspace "$RUNNER_TEMP/fresh-app" --image fresh-app
           unzip -l "$RUNNER_TEMP/fresh-app/dist/app.jar" META-INF/marcel-framework/LICENSE
+          test -s "$RUNNER_TEMP/fresh-app/dist/web/assets/third-party-libraries.txt"
           head -c 200 "$RUNNER_TEMP/fresh-app/dist/web/app.js" | grep -q FSL-1.1-ALv2
           docker run -d --name fresh-app -p 127.0.0.1:8080:8080 \
             -e MARCEL_APP_NAME=fresh-app -e MARCEL_APP_PUBLIC_URL=http://localhost:8080/ \
             -e MARCEL_AUTH_SECRET="$(openssl rand -base64 32)" fresh-app
           curl -fsS --retry 30 --retry-delay 1 --retry-all-errors -o /dev/null \
             http://localhost:8080/ || { docker logs fresh-app; exit 1; }
+          curl -fsS http://localhost:8080/assets/third-party-libraries.txt | grep -c org.typelevel:cats-core
+
+      - name: the library notices list what scala-cli resolves for the app
+        run: |
+          notices="$RUNNER_TEMP/fresh-app/dist/web/assets/third-party-libraries.txt"
+          export COURSIER_REPOSITORIES="ivy2Local|central|file://$RUNNER_TEMP/sdk/marcel-sdk/sdk/maven"
+          cd "$RUNNER_TEMP/fresh-app"
+          for platform in jvm js; do
+            classpath="$(scala-cli compile project.scala shared "$platform" --platform "$platform" --print-class-path)"
+            libraries="$(tr ':' '\n' <<< "$classpath" | sed -nE \
+              -e 's#(_sjs1)?_(3|2\.13)/([^/]+/[^/]+\.jar)$#/\3#' \
+              -e 's#^.*/maven2/(.+)/([^/]+)/([^/]+)/[^/]+\.jar$#\1 \2 \3#p')"
+            test -n "$libraries"
+            while read -r organization artifact version; do
+              grep -qF -- "- ${organization//\//.}:$artifact $version:" "$notices" \
+                || { echo "::error::no notice listed for $organization $artifact $version"; exit 1; }
+            done <<< "$libraries"
+          done
 
       - name: an app build rejects compiler warnings
         if: ${{ !cancelled() }}
