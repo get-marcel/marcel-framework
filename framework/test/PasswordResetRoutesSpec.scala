@@ -15,6 +15,7 @@ import marcel.handlers.*
 import marcel.policy.*
 import marcel.read.*
 import marcel.runtime.*
+import marcel.runtime.store.EventStore
 import marcel.server.*
 import marcel.values.*
 import marcel.appaccess.{AccessStanding, AppPeople, DeclaredAccess, ManagedPeople, SignedInAccess}
@@ -302,6 +303,31 @@ class PasswordResetRoutesSpec extends CatsEffectSuite:
       yield
         assertEquals(response.status, Status.Ok)
         assertEquals(stand.sender.sent, Nil)
+    }
+
+  test("a password reset does not let the bootstrap grant a stranger's account"):
+    val email = Email.unsafe("builder@x.com")
+    stand(isBootstrapApp = true).use { stand =>
+      for
+        _ <- stand.runtime.invoke(
+          RegisterUserHandler,
+          RegisterUserCommand(email, Password.hash(List("stranger", "password").mkString("-"))),
+          clientReqId = ClientReqId.fresh()
+        )
+        _ <- stand.forgot(email.value)
+        _ <- stand.deliverMail
+        reset <- stand.reset(stand.mailedToken, "builder-password")
+        eventsBefore <- EventStore.readAll(stand.dbPath)
+        refused <- stand.bootstrap(email.value, Some("builder-password"))
+        code <- errorCodeOf(refused)
+        eventsAfter <- EventStore.readAll(stand.dbPath)
+        user <- userOf(stand, email)
+      yield
+        assertEquals(reset.status, Status.Ok)
+        assertEquals(refused.status, Status.UnprocessableContent)
+        assertEquals(code, Some("NO_LOGIN_METHOD"))
+        assertEquals(eventsAfter, eventsBefore)
+        assertEquals(user.scopes, PermissionScopes.empty)
     }
 
   test("passwordless bootstrap sends no email when platform email is unavailable"):
