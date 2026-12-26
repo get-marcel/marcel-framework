@@ -20,6 +20,8 @@ if [ -f "$SDK/marcel-cli.jar" ]; then
   export SCALA_CLI_POWER=true
   export MARCEL_FRAMEWORK_REPOSITORY_IS_PACKED=true
   export PATH="$ROOT/infra/app-sdk/bin:$PATH"
+  # The CLI would report a failed download as code that does not compile.
+  [ "${1:-}" != app ] || scala-cli version --offline >/dev/null
 fi
 
 APP_SDK="$ROOT/infra/app-sdk"

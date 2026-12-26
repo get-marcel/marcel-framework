@@ -3,13 +3,19 @@
 set -euo pipefail
 MINIMUM=21
 
-# macOS has a java command that only reports that Java is not installed.
-if ! SETTINGS="$(java -XshowSettings:properties -version 2>&1)"; then
-  echo "Marcel needs Java $MINIMUM or newer, and it is not installed." >&2
+if ! command -v java >/dev/null; then
+  PROBLEM="it is not installed."
+elif ! OUTPUT="$(java -XshowSettings:properties -version 2>&1)"; then
+  PROBLEM="java does not run:"$'\n'"$OUTPUT"
 else
-  VERSION="$(sed -n 's/^ *java\.specification\.version = //p' <<<"$SETTINGS")"
-  [ "${VERSION%%.*}" -lt "$MINIMUM" ] || exit 0
-  echo "Marcel needs Java $MINIMUM or newer, and yours is Java $VERSION." >&2
+  VERSION="$(sed -n 's/^ *java\.specification\.version = //p' <<<"$OUTPUT")"
+  case "${VERSION%%.*}" in
+    "" | *[!0-9]*) PROBLEM="java does not say its version:"$'\n'"$OUTPUT" ;;
+    *)
+      [ "${VERSION%%.*}" -lt "$MINIMUM" ] || exit 0
+      PROBLEM="yours is Java $VERSION." ;;
+  esac
 fi
+echo "Marcel needs Java $MINIMUM or newer, and $PROBLEM" >&2
 echo "Install a current JDK, for example from https://adoptium.net/temurin/releases" >&2
 exit 1

@@ -33,8 +33,8 @@ scala-cli test . --platform jvm
 scala-cli test . --platform scala-js
 ```
 
-With the Marcel SDK, write `marcel scala-cli` in place of `scala-cli`, here and
-in every skill: it runs the SDK's own scala-cli, with the framework's libraries.
+With the Marcel SDK, `marcel scala-cli` runs the SDK's own scala-cli, with the
+framework's libraries.
 
 Page tests that render UI components need the framework's UI runtime
 preloaded in Node. A platform may supply it. Otherwise preload the SDK's:

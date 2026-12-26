@@ -2,7 +2,6 @@
 # Installs the Marcel SDK:
 #   curl -fsSL https://raw.githubusercontent.com/get-marcel/marcel-framework/main/install.sh | bash
 #
-# MARCEL_HOME      where to install (default: ~/.marcel)
 # MARCEL_VERSION   the release to install (default: the newest)
 # MARCEL_SDK_URL   an SDK archive to install instead of a release
 set -euo pipefail
@@ -44,7 +43,7 @@ shell_profile() {
 }
 
 main() {
-  local home="${MARCEL_HOME:-$HOME/.marcel}" url="${MARCEL_SDK_URL:-}" version tool
+  local home="$HOME/.marcel" url="${MARCEL_SDK_URL:-}" version tool
   case "$(uname -s)" in
     Darwin | Linux) ;;
     *) die "needs macOS or Linux (on Windows, use WSL)" ;;
@@ -52,7 +51,6 @@ main() {
   for tool in curl tar gzip; do
     command -v "$tool" >/dev/null || die "$tool is not installed"
   done
-  case "$home" in /*) ;; *) die "MARCEL_HOME must be an absolute path: $home" ;; esac
 
   if [ -z "$url" ]; then
     version="${MARCEL_VERSION:-}"

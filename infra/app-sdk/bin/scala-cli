@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# The scala-cli of the SDK: downloads its pinned binary on first use.
 set -euo pipefail
 
 VERSION=1.20.0
@@ -35,6 +34,8 @@ if [ ! -x "$BINARY" ]; then
     || { echo "marcel: the scala-cli download is corrupt (SHA-256 ${ACTUAL%% *})" >&2; exit 1; }
   gunzip "$DOWNLOAD/scala-cli.gz"
   chmod +x "$DOWNLOAD/scala-cli"
+  "$DOWNLOAD/scala-cli" version --offline >/dev/null \
+    || { echo "marcel: scala-cli does not start here; on Linux it needs glibc 2.34 or newer" >&2; exit 1; }
   mv -f "$DOWNLOAD/scala-cli" "$BINARY"
   rm -rf "$DOWNLOAD"
 fi

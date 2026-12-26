@@ -18,12 +18,20 @@ done
 
 WORKSPACE="$(cd "$WORKSPACE" && pwd)"
 
-TOOLS=(scala-cli curl)
+TOOLS=(curl)
 [ -z "$IMAGE" ] || TOOLS+=(docker)
 for tool in "${TOOLS[@]}"; do
   command -v "$tool" >/dev/null || die "$tool is not installed"
 done
 bash "$ROOT/infra/app-sdk/check-java.sh"
+scala-cli version --offline >/dev/null || die "scala-cli does not run"
+
+# build-app.sh renders only its copy; the other commands read these files.
+if [ -d "$WORKSPACE/.studio" ]; then
+  source "$ROOT/framework/scripts/use-framework-repository.sh"
+  VERSION_KIND="$(framework_version_kind)"
+  bash "$ROOT/framework/scripts/framework-version.sh" render "$VERSION_KIND" "$WORKSPACE"
+fi
 
 DIST="$WORKSPACE/dist"
 bash "$ROOT/infra/build-app.sh" "$WORKSPACE" "$DIST"

@@ -22,8 +22,9 @@ curl -fsSL https://raw.githubusercontent.com/get-marcel/marcel-framework/main/in
 ```
 
 [`install.sh`](install.sh) puts Marcel in `~/.marcel` and adds the `marcel`
-command to your `PATH`. Run it again to update. To uninstall, delete `~/.marcel`
-and the line it added to your shell's profile.
+command to your `PATH`. To update, run it again, then `marcel build` in each of
+your apps. To uninstall, delete `~/.marcel` and the line it added to your shell's
+profile.
 
 Open a new terminal and create an app. Running it this way needs Docker:
 
