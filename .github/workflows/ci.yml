@@ -326,6 +326,23 @@ jobs:
             http://localhost:8080/ || { docker logs fresh-app; exit 1; }
           curl -fsS http://localhost:8080/assets/third-party-libraries.txt | grep -c org.typelevel:cats-core
 
+      - name: the library notices list what scala-cli resolves for the app
+        run: |
+          notices="$RUNNER_TEMP/fresh-app/dist/web/assets/third-party-libraries.txt"
+          export COURSIER_REPOSITORIES="ivy2Local|central|file://$RUNNER_TEMP/sdk/marcel-sdk/sdk/maven"
+          cd "$RUNNER_TEMP/fresh-app"
+          for platform in jvm js; do
+            classpath="$(scala-cli compile project.scala shared "$platform" --platform "$platform" --print-class-path)"
+            libraries="$(tr ':' '\n' <<< "$classpath" | sed -nE \
+              -e 's#(_sjs1)?_(3|2\.13)/([^/]+/[^/]+\.jar)$#/\3#' \
+              -e 's#^.*/maven2/(.+)/([^/]+)/([^/]+)/[^/]+\.jar$#\1 \2 \3#p')"
+            test -n "$libraries"
+            while read -r organization artifact version; do
+              grep -qF -- "- ${organization//\//.}:$artifact $version:" "$notices" \
+                || { echo "::error::no notice listed for $organization $artifact $version"; exit 1; }
+            done <<< "$libraries"
+          done
+
       - name: an app build rejects compiler warnings
         if: ${{ !cancelled() }}
         run: |
