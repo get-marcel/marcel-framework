@@ -38,7 +38,8 @@ docker run -d --restart unless-stopped -p 8080:8080 -v my-app:/data \
 
 **An S3-compatible bucket.** The bucket holds the canonical log and the local
 disk is disposable. The bucket must support conditional writes (`If-Match`,
-`If-None-Match`) with strong consistency.
+`If-None-Match`) with strong consistency. Its endpoint must also answer at
+`<bucket>.<endpoint host>`, which a self-hosted server may need to be told.
 
 | Variable                             | Value                                      |
 | ------------------------------------ | ------------------------------------------ |
