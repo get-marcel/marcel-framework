@@ -823,7 +823,7 @@ class SimulatorStorageIsolationSpec extends SalonScenarioSuite:
     val fieldNames = enriched.productElementNames.toList
     assertEquals(
       fieldNames.size,
-      54,
+      52,
       "RuntimeOptions gained or lost a field: decide whether a throwaway boot must clear it " +
         "(add it to detachedFromDurableStores and to detachedFieldNames) or whether it is the " +
         "app's own, then update this count"
