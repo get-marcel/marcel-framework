@@ -2,8 +2,6 @@ name: release
 
 # Builds and tries the SDK, then leaves a draft release for a person to publish.
 on:
-  push:
-    branches: [claude/project-thread-84hy7c]
   workflow_dispatch:
 
 permissions:
