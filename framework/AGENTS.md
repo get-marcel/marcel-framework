@@ -248,8 +248,9 @@ only when the app is rebuilt.
 - **When to bump:** every change to the paths `framework-version.sh inputs`
   lists, comments and internal refactors included: CI fails such a PR when
   `version.txt` is unchanged (`check-version-bump.sh`). Before 1.0, **minor** =
-  generated app code must change, **patch** = everything else. Neither promises
-  compatibility while Marcel is pre-alpha.
+  an existing app must change (code, configuration or data) or behaves
+  differently, **patch** = everything else. Neither promises compatibility while
+  Marcel is pre-alpha.
 - **The numbering restarted at 0.1.0.** Releases up to 118.2.x came before it, so
   a comment, fixture, upgrade guide or `contracts/floor/` that names such a number
   means an older release. A platform that orders versions (the floor, contract

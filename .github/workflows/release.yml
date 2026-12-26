@@ -24,6 +24,7 @@ jobs:
           persist-credentials: false
 
       - name: the README installs this version
+        if: github.ref == 'refs/heads/main'
         run: |
           version="$(cat framework/version.txt)"
           for text in "**$version**" "/download/v$version/marcel-sdk.tar.gz"; do

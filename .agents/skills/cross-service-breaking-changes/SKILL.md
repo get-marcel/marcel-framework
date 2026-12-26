@@ -62,7 +62,8 @@ documented required. Bring it to the user.
 The floor is the oldest framework release a platform runs and whose app
 responses HEAD must read. A platform that copies this repository keeps the
 release number in its own source and refuses to start an app below it; a dev
-build is never refused.
+build is never refused. The numbering restarted at 0.1.0, so 118.2.x and earlier
+are older than every 0.x release.
 
 `contracts/floor/framework-app-served.json` records the floor: its release in
 `frameworkVersion`, and one payload per response variant and status of every
