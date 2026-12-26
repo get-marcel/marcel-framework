@@ -8,7 +8,8 @@ OUT="$(cd "$OUT" && pwd)"
 # The repository's own layout, so its scripts run in the SDK unchanged.
 PACKED=(marcel infra/build-app.sh infra/app-sdk infra/app-image
   framework/version.txt framework/app-project framework/contract
-  framework/.skeleton framework/js framework/shared framework/vendor
+  framework/APP-CODER-AGENTS.md framework/.skeleton framework/js
+  framework/shared framework/vendor
   framework/scripts/framework-version.sh
   framework/scripts/use-framework-repository.sh)
 LOCAL_EDITS="$(git status --porcelain -- "${PACKED[@]}" marcel-cli)"

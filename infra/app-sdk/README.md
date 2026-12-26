@@ -21,6 +21,9 @@ docker run --rm -p 8080:8080 -v my-app:/data \
 
 Keep one secret for a real app: a new one signs everyone out.
 
+To make the app yours, open its folder in a coding agent and say what it should
+do. `AGENTS.md` there points the agent to the framework's reference and skills.
+
 `marcel build` checks the app against its contract, runs its JVM tests and
 writes `dist/`, a Docker build context. Set
 `DOCKER_DEFAULT_PLATFORM=linux/amd64` to build for an amd64 host from an ARM
