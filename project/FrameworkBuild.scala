@@ -106,6 +106,7 @@ object FrameworkBuild:
 
   val commonFrameworkSettings = Seq(
     name := "marcel-framework",
+    licenses := Seq("FSL-1.1-ALv2" -> uri("https://spdx.org/licenses/FSL-1.1-ALv2.html")),
     scalacOptions ++= strictOptions,
     libraryDependencies ++= Seq(
       "io.circe" %% "circe-core" % circeVersion,
@@ -121,7 +122,8 @@ object FrameworkBuild:
     commonFrameworkSettings,
     flatLayout(main = Seq("framework/shared", "framework/jvm"), test = Nil),
     runtimeClasspathSettings,
-    Compile / unmanagedResourceDirectories := sourcesIn("framework/jvm/resources").value,
+    Compile / unmanagedResourceDirectories :=
+      sourcesIn("framework/jvm/resources", "framework/shared/resources").value,
     libraryDependencies ++= Seq(
       "org.typelevel" %% "cats-effect" % catsEffectVersion,
       "co.fs2" %% "fs2-core" % "3.13.0",
@@ -156,6 +158,7 @@ object FrameworkBuild:
       main = Seq("framework/shared", "framework/js"),
       test = Seq("framework/test-js", "framework/test-shared")
     ),
+    Compile / unmanagedResourceDirectories := sourcesIn("framework/shared/resources").value,
     Test / jsEnv := Def.uncached(
       new org.scalajs.jsenv.nodejs.NodeJSEnv(
         org.scalajs.jsenv.nodejs.NodeJSEnv

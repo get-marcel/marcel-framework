@@ -50,6 +50,7 @@ You can build and sell apps made with Marcel. The license does not allow a
 commercial product that substitutes for Marcel, or for another product its
 licensor offers that uses it.
 
-The app template in `framework/.skeleton`, which `marcel new` copies into your
-app, is under [MIT-0](LICENSES/MIT-0.txt), so the app's code is yours.
+Everything `marcel new` writes, which comes from `framework/.skeleton` and
+`framework/app-project`, is under [MIT-0](LICENSES/MIT-0.txt), so the app's code
+is yours. Its theme files use theme values from shadcn/ui, under the MIT License.
 [`THIRD-PARTY-NOTICES.md`](THIRD-PARTY-NOTICES.md) lists code from others.
