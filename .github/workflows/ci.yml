@@ -31,6 +31,12 @@ jobs:
         working-directory: framework/vendor/ui-runtime
         run: npm ci && npm run check
 
+      - name: the framework jars carry the repository's license and notices
+        run: |
+          for notice in LICENSE THIRD-PARTY-NOTICES.md; do
+            cmp "$notice" "framework/shared/resources/META-INF/marcel-framework/$notice"
+          done
+
       - name: ./compile.sh
         run: ./compile.sh
 
@@ -303,6 +309,8 @@ jobs:
           marcel="$RUNNER_TEMP/sdk/marcel-sdk/marcel"
           "$marcel" new "$RUNNER_TEMP/fresh-app"
           "$marcel" build --workspace "$RUNNER_TEMP/fresh-app" --image fresh-app
+          unzip -l "$RUNNER_TEMP/fresh-app/dist/app.jar" META-INF/marcel-framework/LICENSE
+          head -c 200 "$RUNNER_TEMP/fresh-app/dist/web/app.js" | grep -q FSL-1.1-ALv2
           docker run -d --name fresh-app -p 127.0.0.1:8080:8080 \
             -e MARCEL_APP_NAME=fresh-app -e MARCEL_APP_PUBLIC_URL=http://localhost:8080/ \
             -e MARCEL_AUTH_SECRET="$(openssl rand -base64 32)" fresh-app
