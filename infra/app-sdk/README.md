@@ -12,7 +12,7 @@ libraries from Maven Central, and Java 25 and Tailwind from GitHub.
 
 ## Use
 
-Unpack `marcel-sdk.tar.gz` anywhere and add `marcel-sdk/` to `PATH`.
+Unpack `marcel-sdk-<version>.tar.gz` anywhere and add `marcel-sdk/` to `PATH`.
 
 ```bash
 marcel new ~/my-app
