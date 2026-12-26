@@ -15,7 +15,7 @@ log is the source of truth.
 
 ## Make an app
 
-You need macOS or Linux, Java 21 or newer,
+You need macOS or Linux, Java 25 or newer,
 [scala-cli](https://scala-cli.virtuslab.org/install), `curl`, `unzip`, `openssl`
 and Docker. Download the SDK from
 [the releases](https://github.com/get-marcel/marcel-framework/releases) and create
@@ -46,7 +46,7 @@ is in `docs/`: clone the repository and open `docs/index.html` in a browser.
 ## Work on the framework
 
 [`AGENTS.md`](AGENTS.md) holds the rules for people and agents, and
-[`CONTRIBUTING.md`](CONTRIBUTING.md) says how to take part. Building needs Java 21
+[`CONTRIBUTING.md`](CONTRIBUTING.md) says how to take part. Building needs Java 25
 or newer, sbt, scala-cli and Python 3.
 
 | Path          | Contents                                                      |

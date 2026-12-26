@@ -6,7 +6,7 @@ Creates and builds Marcel apps in any folder, without the Marcel repository.
 there may be no upgrade path. Do not use it in production or for data you cannot
 lose. `framework/version.txt` holds this SDK's version.
 
-Needs Java 21 or newer, [scala-cli](https://scala-cli.virtuslab.org/install),
+Needs Java 25 or newer, [scala-cli](https://scala-cli.virtuslab.org/install),
 `curl`, `unzip`, `openssl`, and Docker for the image. The first build downloads
 libraries from Maven Central, and Java 25 and Tailwind from GitHub.
 
