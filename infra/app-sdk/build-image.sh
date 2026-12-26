@@ -18,11 +18,12 @@ done
 
 WORKSPACE="$(cd "$WORKSPACE" && pwd)"
 
-TOOLS=(java scala-cli curl unzip)
+TOOLS=(scala-cli curl)
 [ -z "$IMAGE" ] || TOOLS+=(docker)
 for tool in "${TOOLS[@]}"; do
   command -v "$tool" >/dev/null || die "$tool is not installed"
 done
+bash "$ROOT/infra/app-sdk/check-java.sh"
 
 DIST="$WORKSPACE/dist"
 bash "$ROOT/infra/build-app.sh" "$WORKSPACE" "$DIST"

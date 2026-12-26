@@ -27,6 +27,8 @@ coursier_repositories() {
 # A caller's `||` disables errexit, so each step returns explicitly.
 use_framework_repository() {
   local kind="$1" scratch="$2" repository="${MARCEL_FRAMEWORK_REPOSITORY:-}"
+  # The packed SDK's repository was verified when it was packed.
+  [ "${MARCEL_FRAMEWORK_REPOSITORY_IS_PACKED:-}" != true ] || return 0
   local framework_version="$FRAMEWORK_SCRIPTS_DIR/framework-version.sh"
   if [ -z "$repository" ] && [ "$kind" = "--dev" ]; then
     bash "$framework_version" publish --dev --local >&2 || return 1

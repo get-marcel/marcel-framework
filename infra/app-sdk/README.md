@@ -6,13 +6,16 @@ Creates and builds Marcel apps in any folder, without the Marcel repository.
 there may be no upgrade path. Do not use it in production or for data you cannot
 lose. `framework/version.txt` holds this SDK's version.
 
-Needs Java 21 or newer, [scala-cli](https://scala-cli.virtuslab.org/install),
-`curl`, `unzip`, `openssl`, and Docker for the image. The first build downloads
-libraries from Maven Central, and Java 25 and Tailwind from GitHub.
+Needs Java 21 or newer, `curl`, and Docker for the image. The first build
+downloads libraries from Maven Central, and scala-cli, Java 25 and Tailwind from
+GitHub. scala-cli and Tailwind go to `~/.marcel/bin`, or `$MARCEL_HOME/bin`; a
+scala-cli you installed is not used.
 
 ## Use
 
-Unpack `marcel-sdk-<version>.tar.gz` anywhere and add `marcel-sdk/` to `PATH`.
+[`install.sh`](https://github.com/get-marcel/marcel-framework/blob/main/install.sh)
+puts the SDK in `~/.marcel/sdk` and adds it to `PATH`. To place it yourself,
+unpack `marcel-sdk-<version>.tar.gz` anywhere and add `marcel-sdk/` to `PATH`.
 
 ```bash
 marcel new ~/my-app
@@ -20,13 +23,16 @@ cd ~/my-app
 marcel build --image my-app
 docker run --rm -p 8080:8080 -v my-app:/data \
   -e MARCEL_APP_NAME=my-app -e MARCEL_APP_PUBLIC_URL=http://localhost:8080/ \
-  -e MARCEL_AUTH_SECRET="$(openssl rand -base64 32)" my-app
+  -e MARCEL_AUTH_SECRET="$(head -c 32 /dev/urandom | base64)" my-app
 ```
 
 Keep one secret for a real app: a new one signs everyone out.
 
 To make the app yours, open its folder in a coding agent and say what it should
 do. `AGENTS.md` there points the agent to the framework's reference and skills.
+
+`marcel scala-cli` runs the SDK's scala-cli with the framework's libraries, as in
+`marcel scala-cli test . --platform jvm`.
 
 `marcel build` checks the app against its contract, runs its JVM tests and
 writes `dist/`, a Docker build context. Set

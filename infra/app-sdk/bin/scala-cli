@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+# The scala-cli of the SDK: downloads its pinned binary on first use.
+set -euo pipefail
+
+VERSION=1.20.0
+case "$(uname -s):$(uname -m)" in
+  Linux:x86_64 | Linux:amd64)
+    PLATFORM=x86_64-pc-linux
+    SHA256=851f337e64168fcb884d747ec44d45ced66b4426ce2b0a1b95c920118e197d29 ;;
+  Linux:aarch64 | Linux:arm64)
+    PLATFORM=aarch64-pc-linux
+    SHA256=ee1dc0737db11ce554d3d409848161dc1f9234e6b340dd3ed115fa2aaa23fa6c ;;
+  Darwin:arm64)
+    PLATFORM=aarch64-apple-darwin
+    SHA256=6719daf5cc13d15eb61e8ffcf024e21618f18428a294d6fa33e0161f4d7eb342 ;;
+  Darwin:x86_64)
+    PLATFORM=x86_64-apple-darwin
+    SHA256=c5adaf088cbf785354ce24e43578cb7af06fa75cc906afd186771feb3232e7e7 ;;
+  *) echo "marcel: no scala-cli binary for $(uname -s) $(uname -m)" >&2; exit 1 ;;
+esac
+
+BINARY="${MARCEL_HOME:-$HOME/.marcel}/bin/scala-cli-$VERSION-$PLATFORM"
+if [ ! -x "$BINARY" ]; then
+  echo "marcel: downloading scala-cli $VERSION (once, 45 MB)" >&2
+  mkdir -p "$(dirname "$BINARY")"
+  # Several commands may start at once, so the binary appears complete.
+  DOWNLOAD="$(mktemp -d "$BINARY.XXXXXX")"
+  trap 'rm -rf "$DOWNLOAD"' EXIT
+  curl -fsSL --retry 3 -o "$DOWNLOAD/scala-cli.gz" \
+    "https://github.com/VirtusLab/scala-cli/releases/download/v$VERSION/scala-cli-$PLATFORM.gz" \
+    || { echo "marcel: could not download scala-cli $VERSION" >&2; exit 1; }
+  if command -v sha256sum >/dev/null; then HASHER=(sha256sum); else HASHER=(shasum -a 256); fi
+  ACTUAL="$("${HASHER[@]}" < "$DOWNLOAD/scala-cli.gz")"
+  [ "${ACTUAL%% *}" = "$SHA256" ] \
+    || { echo "marcel: the scala-cli download is corrupt (SHA-256 ${ACTUAL%% *})" >&2; exit 1; }
+  gunzip "$DOWNLOAD/scala-cli.gz"
+  chmod +x "$DOWNLOAD/scala-cli"
+  mv -f "$DOWNLOAD/scala-cli" "$BINARY"
+  rm -rf "$DOWNLOAD"
+fi
+exec "$BINARY" "$@"
