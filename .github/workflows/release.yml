@@ -1,0 +1,88 @@
+name: release
+
+# Builds and tries the SDK, then leaves a draft release for a person to publish.
+on:
+  push:
+    branches: [claude/project-thread-84hy7c]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: pack the SDK
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      SBT_OPTS: -Xmx4g
+      MARCEL_SBT_BATCH: "1"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/setup-scala-build
+
+      - name: pack
+        run: |
+          bash infra/app-sdk/build-sdk.sh "$RUNNER_TEMP/sdk"
+          mv "$RUNNER_TEMP"/sdk/marcel-sdk-*.tar.gz "$RUNNER_TEMP/marcel-sdk.tar.gz"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: marcel-sdk
+          path: ${{ runner.temp }}/marcel-sdk.tar.gz
+          retention-days: 7
+
+  try:
+    name: follow the README without the repository
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: marcel-sdk
+
+      # The oldest Java the README accepts, and the current scala-cli.
+      - uses: coursier/setup-action@v3
+        with:
+          jvm: temurin:21
+          apps: scala-cli
+
+      - name: create, build and open an app
+        run: |
+          tar -xzf marcel-sdk.tar.gz
+          export PATH="$PWD/marcel-sdk:$PATH"
+          marcel new my-app
+          cd my-app
+          marcel build --image my-app
+          docker run -d --name my-app -p 8080:8080 -v my-app:/data \
+            -e MARCEL_APP_NAME=my-app -e MARCEL_APP_PUBLIC_URL=http://localhost:8080/ \
+            -e MARCEL_AUTH_SECRET="$(openssl rand -base64 32)" my-app
+          curl -fsS --retry 30 --retry-delay 1 --retry-all-errors -o /dev/null \
+            http://localhost:8080/ || { docker logs my-app; exit 1; }
+
+  draft:
+    name: draft the release
+    needs: try
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: marcel-sdk
+
+      - name: create the draft
+        run: |
+          version="$(tar -xzOf marcel-sdk.tar.gz marcel-sdk/framework/version.txt)"
+          gh release create "v$version" marcel-sdk.tar.gz --draft \
+            --target "$GITHUB_SHA" --title "Marcel $version" \
+            --notes "To install it and create an app, follow the [README](https://github.com/$GH_REPO/blob/v$version/README.md)."
