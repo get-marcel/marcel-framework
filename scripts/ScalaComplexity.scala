@@ -91,7 +91,7 @@ object ScalaComplexity:
       .map("%02x".format(_))
       .mkString
 
-  private def productionScalaFiles(sourceRoots: List[String]): List[Path] =
+  private def productionScalaFiles(sourceRoots: ::[String]): List[Path] =
     sourceRoots.flatMap { sourceRoot =>
       Files
         .walk(Paths.get(sourceRoot))
@@ -102,7 +102,7 @@ object ScalaComplexity:
         .toList
     }
 
-  private def methodsAboveThreshold(sourceRoots: List[String]): List[MethodComplexity] =
+  private def methodsAboveThreshold(sourceRoots: ::[String]): List[MethodComplexity] =
     productionScalaFiles(sourceRoots)
       .flatMap { path =>
         val source = Files.readString(path)
@@ -122,12 +122,12 @@ object ScalaComplexity:
     else
       Files.readAllLines(BaselinePath).asScala.filterNot(_.startsWith("#")).filter(_.nonEmpty).toSet
 
-  private def printBaseline(sourceRoots: List[String]): Unit =
+  private def printBaseline(sourceRoots: ::[String]): Unit =
     methodsAboveThreshold(sourceRoots)
       .sortBy(method => (method.path, method.line, method.name))
       .foreach(method => println(method.baselineKey))
 
-  private def check(sourceRoots: List[String]): Unit =
+  private def check(sourceRoots: ::[String]): Unit =
     val baseline = baselineEntries()
     val highComplexityMethods = methodsAboveThreshold(sourceRoots)
     val explicitlyAllowed = highComplexityMethods.filter(hasComplexityAllowance)
@@ -173,8 +173,8 @@ object ScalaComplexity:
   @main def checkScalaComplexity(arguments: String*): Unit =
     arguments.toList match
       case List("--self-test") => selfTest()
-      case "--print-baseline" :: sourceRoots if sourceRoots.nonEmpty => printBaseline(sourceRoots)
-      case "--check" :: sourceRoots if sourceRoots.nonEmpty => check(sourceRoots)
+      case "--print-baseline" :: (sourceRoots: ::[String]) => printBaseline(sourceRoots)
+      case "--check" :: (sourceRoots: ::[String]) => check(sourceRoots)
       case _ =>
         Console.err.println(
           "Usage: ScalaComplexity.scala --self-test | (--print-baseline | --check) <source root>..."
