@@ -99,22 +99,24 @@ responses HEAD must read. A platform that copies this repository keeps the
 release number in its own source and refuses to start an app below it; a dev
 build is never refused.
 
-`contracts/floor/framework-app-served.json` records the floor with one
-payload per response variant and status of every `framework-app-served`
-endpoint, captured from the floor release's own routes and encoders. A
-bodiless status has a null body. Only a floor raise changes the file;
-generation never writes it.
+`contracts/floor/framework-app-served.json` records the floor: its release in
+`frameworkVersion`, and one payload per response variant and status of every
+`framework-app-served` endpoint, captured from that release's own routes and
+encoders. A bodiless status has a null body. Only a floor raise changes the
+file; generation never writes it.
 
 A deliberate framework break fails the floor tests, so it raises the floor in
 the same PR. To raise the floor:
 
 1. Confirm in production which live apps fall below the new floor and that the
    user accepts they stop starting.
-2. In one PR here, replace the payloads with what the new floor release
-   prints, make required the optional fields introduced at or below it, and
-   delete the code for shapes no app at or above it can send.
-3. After it merges, the platform syncs its copy and raises its release number
-   to the payload version in the same PR.
+2. In one PR here, set `frameworkVersion` to the new floor release, replace the
+   payloads with what that release prints, make required the optional fields
+   introduced at or below it, and delete the code for shapes no app at or
+   above it can send.
+3. After it merges, the platform syncs its copy and, in the same PR, raises its
+   release number to `frameworkVersion` and deletes its own code for those
+   shapes.
 
 ## Run the check
 
