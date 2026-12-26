@@ -6,6 +6,7 @@ import marcel.core.*
 
 import cats.effect.std.Semaphore
 import cats.effect.{IO, Ref, Resource}
+import fs2.Stream
 import org.sqlite.{SQLiteConfig, SQLiteOpenMode}
 
 import java.nio.channels.FileChannel
@@ -143,4 +144,4 @@ private[marcel] object CandidateEventStore:
         query: Runtime.OperatorEventLogQuery
     ): IO[List[(Long, Event)]] = withStore(_.readAdminPage(durableCursor, query))
 
-    def replaceAllWith(events: List[Event]): IO[Unit] = withStore(_.replaceAllWith(events))
+    def replaceAllWith(events: Stream[IO, Event]): IO[Unit] = withStore(_.replaceAllWith(events))

@@ -920,9 +920,9 @@ class MovableClockSpec extends munit.FunSuite:
 
 /** The per-run isolation contract's other half: a run not only gets a FRESH directory for the
   * runtime's whole storage footprint — the SQLite log with its WAL/SHM companions AND the
-  * `effect-traces.jsonl`/`snapshot.json` sidecars `Runtime.create` opens next to `dbPath` — it also
-  * removes all of it when the run ends, so a suite of hundreds of scenarios neither fills the temp
-  * directory nor interleaves two runs' traces in one shared file.
+  * `effect-traces.jsonl` sidecar `Runtime.create` opens next to `dbPath` — it also removes all of
+  * it when the run ends, so a suite of hundreds of scenarios neither fills the temp directory nor
+  * interleaves two runs' traces in one shared file.
   */
 class ThrowawayRuntimeDirectorySpec extends munit.CatsEffectSuite:
   import cats.effect.IO
@@ -936,8 +936,7 @@ class ThrowawayRuntimeDirectorySpec extends munit.CatsEffectSuite:
             "scenario.db",
             "scenario.db-wal",
             "scenario.db-shm",
-            "effect-traces.jsonl",
-            "snapshot.json"
+            "effect-traces.jsonl"
           ).map(runDirectory.resolve)
           artifacts.foreach(artifact =>
             val _ = Files.write(artifact, Array[Byte](1))

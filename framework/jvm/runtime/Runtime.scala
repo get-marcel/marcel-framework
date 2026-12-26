@@ -57,8 +57,7 @@ import marcel.runtime.store.{
   ShipQueue,
   ShipStop,
   ShipStoppedException,
-  Shipper,
-  SnapshotStore
+  Shipper
 }
 import marcel.schema.*
 import marcel.server.*
@@ -67,7 +66,6 @@ import marcel.webhooks.*
 import marcel.write.*
 import marcel.runtime.files.StoredFileUploads.LockedRound
 
-import java.nio.file.Path
 import java.time.Instant
 import scala.concurrent.duration.*
 import scala.util.control.NonFatal
@@ -791,29 +789,14 @@ object Runtime:
       appName: Option[String],
       store: EventStore,
       st: S3LeaseState,
-      tail: List[Event]
+      replayed: ReplayedLog
   ): IO[Either[PromotionFailure, Unit]] =
-    val deltaIO: IO[List[Event]] =
-      tail.lastOption match
-        case Some(last) =>
-          // A missing cursor is a materialize/store mismatch: fail loud.
-          store.eventsSince(last.envelope.id).flatMap {
-            case Some(delta) => IO.pure(delta)
-            case None =>
-              IO.raiseError(
-                new IllegalStateException(
-                  s"boot: materialized-tail cursor ${last.envelope.id.value} not found in the local " +
-                    "store after replaceAllWith — cannot compute the boot delta to ship to S3"
-                )
-              )
-          }
-        case None => store.readAll
-    deltaIO.attempt.flatMap {
+    bootWrites(replayed, store).attempt.flatMap {
       case Left(error) => IO.pure(Left(PromotionFailure.NotWritten(error)))
       case Right(Nil) => IO.pure(Right(()))
       case Right(delta) =>
-        val firstSeq = tail.size + 1L
-        val lastSeq = tail.size.toLong + delta.size.toLong
+        val firstSeq = replayed.eventCount + 1L
+        val lastSeq = replayed.eventCount + delta.size.toLong
         MarcelLog.line(
           appName,
           s"boot: shipping ${delta.size} boot-writer events to S3 under epoch ${st.bootEpoch} " +
@@ -1335,10 +1318,8 @@ object Runtime:
   private def materializeCanonicalTail(
       s3State: Option[S3LeaseState],
       store: EventStore
-  ): IO[List[Event]] =
-    s3State.fold(IO.pure(List.empty[Event]))(state =>
-      state.s3log.readContiguousTail(state.appId).flatTap(store.replaceAllWith)
-    )
+  ): IO[Unit] =
+    s3State.fold(IO.unit)(state => store.replaceAllWith(state.s3log.canonicalEvents(state.appId)))
 
   private def warnAboutOrphanedScopes(
       appName: Option[String],
@@ -1587,63 +1568,34 @@ object Runtime:
           s"boot-timing: phase=event-store-open duration_ms=${(storeT1 - storeT0).toMillis}"
         )
       )
-      // ON: rebuild the local cache from the S3 canonical tail (discarding any stale local-only
-      // tail) so replay below folds the durable log, not a possibly-ahead local one. OFF:
-      // no materialize — local replay exactly as today. `materializedTail` feeds the boot-delta ship
-      // below: the S3 tail (ON) or Nil (OFF).
+      // With S3, drop any local-only tail so replay folds the canonical log.
       tailT0 <- Resource.eval(IO.monotonic)
-      materializedTail <- Resource.eval(materializeCanonicalTail(s3State, store))
+      _ <- Resource.eval(materializeCanonicalTail(s3State, store))
       headAtBoot <- Resource.eval(s3State.traverse(_.head.get))
       tailT1 <- Resource.eval(IO.monotonic)
       _ <- Resource.eval(
         MarcelLog.line(
           opts.name,
-          s"boot-timing: S3 tail materialization ${(tailT1 - tailT0).toMillis}ms (${materializedTail.size} events)"
+          s"boot-timing: S3 tail materialization ${(tailT1 - tailT0).toMillis}ms"
         )
       )
-      readT0 <- Resource.eval(IO.monotonic)
-      events <- Resource.eval(store.readAll)
-      readT1 <- Resource.eval(IO.monotonic)
+      replayT0 <- Resource.eval(IO.monotonic)
+      replayed <- Resource.eval(ReplayedLog.of(store, defs, registry))
+      replayT1 <- Resource.eval(IO.monotonic)
       _ <- Resource.eval(
         MarcelLog.line(
           opts.name,
-          s"boot-timing: phase=event-store-read duration_ms=${(readT1 - readT0).toMillis} " +
-            s"events=${events.size}"
+          s"boot-timing: phase=event-store-replay duration_ms=${(replayT1 - replayT0).toMillis} " +
+            s"events=${replayed.eventCount}"
         )
       )
-      schemaHash = SchemaHash.of(opts.entities)
-      // Declared, not run: an unrun migration has no marker to compare.
-      declaredMigrationNames = opts.migrations.map(_.name).sorted
-      snapshotPath = SnapshotStore.pathFor(opts.dbPath)
-      // `loadedFreshSnapshot` gates the post-boot write of a new snapshot.
-      foldT0 <- Resource.eval(IO.monotonic)
-      bootFold <- Resource.eval(
-        loadSnapshotBoot(
-          opts.name,
-          events,
-          snapshotPath,
-          defs,
-          registry,
-          opts.frameworkVersion,
-          schemaHash,
-          declaredMigrationNames.toSet
-        )
-      )
-      foldT1 <- Resource.eval(IO.monotonic)
-      _ <- Resource.eval(
-        MarcelLog.line(
-          opts.name,
-          s"boot-timing: snapshot/replay fold ${(foldT1 - foldT0).toMillis}ms"
-        )
-      )
-      (initialRawDb, loadedFreshSnapshot) = bootFold
       postFoldT0 <- Resource.eval(IO.monotonic)
       // Integrity check: every MigrationRecord in the log must correspond to a Migration still
       // declared on `AppMain.migrations`. Migrations are immutable once shipped; deleting or
       // renaming one breaks replay determinism (the schema chain shifts under existing events).
       // We surface this loud at boot rather than letting projection silently produce wrong data.
       _ <- Resource.eval(
-        assertNoMissingMigrations(initialRawDb, opts.migrations)
+        assertNoMissingMigrations(replayed.state.rows, opts.migrations)
       )
       writer = store
       effectTraceLog <- EffectTraceLog.open(
@@ -1657,7 +1609,7 @@ object Runtime:
       migrated <- Resource.eval(
         runPendingMigrations(
           opts.name,
-          CommittedState.replayed(initialRawDb, events),
+          replayed.state,
           defs,
           opts.invariants,
           opts.writeConstraints,
@@ -1702,7 +1654,7 @@ object Runtime:
         )
       )
       commitBootState = bootCommit match
-        case BootCommit.ShipDelta(lease) => shipBootDelta(opts.name, store, lease, materializedTail)
+        case BootCommit.ShipDelta(lease) => shipBootDelta(opts.name, store, lease, replayed)
         case BootCommit.MoveCandidate(candidate) => candidate.replaceCanonical
         case BootCommit.InPlace => IO.pure(Right(()))
       // Runs after migrations so a migration can repair old shapes first.
@@ -1727,7 +1679,9 @@ object Runtime:
             s"duration_ms=${(validationT1 - reconciliationT1).toMillis}"
         )
       )
-      initialEventCount <- Resource.eval(eventCountAfterBoot(events, store))
+      initialEventCount <- Resource.eval(
+        bootWrites(replayed, store).map(replayed.eventCount + _.size)
+      )
       eventCountRef <- Resource.eval(CatsRef.of[IO, Long](initialEventCount))
       historyDispatcher <- Dispatcher.parallel[IO](await = true)
       booted = reconciled.copy(log = Some(EventStoreLog(writer, registry, historyDispatcher)))
@@ -1835,21 +1789,11 @@ object Runtime:
         promoted,
         writePoison,
         startJobWorker(opts, runtimeImpl, work.jobHandlers, jobDrainGate) *>
-          maybeCompactInBackground(opts.name, s3State).background.void *>
-          snapshotWriter(
-            opts,
-            snapshotPath,
-            schemaHash,
-            declaredMigrationNames,
-            loadedFreshSnapshot,
-            IO.pure(events.size),
-            writer.readAll.map(_.size),
-            runtimeImpl
-          )
+          maybeCompactInBackground(opts.name, s3State).background.void
       )
       _ <- StoredFileSweep.inBackground(
         opts,
-        materializedTail.size.toLong,
+        replayed.eventCount,
         headAtBoot,
         runtimeImpl
       )
@@ -1866,25 +1810,25 @@ object Runtime:
         MarcelLog.line(
           opts.name,
           s"boot-timing: phase=runtime-ready total_ms=${(runtimeT1 - runtimeT0).toMillis} " +
-            s"post_replay_ms=${(runtimeT1 - foldT1).toMillis} " +
-            s"snapshot_worker_ms=${(runtimeT1 - workerT1).toMillis} events=${events.size}"
+            s"post_replay_ms=${(runtimeT1 - replayT1).toMillis} events=${replayed.eventCount}"
         )
       )
     yield runtimeImpl
 
-  private def eventCountAfterBoot(initialEvents: List[Event], store: EventStore): IO[Long] =
-    initialEvents.lastOption match
-      case Some(lastInitialEvent) =>
-        store.eventsSince(lastInitialEvent.envelope.id).flatMap {
-          case Some(bootEvents) => IO.pure(initialEvents.size.toLong + bootEvents.size.toLong)
-          case None =>
-            IO.raiseError(
-              new IllegalStateException(
-                s"boot event ${lastInitialEvent.envelope.id.value} disappeared from the event store"
-              )
+  /** The events this boot appended after its replay. */
+  private def bootWrites(replayed: ReplayedLog, store: EventStore): IO[List[Event]] =
+    if replayed.eventCount == 0 then store.readAll
+    else
+      val cursor = replayed.state.cursor
+      store
+        .eventsSince(cursor)
+        .flatMap(
+          _.liftTo[IO](
+            new IllegalStateException(
+              s"boot: replayed event ${cursor.value} disappeared from the event store"
             )
-        }
-      case None => store.readAll.map(_.size.toLong)
+          )
+        )
 
   private[marcel] def validateBootState(
       defs: Map[EntityName, EntityDef[?]],
@@ -1980,51 +1924,6 @@ object Runtime:
         writer
       )
     yield timersArmed
-
-  // Cache-write failures must not stop the runtime.
-  private def snapshotWriter[AuthContext, CPorts, EPorts](
-      opts: RuntimeOptions[AuthContext, CPorts, EPorts],
-      snapshotPath: Path,
-      schemaHash: String,
-      declaredMigrations: List[String],
-      loadedFreshSnapshot: Boolean,
-      bootEventCount: IO[Int],
-      shutdownEventCount: IO[Int],
-      runtime: Runtime[IO, AuthContext, CPorts, EPorts]
-  ): Resource[IO, Unit] =
-    // Writes only past the event-count threshold; any failure is swallowed.
-    def writeIfAboveThreshold(eventCount: IO[Int]): IO[Unit] =
-      eventCount
-        .flatMap { count =>
-          if count < opts.snapshotMinEvents then IO.unit
-          else
-            runtime.publishedState.flatMap { published =>
-              SnapshotStore.write(
-                snapshotPath,
-                published.rows,
-                published.cursor,
-                opts.frameworkVersion,
-                schemaHash,
-                declaredMigrations,
-                opts.entities
-              ) *> MarcelLog.line(
-                opts.name,
-                s"wrote state snapshot at cursor=${published.cursor.value} ($count events)"
-              )
-            }
-        }
-        .attempt
-        .void
-
-    Resource.make(
-      // Acquire: kick off the boot-time write off the critical path, only if the loaded snapshot
-      // wasn't already fresh. Uses the in-memory boot count (no redundant full read). `.start.void`
-      // returns immediately — boot does not wait on it.
-      (if loadedFreshSnapshot then IO.unit else writeIfAboveThreshold(bootEventCount).start.void)
-    )(_ =>
-      // Release: best-effort finalizer refresh on clean shutdown, against a fresh live count.
-      writeIfAboveThreshold(shutdownEventCount)
-    )
 
   private def newRuntimeImpl[AuthContext, CPorts, EPorts](
       opts: RuntimeOptions[AuthContext, CPorts, EPorts],
@@ -4050,52 +3949,8 @@ object Runtime:
       ): Resource[IO, Stream[IO, PublishedCommit]] =
         topic.subscribeAwait(maxQueued)
 
-  /** Boot state from a valid snapshot plus tail, else a full replay. */
-  private[marcel] def loadSnapshotBoot(
-      name: Option[String],
-      events: List[Event],
-      snapshotPath: Path,
-      defs: Map[EntityName, EntityDef[?]],
-      registry: MigrationRegistry,
-      frameworkVersion: Option[FrameworkVersion],
-      schemaHash: String,
-      declaredMigrations: Set[String]
-  ): IO[(RawDb, Boolean)] =
-    def fullReplay(reason: String): IO[(RawDb, Boolean)] =
-      MarcelLog.line(name, s"boot: full replay of ${events.size} events ($reason)") *>
-        IO.blocking(Projection.projectAll(events, defs, registry)).map(db => (db, false))
-
-    SnapshotStore.load(snapshotPath).flatMap {
-      case None => fullReplay("no snapshot")
-      case Some(snap) =>
-        if !SnapshotStore.isValid(snap, frameworkVersion, schemaHash, declaredMigrations) then
-          fullReplay("snapshot stamps stale")
-        else
-          // A cursor absent from the log: the snapshot is from another log.
-          tailAfter(events, snap.cursor) match
-            case None => fullReplay("snapshot cursor not in log")
-            case Some(tail) =>
-              MarcelLog.line(
-                name,
-                s"boot: snapshot+tail (cursor=${snap.cursor.value} tail=${tail.size} of " +
-                  s"${events.size} events)"
-              ) *>
-                IO.blocking(Projection.projectFrom(snap.db, tail, defs, registry))
-                  .map(db => (db, true))
-    }
-
-  /** Events strictly after `cursor`, when `cursor` names an event in `events`; `None` when the id
-    * is absent (so the caller falls back to a full replay rather than mistaking "cursor unknown"
-    * for "no new events"). Mirrors `EventStore.eventsSince`'s `None`-on-unknown-cursor contract,
-    * computed over the already-read list so boot reads the log once.
-    */
-  private def tailAfter(events: List[Event], cursor: EventId): Option[List[Event]] =
-    val idx = events.indexWhere(_.envelope.id == cursor)
-    if idx < 0 then None else Some(events.drop(idx + 1))
-
   /** Read the names of every migration whose marker is already in `db`. The migration runners use
-    * this to skip migrations that have run before. (Snapshot version-pinning does NOT use this — it
-    * compares DECLARED migration sets, see `loadSnapshotBoot`/`SnapshotStore.isValid`.)
+    * this to skip migrations that have run before.
     */
   private[marcel] def appliedMigrationNames(db: RawDb): Set[String] =
     val definition = MarcelEntity.of[MigrationRecord]

@@ -5,6 +5,7 @@ import marcel.runtime.*
 import cats.effect.{IO, Resource}
 import cats.effect.syntax.all.*
 import cats.syntax.all.*
+import fs2.Stream
 import io.circe.{Codec, Decoder, Encoder}
 import io.circe.parser.decode
 import io.circe.syntax.*
@@ -24,8 +25,11 @@ import software.amazon.awssdk.http.urlconnection.UrlConnectionHttpClient
 import software.amazon.awssdk.regions.Region
 import software.amazon.awssdk.services.s3.S3Client
 
+import java.io.{BufferedReader, ByteArrayInputStream, InputStreamReader}
+import java.nio.charset.StandardCharsets.UTF_8
 import scala.annotation.tailrec
 import scala.concurrent.duration.*
+import scala.jdk.CollectionConverters.*
 import scala.jdk.DurationConverters.*
 
 // A segment is canonical once HEAD covers it; readers ignore the rest.
@@ -486,13 +490,18 @@ final class S3EventLog private (
       case Left(failure) => Left(failure)
     }
 
-  /** Replay the gap-free chain HEAD covers, in event order. */
+  /** The gap-free chain HEAD covers, in event order. It holds at most `segmentReadConcurrency`
+    * undecoded segments ahead of the consumer.
+    */
+  def canonicalEvents(uuid: String): Stream[IO, Event] =
+    Stream
+      .evalSeq(canonicalChain(uuid))
+      .parEvalMap(segmentReadConcurrency)(getSegmentBody)
+      .flatMap(decodeSegment)
+
+  /** Test convenience: [[canonicalEvents]], all in memory at once. */
   def readContiguousTail(uuid: String): IO[List[Event]] =
-    canonicalChain(uuid).flatMap { chain =>
-      getSegmentBodiesInOrder(chain)
-        .flatMap(_.traverse(b => IO.fromEither(decodeSegment(b))))
-        .map(_.flatten)
-    }
+    canonicalEvents(uuid).compile.toList
 
   private def readCanonicalHead(uuid: String): IO[Option[Head]] =
     readHead(uuid).flatMap(orRaise("GET", headKey(uuid)))
@@ -528,16 +537,24 @@ final class S3EventLog private (
 
   // Parallel reads preserve chain order so event order stays stable.
   private def getSegmentBodiesInOrder(chain: List[SegMeta]): IO[List[Array[Byte]]] =
-    chain.parTraverseN(segmentReadConcurrency)(seg =>
-      calls.segmentReads.get(seg.key).flatMap(orRaise("GET", seg.key)).flatMap {
-        case None =>
-          IO.raiseError(new IllegalStateException(s"[s3-event-log] vanished segment ${seg.key}"))
-        case Some((bytes, _)) => IO.pure(bytes)
-      }
-    )
+    chain.parTraverseN(segmentReadConcurrency)(getSegmentBody)
 
-  private def decodeSegment(bytes: Array[Byte]): Either[io.circe.Error, List[Event]] =
-    new String(bytes, "UTF-8").linesIterator.filter(_.nonEmpty).toList.traverse(decode[Event](_))
+  private def getSegmentBody(segment: SegMeta): IO[Array[Byte]] =
+    calls.segmentReads.get(segment.key).flatMap(orRaise("GET", segment.key)).flatMap {
+      case None =>
+        IO.raiseError(new IllegalStateException(s"[s3-event-log] vanished segment ${segment.key}"))
+      case Some((bytes, _)) => IO.pure(bytes)
+    }
+
+  // Compaction can merge the whole log into one segment, so decode by page.
+  private def decodeSegment(bytes: Array[Byte]): Stream[IO, Event] =
+    Stream
+      .suspend {
+        val lines = BufferedReader(InputStreamReader(ByteArrayInputStream(bytes), UTF_8)).lines()
+        Stream.fromIterator[IO](lines.iterator().asScala, EventStore.ReplayPageSize)
+      }
+      .filter(_.nonEmpty)
+      .evalMapChunk(line => IO.fromEither(decode[Event](line)))
 
   private def concatSegments(bodies: List[Array[Byte]]): Array[Byte] =
     val nonEmpty = bodies.filter(_.nonEmpty)

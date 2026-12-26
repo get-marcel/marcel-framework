@@ -82,5 +82,3 @@ object FrameworkVersion:
     parse(resourceText.trim).getOrElse(
       throw IllegalStateException(s"$ResourcePath holds '$resourceText', not a framework version")
     )
-
-  lazy val embedded: Option[FrameworkVersion] = readEmbedded(getClass.getClassLoader)

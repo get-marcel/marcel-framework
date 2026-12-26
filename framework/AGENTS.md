@@ -221,10 +221,8 @@ Application state has one canonical logical source: the append-only event histor
   in-process runtimes, and apps served with `MARCEL_PROMOTION=at-boot`, promote themselves.
 - **Development without the S3 bucket:** local SQLite is canonical. The `events` table is append-only
   on the live path, uses WAL and `synchronous=FULL`, and commits a multi-event batch atomically.
-- **Projection:** in-memory state is a pure fold of the event history, optionally seeded by a
-  validated snapshot and followed by the tail.
-- **Snapshots:** snapshots are caches, keyed by schema and migration metadata. A missing, corrupt,
-  or incompatible snapshot falls back to replay.
+- **Projection:** in-memory state is a pure fold of the event history. Boot folds the log in pages
+  and never holds it whole in memory; no copy of the state is written to disk.
 
 - **Stored uploads:** an upload under `marcel-uploads/` is referenced only while an entity's
   `FieldDef.File` field in current state holds its key; nothing else protects it. Once a day by the
@@ -272,8 +270,7 @@ only when the app is rebuilt.
   The dev hash covers the content of `inputs`, ordered by path, so equal sources hash equally on
   any machine. `inputs` lists the framework sources and the build definition. App assemblies
   include the resource, and `marcel app verify` rejects an app that ships its own.
-  `marcel.server.FrameworkVersion` (`Release | Dev`) parses it; the runtime stamps state snapshots
-  with `FrameworkVersion.embedded` and ignores one written by another version.
+  `marcel.server.FrameworkVersion` (`Release | Dev`) parses it.
 - **The app project template.** `app-project/` holds the `project.scala`, `jvm/project.scala` and
   `js/project.scala` of an app workspace; each platform template has one `@FRAMEWORK_VERSION@`
   placeholder in `using dep "dev.marcel::marcel-framework::..."`. The published POM supplies the

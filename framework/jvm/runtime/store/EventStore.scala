@@ -3,8 +3,9 @@ package marcel.runtime.store
 import marcel.runtime.*
 
 import cats.effect.std.{Dispatcher, Mutex}
-import cats.effect.{IO, Resource}
+import cats.effect.{IO, Outcome, Resource}
 import cats.syntax.either.*
+import fs2.{Chunk, Stream}
 import io.circe.parser.decode
 import io.circe.syntax.*
 import marcel.core.*
@@ -31,8 +32,22 @@ import java.sql.{Connection, DriverManager, PreparedStatement}
   * waits on another kind of read.
   */
 trait EventStore:
-  /** Every event in commit order. Boot replay reads this once. */
+  /** Every event in commit order, all in memory at once: [[foldAll]] is the bounded way to read a
+    * whole log.
+    */
   def readAll: IO[List[Event]]
+
+  /** Folds every event in commit order, holding one page of events in memory at a time. */
+  private[marcel] final def foldAll[S](initial: S)(step: (S, Event) => S): IO[S] =
+    def foldAfter(seq: Long, state: S): IO[S] =
+      readPage(seq, EventStore.ReplayPageSize).flatMap { page =>
+        page.lastOption match
+          case None => IO.pure(state)
+          case Some((lastSeq, _)) =>
+            IO(page.foldLeft(state) { case (current, (_, event)) => step(current, event) })
+              .flatMap(foldAfter(lastSeq, _))
+      }
+    foldAfter(0L, initial)
 
   /** Append a batch atomically. Durable (fsynced) when the IO completes. Returns the contiguous
     * `seq` range assigned to the batch — `Some((firstSeq, lastSeq))` — or `None` for an empty
@@ -75,15 +90,11 @@ trait EventStore:
       query: Runtime.OperatorEventLogQuery
   ): IO[List[(Long, Event)]]
 
-  /** Replace the ENTIRE store with `events`, the S3 canonical tail, in one transaction. The local
-    * SQLite is a disposable cache rebuilt from the S3 canonical tail at boot, so on a fresh box
-    * (empty) OR a same-machine restart (stale local-only tail) the local rows are discarded and
-    * re-seeded from S3. `seq` restarts at 1 (the table's `INTEGER PRIMARY KEY` rowid is reused from
-    * 1 once the table is empty — no AUTOINCREMENT), gap-free, so afterward local
-    * `maxSeq == events.size == the S3 tail's lastSeq`, and the next live append continues the
-    * global seq. Local-only; these events are ALREADY durable in S3 — never re-shipped.
+  /** Replaces the entire store with `events`, the S3 canonical log, in one transaction that stays
+    * open while the stream runs. If the stream fails or is canceled, the store keeps its old
+    * events. `seq` restarts at 1 with no gaps, so the next append continues the global seq.
     */
-  def replaceAllWith(events: List[Event]): IO[Unit]
+  def replaceAllWith(events: Stream[IO, Event]): IO[Unit]
 
 /** The store's log for positioned dbs. Blocks the calling thread. */
 private[marcel] final class EventStoreLog(
@@ -108,6 +119,8 @@ object EventStore:
     * layout changes (snapshot table, traces, generated columns) and migrate in [[open]].
     */
   private val FormatVersion = 1
+
+  private[marcel] val ReplayPageSize = 1_000
 
   def open(path: Path): Resource[IO, EventStore] =
     for
@@ -180,32 +193,23 @@ object EventStore:
               }
           }
 
-      def replaceAllWith(events: List[Event]): IO[Unit] =
+      def replaceAllWith(events: Stream[IO, Event]): IO[Unit] =
+        val replace =
+          for
+            _ <- IO.blocking(deleteAllRows(writer))
+            count <- events.chunks
+              .evalMap(chunk => IO.blocking(insertRows(writer, chunk)).as(chunk.size.toLong))
+              .compile
+              .foldMonoid
+            _ <- IO.blocking(writer.commit())
+          yield count
         writeMutex.lock.surround {
-          IO.println(s"[storage] replaceAllWith path=$path events=${events.size}") *>
-            IO.blocking {
-              // DELETE-all + re-INSERT in ONE transaction (the writer connection is autocommit=off):
-              // either the cache is fully swapped to the S3 tail or untouched. seq reseeds from 1
-              // because the emptied `INTEGER PRIMARY KEY` rowid table reuses ids from 1.
-              try
-                val del = writer.prepareStatement("DELETE FROM events")
-                try del.executeUpdate(): Unit
-                finally del.close()
-                val ins = writer.prepareStatement("INSERT INTO events (id, payload) VALUES (?, ?)")
-                try
-                  events.foreach { ev =>
-                    ins.setString(1, ev.envelope.id.value)
-                    ins.setString(2, ev.asJson.noSpaces)
-                    ins.executeUpdate(): Unit
-                  }
-                finally ins.close()
-                writer.commit()
-              catch
-                case e: Throwable =>
-                  try writer.rollback()
-                  catch case re: Throwable => e.addSuppressed(re)
-                  throw e
+          replace
+            .guaranteeCase {
+              case Outcome.Succeeded(_) => IO.unit
+              case Outcome.Errored(_) | Outcome.Canceled() => IO.blocking(writer.rollback())
             }
+            .flatMap(count => IO.println(s"[storage] replaceAllWith path=$path events=$count"))
         }
 
       def eventsSince(cursor: EventId): IO[Option[List[Event]]] =
@@ -396,6 +400,21 @@ object EventStore:
       while rows.next() do result += StoredRow(rows.getLong(1), decodePayload(rows.getString(2)))
       result.result()
     finally statement.close()
+
+  private def deleteAllRows(connection: Connection): Unit =
+    val delete = connection.prepareStatement("DELETE FROM events")
+    try delete.executeUpdate(): Unit
+    finally delete.close()
+
+  private def insertRows(connection: Connection, events: Chunk[Event]): Unit =
+    val insert = connection.prepareStatement("INSERT INTO events (id, payload) VALUES (?, ?)")
+    try
+      events.foreach { event =>
+        insert.setString(1, event.envelope.id.value)
+        insert.setString(2, event.asJson.noSpaces)
+        insert.executeUpdate(): Unit
+      }
+    finally insert.close()
 
   private def decodePayload(payload: String): Event =
     decode[Event](payload) match

@@ -368,6 +368,18 @@ class S3EventLogSpec extends CatsEffectSuite:
       tail <- log.readContiguousTail(uuid)
     yield assertEquals(tail.map(_.envelope.id.value), ids, "tail is the ordered cross-epoch log")
 
+  test("canonicalEvents reads a segment longer than one page whole and in order"):
+    val events =
+      List.tabulate(2 * EventStore.ReplayPageSize + 1)(index =>
+        evt(f"019ecc8f-c1cd-7fc2-ace1-$index%012d")
+      )
+    for
+      (log, _) <- freshLog
+      _ <- log.seedSegment(uuid, 1, 1, events.size.toLong, events)
+      _ <- coverWithHead(log, events.size.toLong)
+      read <- log.canonicalEvents(uuid).compile.toList
+    yield assertEquals(read, events)
+
   test("readContiguousTail stops at a gap (a never-shipped torn tail is simply absent)"):
     val ids = List("019ecc8f-c1cd-7fc2-ace1-f9f023163801", "019ecc8f-c1cd-7fc2-ace1-f9f023163802")
     for

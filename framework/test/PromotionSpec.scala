@@ -3,6 +3,7 @@ package marcel.test
 import java.time.{Instant, LocalDate}
 
 import cats.effect.{IO, Ref, Resource}
+import cats.syntax.all.*
 import com.comcast.ip4s.{host, port}
 import io.circe.parser.parse
 import io.circe.syntax.*
@@ -82,8 +83,7 @@ class PromotionSpec extends CatsEffectSuite:
       dbPath: Path,
       s3log: Option[S3EventLog],
       migrations: List[Migration[?]] = Nil,
-      leaseConfig: Option[S3EventLogConfig] = None,
-      snapshotMinEvents: Int = 150_000
+      leaseConfig: Option[S3EventLogConfig] = None
   ): RuntimeOptions[Unit, Unit, Unit] =
     RuntimeOptions[Unit, Unit, Unit](
       appPublicUrl = AppPublicUrl.forScenarios,
@@ -97,8 +97,7 @@ class PromotionSpec extends CatsEffectSuite:
       migrations = migrations,
       appId = Some(uuid),
       s3EventLog = s3log,
-      s3LeaseConfig = leaseConfig,
-      snapshotMinEvents = snapshotMinEvents
+      s3LeaseConfig = leaseConfig
     )
 
   private def writerWithMember(s3log: S3EventLog): IO[Unit] =
@@ -375,25 +374,23 @@ class PromotionSpec extends CatsEffectSuite:
       }
     yield ()
 
-  test("writer services such as the boot snapshot start only after promotion"):
+  test("writer services such as segment compaction start only after promotion"):
     for
-      (s3log, _) <- InMemoryS3Ops.fresh
-      _ <- writerWithMember(s3log)
-      path <- IO(JFiles.createTempDirectory("promotion-spec-snapshot-").resolve("app.db"))
-      snapshot = SnapshotStore.pathFor(path)
-      _ <- Runtime
-        .create(
-          opts(path, Some(s3log), List(AddMemberMigration), snapshotMinEvents = 0),
-          Promotion.BySupervisor
-        )
-        .use { rt =>
-          for
-            _ <- IO.sleep(300.millis)
-            isWrittenBeforePromote <- IO(JFiles.exists(snapshot))
-            _ <- rt.promote
-            _ <- IO(JFiles.exists(snapshot)).iterateUntil(identity).timeout(5.seconds)
-          yield assert(!isWrittenBeforePromote, "an unpromoted runtime wrote its boot snapshot")
-        }
+      (s3log, s3) <- InMemoryS3Ops.fresh
+      _ <- freshPath.flatMap(path =>
+        Runtime
+          .create(opts(path, Some(s3log)))
+          .use(rt => (1 to 24).toList.traverse_(n => rt.append(member(s"member-$n"))))
+      )
+      shipped <- segmentKeys(s3)
+      _ <- candidate(s3log).use { rt =>
+        for
+          _ <- IO.sleep(300.millis)
+          beforePromote <- segmentKeys(s3)
+          _ <- rt.promote
+          _ <- segmentKeys(s3).iterateUntil(_.size < shipped.size).timeout(5.seconds)
+        yield assertEquals(beforePromote, shipped, "an unpromoted runtime compacted the log")
+      }
     yield ()
 
   test("each promotion failure answers only its wire code"):

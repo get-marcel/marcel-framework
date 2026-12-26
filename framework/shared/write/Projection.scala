@@ -663,11 +663,8 @@ object Projection:
       else attempt
     }
 
-  /** Fold `events` onto a pre-existing `initial` projection, reusing the SAME `applyEvent` / `defs`
-    * / `migrations` as a full replay. This is the snapshot+tail boot path: seed `initial` from a
-    * loaded snapshot's db and fold only the events after its cursor. Using the identical fold
-    * guarantees `projectFrom(snapshot.db, tail) == projectAll(whole-log)` — same lazy-migration
-    * chain, same framework-field injection — so the snapshot is a pure cache.
+  /** Folds `events` onto `initial` as a full replay does: `projectFrom(projectAll(prefix), tail)`
+    * equals `projectAll(prefix ++ tail)`.
     */
   def projectFrom(
       initial: RawDb,

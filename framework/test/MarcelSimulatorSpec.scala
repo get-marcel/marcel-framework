@@ -709,7 +709,7 @@ class SimulatorStorageIsolationSpec extends SalonScenarioSuite:
       reached("an injected event store")
     private[marcel] def readPage(afterSeq: Long, limit: Int): IO[List[(Long, Event)]] =
       reached("an injected event store")
-    def replaceAllWith(events: List[Event]): IO[Unit] = reached("an injected event store")
+    def replaceAllWith(events: fs2.Stream[IO, Event]): IO[Unit] = reached("an injected event store")
 
   private object ForbiddenShipper extends Shipper:
     def ship(firstSeq: Long, lastSeq: Long, events: List[Event]): IO[Unit] =
