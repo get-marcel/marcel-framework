@@ -15,8 +15,8 @@ object Copy:
   val welcome = copy("Welcome!")
   val blankApp = copy("This is your blank app — nothing has been built yet.")
   val howToStart = copy(
-    "To get started, describe in the chat on the side what you want the app to do. " +
-      "The agent will ask whatever it needs and build it here on the screen."
+    "To get started, tell the agent what you want the app to do. " +
+      "The agent will ask whatever it needs and build it."
   )
   val examplesTitle = copy("A few examples to get started")
   val exampleBar = copy("\"I want to manage the orders for my bar\"")

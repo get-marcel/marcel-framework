@@ -6,7 +6,7 @@
     "\"I want to register sign-ups for an event\"": "\"Quero registrar inscrições para um evento\"",
     "A few examples to get started": "Alguns exemplos para começar",
     "This is your blank app — nothing has been built yet.": "Este é o seu app em branco — nada foi construído ainda.",
-    "To get started, describe in the chat on the side what you want the app to do. The agent will ask whatever it needs and build it here on the screen.": "Para começar, descreva no chat ao lado o que você quer que o app faça. O agente vai perguntar o que precisar e construir tudo aqui na tela.",
+    "To get started, tell the agent what you want the app to do. The agent will ask whatever it needs and build it.": "Para começar, diga ao agente o que você quer que o app faça. O agente vai perguntar o que precisar e construir tudo.",
     "Welcome!": "Boas-vindas!"
   },
   "enums": {}
