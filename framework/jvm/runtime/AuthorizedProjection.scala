@@ -16,7 +16,6 @@ import scala.util.control.NonFatal
 private[marcel] final case class AuthorizedBaseline[A](
     published: PublishedState,
     viewer: AuthorizedViewer[A],
-    visible: VisibleState,
     covers: CoverState,
     cutoffs: Map[EntityName, Instant],
     liveQueries: Map[LiveQueryKey, LiveSubscription],
@@ -103,6 +102,8 @@ private[marcel] final case class OpenedSession[A](
 private[marcel] final case class AuthorizedAdvance[A](
     baseline: AuthorizedBaseline[A],
     delta: AuthorizedDelta[A],
+    gained: Set[RowKey],
+    lost: Set[RowKey],
     incidents: List[SessionIncident]
 )
 
@@ -135,12 +136,14 @@ private[marcel] final class AuthorizedProjection[A](
       subject: Option[RefTo[User]],
       desired: Set[CoveringKey]
   ): AuthorizedBaseline[A] =
-    val (context, visible) = policy.visibleState(subject, state.db, defs)
-    val viewer = AuthorizedViewer.resolve(subject, state.db, context)
+    val viewer = policy.viewerAt(subject, state.db)
     withCovers(
-      AuthorizedBaseline(state, viewer, visible, CoverState.empty, Map.empty, Map.empty, Map.empty),
+      AuthorizedBaseline(state, viewer, CoverState.empty, Map.empty, Map.empty, Map.empty),
       desired
     )
+
+  private def rowsOf(baseline: AuthorizedBaseline[A]): ViewerRows =
+    policy.viewerRows(baseline.viewer, baseline.published.db, defs)
 
   /** Invalid covers leave the baseline unchanged; Latest windows clamp to MaxLatestWindow. */
   def hydrate(
@@ -156,12 +159,12 @@ private[marcel] final class AuthorizedProjection[A](
         (
           baseline.copy(histories = baseline.histories.updated(history, held)),
           Some(
-            positioned(Hydrated.History(held.answer(history, canSee(baseline.visible, history))))
+            positioned(Hydrated.History(held.answer(history, canSee(rowsOf(baseline), history))))
           )
         )
       case None =>
         normalize(key).fold((baseline, Option.empty[PositionedHydration])) { normalized =>
-          val (rows, isExhausted, cutoff) = hydrationRows(baseline.visible, normalized)
+          val (rows, isExhausted, cutoff) = hydrationRows(rowsOf(baseline), normalized)
           (
             addCover(baseline, normalized, isExhausted, cutoff),
             Some(positioned(Hydrated.Rows(normalized, isExhausted, rows)))
@@ -227,7 +230,7 @@ private[marcel] final class AuthorizedProjection[A](
       desired: Iterable[CoveringKey]
   ): AuthorizedBaseline[A] =
     desired.flatMap(normalize).foldLeft(baseline) { (current, key) =>
-      val (_, isExhausted, cutoff) = hydrationRows(current.visible, key)
+      val (_, isExhausted, cutoff) = hydrationRows(rowsOf(current), key)
       addCover(current, key, isExhausted, cutoff)
     }
 
@@ -279,9 +282,10 @@ private[marcel] final class AuthorizedProjection[A](
     )
 
   def snapshot(baseline: AuthorizedBaseline[A]): AuthorizedSnapshot[A] =
-    val rows = baseline.visible.toRawDb.filter((entity, _) => defs.get(entity).forall(!_.unbounded))
+    val readable = rowsOf(baseline)
+    val rows = readable.ofEntities(entity => defs.get(entity).forall(!_.unbounded))
     val coveredRows = baseline.covers.keys.foldLeft(rows) { (rows, key) =>
-      val (supplement, _, _) = hydrationRows(baseline.visible, key)
+      val (supplement, _, _) = hydrationRows(readable, key)
       supplement.foldLeft(rows) { case (rows, (entity, additions)) =>
         rows.updated(entity, rows.getOrElse(entity, Map.empty) ++ additions)
       }
@@ -293,7 +297,7 @@ private[marcel] final class AuthorizedProjection[A](
       baseline.viewer,
       baseline.covers,
       LiveQueryResults(baseline.liveQueries.view.mapValues(_.outcome).toMap),
-      records(baseline.histories, baseline.visible)
+      records(baseline.histories, readable)
     )
 
   /** Reuse excludes historical Latest windows and ByRef sets without complete collection coverage.
@@ -362,10 +366,9 @@ private[marcel] final class AuthorizedProjection[A](
       state: AuthorizedBaseline[A],
       online: Option[Set[String]]
   ): List[SyncServerFrame[A]] =
+    val readable = rowsOf(state)
     online.toList.map(ids =>
-      SyncServerFrame.PresenceSnapshot(
-        ids.intersect(state.visible.rows.keysIterator.map(_.ref.value).toSet)
-      )
+      SyncServerFrame.PresenceSnapshot(ids.filter(id => readable.containsId(Ref(id))))
     )
 
   /** Rebase replaces coverage and watched keys before later publications; duplicates emit no
@@ -386,14 +389,11 @@ private[marcel] final class AuthorizedProjection[A](
       val advanced = advance(state, subject, publication)
       val next = advanced.baseline
       val presence = online.toList.flatMap { online =>
-        val gained = next.visible.rows.keySet -- state.visible.rows.keySet
-        val lost = state.visible.rows.keySet -- next.visible.rows.keySet
-        gained.toList
+        advanced.gained.toList
           .map(_.ref.value)
           .filter(online.contains)
-          .map(id => SyncServerFrame.PresenceDelta(id, connected = true)) ++ lost.toList.map(key =>
-          SyncServerFrame.PresenceDelta(key.ref.value, connected = false)
-        )
+          .map(id => SyncServerFrame.PresenceDelta(id, connected = true)) ++ advanced.lost.toList
+          .map(key => SyncServerFrame.PresenceDelta(key.ref.value, connected = false))
       }
       AuthorizedSessionStep(
         next,
@@ -437,7 +437,7 @@ private[marcel] final class AuthorizedProjection[A](
       AuthorizedSessionStep(state.copy(liveQueries = state.liveQueries - key), Nil, Nil)
     case AuthorizedSessionInput.Presence(id, isConnected) =>
       val frames = Option
-        .when(online.isDefined && state.visible.rows.keysIterator.exists(_.ref.value == id))(
+        .when(online.isDefined && rowsOf(state).containsId(Ref(id)))(
           SyncServerFrame.PresenceDelta(id, isConnected)
         )
         .toList
@@ -453,20 +453,12 @@ private[marcel] final class AuthorizedProjection[A](
       subject: Option[RefTo[User]],
       publication: PublishedCommit
   ): AuthorizedAdvance[A] =
-    val (patch, context, visible) = policy.patchForCommit(
-      subject,
-      baseline.viewer.authContext,
-      baseline.visible,
-      publication.commit,
-      defs
-    )
+    val change = policy.viewerChange(subject, baseline.viewer, publication.commit, defs)
+    val viewer = change.viewer
     val published = PublishedState(publication.commit.afterState, publication.position)
-    val viewer = AuthorizedViewer.resolve(subject, published.db, context)
-    val next = baseline.copy(
-      published = published,
-      viewer = viewer,
-      visible = visible
-    )
+    val next = baseline.copy(published = published, viewer = viewer)
+    val readableBefore = rowsOf(baseline)
+    val readable = rowsOf(next)
     val hasViewerChanged = viewer != baseline.viewer
     val isSameState = publication.commit.after eq baseline.published.rows
     val reruns = next.liveQueries.toList.sortBy((key, _) => key).collect {
@@ -485,7 +477,7 @@ private[marcel] final class AuthorizedProjection[A](
     val changedHistories = histories.filter((key, held) =>
       !baseline
         .histories(key)
-        .answersAlike(canSee(baseline.visible, key), held, canSee(visible, key))
+        .answersAlike(canSee(readableBefore, key), held, canSee(readable, key))
     )
     AuthorizedAdvance(
       next.copy(
@@ -497,11 +489,13 @@ private[marcel] final class AuthorizedProjection[A](
         baseline.covers,
         baseline.cutoffs,
         publication,
-        patch,
+        change.patch,
         viewer,
         LiveQueryResults(changed.toMap),
-        records(changedHistories, visible)
+        records(changedHistories, readable)
       ),
+      change.gained,
+      change.lost,
       reruns.flatMap((_, _, evaluation) => evaluation.error) ++
         failedSince(baseline.histories, histories)
     )
@@ -534,7 +528,7 @@ private[marcel] final class AuthorizedProjection[A](
       effects: List[AwaitedEffectReceipt],
       desired: Set[CoveringKey]
   ): SyncCommandResponse[A] =
-    val causalPatch = policy.patchOfCommit(subject, causal, defs)
+    val causalPatch = policy.patchForCommit(subject, causal, defs)
     def receiptFor(context: A): (CommandReceipt, Set[CoveringKey.Slice]) =
       causalReceipt(current, subject, context, causal, requestId, effects, causalPatch)
     causal.publication match
@@ -577,7 +571,7 @@ private[marcel] final class AuthorizedProjection[A](
       requestId: ClientReqId,
       effects: List[AwaitedEffectReceipt]
   ): RecoveredCommand.Confirmed =
-    val patch = policy.patchOfCommit(Some(subject), causal, defs)
+    val patch = policy.patchForCommit(Some(subject), causal, defs)
     val (receipt, covers) =
       causalReceipt(
         current.published,
@@ -651,12 +645,12 @@ private[marcel] object AuthorizedProjection:
 
   private def records(
       histories: Map[CoveringKey.History, HeldHistory],
-      visible: VisibleState
+      readable: ViewerRows
   ): List[RecordHistory] =
-    sorted(histories).map((key, held) => held.answer(key, canSee(visible, key)))
+    sorted(histories).map((key, held) => held.answer(key, canSee(readable, key)))
 
-  private def canSee(visible: VisibleState, key: CoveringKey.History): Boolean =
-    visible.rows.contains(RowKey(key.entity, key.ref))
+  private def canSee(readable: ViewerRows, key: CoveringKey.History): Boolean =
+    readable.contains(RowKey(key.entity, key.ref))
 
   private def sorted(
       histories: Map[CoveringKey.History, HeldHistory]
@@ -678,6 +672,9 @@ private[marcel] object AuthorizedProjection:
       error: Option[LiveQueryError]
   )
 
+  private val newestFirst: Ordering[(Ref, EntityInstance)] =
+    latestWindowOrder.on((ref, row) => (readCreatedAt(row), ref.value))
+
   /** `cutoffs` with `cutoff` added for `entity`; several `Latest` windows keep the oldest. */
   private[marcel] def withOldestCutoff(
       cutoffs: Map[EntityName, Instant],
@@ -688,34 +685,34 @@ private[marcel] object AuthorizedProjection:
 
   /** Authorized rows, exhaustion, and a `Latest` window's cutoff: the epoch once exhausted. */
   private[marcel] def hydrationRows(
-      visible: VisibleState,
+      readable: ViewerRows,
       key: CoveringKey.Slice
   ): (DbRows, Boolean, Option[Instant]) =
     key match
       case CoveringKey.ByRef(entity, field, ref) =>
-        val rows = visible.rows.collect {
-          case (rk, row)
-              if rk.entity == entity &&
-                row.get(field).flatMap(_.asString).contains(ref.value) =>
-            rk.ref -> row
-        }
+        val rows = readable.matching(
+          entity,
+          _.get(field).flatMap(_.asString).contains(ref.value)
+        )
         (if rows.isEmpty then Map.empty else Map(entity -> rows), false, None)
       case CoveringKey.Row(entity, ref) =>
-        visible.rows.get(RowKey(entity, ref)) match
+        readable.row(RowKey(entity, ref)) match
           case Some(row) => (Map(entity -> Map(ref -> row)), false, None)
           case None => (Map.empty, false, None)
       case CoveringKey.Latest(entity, n) =>
-        val all = visible.rows.collect { case (rk, row) if rk.entity == entity => rk.ref -> row }
-        val window = all.toList
-          .sortBy { case (ref, row) => (readCreatedAt(row), ref.value) }(using latestWindowOrder)
-          .take(n)
-        val rows = window.toMap
-        val isExhausted = all.size <= n
+        // One row past the window tells whether it holds every readable row.
+        val newest = readable.first(entity, n + 1)(using newestFirst)
+        val window = newest.take(n)
+        val isExhausted = newest.sizeIs <= n
         val cutoff =
           if isExhausted then Instant.EPOCH
           else
             window.lastOption.map { case (_, row) => readCreatedAt(row) }.getOrElse(Instant.EPOCH)
-        (if rows.isEmpty then Map.empty else Map(entity -> rows), isExhausted, Some(cutoff))
+        (
+          if window.isEmpty then Map.empty else Map(entity -> window.toMap),
+          isExhausted,
+          Some(cutoff)
+        )
 
   /** Keeps rows in any installed cover and deletes rows that leave every cover. Deletes use both
     * commit states; an unknown row's delete is kept because it is harmless for an absent row.

@@ -135,16 +135,16 @@ class ReadPredicateSpec extends FunSuite:
       before: RawDb,
       after: RawDb,
       event: Event
-  ): (DbPatch, VisibleState) =
-    val (authContext, visible) = policy.visibleState(None, TypedDb.detached(before), defs)
-    val (patch, _, nextVisible) = policy.patchForCommit(
+  ): (DbPatch, RawDb) =
+    val patch = policy.patchForCommit(
       actor = None,
-      previousAuthContext = authContext,
-      previous = visible,
       commit = Commit(List(event), before, after, EventId("base"), EventId("cursor")),
       defs = defs
     )
-    (patch, nextVisible)
+    (patch, DbPatch.applyTo(policy.visibleDb(None, TypedDb.detached(before), defs), patch))
+
+  private def holds(rows: RawDb, entity: EntityName, ref: Ref): Boolean =
+    rows.get(entity).exists(_.contains(ref))
 
   // The load-bearing staleness repro
   // Both policies express the same rule: "a task is visible while its project is shared".
@@ -177,12 +177,12 @@ class ReadPredicateSpec extends FunSuite:
     // The live patch MISSES the task delete: only the project row was touched, no dependency
     // edge exists, so the task never enters the candidate set...
     assertEquals(patch.deletes.getOrElse(taskEntity, Set.empty), Set.empty[Ref])
-    assert(nextVisible.rows.contains(RowKey(taskEntity, task1)), "live state keeps the stale task")
+    assert(holds(nextVisible, taskEntity, task1), "live state keeps the stale task")
 
     // ...while a fresh snapshot (page reload) correctly hides it. That divergence is the bug.
-    val (_, fresh) =
-      policyWithTaskRule(opaqueLyingRule).visibleState(None, TypedDb.detached(after), defs)
-    assert(!fresh.rows.contains(RowKey(taskEntity, task1)), "fresh snapshot hides the task")
+    val fresh =
+      policyWithTaskRule(opaqueLyingRule).visibleDb(None, TypedDb.detached(after), defs)
+    assert(!holds(fresh, taskEntity, task1), "fresh snapshot hides the task")
 
   test("viaRef emits the task delete with zero invalidation declared anywhere"):
     val before = db(projectShared = true)
@@ -191,11 +191,11 @@ class ReadPredicateSpec extends FunSuite:
       patchFor(policyWithTaskRule(viaRefRule), before, after, projectSharedChanged(false))
 
     assertEquals(patch.deletes.getOrElse(taskEntity, Set.empty), Set(task1))
-    assert(!nextVisible.rows.contains(RowKey(taskEntity, task1)))
+    assert(!holds(nextVisible, taskEntity, task1))
 
-    val (_, fresh) =
-      policyWithTaskRule(viaRefRule).visibleState(None, TypedDb.detached(after), defs)
-    assertEquals(nextVisible.rows.keySet, fresh.rows.keySet, "live state matches fresh snapshot")
+    val fresh =
+      policyWithTaskRule(viaRefRule).visibleDb(None, TypedDb.detached(after), defs)
+    assertEquals(nextVisible, fresh, "live state matches fresh snapshot")
 
   test("viaRef emits the task upsert on the reveal direction (false -> true)"):
     val before = db(projectShared = false)
@@ -204,7 +204,7 @@ class ReadPredicateSpec extends FunSuite:
       patchFor(policyWithTaskRule(viaRefRule), before, after, projectSharedChanged(true))
 
     assert(patch.upserts.getOrElse(taskEntity, Map.empty).contains(task1))
-    assert(nextVisible.rows.contains(RowKey(taskEntity, task1)))
+    assert(holds(nextVisible, taskEntity, task1))
 
   // Nested hops: task -> project -> org
 
@@ -224,7 +224,7 @@ class ReadPredicateSpec extends FunSuite:
       patchFor(policyWithTaskRule(nestedRule), before, after, orgOpenChanged(false))
 
     assertEquals(patch.deletes.getOrElse(taskEntity, Set.empty), Set(task1))
-    assert(!nextVisible.rows.contains(RowKey(taskEntity, task1)))
+    assert(!holds(nextVisible, taskEntity, task1))
 
   test("nested viaRef: reveal direction upserts the task when the org reopens"):
     val before = db(orgOpen = false)
@@ -298,13 +298,11 @@ class ReadPredicateSpec extends FunSuite:
       version = Version(1)
     )
 
-    val (authContext, visible) = policy.visibleState(Some(userA), TypedDb.detached(before), defs)
-    assert(!visible.rows.contains(RowKey(taskEntity, task1)), "no scope yet -> task hidden")
+    val visible = policy.visibleDb(Some(userA), TypedDb.detached(before), defs)
+    assert(!holds(visible, taskEntity, task1), "no scope yet -> task hidden")
 
-    val (patch, _, nextVisible) = policy.patchForCommit(
+    val patch = policy.patchForCommit(
       actor = Some(userA),
-      previousAuthContext = authContext,
-      previous = visible,
       commit = Commit(List(scopeGranted), before, after, EventId("base-g"), EventId("cursor-g")),
       defs = defs
     )
@@ -313,7 +311,6 @@ class ReadPredicateSpec extends FunSuite:
       patch.upserts.getOrElse(taskEntity, Map.empty).contains(task1),
       s"scope grant must reveal the gated row on the live connection; got $patch"
     )
-    assert(nextVisible.rows.contains(RowKey(taskEntity, task1)))
 
   // viaRefOptional
 
@@ -344,30 +341,30 @@ class ReadPredicateSpec extends FunSuite:
         )
 
   test("viaRefOptional: absent ref means hidden"):
-    val (_, visible) =
-      docPolicy(optionalRule).visibleState(
+    val visible =
+      docPolicy(optionalRule).visibleDb(
         None,
         TypedDb.detached(docDb(withProject = false)),
         defs
       )
-    assert(!visible.rows.contains(RowKey(docEntity, doc1)))
+    assert(!holds(visible, docEntity, doc1))
 
   test("viaRefOptional: present ref delegates to the inner predicate"):
     val policy = docPolicy(optionalRule)
-    val (_, sharedVisible) =
-      policy.visibleState(
+    val sharedVisible =
+      policy.visibleDb(
         None,
         TypedDb.detached(docDb(withProject = true, projectShared = true)),
         defs
       )
-    assert(sharedVisible.rows.contains(RowKey(docEntity, doc1)))
-    val (_, unsharedVisible) =
-      policy.visibleState(
+    assert(holds(sharedVisible, docEntity, doc1))
+    val unsharedVisible =
+      policy.visibleDb(
         None,
         TypedDb.detached(docDb(withProject = true, projectShared = false)),
         defs
       )
-    assert(!unsharedVisible.rows.contains(RowKey(docEntity, doc1)))
+    assert(!holds(unsharedVisible, docEntity, doc1))
 
   test("viaRefOptional: .or(where(absent)) opens unparented rows"):
     val openWhenUnparented = ReadRule.fromPredicate(
@@ -377,13 +374,13 @@ class ReadPredicateSpec extends FunSuite:
         )
         .or(ReadPredicate.where(_.projectId.isEmpty))
     )
-    val (_, visible) =
-      docPolicy(openWhenUnparented).visibleState(
+    val visible =
+      docPolicy(openWhenUnparented).visibleDb(
         None,
         TypedDb.detached(docDb(withProject = false)),
         defs
       )
-    assert(visible.rows.contains(RowKey(docEntity, doc1)))
+    assert(holds(visible, docEntity, doc1))
 
   // Rendered visibility report
 

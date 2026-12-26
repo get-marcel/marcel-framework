@@ -321,7 +321,7 @@ class CommandPatchVisibilitySpec extends ScalaCheckSuite:
   property("a commit's patch turns what the caller saw into exactly what they may see now"):
     forAll(history, actor) { (history, subject) =>
       val patch =
-        policy.patchOfCommit(subject, commitOf(history.before, history.after), defs)
+        policy.patchForCommit(subject, commitOf(history.before, history.after), defs)
       val seenBefore = visibleRows(subject, history.before)
       val seenAfter = visibleRows(subject, history.after)
       assertEquals(patched(seenBefore, patch), seenAfter)
@@ -334,14 +334,63 @@ class CommandPatchVisibilitySpec extends ScalaCheckSuite:
       )
     }
 
-  property("a commit's patch equals the one computed from the caller's whole visible state"):
-    forAll(history, actor) { (history, subject) =>
-      val commit = commitOf(history.before, history.after)
-      val (context, visible) = policy.visibleState(subject, commit.beforeDb, defs)
-      val (expected, _, _) =
-        policy.patchForCommit(subject, context, visible, commit, defs)
-      assertEquals(policy.patchOfCommit(subject, commit, defs), expected)
+  property("a session that keeps no rows still turns every commit into exactly what changed"):
+    val changes = Gen.choose(1, 6).flatMap(Gen.listOfN(_, Gen.choose(0, 3))).flatMap { sizes =>
+      Gen.sequence[List[List[Change]], List[Change]](sizes.map(Gen.listOfN(_, change)))
     }
+    forAll(changes, actor) { (commits, subject) =>
+      val states = commits
+        .scanLeft(fullDb)(applied)
+        .zipWithIndex
+        .map((rows, index) => published(rows, index + 1))
+      val opened = policy.viewerAt(subject, states.head.db)
+      val _ = states.zip(states.tail).foldLeft((opened, visibleRows(subject, states.head))) {
+        case ((viewer, held), (before, after)) =>
+          val change = policy.viewerChange(subject, viewer, commitOf(before, after), defs)
+          val readable = visibleRows(subject, after)
+          assertEquals(patched(held, change.patch), readable)
+          assertEquals(change.gained, readable.keySet -- held.keySet)
+          assertEquals(change.lost, held.keySet -- readable.keySet)
+          assertEquals(change.viewer, policy.viewerAt(subject, after.db))
+          (change.viewer, readable)
+      }
+    }
+
+  property("a viewer's rows answer every read as their whole visible db would"):
+    val newestFirst = Ordering.by[(Ref, EntityInstance), String]((ref, _) => ref.value).reverse
+    forAll(history, actor, Gen.choose(1, 4)) { (history, subject, count) =>
+      val state = history.after
+      val readable = policy.viewerRows(policy.viewerAt(subject, state.db), state.db, defs)
+      val whole = policy.visibleDb(subject, state.db, defs)
+      val wholeRows = rowsOf(whole)
+      rowsOf(state.rows).keys.foreach { key =>
+        assertEquals(readable.row(key), wholeRows.get(key))
+        assertEquals(readable.contains(key), wholeRows.contains(key))
+        assertEquals(readable.containsId(key.ref), wholeRows.keySet.exists(_.ref == key.ref))
+      }
+      val wanted = projects.head.asJson
+      def isWanted(row: EntityInstance): Boolean = row.get("projectId").contains(wanted)
+      defs.keys.foreach { entity =>
+        val rows = whole.getOrElse(entity, Map.empty)
+        assertEquals(readable.matching(entity, isWanted), rows.filter((_, row) => isWanted(row)))
+        assertEquals(
+          readable.first(entity, count)(using newestFirst),
+          rows.toList.sorted(using newestFirst).take(count)
+        )
+      }
+      assertEquals(readable.ofEntities(_ == taskName), whole.filter((name, _) => name == taskName))
+    }
+
+  test("the first rows of an entity run its rule on no row past the last one taken"):
+    val checked = scala.collection.mutable.ListBuffer.empty[Ref]
+    val counting = Rules(checked += _)
+    val db = published(fullDb, 1).db
+    val byRef = Ordering.by[(Ref, EntityInstance), String]((ref, _) => ref.value)
+    val taken = counting
+      .viewerRows(counting.viewerAt(Some(caller), db), db, defs)
+      .first(projectName, 2)(using byRef)
+    assertEquals(taken.map(_._1), projects.take(2).map(_.toRef))
+    assertEquals(checked.toList, projects.take(2).map(_.toRef))
 
   property(
     "a command's answer carries nothing its caller may not read now and its receipt misses nothing"
@@ -451,7 +500,7 @@ class CommandPatchVisibilitySpec extends ScalaCheckSuite:
     val changed: Change = RowKey(projectName, renamed.toRef) ->
       Some(row(Project(renamed, epoch, epoch, orgs(1), isPrivate = true)))
     val after = published(applied(fullDb, List(changed)), 2)
-    val patch = counting.patchOfCommit(
+    val patch = counting.patchForCommit(
       Some(caller),
       commitOf(before, after),
       defs

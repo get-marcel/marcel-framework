@@ -125,7 +125,9 @@ standalone `ReadPredicate` its `[Schema, AuthContext, Row]` (plus the target for
 Rules for choosing the predicate (NEVER write a visibility rule as a raw
 `ctx.db`-reading lambda — live WS connections would silently keep stale rows):
 
-- row-local condition: `ReadPredicate.where(_.published)`;
+- row-local condition: `ReadPredicate.where(_.published)`; never read the
+  clock in it, since no commit marks the moment and open pages keep the row.
+  Have a temporal rule write the change to the row (`temporal-rules` skill);
 - viewer facts (role, org membership): precompute them in `AuthContext`, read
   with `ReadPredicate.auth((row, auth) => ...)` — this includes reverse joins
   ("a Membership row links the actor to this row");
