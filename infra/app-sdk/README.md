@@ -43,10 +43,15 @@ it, whatever version those files name.
 
 ## License
 
-Marcel is under the [Functional Source License 1.1](LICENSE), which becomes
-Apache 2.0 two years after each release. The files `marcel new` copies into your
-app are under [MIT-0](LICENSES/MIT-0.txt), so the app's code is yours. The app
-`marcel build` makes contains Marcel; keep the notices in `app.jar` and
+Marcel is under the Functional Source License 1.1 (`LICENSE`), which becomes
+Apache 2.0 two years after each release.
+
+Everything `marcel new` writes, which comes from `framework/.skeleton` and
+`framework/app-project`, is under MIT-0 (`LICENSES/MIT-0.txt`), so the app's code
+is yours. Its theme files use theme values from shadcn/ui, under the MIT License.
+`THIRD-PARTY-NOTICES.md` lists code from others.
+
+The app `marcel build` makes contains Marcel; keep the notices in `app.jar` and
 `web/app.js` when you distribute it.
 
 ## Pack it, from the Marcel repository

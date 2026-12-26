@@ -20,8 +20,11 @@ process.stdout.write(JSON.stringify({
 }));
 ')"
 
-NOTICE="/*! tailwind-merge 2.6.0
+NOTICE="/*! tailwind-merge
 $(cat tailwind-merge-LICENSE.md)
+
+clsx, used through tailwind-merge
+$(cat clsx-LICENSE.md)
 */"
 node_modules/.bin/esbuild index.ts --define:frameworkTheme="$THEME" --bundle --minify --format=iife \
   --global-name=MarcelTailwindMerge \
