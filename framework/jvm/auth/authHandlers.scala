@@ -162,13 +162,11 @@ object ChangePasswordHandler
   *   - `false` (legacy): `validate` also refuses once ANY `User` exists and `handle` always
   *     creates. `scopes` is the full registry (superuser) — the closed-registration- only flow.
   *   - `true` (claim): `validate` also refuses once some existing user already holds ALL of
-  *     `scopes` (`ALREADY_BOOTSTRAPPED` — "the owner already exists"). `handle` does
-  *     find-or-create: an email that already matches a `User` gets `scopes` GRANTED onto it (any
-  *     `hashedPassword` in the args is ignored — the user keeps whatever credential it already
-  *     has); a new email gets a freshly created row carrying `scopes`, same as legacy. This is what
-  *     lets an open- registration app (participants can register before the operator claims
-  *     ownership) still name a privileged owner, and lets a closed app grant a non-superuser scope
-  *     set.
+  *     `scopes` (`ALREADY_BOOTSTRAPPED` — "the owner already exists"), and refuses an email whose
+  *     account is disabled or has only a password, whatever `hashedPassword` carries. `handle` does
+  *     find-or-create: any other existing account gets `scopes` GRANTED onto it, keeps its
+  *     credentials and ignores `hashedPassword`; a new email gets a freshly created row carrying
+  *     `scopes`, same as legacy.
   *
   * `scopes` is computed by the route from the app's `ScopeRegistry`/`firstAdminScopes` (never from
   * client input), so a caller cannot smuggle in scopes outside the registry — and the writer would
@@ -199,36 +197,50 @@ object BootstrapFirstAdminCommand extends CommandSpec[Any, Any, BootstrapFirstAd
       db: TypedDb[Any],
       clock: Clock
   ): List[OperationError] =
-    val alreadyBootstrapped =
-      BuilderBootstrap.hasCompleted(using db) || (
-        if args.claimByScopes then Users.existsHoldingAll(args.scopes)(using db)
-        else Users.count(using db) > 0
-      )
-    if alreadyBootstrapped then
+    given TypedDb[Any] = db
+    if args.claimByScopes then claimRefusal(args.email, args.scopes).map(_.error).toList
+    else if BuilderBootstrap.hasCompleted || Users.count > 0 then
       List(
         OperationError.Conflict(
           field = None,
           code = FrameworkErrors.AlreadyBootstrapped,
-          message = Message(
-            if args.claimByScopes then FrameworkCopy.ownerAlreadyExists
-            else FrameworkCopy.firstAdminAlreadyExists
-          )
-        )
-      )
-    // Claiming onto a soft-disabled account is refused rather than silently granted: a disabled
-    // holder doesn't count for `existsHoldingAll`, so the grant would never flip the app to
-    // "claimed" — the banner would stay up and every retry would re-grant onto a dead account.
-    else if args.claimByScopes &&
-      Users.findByEmail(args.email)(using db).exists(u => !u.isActive)
-    then
-      List(
-        OperationError.Conflict(
-          field = None,
-          code = FrameworkErrors.UserDisabled,
-          message = Message(FrameworkCopy.accountDisabled)
+          message = Message(FrameworkCopy.firstAdminAlreadyExists)
         )
       )
     else Nil
+
+  private[auth] enum ClaimRefusal(code: String, message: Message):
+    case AlreadyBootstrapped
+        extends ClaimRefusal(
+          FrameworkErrors.AlreadyBootstrapped,
+          Message(FrameworkCopy.ownerAlreadyExists)
+        )
+    case AccountDisabled
+        extends ClaimRefusal(FrameworkErrors.UserDisabled, Message(FrameworkCopy.accountDisabled))
+    case OwnershipUnproven
+        extends ClaimRefusal(
+          "ACCOUNT_OWNERSHIP_UNPROVEN",
+          Message(FrameworkCopy.accountOwnershipUnproven)
+        )
+
+    def error: OperationError = OperationError.Conflict(field = None, code, message)
+
+  private[auth] def claimRefusal(email: Email, scopes: PermissionScopes)(using
+      TypedDb[Any]
+  ): Option[ClaimRefusal] =
+    if BuilderBootstrap.hasCompleted || Users.existsHoldingAll(scopes) then
+      Some(ClaimRefusal.AlreadyBootstrapped)
+    else
+      Users.findByEmail(email).flatMap { user =>
+        if !user.isActive then Some(ClaimRefusal.AccountDisabled)
+        else
+          // A password proves nothing: a stranger's open session outlives a reset.
+          val emailMatch = OAuthLinkPolicy.emailMatchOf(UserCredentials.find(user.id))
+          Option.when(emailMatch == OAuthLinkPolicy.EmailMatch.PasswordOnly)(
+            ClaimRefusal.OwnershipUnproven
+          )
+      }
+
   def optimisticHint(args: BootstrapFirstAdminCommand, db: TypedDb[Any]): List[EventDraft] = Nil
 
 final class BootstrapFirstAdminHandler(

@@ -1639,10 +1639,37 @@ class AuthRoutesSpec extends CatsEffectSuite:
           s"registry), got: $scopes"
       )
 
-  test(
-    "POST /__marcel/auth/bootstrap in claim mode is allowed on an open-registration app and grants an " +
-      "already-registered email, keeping its password"
-  ):
+  private def scopesOf(response: Response[IO]): IO[Set[String]] =
+    response
+      .as[Json]
+      .map(
+        _.hcursor
+          .downField("user")
+          .downField("scopes")
+          .get[Set[String]]("values")
+          .getOrElse(fail("the response carries no user scopes"))
+      )
+
+  test("a claim on an open-registration app grants an account that signed in with Google"):
+    for
+      (app, _) <- stand(
+        allowPublicRegistration = true,
+        bootstrapToken = Some("tok-secret"),
+        scopeRegistry = organizerRegistry,
+        handlers = List(pingHandler),
+        enabledLoginMethods = Set(LoginMethod.EmailPassword, LoginMethod.Google),
+        broker = Some(testBroker),
+        firstAdminScopes = firstAdminOrganizer
+      )
+      assertion = AuthTestSupport.brokerAssertion("google", "g-1", "owner@x.com")
+      _ <- app.run(oauthCompleteRequest(assertion))
+      claimed <- app.run(bootstrapShellRequest("tok-secret", "owner@x.com"))
+      scopes <- scopesOf(claimed)
+    yield
+      assertEquals(claimed.status, Status.Ok)
+      assertEquals(scopes, Set("Organizador"))
+
+  test("a claim grants nothing to a stranger who registered the builder's email first"):
     for
       (app, _) <- stand(
         allowPublicRegistration = true,
@@ -1651,24 +1678,41 @@ class AuthRoutesSpec extends CatsEffectSuite:
         handlers = List(pingHandler),
         firstAdminScopes = firstAdminOrganizer
       )
-      // Registers as an ordinary participant first (open registration) — the operator claims
-      // ownership of that SAME account afterwards, through the banner.
-      _ <- app.run(registerRequest("owner@x.com", "original-pw12"))
-      resp <- app.run(bootstrapRequest("tok-secret", "owner@x.com", "ignored-entirely"))
-      json <- resp.as[Json]
-      // The original password must still work — the grant path never touches hashedPassword.
-      loginResp <- app.run(loginRequest("owner@x.com", "original-pw12"))
+      _ <- app.run(registerRequest("owner@x.com", "stranger-pw12"))
+      refusals <- List(
+        bootstrapShellRequest("tok-secret", "owner@x.com"),
+        bootstrapRequest("tok-secret", "owner@x.com", "builder-pw12"),
+        bootstrapRequest("tok-secret", "owner@x.com", "stranger-pw12")
+      ).traverse(request => app.run(request).flatMap(r => r.as[Json].map(r.status -> _)))
+      strangerScopes <- app.run(loginRequest("owner@x.com", "stranger-pw12")).flatMap(scopesOf)
+      otherEmail <- app.run(bootstrapRequest("tok-secret", "builder@x.com", "builder-pw12"))
+      builderScopes <- scopesOf(otherEmail)
     yield
-      assertEquals(resp.status, Status.Ok)
-      val scopes = json.hcursor
-        .downField("user")
-        .downField("scopes")
-        .downField("values")
-        .as[Set[String]]
-        .toOption
-        .getOrElse(Set.empty)
-      assert(scopes.contains("Organizador"), s"expected Organizador granted, got: $scopes")
-      assertEquals(loginResp.status, Status.Ok, "the pre-existing password must still work")
+      val refusal = Json.obj(
+        "error" -> "NO_LOGIN_METHOD".asJson,
+        "message" -> ("That email already has a password account in this app, and nothing proves " +
+          "who created it. Use a different email.").asJson
+      )
+      assertEquals(refusals, List.fill(3)(Status.UnprocessableContent -> refusal))
+      assertEquals(strangerScopes, Set.empty[String])
+      assertEquals(builderScopes, Set("Organizador"))
+
+  test("a repeated claim for a password-only owner still answers ALREADY_BOOTSTRAPPED"):
+    for
+      (app, _) <- stand(
+        allowPublicRegistration = true,
+        bootstrapToken = Some("tok-secret"),
+        scopeRegistry = organizerRegistry,
+        handlers = List(pingHandler),
+        firstAdminScopes = firstAdminOrganizer
+      )
+      _ <- app.run(bootstrapRequest("tok-secret", "owner@x.com", "hunter2hunter2"))
+      repeated <- app.run(bootstrapShellRequest("tok-secret", "owner@x.com"))
+      json <- repeated.as[Json]
+    yield assertEquals(
+      json.hcursor.downField("errors").downN(0).get[String]("code").toOption,
+      Some("ALREADY_BOOTSTRAPPED")
+    )
 
   test(
     "POST /__marcel/auth/bootstrap claim mode returns 422 ALREADY_BOOTSTRAPPED once an owner exists, " +
@@ -1699,9 +1743,6 @@ class AuthRoutesSpec extends CatsEffectSuite:
   test(
     "POST /__marcel/auth/bootstrap in claim mode issues NO session — no token in the body, no cookie"
   ):
-    // Claim mode may land on an already-registered account whose credentials the operator never
-    // proved, so unlike the legacy flow it must not log the caller in as the claimed user; the
-    // response only reports the granted (redacted) user.
     for
       (app, _) <- stand(
         allowPublicRegistration = true,
@@ -1710,8 +1751,7 @@ class AuthRoutesSpec extends CatsEffectSuite:
         handlers = List(pingHandler),
         firstAdminScopes = firstAdminOrganizer
       )
-      _ <- app.run(registerRequest("owner@x.com", "original-pw12"))
-      resp <- app.run(bootstrapRequest("tok-secret", "owner@x.com", "ignored-entirely"))
+      resp <- app.run(bootstrapRequest("tok-secret", "owner@x.com", "original-pw12"))
       json <- resp.as[Json]
     yield
       assertEquals(resp.status, Status.Ok)

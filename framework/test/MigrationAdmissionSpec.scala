@@ -342,7 +342,13 @@ class MigrationAdmissionSpec extends CatsEffectSuite:
         refOverride = Some(RefTarget.Resolved(seedUser))
       )
       val credential =
-        UserCredential.create(NewUserCredential(user.entity.id, Some("existing-password-hash")))
+        UserCredential.create(
+          NewUserCredential(
+            user.entity.id,
+            Some("existing-password-hash"),
+            List(ExternalIdentity("google", "g-1"))
+          )
+        )
       val blocks = List(at.minusSeconds(10), at).map { appliedAt =>
         AccessApplication
           .create(

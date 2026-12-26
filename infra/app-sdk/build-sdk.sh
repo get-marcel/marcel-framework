@@ -6,7 +6,8 @@ mkdir -p "$OUT"
 OUT="$(cd "$OUT" && pwd)"
 
 # The repository's own layout, so its scripts run in the SDK unchanged.
-PACKED=(marcel infra/build-app.sh infra/app-sdk infra/app-image
+PACKED=(LICENSE LICENSES THIRD-PARTY-NOTICES.md
+  marcel infra/build-app.sh infra/app-sdk infra/app-image
   framework/version.txt framework/app-project framework/contract
   framework/APP-CODER-AGENTS.md framework/.skeleton framework/js
   framework/shared framework/vendor

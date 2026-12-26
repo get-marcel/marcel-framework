@@ -516,54 +516,80 @@ class AuthHandlersSpec extends CatsEffectSuite:
         s"claim mode must grant EXACTLY the declared scopes, not the full registry, got: $scopes"
       )
 
-  test(
-    "BootstrapFirstAdmin claim mode grants scopes onto an already-registered email, keeping its password"
-  ):
+  test("BootstrapFirstAdmin claim mode refuses a password-only account, even with its own hash"):
+    val email = Email.unsafe("owner@x.com")
+    def claim(runtime: Runtime[IO, Unit, Unit, Unit], hashedPassword: Option[String], id: String) =
+      runtime
+        .invoke(
+          bootstrapHandler,
+          BootstrapFirstAdminCommand(email, hashedPassword, organizerScopes, claimByScopes = true),
+          clientReqId = ClientReqId(id)
+        )
+        .attempt
     for
       opts <- freshOpts
-      finalState <- Runtime
+      (refusals, finalState) <- Runtime
         .create(opts)
         .use { rt =>
           for
             _ <- rt.invoke(
               RegisterUserHandler,
-              RegisterUserCommand(
-                email = Email.unsafe("owner@x.com"),
-                hashedPassword = "already-set-hash"
-              ),
+              RegisterUserCommand(email, hashedPassword = "stranger-hash"),
               clientReqId = ClientReqId("rid-1")
             )
-            // Claim mode: the request's own password (if any) is ignored on the grant path — the
-            // existing row keeps its own credential.
-            _ <- rt.invoke(
-              bootstrapHandler,
-              BootstrapFirstAdminCommand(
-                email = Email.unsafe("owner@x.com"),
-                hashedPassword = Some("ignored-hash"),
-                scopes = organizerScopes,
-                claimByScopes = true
-              ),
-              clientReqId = ClientReqId("rid-2")
-            )
+            withoutHash <- claim(rt, None, "rid-2")
+            withOwnHash <- claim(rt, Some("stranger-hash"), "rid-3")
             db <- rt.state
-          yield db
+          yield (List(withoutHash, withOwnHash), db)
         }
     yield
-      val inst = onlyRow(finalState, userEntity)
-      val credential = onlyRow(finalState, credentialEntity)
+      refusals.foreach {
+        case Left(err: CommandRejectedError) =>
+          assertEquals(
+            err.errors.map(OperationError.code),
+            List("ACCOUNT_OWNERSHIP_UNPROVEN")
+          )
+          FrameworkCatalog.assertRenders(
+            OperationError.message(err.errors.head),
+            "That email already has a password account in this app, and nothing proves who created it. Use a different email.",
+            "Esse e-mail já tem uma conta com senha neste app, e nada prova quem a criou. Use outro e-mail."
+          )
+        case other => fail(s"expected ACCOUNT_OWNERSHIP_UNPROVEN, got: $other")
+      }
       assertEquals(
-        credential.get("hashedPassword").flatMap(_.asString),
-        Some("already-set-hash"),
-        s"grant must keep the existing password, not the bootstrap request's: $credential"
+        onlyRow(finalState, userEntity).get("scopes").flatMap(_.as[PermissionScopes].toOption),
+        Some(PermissionScopes.empty)
       )
-      val scopes = inst
-        .get("scopes")
-        .flatMap(_.as[PermissionScopes].toOption)
-        .getOrElse(PermissionScopes.empty)
-      assert(
-        scopes.hasAll(organizerScope),
-        s"grant must add the declared scopes onto the existing row, got: $scopes"
+
+  test("BootstrapFirstAdmin claim mode grants a provider-linked account and ignores the hash"):
+    val email = Email.unsafe("owner@x.com")
+    for
+      opts <- freshOpts
+      finalState <- Runtime
+        .create(opts)
+        .use { rt =>
+          rt.invoke(
+            oauthHandler,
+            LinkOrCreateOAuthUserCommand(email, provider = "google", subjectId = "g-1"),
+            clientReqId = ClientReqId("rid-1")
+          ) *> rt.invoke(
+            bootstrapHandler,
+            BootstrapFirstAdminCommand(
+              email,
+              Some("ignored-hash"),
+              organizerScopes,
+              claimByScopes = true
+            ),
+            clientReqId = ClientReqId("rid-2")
+          ) *> rt.state
+        }
+    yield
+      assertEquals(
+        onlyRow(finalState, userEntity).get("scopes").flatMap(_.as[PermissionScopes].toOption),
+        Some(organizerScopes)
       )
+      val credential = onlyRow(finalState, credentialEntity)
+      assertEquals(credential.get("hashedPassword").flatMap(_.asString), None)
 
   test("BootstrapFirstAdmin claim mode refuses once a user holds all declared scopes"):
     for
