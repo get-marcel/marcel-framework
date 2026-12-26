@@ -5,8 +5,8 @@
 > for X", this is the reference for generating entities, handlers, and
 > frontend.
 >
-> Don't confuse with the repo's own `AGENTS.md` files (root and
-> `framework/AGENTS.md`), which are for an agent working on the Marcel
+> Don't confuse with the Marcel framework repository's `AGENTS.md` files
+> (root and `framework/AGENTS.md`), which are for an agent working on the
 > framework itself.
 >
 > Workflows for specific tasks (bootstrap, create-entity, add-field,
