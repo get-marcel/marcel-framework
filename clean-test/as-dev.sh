@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 step() { echo; echo "=== $(date -u +%T) $*"; }
-cd "$HOME"; ls -A ~/.cache ~/.config 2>&1 | head
+cd "$HOME"; ls -A; command -v scala-cli; scala-cli version
 tar -xzf marcel-sdk-*.tar.gz
 export PATH="$PATH:$HOME/marcel-sdk"
 step new
