@@ -42,12 +42,11 @@ Settle these with the user, in their language, unless the request answers them:
   sentinel to stand for "not informed": when no real value exists, the field is
   optional. `validate` rejects a missing or empty value on create.
 
-Then edit `.studio/app-contract.json` to reflect the field's user-visible
-impact — typically a new arg in the relevant command UC, an updated
-description, possibly a new rule (e.g., "Field X is required") — describe the
-change in plain words and wait for the user's approval. (If the field is purely
-internal — no new arg, no visible behavior change — skip the AppContract edit
-and implement it directly.) See the `app-contract` skill for the spec shape.
+Then follow the `app-contract` skill's "Workflow". In
+`.studio/app-contract.json`, reflect the field's user-visible impact —
+typically a new arg in the relevant command UC, an updated description,
+possibly a new rule (e.g., "Field X is required"). A purely internal field —
+no new arg, no visible behavior change — leaves the contract identical.
 
 ## Modeling decision: `Option[T]` vs default
 
@@ -233,9 +232,7 @@ The new field needs to be in the page that creates/edits this entity:
 
 Adding a field usually changes `model.entities[].fields`, the create
 command's ordered typed `args`, and the `fields` of each edit command's
-`patch` argument. Update them during Phase 1, validate with
-`marcel contract validate`, and make Scala conform in Phase 2 — see the
-`app-contract` skill.
+`patch` argument. Update them in Phase 1 and make Scala conform in Phase 2.
 
 ## Verification
 
@@ -246,7 +243,8 @@ scala-cli test . --platform scala-js
 
 Both must pass. (`test` already compiles first.) The compile errors
 across handlers/specs/pages are the migration's own checklist —
-follow each one to its source and update the field.
+follow each one to its source and update the field. Then finish the
+`app-contract` skill's "Workflow" (verify, translation).
 
 ## Closing
 

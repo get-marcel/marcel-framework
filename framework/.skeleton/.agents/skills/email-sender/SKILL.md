@@ -192,8 +192,8 @@ NOT go in `shared/`):
 
 Declare them **from the framework constants** so the canonical env-var
 names (`RESEND_API_KEY`, `MAIL_FROM`) are pinned by the framework, not
-hand-typed — those names are the join key Marcel's managed-integration
-catalog matches on (a typo silently disables the Marcel-provided path):
+hand-typed — a platform that provides the two values matches on those names
+(a typo silently disables that):
 
 <!-- compile-check-skip: the fixture declares the app's one AppSecrets -->
 ```scala

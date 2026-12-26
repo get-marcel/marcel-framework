@@ -212,12 +212,14 @@ its body.
 
 > Need a framework **signature** (a primitive, `CommandSpec`/`Handler`
 > shape, a `TypedDb` query, `EventDraft`, `RefTo`, a `marcel.ui.*`
-> component, the Migration/access/invariant DSL)? In the framework
-> directory the system prompt lists as readable, find its area in the
+> component, the Migration/access/invariant DSL)? In the `framework/`
+> directory of the Marcel framework repository, find its area in the
 > index `API-CHEATSHEET.md` and read that one area file, or run
-> `rg <Symbol>` on its `api-cheatsheet/` directory. Open raw source only for a
-> worked example you can't reconstruct from the signature, reading a
-> single targeted range. Signatures come from these files, never from
+> `rg <Symbol>` on its `api-cheatsheet/` directory. The Marcel SDK has no
+> cheat-sheet: search the sources in its `framework/shared/` and
+> `framework/js/`. Otherwise open raw source only for a worked example you
+> can't reconstruct from the signature, reading a single targeted range.
+> Signatures come from these files, never from
 > decompiling framework artifacts (`javap`, jar contents, `.class`/`.tasty`).
 
 | User request                                                              | Skill              |
@@ -1983,27 +1985,18 @@ doesn't cover (e.g. Playwright Java).
 ## 2-phase flow
 
 A change to what the app does follows a contract-first workflow: **PHASE 1
-(CLARIFY + PROPOSE) → PHASE 2 (IMPLEMENT)**. Your own instructions may add
-steps to it, such as how to ask questions or how approval arrives; follow them.
-
-**Phase 1.** Settle open questions with the user. Update only
-`.studio/app-contract.json`, run `marcel contract validate` and fix its
-errors, then describe the change in plain words and wait for the user's
-approval. Write no app code yet. A change that leaves the contract identical
-(bug fix, refactor, layout) skips Phase 1 and needs no approval.
-
-**Phase 2.** Run `marcel app scaffold` first, unless its report is already in
-your prompt. Resolve conflicts in favor of the validated contract, register
-handlers/routes deliberately, never edit managed comment blocks, and run
-`marcel app verify` before finishing. A decision only the user can make goes
-in your final reply.
+(CLARIFY + PROPOSE) → PHASE 2 (IMPLEMENT)**. The `app-contract` skill's
+"Workflow" has the steps, the changes that skip Phase 1, and the rule for
+amending an approved contract. Your own instructions may add steps to it,
+such as how to ask questions or how approval arrives; follow them. In Phase 2,
+a decision only the user can make goes in your final reply.
 
 `marcel contract validate`, `marcel app verify`, a successful compile, and green
 tests each prove only their bounded structural or test assertions; none proves
 functional completeness by itself. If Phase 2 discovers a requested behavior
 missing from AppContract, do not silently omit it, add untracked behavior, or
-claim completion. Amend the contract only when it is wrong, contradictory or
-infeasible, keep the amendment minimal and report it; otherwise report the gap.
+claim completion — amend the contract under that skill's rule, or report the
+gap.
 
 The skills below describe **what to edit in `app-contract.json`** for each
 kind of change (Phase 1 proposal) and **what code to write in Phase 2**

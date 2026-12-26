@@ -191,8 +191,12 @@ returned User from /__marcel/auth/register.
 Which sign-in methods the app offers (email/password, Google, GitHub) is
 configuration of the running app: `MARCEL_ENABLED_LOGIN_METHODS`, a comma
 list of `email`, `google` and `github`. Unset means email/password only.
-Google and GitHub also need a login broker (the `MARCEL_BROKER_*` variables);
-without one the app does not offer them.
+Google and GitHub also need a login broker, a separate service that the Marcel
+SDK does not include. The app reaches it through `MARCEL_BROKER_START_URL`,
+`MARCEL_BROKER_ISSUER`, `MARCEL_BROKER_PUBLIC_KEY` and `MARCEL_APP_ID`: with
+the start URL or the public key set, any of the four missing stops the boot.
+Without a broker the app does not offer them, and an app that enables only
+them falls back to email/password.
 
 - For a new app, set AppContract `identity` to `public-only`, `logged-in`, or `mixed`.
   A `public-only` app needs no login method.
@@ -261,7 +265,15 @@ the contract's `builderRoles` and `marcel:admin`.
 
 A platform that hosts the app may make this call for the builder; its
 instructions say so. Otherwise the user makes it once, from their own
-terminal. Give them the steps:
+terminal, before sharing the app's address.
+
+⚠️ On an `open-sign-up` app anyone can register the builder's email without
+proving it is theirs, and the call then makes that account administrator, with
+the password it already has. If the address is already shared, the builder
+first signs in or signs up with that email. When an account they cannot enter
+holds it, do not make the call.
+
+Give them the steps:
 
 1. Start the app with `MARCEL_BOOTSTRAP_TOKEN` set to a long random value
    (`openssl rand -hex 32`), kept as secret as a password. Without a token the
@@ -279,11 +291,13 @@ curl -X POST https://my-app.example.com/__marcel/auth/bootstrap \
 `password` is optional. Leave it out when the builder signs in with Google or
 GitHub, whose first sign-in adopts the pre-authorized account, or when the app
 can send email: an email/password app then emails a link to set the password.
+Otherwise send a password: without one the call still succeeds, but nobody can
+sign in and a second call is refused.
 On an account that already exists the password is ignored.
 
 The grant runs once: the app answers `ALREADY_BOOTSTRAPPED` after that, even
-if the builder later removes themselves. An app with no signed-in operation
-needs no administrator and answers `BOOTSTRAP_NOT_NEEDED`. `GET /__marcel/auth/bootstrap-status`
+if the builder later removes themselves. An app with no command that requires
+sign-in answers `BOOTSTRAP_NOT_NEEDED`. `GET /__marcel/auth/bootstrap-status`
 says whether it is still needed.
 
 **Which scopes get granted** — the contract's `builderRoles` plus
@@ -303,7 +317,8 @@ grants it even after participants have already registered.
 
 This is find-or-create: if the builder's email already registered as an
 ordinary participant, it gets the builder roles granted onto its existing
-account (password kept as-is); if it's new, the framework creates it.
+account (password kept as-is, hence the warning above); if it's new, the
+framework creates it.
 
 ### Headless / CI: a seed migration
 

@@ -140,8 +140,8 @@ before choosing other mechanisms.
 Use stable IDs for every cross-reference and exact Scala names in `ref`.
 See the `app-contract` skill for the closed primitive catalog and examples.
 
-When the spec is complete, run `marcel contract validate`, fix every error,
-then show the summary and wait for the user's approval.
+When the spec is complete, validate it and get the user's approval as the
+`app-contract` skill's "Workflow" says.
 
 ⚠️ **No app code in Phase 1.** Only `.studio/app-contract.json`. Tests,
 entities, commands, handlers, pages all wait until Phase 2, which
@@ -149,9 +149,8 @@ starts after the user approves the validated spec.
 
 ## 3. Implementation (Phase 2, after approval)
 
-Phase 2 starts once the user approves the validated spec. Run
-`marcel app scaffold` first, unless its report is already in your prompt
-(`create-entity`, Step 0), then translate the spec into code, file by file,
+Phase 2 starts with the scaffold (`app-contract` skill, "Workflow";
+`create-entity`, Step 0). Then translate the spec into code, file by file,
 following the order below.
 
 Edit each skeleton file in order, replacing its TODO comments. **Each
@@ -254,8 +253,8 @@ Order:
     `ui-design` skill for the full ownership contract.
 
 `.studio/app-contract.json` was already written in Phase 1 and is the
-spec contract — do NOT touch it in Phase 2 unless it is wrong,
-contradictory or infeasible (`APP-CODER-AGENTS.md`, "2-phase flow").
+spec contract — do NOT touch it in Phase 2, except as the `app-contract`
+skill's "Amending the approved contract" allows.
 
 ⚠️ **NEVER edit `project.scala` files** (root, jvm/, js/). Every build
 regenerates them from the framework's templates. App-specific deps go in
@@ -283,7 +282,8 @@ For each new use case:
 
 ## 5. Verification (DO NOT SHIP WITHOUT RUNNING)
 
-⚠️ **INVIOLABLE**: from the app workspace, before declaring done, run:
+⚠️ **INVIOLABLE**: before declaring done, finish the `app-contract` skill's
+"Workflow": verify, tests, translation. The tests, from the app workspace:
 
 ```bash
 scala-cli test . --platform jvm
@@ -295,8 +295,6 @@ before `test`.)
 
 Both MUST PASS. If any fails, read the error, fix, run again until it
 passes. If you "forgot to run", the delivery is incomplete.
-
-Then run `marcel app verify`, which compares the code with the contract.
 
 Common failure causes:
 - JVM-only import (`java.nio`, `cats.effect`, `http4s`) in a `shared/`

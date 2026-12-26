@@ -13,19 +13,34 @@ skill).
 
 ## Workflow
 
-1. During Phase 1, edit only `.studio/app-contract.json` for behavior changes.
-2. Run `marcel contract validate --json`.
-3. Fix every error by JSON path; warnings may remain when intentional.
-4. Describe the change to the user in plain words and wait for their approval.
-5. During Phase 2, never edit managed `marcel-contract:start/end` comments; amend the contract
-   itself only when it is wrong, contradictory or infeasible, and report the amendment.
-6. Resolve differences between code and contract in favor of the validated contract.
-7. Run `marcel app scaffold` at the start of Phase 2 and after interface edits and `marcel app verify` before
-   tests/final response. Register handlers, queries, entities, and routes deliberately; scaffolding never
-   activates them automatically.
+Every change to what the app does follows these steps. Your own instructions may add to them or
+say who runs one, such as how approval arrives; follow them.
 
-For bug fixes, refactors, and layout-only changes, leave the file untouched and implement
-directly.
+**Phase 1, the contract.** Write no app code yet.
+
+1. Settle open questions with the user, then edit only `.studio/app-contract.json`.
+2. Run `marcel contract validate --json` and fix every error by JSON path; warnings may remain when
+   intentional.
+3. Describe the change to the user in plain words and wait for their approval.
+
+**Phase 2, the code.**
+
+4. Run `marcel app scaffold` first, unless its report is already in your prompt, and again after
+   interface edits. Register handlers, queries, entities, and routes deliberately; scaffolding never
+   activates them automatically.
+5. Resolve differences between code and contract in favor of the validated contract. Never edit
+   managed `marcel-contract:start/end` comments.
+6. Run `marcel app verify`, then the JVM and Scala.js tests (`tests` skill), and fix what fails.
+7. Run `marcel i18n translate` (`i18n` skill), unless your platform does it: a new text without a
+   catalog entry fails the app's build.
+
+A change that leaves the contract identical (bug fix, refactor, layout) needs no approval: leave the
+file untouched, implement directly, and finish with steps 6 and 7.
+
+**Amending the approved contract.** In Phase 2, amend it only when it is wrong, contradictory or
+infeasible on the framework. Keep the amendment minimal, preserve the user's original intent, and
+report what changed and why. Never amend to drop a requirement, weaken a rule or shrink behavior
+just to compile or finish: implement what you can and report the gap.
 
 ## Top level
 
@@ -195,7 +210,8 @@ something else — record it, and say so in your reply, before the proposal is a
 `chosen` is either the value the app really delivers, or `{"kind": "dropped"}` when it simply does
 not do it. `qualitative` is not spellable there: it names a kind of clause, not something an app
 can deliver instead of a number. `satisfies` is non-empty — a deviation deviates from at least one
-clause.
+clause. Without the requirements file there is no clause to name: say in the proposal what the app
+will not deliver, and record the approved choice as a resolution. Never invent an `R-n`.
 
 A **resolution**: the request left a question open and the approved proposal answered it. State each
 settled question in the proposal in one sentence; **each of those sentences becomes exactly one

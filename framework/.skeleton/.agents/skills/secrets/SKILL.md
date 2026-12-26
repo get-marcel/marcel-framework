@@ -19,8 +19,15 @@ The app reads its secrets once, at boot, from the environment variable
 changing a value takes a restart.
 
 ```bash
-MARCEL_SECRETS='{"STRIPE_SECRET_KEY":"...","SHIPPING_API_KEY":"..."}'
+# In a shell, quote the object:
+export MARCEL_SECRETS='{"STRIPE_SECRET_KEY":"...","SHIPPING_API_KEY":"..."}'
+# In a `docker run --env-file` file, do not. Docker keeps the quotes, and
+# the app then fails to boot:
+MARCEL_SECRETS={"STRIPE_SECRET_KEY":"...","SHIPPING_API_KEY":"..."}
 ```
+
+The variable is the whole set: to add or change one secret, set the object
+again with every other secret still in it.
 
 Set it with the host's own secret store (`fly secrets set`, a Docker env file
 kept out of git). A platform that hosts the app may have its own screen for
@@ -132,7 +139,7 @@ def basicAuthorization(userAndPassword: String): Map[String, String] =
 ```
 
 Storing only the raw key keeps the value reusable across endpoints that need
-different formats (Bearer vs raw vs query param) and keeps the admin UI simple.
+different formats (Bearer vs raw vs query param).
 
 ## Don't do this
 

@@ -98,9 +98,8 @@ rule, and account for the remaining domain rules through the `db-aggregates` gui
 
 ## Step 0 — Start from the scaffold output
 
-Run `marcel app scaffold` once the user approves the validated spec, before
-writing code, unless its report is already in your prompt. It
-deterministically emits every safe, net-new declaration described by
+Phase 2 starts with `marcel app scaffold` (`app-contract` skill, "Workflow").
+It deterministically emits every safe, net-new declaration described by
 `.studio/app-contract.json`:
 
 - entity + `New<E>` + Schema membership + RefTo accessors/back-refs;
@@ -113,7 +112,8 @@ deterministically emits every safe, net-new declaration described by
 
 The scaffold adds no import to a file that already exists: a framework name it writes there that
 the file does not import fails the compile until the file imports that name's subpackage (each
-area of the framework's `API-CHEATSHEET.md` states its import).
+area of the framework's `API-CHEATSHEET.md` states its import; `APP-CODER-AGENTS.md`, "Skill
+router", says where to find it).
 
 Read the scaffold's report and the generated files already present in the
 workspace; do not recreate their boilerplate. Owner/custom/scoped access, rule-bearing
@@ -123,7 +123,7 @@ non-mechanical behavior remain marked `marcel-pending` and unregistered.
 Fill only those pending/business-specific parts: validation, real invariants,
 custom handlers/effects, page wiring, and tests. If you intentionally add a
 new contract-shaped declaration during implementation, run `marcel
-app scaffold` again; always finish with `marcel app verify`.
+app scaffold` again.
 When finishing a generated test or lifecycle shell, remove its
 `marcel-pending` line but preserve the adjacent `marcel-contract-test` or
 `marcel-contract-lifecycle` marker so later `marcel app scaffold` runs do not recreate it.
@@ -250,8 +250,8 @@ Settle these with the user, in their language, unless the request answers them:
 - **What actions does the user perform with this thing?** (create / edit
   / delete / custom command).
 
-After the answers, edit `.studio/app-contract.json` to capture the new
-entity and describe the change in plain words:
+After the answers, follow the `app-contract` skill's "Workflow". In
+`.studio/app-contract.json`, capture the new entity:
 
 - Add the entity to `model.entities` with a stable ID, English ContractText,
   exact Scala `ref`, ordered typed fields, and policy/lifecycle metadata.
@@ -263,9 +263,7 @@ entity and describe the change in plain words:
 - If the entity has named lifecycle states, add `model.enums`, structured
   lifecycle transitions, and a `state-machine` diagram.
 
-Run `marcel contract validate`, then wait for the user's approval before
-writing code. (If the request leaves the contract unchanged, skip the
-AppContract edit and implement it directly.) See the `app-contract` skill for the v13 AppContract shape and naming conventions.
+That skill also has the v13 AppContract shape and naming conventions.
 
 ## Application
 
@@ -399,9 +397,7 @@ per page Msg for the page spec. Full templates in the `tests` skill.
 
 Every user-visible action gets a strict domain `cases[]` entry. Commands
 declare ordered typed args, access, structured effects, and rule IDs;
-navigation declares an exact route plus entity/use-case ID references. Run
-`marcel contract validate` in Phase 1 and `marcel app verify`
-after implementing.
+navigation declares an exact route plus entity/use-case ID references.
 
 ## RefTo conventions (mandatory; macro lints both directions)
 
@@ -547,9 +543,10 @@ scala-cli test . --platform scala-js
 
 Both must pass. (`test` already compiles first — don't run standalone
 `compile` before `test`.) If only jvm passes, you imported something
-JVM-only in a `shared/` file.
+JVM-only in a `shared/` file. Then finish the `app-contract` skill's
+"Workflow" (verify, translation).
 
 ## Closing
 
-After saving, describe the result in PT — don't name files or
-identifiers.
+Describe the result to the user in plain words, in their language — don't
+name files or identifiers.
