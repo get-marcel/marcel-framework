@@ -8,7 +8,7 @@ lose. `framework/version.txt` holds this SDK's version.
 
 Needs Java 25 or newer, [scala-cli](https://scala-cli.virtuslab.org/install),
 `curl`, `unzip`, `openssl`, and Docker for the image. The first build downloads
-libraries from Maven Central and Tailwind from GitHub.
+libraries from Maven Central, and Java 25 and Tailwind from GitHub.
 
 ## Use
 
