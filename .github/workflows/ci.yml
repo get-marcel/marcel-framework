@@ -116,7 +116,10 @@ jobs:
         env:
           MARCEL_COVERAGE_OUT: ${{ github.workspace }}/coverage-data
           MARCEL_SBT_BATCH: "1"
-        run: scripts/sbt.sh frameworkTests/test
+        # Compiling the framework leaves sbt writing to deleted measurements.
+        run: |
+          scripts/sbt.sh frameworkJVM/compile
+          scripts/sbt.sh frameworkTests/test
 
       - name: generate the coverage report
         run: |
