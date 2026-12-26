@@ -16,8 +16,8 @@ log is the source of truth.
 ## Make an app
 
 You need macOS or Linux, Java 25 or newer,
-[scala-cli](https://scala-cli.virtuslab.org/install), `curl`, `unzip`, `openssl`
-and Docker. Download the SDK from
+[scala-cli](https://scala-cli.virtuslab.org/install), `curl` and `unzip`.
+Download the SDK from
 [the releases](https://github.com/get-marcel/marcel-framework/releases) and create
 an app:
 
@@ -26,18 +26,17 @@ curl -fL https://github.com/get-marcel/marcel-framework/releases/download/v0.1.0
 export PATH="$PWD/marcel-sdk:$PATH"
 marcel new my-app
 cd my-app
-marcel build --image my-app
-docker run --rm -p 8080:8080 -v my-app:/data \
-  -e MARCEL_APP_NAME=my-app -e MARCEL_APP_PUBLIC_URL=http://localhost:8080/ \
-  -e MARCEL_AUTH_SECRET="$(openssl rand -base64 32)" my-app
+marcel dev
 ```
 
 Open <http://localhost:8080/>. The first build takes a few minutes, because it
-downloads libraries. For a real app, keep one secret: the command makes a new one
-each time, which signs everyone out.
+downloads libraries. Then every save updates the open page, or shows on it what
+does not compile. The data stays in the app's `data/dev/`.
 
 To make the app yours, open its folder in a coding agent and say what it should
 do.
+
+`marcel build --image my-app` makes the Docker image you host.
 
 [`infra/app-sdk/README.md`](infra/app-sdk/README.md) says more about the SDK, and
 [`infra/app-image/README.md`](infra/app-image/README.md) covers hosting. The guide

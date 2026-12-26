@@ -482,7 +482,8 @@ format.
 `./marcel` runs `java -jar "$MARCEL_CLI_JAR"` when that assembly is readable, else builds the
 `marcelCli` sbt project and runs it on its classpath. In the archive that
 `infra/app-sdk/build-sdk.sh` packs, it always runs the packed assembly. Where `infra/app-sdk/`
-exists, it also owns `marcel new` and `marcel build`, which the jar does not know. Three scripts
+exists, it also owns `marcel new` and `marcel build`, which the jar does not know, and it prepares the app
+for `marcel dev`. Three scripts
 own the build:
 
 - `ensure-framework-jar.sh` packages `framework/{shared,jvm}` into
@@ -499,6 +500,20 @@ own the build:
 The specs that compile fixture apps and `FrameworkTypesConformanceSuite` need
 `.lib/marcel-framework-jvm.jar` and the framework's dependency classpath in
 `MARCEL_FRAMEWORK_CLASSPATH`, which the build sets for the forked test JVM.
+
+## Local development
+
+`marcel dev` (`dev/`) is `infra/app-sdk/dev.sh`, which prepares the app as `marcel build` does, and
+then the CLI's `app dev`. These rules hold it together:
+
+- `DevState` is the one answer about the app: `marcel dev status` and the script in the open page
+  both read the file. It names the saved files it answers for, so a reader can tell a stale one.
+- A build replaces the running app only when every part of it built. The parts and the sources each
+  one reads are `BuildPart`; a source missing there never triggers a build.
+- The page is linked in this process: scala-cli's own link starts from nothing each time. The linker
+  settings must match `framework/app-project/js/`.
+- The app runs its published runtime unchanged. Its data stays in `data/dev/`, and no `MARCEL_S3_*`
+  variable reaches it.
 
 ## Translations
 

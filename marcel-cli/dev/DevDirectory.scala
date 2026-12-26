@@ -1,0 +1,100 @@
+package marcel.cli.dev
+
+import io.circe.Codec
+import io.circe.parser.decode
+import io.circe.syntax.*
+import marcel.cli.workspace.WorkspaceLayout
+
+import java.nio.channels.{FileChannel, FileLock, OverlappingFileLockException}
+import java.nio.file.{Files, Path, StandardOpenOption}
+import java.security.SecureRandom
+import java.time.Instant
+import scala.jdk.OptionConverters.*
+
+/** `data/dev/`: the development app's data, log and built files. */
+final class DevDirectory(workspace: WorkspaceLayout):
+  import DevDirectory.*
+
+  val root: Path = workspace.resolve(Location)
+  val database: Path = root.resolve("app.db")
+  val uploads: Path = root.resolve("files")
+  val authSecret: Path = root.resolve("auth-secret")
+  val log: Path = root.resolve("app.log")
+  val build: Path = root.resolve("build")
+  val web: Path = root.resolve("web")
+  private val accountMarker: Path = root.resolve("account-created")
+  private val processFile: Path = root.resolve("app-process.json")
+  private val lockFile: Path = root.resolve("lock")
+  private val stateFile: String = s"$Location/web/${ReloadScript.StatePath}"
+
+  /** Holds the app for this process until it exits; `None` when another does. */
+  def lock(): Option[FileLock] =
+    val _ = Files.createDirectories(root)
+    // `marcel dev status` holds the lock for an instant when it looks.
+    LazyList
+      .continually(tryLock())
+      .take(LockAttempts)
+      .tapEach(held => if held.isEmpty then Thread.sleep(LockRetryMillis))
+      .collectFirst { case Some(held) => held }
+
+  private def tryLock(): Option[FileLock] =
+    val channel =
+      FileChannel.open(lockFile, StandardOpenOption.CREATE, StandardOpenOption.WRITE)
+    val held =
+      try Option(channel.tryLock())
+      catch case _: OverlappingFileLockException => None
+    if held.isEmpty then channel.close()
+    held
+
+  def isRunning: Boolean =
+    Files.exists(lockFile) && tryLock().fold(true) { held =>
+      held.channel().close()
+      false
+    }
+
+  def readState(): Option[DevState] =
+    workspace.read(stateFile).flatMap(text => decode[DevState](text).toOption)
+
+  def writeState(state: DevState): Unit = workspace.write(stateFile, state.asJson.noSpaces)
+
+  def deleteState(): Unit =
+    val _ = Files.deleteIfExists(workspace.resolve(stateFile))
+
+  /** Keeps one secret, so a restart signs nobody out. */
+  def createAuthSecret(): Unit =
+    if !Files.exists(authSecret) then
+      val secret = new Array[Byte](32)
+      SecureRandom().nextBytes(secret)
+      val _ = Files.write(authSecret, secret)
+
+  /** Remembers the app's process, for a run after one that was killed. */
+  def recordApp(app: ProcessHandle): Unit =
+    val _ = Files.writeString(processFile, RecordedProcess.of(app).asJson.noSpaces)
+
+  /** The app that an earlier, killed `marcel dev` left running. */
+  def leftoverApp(): Option[ProcessHandle] =
+    for
+      text <- Option.when(Files.exists(processFile))(Files.readString(processFile))
+      recorded <- decode[RecordedProcess](text).toOption
+      app <- ProcessHandle.of(recorded.pid).toScala
+      if RecordedProcess.of(app) == recorded
+    yield app
+
+  def hasDevAccount: Boolean = Files.exists(accountMarker)
+
+  def recordDevAccount(): Unit =
+    val _ = Files.write(accountMarker, Array.emptyByteArray)
+
+object DevDirectory:
+  val Location = "data/dev"
+
+  // Systems reuse process ids, so the start time tells the app from another.
+  private final case class RecordedProcess(pid: Long, startedAt: Option[Instant])
+      derives Codec.AsObject
+
+  private object RecordedProcess:
+    def of(process: ProcessHandle): RecordedProcess =
+      RecordedProcess(process.pid, process.info.startInstant.toScala)
+
+  private val LockAttempts = 5
+  private val LockRetryMillis = 100L

@@ -219,12 +219,14 @@ publish_framework() {
 }
 
 write_project() {
-  local version="$1" workspace="$2" template rendered
+  local version="$1" workspace="$2" template rendered staged
   case "$workspace" in /*) ;; *) usage ;; esac
   while IFS= read -r template; do
     rendered="$workspace/${template%.template}"
     mkdir -p "$(dirname "$rendered")"
-    sed "s/@FRAMEWORK_VERSION@/$version/g" "$FRAMEWORK_DIR/app-project/$template" > "$rendered"
+    # `marcel dev` rebuilds an app whose files were written.
+    staged="$(sed "s/@FRAMEWORK_VERSION@/$version/g" "$FRAMEWORK_DIR/app-project/$template")"
+    [ "$staged" = "$(cat "$rendered" 2>/dev/null)" ] || printf '%s\n' "$staged" > "$rendered"
   done < <(cd "$FRAMEWORK_DIR/app-project" && find . -name '*.scala.template' -type f | sed 's|^\./||')
 }
 

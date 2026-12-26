@@ -17,4 +17,4 @@ cp "$ROOT/framework/APP-CODER-AGENTS.md" "$APP/"
 bash "$ROOT/framework/scripts/framework-version.sh" render "$VERSION_KIND" "$APP"
 
 echo "created $APP"
-printf 'next: cd %q && %q build --image my-app\n' "$APP" "$ROOT/marcel"
+printf 'next: cd %q && %q dev\n' "$APP" "$ROOT/marcel"

@@ -5,7 +5,6 @@ import marcel.boot.*
 import cats.data.NonEmptySet
 import cats.effect.{Deferred, ExitCode, IO, IOApp}
 import cats.effect.unsafe.IORuntime
-import com.comcast.ip4s.*
 import marcel.auth.{AuthConfig, InvitationLinks, LoginMethod, SecretLoader}
 import marcel.auth.LoginMethod.*
 import marcel.effects.{
@@ -124,7 +123,7 @@ object AppRunner extends IOApp:
           .run(
             effectiveOpts,
             appEnv.webDir,
-            host"0.0.0.0",
+            appEnv.host,
             appEnv.port,
             appEnv.httpSecurity,
             appEnv.indexRequirement,

@@ -2,7 +2,7 @@ package marcel.server
 
 import cats.data.NonEmptySet
 import cats.effect.IO
-import com.comcast.ip4s.Port
+import com.comcast.ip4s.{Host, Port, host}
 import io.circe.Json
 import io.circe.parser.decode
 import marcel.auth.{BrokerConfig, BrokerKeys, LoginMethod}
@@ -28,6 +28,7 @@ import scala.util.control.NonFatal
 
 /** The app runtime env boundary: variables are parsed here, once, at boot. */
 final case class AppEnv(
+    host: Host,
     port: Port,
     dbPath: Path,
     appName: String,
@@ -46,6 +47,7 @@ final case class AppEnv(
 )
 
 object AppEnv:
+  val EnvHost = "MARCEL_HOST"
   val EnvPort = "MARCEL_PORT"
   val EnvDbPath = "MARCEL_DB_PATH"
   val EnvAppName = "MARCEL_APP_NAME"
@@ -62,6 +64,7 @@ object AppEnv:
 
   def parse(env: Map[String, String]): Either[String, AppEnv] =
     for
+      host <- parseHost(env)
       port <- parsePort(env)
       dbPath <- EnvParsing.required(env, EnvDbPath).map(Paths.get(_))
       appName <- EnvParsing.required(env, EnvAppName)
@@ -77,6 +80,7 @@ object AppEnv:
       auth <- AuthEnv.parse(env)
       promotion <- parsePromotion(env, auth.secretSource)
     yield AppEnv(
+      host = host,
       port = port,
       dbPath = dbPath,
       appName = appName,
@@ -93,6 +97,13 @@ object AppEnv:
       platformEmail = platformEmail,
       auth = auth
     )
+
+  // Unset listens on every interface, which a container needs.
+  private def parseHost(env: Map[String, String]): Either[String, Host] =
+    EnvParsing.trimmed(env, EnvHost) match
+      case None => Right(host"0.0.0.0")
+      case Some(raw) =>
+        Host.fromString(raw).toRight(s"$EnvHost is not a host or IP address: '$raw'")
 
   private def parsePort(env: Map[String, String]): Either[String, Port] =
     EnvParsing

@@ -11,5 +11,15 @@ This app is written with Marcel, a fullstack Scala 3 framework.
 - Where a guide names a path under `framework/`, look in the SDK's folder. The
   SDK has no `framework/api-cheatsheet/`: search `framework/shared/` and
   `framework/js/` instead.
-- `marcel app verify` checks the app, and `marcel build` checks, tests and
-  builds it.
+- `marcel dev` runs the app and updates it on every save. It never returns, so
+  start it in the background, unless `marcel dev status` says it already runs.
+- After each group of edits, run `marcel dev status`. It waits for the build, then
+  prints the compile errors, or the address where the app runs the saved code.
+- Then use the changed screen in a browser, if you have one. An app with a login
+  has the administrator `dev@example.com`, password `marcel-dev`.
+- The server's output is in `data/dev/app.log`. `data/dev/` holds the user's local
+  data: ask before deleting it.
+- `marcel dev status` does not run tests. Before you finish, run
+  `marcel app verify`, which checks the app against its contract, and the tests
+  (`tests` skill). `marcel build` does both, without the page tests, and builds
+  what a host runs.

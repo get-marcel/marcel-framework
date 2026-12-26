@@ -27,7 +27,8 @@ private[cli] object ScalaCliCompiler:
     try compileInto(workspace, platform, destination).map(use)
     finally cleanupBestEffort(destination)
 
-  private def compileInto(
+  /** Compiles and leaves the classes in `destination`, which the caller owns. */
+  def compileInto(
       workspace: WorkspaceLayout,
       platform: Platform,
       destination: Path
@@ -115,7 +116,7 @@ private[cli] object ScalaCliCompiler:
       .lastOption
       .getOrElse(Nil)
 
-  private def cleanupBestEffort(destination: Path): Unit =
+  def cleanupBestEffort(destination: Path): Unit =
     try deleteRecursively(destination)
     catch case NonFatal(_) => ()
 

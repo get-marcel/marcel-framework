@@ -137,6 +137,31 @@ class MainArgumentsSpec extends FunSuite:
     assertEquals(parse("nonsense").left.toOption, Some("Unknown command."))
   }
 
+  test("marcel dev takes a port, and its status takes neither a port nor --json") {
+    val workspace = WorkspaceLayout(Paths.get("/tmp/app"))
+    assertEquals(parse("app", "dev"), Right(Command.AppDev(defaultWorkspace, 8080)))
+    assertEquals(
+      parse("app", "dev", "--port", "9000", "--workspace", "/tmp/app"),
+      Right(Command.AppDev(workspace, 9000))
+    )
+    assertEquals(
+      parse("app", "dev", "status", "--workspace", "/tmp/app"),
+      Right(Command.AppDevStatus(workspace))
+    )
+    assertEquals(parse("app", "dev", "--port").left.toOption, Some("--port needs a number."))
+    List("0", "65536", "web").foreach(port =>
+      assertEquals(
+        parse("app", "dev", "--port", port).left.toOption,
+        Some(s"--port needs a number from 1 to 65535, not '$port'.")
+      )
+    )
+    assertEquals(
+      parse("app", "dev", "status", "--port", "9000").left.toOption,
+      Some("Unknown option: --port")
+    )
+    assertEquals(parse("app", "dev", "--json").left.toOption, Some("Unknown option: --json"))
+  }
+
   test("the old command names are gone") {
     List(
       List("validate-contract"),

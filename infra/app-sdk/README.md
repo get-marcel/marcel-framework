@@ -7,7 +7,7 @@ there may be no upgrade path. Do not use it in production or for data you cannot
 lose. `framework/version.txt` holds this SDK's version.
 
 Needs Java 25 or newer, [scala-cli](https://scala-cli.virtuslab.org/install),
-`curl`, `unzip`, `openssl`, and Docker for the image. The first build downloads
+`curl` and `unzip`, and Docker and `openssl` for the image. The first build downloads
 libraries from Maven Central, and Java 25 and Tailwind from GitHub.
 
 ## Use
@@ -17,6 +17,33 @@ Unpack `marcel-sdk-<version>.tar.gz` anywhere and add `marcel-sdk/` to `PATH`.
 ```bash
 marcel new ~/my-app
 cd ~/my-app
+marcel dev
+```
+
+To make the app yours, open its folder in a coding agent and say what it should
+do. `AGENTS.md` there points the agent to the framework's reference and skills.
+
+### Run it while you work
+
+`marcel dev` runs the app at <http://localhost:8080/> until you stop it, without
+Docker. `--port` changes the port. On every save it rebuilds what changed, restarts
+the server if it has to, and reloads the open pages. When the code does not
+compile, the page shows the errors and the last working version keeps running.
+
+`marcel dev status`, in another terminal, waits until every saved file is handled,
+then prints the app's address or what failed. It exits with 0 when the app runs the
+saved code, 3 when that code fails, and 4 when `marcel dev` is not running. It is
+the command for a coding agent and for scripts.
+
+The data, the uploads and the server's log stay in `data/dev/`, which Git ignores.
+To start over, stop `marcel dev` and delete that folder. An app with a login gets
+an administrator, `dev@example.com` with the password `marcel-dev`. Only this
+machine can open the app. Settings such as `MARCEL_LOGIN_METHODS` come from the
+shell, except the `MARCEL_S3_*` ones: `marcel dev` never uses a bucket.
+
+### Build the image
+
+```bash
 marcel build --image my-app
 docker run --rm -p 8080:8080 -v my-app:/data \
   -e MARCEL_APP_NAME=my-app -e MARCEL_APP_PUBLIC_URL=http://localhost:8080/ \
@@ -24,9 +51,6 @@ docker run --rm -p 8080:8080 -v my-app:/data \
 ```
 
 Keep one secret for a real app: a new one signs everyone out.
-
-To make the app yours, open its folder in a coding agent and say what it should
-do. `AGENTS.md` there points the agent to the framework's reference and skills.
 
 `marcel build` checks the app against its contract, runs its JVM tests and
 writes `dist/`, a Docker build context. Set
