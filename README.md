@@ -15,7 +15,7 @@ log is the source of truth.
 
 ## Make an app
 
-On macOS or Linux, with Java 21 or newer:
+On macOS or Linux, with Java 25 or newer:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/get-marcel/marcel-framework/main/install.sh | bash
@@ -51,7 +51,7 @@ is in `docs/`: clone the repository and open `docs/index.html` in a browser.
 ## Work on the framework
 
 [`AGENTS.md`](AGENTS.md) holds the rules for people and agents, and
-[`CONTRIBUTING.md`](CONTRIBUTING.md) says how to take part. Building needs Java 21
+[`CONTRIBUTING.md`](CONTRIBUTING.md) says how to take part. Building needs Java 25
 or newer, sbt, scala-cli and Python 3.
 
 | Path          | Contents                                                      |

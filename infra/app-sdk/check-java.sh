@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Prints what is wrong with the caller's Java, and fails, when it cannot build.
 set -euo pipefail
-MINIMUM=21
+MINIMUM=25
 
 if ! command -v java >/dev/null; then
   PROBLEM="it is not installed."

@@ -6,7 +6,7 @@ Creates and builds Marcel apps in any folder, without the Marcel repository.
 there may be no upgrade path. Do not use it in production or for data you cannot
 lose. `framework/version.txt` holds this SDK's version.
 
-Needs Java 21 or newer, `curl`, and Docker for the image. Linux needs glibc 2.34
+Needs Java 25 or newer, `curl`, and Docker for the image. Linux needs glibc 2.34
 or newer, as in Debian 12, Ubuntu 22.04 and RHEL 9. The first build downloads
 libraries from Maven Central, and scala-cli, Java 25 and Tailwind from GitHub.
 scala-cli and Tailwind go to `~/.marcel/bin`, or `$MARCEL_HOME/bin`; a scala-cli

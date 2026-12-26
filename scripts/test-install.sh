@@ -91,7 +91,7 @@ echo "not an archive" > "$fixture_root/broken"
 expect_output "a broken archive" "is not an SDK archive"
 expect_marcel "a broken archive" "$HOME/.zshrc" 1.0.0
 
-for version in 8 1.8 17; do
+for version in 1.8 24; do
   JAVA_STUB_VERSION="$version" install || fail "Java $version: failed"
   expect_output "Java $version" "yours is Java $version."
 done
