@@ -55,6 +55,11 @@ jobs:
           ./generate-contracts.sh
           git diff --exit-code -- contracts/openapi
 
+      - name: the third-party library notices are current
+        run: |
+          ./generate-third-party-libraries.sh
+          git diff --exit-code -- framework/shared/resources
+
       - name: sbt wrapper and skill block tooling
         run: |
           bash scripts/test-sbt.sh
@@ -310,12 +315,14 @@ jobs:
           "$marcel" new "$RUNNER_TEMP/fresh-app"
           "$marcel" build --workspace "$RUNNER_TEMP/fresh-app" --image fresh-app
           unzip -l "$RUNNER_TEMP/fresh-app/dist/app.jar" META-INF/marcel-framework/LICENSE
+          test -s "$RUNNER_TEMP/fresh-app/dist/web/assets/third-party-libraries.txt"
           head -c 200 "$RUNNER_TEMP/fresh-app/dist/web/app.js" | grep -q FSL-1.1-ALv2
           docker run -d --name fresh-app -p 127.0.0.1:8080:8080 \
             -e MARCEL_APP_NAME=fresh-app -e MARCEL_APP_PUBLIC_URL=http://localhost:8080/ \
             -e MARCEL_AUTH_SECRET="$(openssl rand -base64 32)" fresh-app
           curl -fsS --retry 30 --retry-delay 1 --retry-all-errors -o /dev/null \
             http://localhost:8080/ || { docker logs fresh-app; exit 1; }
+          curl -fsS http://localhost:8080/assets/third-party-libraries.txt | grep -c org.typelevel:cats-core
 
       - name: an app build rejects compiler warnings
         if: ${{ !cancelled() }}

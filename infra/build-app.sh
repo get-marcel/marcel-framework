@@ -87,6 +87,11 @@ MARCEL_CONTRACT_SCHEMA="$REPO/framework/contract/app-contract.schema.json" \
   MARCEL_CONTRACT_TRANSLATION_SCHEMA="$REPO/framework/contract/app-contract-translation.schema.json" \
   "$REPO/marcel" i18n check --jar "$STAGE/data/app.jar" --workspace "$STAGE"
 
+log "library notices (from the packaged jar)"
+mkdir -p "$STAGE/web/assets"
+unzip -p "$STAGE/data/app.jar" META-INF/marcel-framework/THIRD-PARTY-LIBRARIES.txt \
+  > "$STAGE/web/assets/third-party-libraries.txt"
+
 # Prepare the stage copy only; the workspace's index.html is user source.
 log "prepare the served index (against the packaged jar)"
 java -cp "$STAGE/data/app.jar" marcel.runtime.publication.PublishedIndexPreparer "$STAGE/web"

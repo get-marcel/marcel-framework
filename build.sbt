@@ -88,4 +88,8 @@ lazy val root = project
     coverageReport,
     skillBlocks
   )
-  .settings(publish / skip := true, scalafmtOnly / aggregate := false)
+  .settings(
+    publish / skip := true,
+    scalafmtOnly / aggregate := false,
+    ThirdPartyLibraries.settings
+  )

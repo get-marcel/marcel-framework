@@ -51,8 +51,9 @@ Everything `marcel new` writes, which comes from `framework/.skeleton` and
 is yours. Its theme files use theme values from shadcn/ui, under the MIT License.
 `THIRD-PARTY-NOTICES.md` lists code from others.
 
-The app `marcel build` makes contains Marcel; keep the notices in `app.jar` and
-`web/app.js` when you distribute it.
+The app `marcel build` makes contains Marcel; keep the notices in `app.jar`,
+`web/app.js` and `web/assets/third-party-libraries.txt` when you distribute it.
+They cover the libraries Marcel brings, not those you add.
 
 ## Pack it, from the Marcel repository
 
