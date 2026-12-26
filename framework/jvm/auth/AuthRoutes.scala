@@ -14,6 +14,7 @@ import marcel.server.*
 import marcel.values.*
 import marcel.appaccess.{BuilderBootstrap, ManagedPeople, SignedInAccess, SignedInRefusal}
 import marcel.auth.BootstrapContract.BootstrapErrorResponse
+import marcel.auth.BootstrapFirstAdminCommand.ClaimRefusal
 import marcel.auth.RouteResponses.{
   decodeBody,
   internalError,
@@ -414,36 +415,44 @@ object AuthRoutes:
         case Some(_) =>
           runtime.currentDb.flatMap { currentDb =>
             given TypedDb[Any] = currentDb
-            val claimTarget =
-              if firstAdminScopes.isDefined then Users.findByEmail(body.email) else None
-            claimTarget match
-              case Some(user) if !canSignIn(user.id, cfg) =>
+            firstAdminScopes.flatMap(BootstrapFirstAdminCommand.claimRefusal(body.email, _)) match
+              case Some(ClaimRefusal.OwnershipUnproven) =>
+                // Deployed controllers decode this code, not the command's own code.
                 rejectedCredentials(
                   BootstrapCredentialsRejectedCode.NoLoginMethod,
-                  "that account has no way to sign in under the app's enabled login " +
-                    "methods — claim a different email or enable a method it can use"
+                  messages(FrameworkCopy.accountOwnershipUnproven)
                 )
-              case Some(_) =>
-                bootstrapAdmin(
-                  runtime,
-                  messages,
-                  cfg,
-                  isSecureRequest,
-                  scopeRegistry,
-                  firstAdminScopes,
-                  body.email,
-                  body.password
-                )
-              case None =>
-                createPathGates(
-                  runtime,
-                  messages,
-                  cfg,
-                  isSecureRequest,
-                  scopeRegistry,
-                  firstAdminScopes,
-                  body
-                )
+              case Some(ClaimRefusal.AlreadyBootstrapped | ClaimRefusal.AccountDisabled) | None =>
+                val claimTarget =
+                  if firstAdminScopes.isDefined then Users.findByEmail(body.email) else None
+                claimTarget match
+                  case Some(user) if !canSignIn(user.id, cfg) =>
+                    rejectedCredentials(
+                      BootstrapCredentialsRejectedCode.NoLoginMethod,
+                      "that account has no way to sign in under the app's enabled login " +
+                        "methods — claim a different email or enable a method it can use"
+                    )
+                  case Some(_) =>
+                    bootstrapAdmin(
+                      runtime,
+                      messages,
+                      cfg,
+                      isSecureRequest,
+                      scopeRegistry,
+                      firstAdminScopes,
+                      body.email,
+                      body.password
+                    )
+                  case None =>
+                    createPathGates(
+                      runtime,
+                      messages,
+                      cfg,
+                      isSecureRequest,
+                      scopeRegistry,
+                      firstAdminScopes,
+                      body
+                    )
           }
 
   private def createPathGates(
@@ -528,7 +537,7 @@ object AuthRoutes:
       )
       .attempt
       .flatMap {
-        // A claim may grant an unproven account, so it signs no one in.
+        // A claim never proves the caller owns the email, so it signs no one in.
         case Right(_) =>
           if firstAdminScopes.isDefined then claimedUser(runtime, email)
           else signedInUser(runtime, cfg, isSecureRequest, email)

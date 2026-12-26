@@ -342,6 +342,9 @@ object FrameworkCopy:
   val accountDisabled = copy(
     "That email belongs to a disabled account — reactivate it or claim a different email."
   )
+  val accountOwnershipUnproven = copy(
+    "That email already has a password account in this app, and nothing proves who created it. Use a different email."
+  )
   val accountExists = copy(
     "An account with this email already exists; sign in and link the provider from your account."
   )
@@ -729,6 +732,7 @@ object FrameworkCopy:
     ownerAlreadyExists,
     firstAdminAlreadyExists,
     accountDisabled,
+    accountOwnershipUnproven,
     accountExists,
     registrationClosed,
     cannotInvitePeople,
