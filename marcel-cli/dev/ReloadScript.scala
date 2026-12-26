@@ -25,8 +25,8 @@ object ReloadScript:
     fetch("/$StatePath", { cache: "no-store" })
       .then(function (response) { return response.json(); })
       .then(function (state) {
-        if (served === undefined) served = state.served;
-        if (state.served !== served) { location.reload(); return; }
+        served = served || state.served;
+        if (state.served && state.served !== served) { location.reload(); return; }
         var failed = state.outcome.Failed;
         show(failed && failed.problems.map(function (problem) {
           return problem.output;

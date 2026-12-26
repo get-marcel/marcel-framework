@@ -30,16 +30,18 @@ Docker. `--port` changes the port. On every save it rebuilds what changed, resta
 the server if it has to, and reloads the open pages. When the code does not
 compile, the page shows the errors and the last working version keeps running.
 
-`marcel dev status`, in another terminal, waits until every saved file is handled,
-then prints the app's address or what failed. It exits with 0 when the app runs the
-saved code, 3 when that code fails, and 4 when `marcel dev` is not running. It is
-the command for a coding agent and for scripts.
+`marcel dev status`, in another terminal, waits until `marcel dev` has started and
+every saved file is handled, then prints the app's address or what failed. It exits
+with 0 when the app runs the saved code, 3 when that code fails, and 4 when
+`marcel dev` is not running. It is the command for a coding agent and for scripts.
+`marcel dev` itself exits with 5 when the app is already running, 6 when the port is
+in use, and 1 when it cannot start for another reason.
 
 The data, the uploads and the server's log stay in `data/dev/`, which Git ignores.
 To start over, stop `marcel dev` and delete that folder. An app with a login gets
 an administrator, `dev@example.com` with the password `marcel-dev`. Only this
-machine can open the app. Settings such as `MARCEL_LOGIN_METHODS` come from the
-shell, except the `MARCEL_S3_*` ones: `marcel dev` never uses a bucket.
+machine can open the app. Settings such as `MARCEL_ENABLED_LOGIN_METHODS` come from
+the shell, except the `MARCEL_S3_*` ones: `marcel dev` never uses a bucket.
 
 ### Build the image
 

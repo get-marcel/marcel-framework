@@ -13,8 +13,9 @@ This app is written with Marcel, a fullstack Scala 3 framework.
   `framework/js/` instead.
 - `marcel dev` runs the app and updates it on every save. It never returns, so
   start it in the background, unless `marcel dev status` says it already runs.
-- After each group of edits, run `marcel dev status`. It waits for the build, then
-  prints the compile errors, or the address where the app runs the saved code.
+- After each group of edits, run `marcel dev status`. It waits for the start and
+  the build, then prints the compile errors, or the address where the app runs the
+  saved code.
 - Then use the changed screen in a browser, if you have one. An app with a login
   has the administrator `dev@example.com`, password `marcel-dev`.
 - The server's output is in `data/dev/app.log`. `data/dev/` holds the user's local

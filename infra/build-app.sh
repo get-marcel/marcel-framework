@@ -29,7 +29,13 @@ STAGE="$(mktemp -d)"
 SKEL="framework/.skeleton"
 
 [ -f "$SKEL/.scalafmt.conf" ] && cp "$SKEL/.scalafmt.conf" "$STAGE/.scalafmt.conf"
-cp -R "$WS/." "$STAGE/"
+# `data/` holds the app's local database, uploads and secret.
+(
+  shopt -s dotglob
+  for entry in "$WS"/*; do
+    [ "${entry##*/}" = data ] || cp -R "$entry" "$STAGE/"
+  done
+)
 rm -f "$STAGE/tailwind.config.js"
 cp "$SKEL/tailwind.config.js" "$STAGE/tailwind.config.js"
 

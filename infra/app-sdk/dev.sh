@@ -13,6 +13,9 @@ done
 # A wrong path or option is the command's to report.
 if [ "${ARGUMENTS[0]:-}" != status ] && [ -f "$WORKSPACE/project.scala" ]; then
   WORKSPACE="$(cd "$WORKSPACE" && pwd)"
+  # `marcel dev status` waits for this process, which becomes the command.
+  mkdir -p "$WORKSPACE/data/dev"
+  echo "$$" > "$WORKSPACE/data/dev/starting-pid"
   command -v curl >/dev/null || die "curl is not installed"
   bash "$ROOT/infra/app-sdk/check-java.sh"
   scala-cli version --offline >/dev/null || die "scala-cli does not run"

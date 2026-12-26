@@ -1,5 +1,6 @@
 package marcel.cli.dev
 
+import cats.data.NonEmptyList
 import marcel.cli.compile.ScalaCliCompiler
 
 /** The part of a build tool's output that explains a failure. */
@@ -13,11 +14,12 @@ object CompilerLog:
     (if reported.nonEmpty then reported else lines.takeRight(FallbackLines)).mkString("\n")
 
   /** Drops the page's findings when the server's repeat them all. */
-  def withoutRepeats(problems: List[DevProblem]): List[DevProblem] =
+  def withoutRepeats(problems: NonEmptyList[DevProblem]): NonEmptyList[DevProblem] =
     val serverLines = problems
       .filter(_.step == DevStep.CompileServer)
       .flatMap(_.output.linesIterator)
       .toSet
-    problems.filterNot(problem =>
-      problem.step == DevStep.BuildPage && problem.output.linesIterator.forall(serverLines)
-    )
+    def isRepeat(problem: DevProblem): Boolean =
+      problem.step == DevStep.BuildPage && serverLines.nonEmpty &&
+        problem.output.linesIterator.forall(serverLines)
+    NonEmptyList.fromList(problems.filterNot(isRepeat)).getOrElse(problems)

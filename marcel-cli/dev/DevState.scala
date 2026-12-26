@@ -1,8 +1,9 @@
 package marcel.cli.dev
 
+import cats.data.NonEmptyList
 import io.circe.Codec
 
-/** One step of a development build that can stop it. */
+/** Where a development run can fail. */
 enum DevStep(val description: String) derives Codec.AsObject:
   case CompileServer extends DevStep("The server does not compile")
   case BuildPage extends DevStep("The page does not compile")
@@ -16,14 +17,14 @@ final case class DevProblem(step: DevStep, output: String) derives Codec.AsObjec
 enum DevOutcome derives Codec.AsObject:
   case Building
   case Ready
-  case Failed(problems: List[DevProblem])
+  case Failed(problems: NonEmptyList[DevProblem])
 
 /** What a running `marcel dev` tells `marcel dev status` and the open pages.
   *
   * @param sources
   *   the saved files the outcome answers for
   * @param served
-  *   the saved files the running app was made from, once one has started
+  *   the saved files the running app was made from, while one runs
   */
 final case class DevState(
     url: String,

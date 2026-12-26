@@ -1,27 +1,28 @@
 package marcel.cli.dev
 
+import cats.data.NonEmptyList
+import marcel.cli.compile.ScalaCliCompiler
 import marcel.cli.env.CliEnv
 import marcel.cli.workspace.WorkspaceLayout
 
 import java.io.IOException
 import java.net.http.HttpClient
-import java.net.{InetAddress, InetSocketAddress, ServerSocket}
+import java.net.{InetSocketAddress, Socket}
 import java.nio.channels.FileLock
 import java.nio.file.{Files, Path}
-import java.time.Duration
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicReference
+import java.util.concurrent.locks.ReentrantLock
 import scala.annotation.tailrec
 import scala.util.Using
 
 /** `marcel dev`: runs the app from its sources and updates it on every save. */
-final class DevServer(workspace: WorkspaceLayout, port: Int, sdkRoot: Path):
+final class DevServer(workspace: WorkspaceLayout, port: Int, sdkRoot: Path, httpClient: HttpClient):
   import DevServer.*
 
   private val directory = DevDirectory(workspace)
   private val url = s"http://localhost:$port/"
-  private val client =
-    DevAppClient(url, HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(2)).build())
+  private val client = DevAppClient(url, httpClient)
   private val bootstrapToken = UUID.randomUUID().toString
   private val build = DevBuild(
     workspace,
@@ -29,68 +30,60 @@ final class DevServer(workspace: WorkspaceLayout, port: Int, sdkRoot: Path):
     sdkRoot.resolve("infra/tailwind.sh"),
     sdkRoot.resolve("framework/.skeleton/tailwind.config.js")
   )
-  // The shutdown hook reads it from its own thread.
   private val running = AtomicReference(Option.empty[RunningApp])
+  // Held to start or stop the app and to write its state.
+  private val appLock = ReentrantLock()
 
   /** Runs until the process is stopped; returns only to say why it could not start. */
-  def run(): String =
+  def run(): DevRefusal =
     if !Files.isRegularFile(workspace.resolve(WorkspaceLayout.ProjectFile)) then
-      s"${workspace.root} is not a Marcel app: it has no ${WorkspaceLayout.ProjectFile}"
+      DevRefusal.NotAnApp(workspace.root)
     else
       directory.lock() match
-        case None =>
-          val address = directory.readState().fold("")(state => s" at ${state.url}")
-          s"This app is already running$address. `marcel dev status` says how it is."
+        case None => DevRefusal.AlreadyRunning(directory.readState().map(_.url))
         case Some(held) => runHolding(held)
 
-  private def runHolding(held: FileLock): String =
+  private def runHolding(held: FileLock): DevRefusal =
+    // `marcel dev status` trusts the state while the lock is held.
+    directory.deleteState()
     directory.leftoverApp().foreach(AppProcess.stop)
-    if !isPortFree then
+    if LoopbackAddresses.exists(isListening) then
       held.channel().close()
-      s"Port $port is in use. Choose another one: marcel dev --port ${port + 1}"
+      DevRefusal.PortInUse(port)
     else
       prepare()
       // The hook also keeps the lock reachable: a collected one is released.
-      Runtime.getRuntime.addShutdownHook(
-        Thread { () =>
-          stopApp()
-          held.channel().close()
-        }
-      )
+      Runtime.getRuntime.addShutdownHook(Thread(() => shutDown(held)))
       say("building the app (the first build downloads libraries and can take minutes)")
-      watch(SourceSnapshot.read(workspace), BuiltParts(), served = None)
+      watch(SourceSnapshot.read(workspace), BuiltParts())
+
+  private def shutDown(held: FileLock): Unit =
+    // Never released, so the loop starts nothing and writes no state now.
+    appLock.lock()
+    directory.deleteState()
+    stopApp()
+    held.channel().close()
 
   private def prepare(): Unit =
-    directory.deleteState()
+    ScalaCliCompiler.cleanupBestEffort(directory.build)
     directory.createAuthSecret()
     val _ = Files.deleteIfExists(directory.log)
 
-  private def isPortFree: Boolean =
+  // On macOS a bind can succeed on a port that another server listens on.
+  private def isListening(address: String): Boolean =
     try
-      Using.resource(ServerSocket()) { socket =>
-        socket.setReuseAddress(true)
-        socket.bind(InetSocketAddress(InetAddress.getLoopbackAddress, port))
-      }
+      Using.resource(Socket())(_.connect(InetSocketAddress(address, port), ConnectMillis))
       true
     catch case _: IOException => false
 
   @tailrec
-  private def watch(
-      snapshot: SourceSnapshot,
-      previous: BuiltParts,
-      served: Option[Fingerprint]
-  ): Nothing =
+  private def watch(snapshot: SourceSnapshot, previous: BuiltParts): Nothing =
     val startedAt = System.nanoTime()
-    val isAccountKnown = served.isDefined && directory.hasDevAccount
-    publish(snapshot, served, DevOutcome.Building)
+    val isAccountKnown = runningVersion.isDefined && directory.hasDevAccount
+    publish(snapshot, DevOutcome.Building)
     val (parts, built) = build.update(snapshot, previous)
-    val outcome = built.flatMap(serve(snapshot, _))
-    val nowServed = outcome.fold(_ => served, _ => Some(snapshot.fingerprint))
-    publish(
-      snapshot,
-      nowServed,
-      outcome.fold(DevOutcome.Failed(_), _ => DevOutcome.Ready)
-    )
+    val outcome = built.flatMap(serve(AppVersion.of(snapshot), _))
+    publish(snapshot, outcome.fold(DevOutcome.Failed(_), _ => DevOutcome.Ready))
     outcome match
       case Left(problems) => sayFailed(problems)
       case Right(()) =>
@@ -98,34 +91,40 @@ final class DevServer(workspace: WorkspaceLayout, port: Int, sdkRoot: Path):
         say(f"ready at $url ($seconds%.1f s)")
         if directory.hasDevAccount && !isAccountKnown then say(DevAccount.signInHint)
         running.get.foreach(_.process.echoOutput())
-    val next = awaitChange(snapshot, nowServed)
+    val next = awaitChange(snapshot)
     say(s"rebuilding: ${summary(next.changedSince(snapshot))}")
-    watch(next, parts, nowServed)
+    watch(next, parts)
 
-  private def serve(snapshot: SourceSnapshot, app: BuiltApp): Either[List[DevProblem], Unit] =
-    val needsRestart =
-      !running.get.exists(current =>
-        current.startupSources == snapshot.startupFingerprint && current.process.isAlive
-      )
+  private def runningVersion: Option[AppVersion] =
+    running.get.filter(_.process.isAlive).map(_.version)
+
+  private def serve(version: AppVersion, app: BuiltApp): Either[NonEmptyList[DevProblem], Unit] =
+    val needsRestart = AppVersion.needsRestart(runningVersion, version)
     if needsRestart then stopApp()
     WebDirectory.sync(
       workspace.resolve("web"),
       Map("app.js" -> app.pageScript, "app.css" -> app.stylesheet),
       directory.web
     )
-    if needsRestart then startApp(snapshot, app) else Right(())
+    if needsRestart then startApp(version, app)
+    else
+      val _ = running.updateAndGet(_.map(_.copy(version = version)))
+      Right(())
 
-  private def startApp(snapshot: SourceSnapshot, app: BuiltApp): Either[List[DevProblem], Unit] =
-    val process = AppProcess.start(launch(app))
-    directory.recordApp(process.handle)
-    running.set(Some(RunningApp(process, snapshot.startupFingerprint)))
+  private def startApp(version: AppVersion, app: BuiltApp): Either[NonEmptyList[DevProblem], Unit] =
+    val process = holdingApp {
+      val started = AppProcess.start(launch(app))
+      running.set(Some(RunningApp(started, version)))
+      directory.recordApp(started.handle)
+      started
+    }
     if awaitAnswer(process) then
       build.deleteUnused(app)
       if client.createFirstAdmin(bootstrapToken) then directory.recordDevAccount()
       Right(())
     else
       stopApp()
-      Left(List(DevProblem(DevStep.StartApp, process.finalOutput)))
+      Left(NonEmptyList.one(DevProblem(DevStep.StartApp, process.finalOutput)))
 
   @tailrec
   private def awaitAnswer(process: AppProcess, attemptsLeft: Int = StartAttempts): Boolean =
@@ -135,36 +134,44 @@ final class DevServer(workspace: WorkspaceLayout, port: Int, sdkRoot: Path):
       Thread.sleep(PollMillis)
       awaitAnswer(process, attemptsLeft - 1)
 
-  private def stopApp(): Unit =
-    running.get.foreach(_.process.stop())
-    running.set(None)
+  private def stopApp(): Unit = holdingApp {
+    running.getAndSet(None).foreach(_.process.stop())
+  }
+
+  private def holdingApp[A](action: => A): A =
+    appLock.lock()
+    try action
+    finally appLock.unlock()
 
   private def launch(app: BuiltApp): AppLaunch =
     AppLaunch(
       classpath = app.serverClasspath,
-      environment = Map(
-        "MARCEL_HOST" -> "127.0.0.1",
-        "MARCEL_PORT" -> port.toString,
-        "MARCEL_APP_NAME" -> workspace.root.getFileName.toString,
-        "MARCEL_APP_PUBLIC_URL" -> url,
-        "MARCEL_WEB_DIR" -> directory.web.toString,
-        "MARCEL_DB_PATH" -> directory.database.toString,
-        "MARCEL_FILE_STORAGE_ROOT" -> directory.uploads.toString,
-        "MARCEL_AUTH_SECRET_PATH" -> directory.authSecret.toString,
-        "MARCEL_BOOTSTRAP_TOKEN" -> bootstrapToken,
-        "MARCEL_PROMOTION" -> "at-boot"
-      ),
+      environment = appEnvironment,
       removedVariables = CliEnv.names().filter(isDeploymentVariable),
       log = directory.log
     )
 
-  /** The next saved state, once no file has changed for a moment. */
+  private[dev] def appEnvironment: Map[String, String] = Map(
+    "MARCEL_HOST" -> "127.0.0.1",
+    "MARCEL_PORT" -> port.toString,
+    "MARCEL_APP_NAME" -> workspace.root.getFileName.toString,
+    "MARCEL_APP_PUBLIC_URL" -> url,
+    "MARCEL_WEB_DIR" -> directory.web.toString,
+    "MARCEL_DB_PATH" -> directory.database.toString,
+    "MARCEL_FILE_STORAGE_ROOT" -> directory.uploads.toString,
+    "MARCEL_AUTH_SECRET_PATH" -> directory.authSecret.toString,
+    "MARCEL_BOOTSTRAP_TOKEN" -> bootstrapToken,
+    "MARCEL_PROMOTION" -> "at-boot"
+  )
+
+  /** The next saved state that differs, once no file has changed for a moment. */
   @tailrec
-  private def awaitChange(current: SourceSnapshot, served: Option[Fingerprint]): SourceSnapshot =
+  private def awaitChange(current: SourceSnapshot): SourceSnapshot =
     Thread.sleep(PollMillis)
-    reportStoppedApp(current, served)
+    reportStoppedApp(current)
     val latest = SourceSnapshot.read(workspace)
-    if latest == current then awaitChange(current, served) else settled(latest)
+    val next = if latest == current then current else settled(latest)
+    if next == current then awaitChange(current) else next
 
   @tailrec
   private def settled(snapshot: SourceSnapshot): SourceSnapshot =
@@ -172,28 +179,26 @@ final class DevServer(workspace: WorkspaceLayout, port: Int, sdkRoot: Path):
     val latest = SourceSnapshot.read(workspace)
     if latest == snapshot then snapshot else settled(latest)
 
-  private def reportStoppedApp(snapshot: SourceSnapshot, served: Option[Fingerprint]): Unit =
+  private def reportStoppedApp(snapshot: SourceSnapshot): Unit =
     running.get
       .filterNot(_.process.isAlive)
       .foreach { stopped =>
         running.set(None)
-        val problems = List(DevProblem(DevStep.RunApp, stopped.process.finalOutput))
-        publish(snapshot, served, DevOutcome.Failed(problems))
+        val problems = NonEmptyList.one(DevProblem(DevStep.RunApp, stopped.process.finalOutput))
+        publish(snapshot, DevOutcome.Failed(problems))
         sayFailed(problems)
       }
 
-  private def publish(
-      snapshot: SourceSnapshot,
-      served: Option[Fingerprint],
-      outcome: DevOutcome
-  ): Unit =
+  private def publish(snapshot: SourceSnapshot, outcome: DevOutcome): Unit = holdingApp {
+    val served = runningVersion.map(_.sources)
     directory.writeState(
       DevState(url, directory.log.toString, snapshot.fingerprint, served, outcome)
     )
+  }
 
-  private def sayFailed(problems: List[DevProblem]): Unit =
-    problems.foreach(problem => say(problem.toString))
-    if running.get.exists(_.process.isAlive) then
+  private def sayFailed(problems: NonEmptyList[DevProblem]): Unit =
+    problems.toList.foreach(problem => say(problem.toString))
+    if runningVersion.isDefined then
       say(s"$url still runs the last version that worked. Save a fix to update it.")
     else say("the app is not running. Save a fix to start it.")
 
@@ -202,8 +207,10 @@ object DevServer:
   private val PollMillis = 250L
   private val StartAttempts = 480
   private val ListedChanges = 3
+  private val LoopbackAddresses = List("127.0.0.1", "::1")
+  private val ConnectMillis = 500
 
-  private final case class RunningApp(process: AppProcess, startupSources: Fingerprint)
+  private final case class RunningApp(process: AppProcess, version: AppVersion)
 
   // A production bucket in the shell must never receive development data.
   private[dev] def isDeploymentVariable(name: String): Boolean =

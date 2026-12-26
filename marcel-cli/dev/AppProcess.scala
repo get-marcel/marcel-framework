@@ -1,13 +1,12 @@
 package marcel.cli.dev
 
-import java.io.{BufferedReader, InputStreamReader}
+import java.io.{BufferedReader, File, IOException, InputStreamReader}
 import java.nio.charset.StandardCharsets
 import java.nio.file.{Files, Path, StandardOpenOption}
-import java.util.concurrent.{TimeUnit, TimeoutException}
+import java.util.concurrent.{ConcurrentLinkedDeque, TimeUnit, TimeoutException}
 import java.util.concurrent.atomic.AtomicBoolean
 import scala.jdk.CollectionConverters.*
 
-/** What the development app's JVM is started with. */
 final case class AppLaunch(
     classpath: List[Path],
     environment: Map[String, String],
@@ -18,7 +17,7 @@ final case class AppLaunch(
 /** The running app. Its output goes to the log and, once it is ready, to the terminal. */
 final class AppProcess private (process: Process, log: Path):
   private val isEchoing = AtomicBoolean(false)
-  private val recentOutput = java.util.concurrent.ConcurrentLinkedDeque[String]()
+  private val recentOutput = ConcurrentLinkedDeque[String]()
 
   private val reader = Thread
     .ofVirtual()
@@ -41,7 +40,7 @@ final class AppProcess private (process: Process, log: Path):
               val _ = recentOutput.pollFirst()
             if isEchoing.get then println(line)
           }
-      catch case _: java.io.IOException => ()
+      catch case _: IOException => ()
       finally writer.close()
     }
 
@@ -85,7 +84,7 @@ object AppProcess:
       // Java 24 and newer warn about the Scala library otherwise.
       "--sun-misc-unsafe-memory-access=allow",
       "-cp",
-      launch.classpath.mkString(java.io.File.pathSeparator),
+      launch.classpath.mkString(File.pathSeparator),
       MainClass
     ).redirectErrorStream(true)
     val environment = builder.environment()

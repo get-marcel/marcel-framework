@@ -1,5 +1,6 @@
 package marcel.cli.dev
 
+import cats.data.NonEmptyList
 import munit.FunSuite
 
 class CompilerLogSpec extends FunSuite:
@@ -20,8 +21,13 @@ class CompilerLogSpec extends FunSuite:
     val repeated = DevProblem(DevStep.BuildPage, "[error] shared/A.scala")
     val own = DevProblem(DevStep.BuildPage, "[error] shared/A.scala\n[error] js/C.scala")
     val style = DevProblem(DevStep.BuildStyle, "[error] shared/A.scala")
-    assertEquals(CompilerLog.withoutRepeats(List(server, repeated)), List(server))
-    assertEquals(CompilerLog.withoutRepeats(List(server, own)), List(server, own))
-    assertEquals(CompilerLog.withoutRepeats(List(repeated)), List(repeated))
-    assertEquals(CompilerLog.withoutRepeats(List(server, style)), List(server, style))
+    val silent = DevProblem(DevStep.BuildPage, "")
+    def kept(first: DevProblem, others: DevProblem*) =
+      CompilerLog.withoutRepeats(NonEmptyList.of(first, others*)).toList
+    assertEquals(kept(server, repeated), List(server))
+    assertEquals(kept(server, own), List(server, own))
+    assertEquals(kept(repeated), List(repeated))
+    assertEquals(kept(server, style), List(server, style))
+    assertEquals(kept(silent), List(silent))
+    assertEquals(kept(silent, style), List(silent, style))
   }

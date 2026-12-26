@@ -1,9 +1,14 @@
 package marcel.cli.dev
 
+import cats.data.NonEmptyList
 import marcel.cli.workspace.WorkspaceLayout
 import munit.FunSuite
 
-import java.nio.file.Files
+import java.io.File
+import java.nio.channels.FileChannel
+import java.nio.file.attribute.FileTime
+import java.nio.file.{Files, Path, StandardOpenOption}
+import java.time.Instant
 
 class DevDirectorySpec extends FunSuite:
 
@@ -21,13 +26,51 @@ class DevDirectorySpec extends FunSuite:
     dev.lock().foreach(_.channel().close())
   }
 
+  test("another process that only looks at the lock is not a run") {
+    val dev = directory()
+    dev.lock().foreach(_.channel().close())
+    val classpath =
+      List(classOf[SharedLockHolder.type], classOf[Option[?]], classOf[CanEqual[?, ?]])
+        .map(loaded => Path.of(loaded.getProtectionDomain.getCodeSource.getLocation.toURI))
+    val looking = ProcessBuilder(
+      "java",
+      "-cp",
+      classpath.mkString(File.pathSeparator),
+      "marcel.cli.dev.SharedLockHolder",
+      dev.root.resolve("lock").toString
+    ).redirectError(ProcessBuilder.Redirect.INHERIT).start()
+    try
+      assertEquals(looking.inputReader().readLine(), "held")
+      assert(!dev.isRunning)
+    finally
+      val _ = looking.destroyForcibly().waitFor()
+  }
+
+  test("a run is starting while the process that announced it lives") {
+    val dev = directory()
+    dev.lock().foreach(_.channel().close())
+    assert(!dev.isStarting)
+    val script = ProcessBuilder("sleep", "60").start()
+    try
+      val announcement = dev.root.resolve("starting-pid")
+      Files.writeString(announcement, s"${script.pid}\n")
+      assert(dev.isStarting)
+      Files.setLastModifiedTime(announcement, FileTime.from(Instant.now().minusSeconds(60)))
+      assert(!dev.isStarting, "a later process with the same id is another one")
+      Files.writeString(announcement, s"${script.pid}\n")
+      val _ = script.destroyForcibly().waitFor()
+      assert(!dev.isStarting)
+    finally
+      val _ = script.destroyForcibly()
+  }
+
   test("the state reads back as written, and is gone once deleted") {
     val dev = directory()
     assertEquals(dev.readState(), None)
     List(
       DevOutcome.Building,
       DevOutcome.Ready,
-      DevOutcome.Failed(List(DevProblem(DevStep.CompileServer, "[error] no")))
+      DevOutcome.Failed(NonEmptyList.one(DevProblem(DevStep.CompileServer, "[error] no")))
     ).foreach { outcome =>
       val sources = Fingerprint.of(Nil)
       val state =
@@ -76,3 +119,11 @@ class DevDirectorySpec extends FunSuite:
     dev.recordDevAccount()
     assert(dev.hasDevAccount)
   }
+
+object SharedLockHolder:
+  def main(args: Array[String]): Unit =
+    val channel = FileChannel.open(Path.of(args(0)), StandardOpenOption.READ)
+    val held = channel.lock(0L, Long.MaxValue, true)
+    println("held")
+    Thread.sleep(60000L)
+    held.close()

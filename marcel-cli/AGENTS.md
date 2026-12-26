@@ -509,9 +509,9 @@ then the CLI's `app dev`. These rules hold it together:
 - `DevState` is the one answer about the app: `marcel dev status` and the script in the open page
   both read the file. It names the saved files it answers for, so a reader can tell a stale one.
 - A build replaces the running app only when every part of it built. The parts and the sources each
-  one reads are `BuildPart`; a source missing there never triggers a build.
-- The page is linked in this process: scala-cli's own link starts from nothing each time. The linker
-  settings must match `framework/app-project/js/`.
+  one reads are `BuildPart`; a source missing there never triggers a build. `SourceSnapshot.read`
+  leaves out what no build reads, such as an editor's own files.
+- The page is linked in this process: scala-cli's own link starts from nothing each time.
 - The app runs its published runtime unchanged. Its data stays in `data/dev/`, and no `MARCEL_S3_*`
   variable reaches it.
 

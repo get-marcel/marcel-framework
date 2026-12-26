@@ -59,7 +59,7 @@ class SourceSnapshotSpec extends FunSuite:
     assertEquals(app.changedSince(app), Nil)
   }
 
-  test("read sees the app's sources, not built files, tests or data") {
+  test("read sees the app's sources, not built files, tests, data or an editor's own files") {
     val root = Files.createTempDirectory("marcel-dev-snapshot")
     val workspace = WorkspaceLayout(root)
     List(
@@ -69,7 +69,13 @@ class SourceSnapshotSpec extends FunSuite:
       "web/app.js",
       "web/app.css",
       "test/AppSpec.scala",
-      "data/dev/app.db"
+      "data/dev/app.db",
+      "jvm/services/README.md",
+      "jvm/.AppMain.scala.swp",
+      "jvm/.#AppMain.scala",
+      "shared/Copy.scala~",
+      "web/.DS_Store",
+      "web/index.html~"
     ).foreach(workspace.write(_, "x"))
     val before = SourceSnapshot.read(workspace)
     assertEquals(

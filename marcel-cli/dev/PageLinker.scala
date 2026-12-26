@@ -11,19 +11,11 @@ import scala.concurrent.{Await, ExecutionContext}
 import scala.jdk.CollectionConverters.*
 import scala.util.control.NonFatal
 
-/** Links the page's compiled code to one script. It keeps the linked libraries in memory, so only
-  * the first link is slow.
-  */
+/** Links the page to one script. Reuse one instance: its first link is slow. */
 final class PageLinker:
   private given ExecutionContext = ExecutionContext.global
 
-  // Matches the js/project.scala template.
-  private val linker = StandardImpl.clearableLinker(
-    StandardConfig()
-      .withSemantics(Semantics.Defaults)
-      .withESFeatures(_.withESVersion(ESVersion.ES2018))
-      .withSourceMap(false)
-  )
+  private val linker = StandardImpl.clearableLinker(PageLinker.Config)
   private val libraries: IRFileCache.Cache = StandardImpl.irFileCache().newCache
 
   /** Writes the script to `<directory>/main.js`. */
@@ -42,6 +34,12 @@ final class PageLinker:
         // A linker that failed half way must not be reused.
         linker.clear()
         Left((errors.messages :+ Option(error.getMessage).getOrElse(error.toString)).mkString("\n"))
+
+object PageLinker:
+  private[dev] val Config: StandardConfig = StandardConfig()
+    .withSemantics(Semantics.Defaults)
+    .withESFeatures(_.withESVersion(ESVersion.ES2018))
+    .withSourceMap(false)
 
 private final class LinkerErrors extends Logger:
   private val logged = ConcurrentLinkedQueue[String]()

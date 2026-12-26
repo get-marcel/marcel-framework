@@ -67,16 +67,21 @@ final case class SourceSnapshot(files: List[SourceFile]):
     ((before -- after) ++ (after -- before)).map(_.path).toList.sorted
 
 object SourceSnapshot:
+  private val CompiledExtensions = List(".scala", ".java", ".sc")
   private val CatalogDirectory = "web/i18n/"
-  private val Directories = List("shared", "jvm", "js", "web")
+  private val CompiledDirectories = List("shared", "jvm", "js")
   private val RootFiles = List(WorkspaceLayout.ProjectFile, BuildPart.StyleSource)
 
   /** Built files an earlier build may have left in the app's `web/`. */
   val GeneratedWebFiles: Set[String] = Set("web/app.js", "web/app.js.map", "web/app.css")
 
   def read(workspace: WorkspaceLayout): SourceSnapshot =
+    val compiled = CompiledDirectories
+      .flatMap(directory => WorkspaceLayout.filesUnder(workspace.resolve(directory)))
+      .filter(file => CompiledExtensions.exists(file.getFileName.toString.endsWith))
+    val served = WorkspaceLayout.filesUnder(workspace.resolve("web"))
     val candidates = RootFiles.map(workspace.resolve) ++
-      Directories.flatMap(directory => WorkspaceLayout.filesUnder(workspace.resolve(directory)))
+      (compiled ++ served).filterNot(file => isEditorFile(file.getFileName.toString))
     SourceSnapshot(
       candidates
         .map(file => workspace.relativePath(file) -> file)
@@ -84,7 +89,9 @@ object SourceSnapshot:
         .flatMap(sourceFile)
     )
 
-  // An editor may replace the file between the listing and this read.
+  private def isEditorFile(name: String): Boolean =
+    name.startsWith(".") || name.startsWith("#") || name.endsWith("~")
+
   private def sourceFile(path: String, file: Path): Option[SourceFile] =
     try
       Option.when(Files.isRegularFile(file))(

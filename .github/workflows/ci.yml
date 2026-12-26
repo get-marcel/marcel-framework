@@ -347,6 +347,8 @@ jobs:
           cp "$RUNNER_TEMP/HomePage.scala" js/pages/HomePage.scala
           timeout 300 "$marcel" dev status
           kill %1
+          wait %1 || true
+          test ! -e data/dev/web/assets/marcel-dev/state.json
 
       - name: the library notices list what scala-cli resolves for the app
         run: |

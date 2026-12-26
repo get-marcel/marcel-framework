@@ -36,7 +36,7 @@ object Main:
     case Card(value: ApiCard)
     case Snapshot(value: AppContractSnapshot)
     case Development(status: DevStatus)
-    case Refusal(message: String)
+    case Refusal(refusal: DevRefusal)
 
     def render(isJson: Boolean): String = this match
       case Report(value, subject) =>
@@ -44,13 +44,13 @@ object Main:
       case Card(value) => if isJson then value.asJson.spaces2 else value.renderHuman
       case Snapshot(value) => value.asJson.spaces2
       case Development(status) => status.toString
-      case Refusal(message) => message
+      case Refusal(refusal) => refusal.toString
 
     def exitCode: Int = this match
       case Report(value, _) => value.exitCode
       case Card(_) | Snapshot(_) => 0
       case Development(status) => status.exitCode
-      case Refusal(_) => 4
+      case Refusal(refusal) => refusal.exitCode
 
   private[cli] def run(command: Command): Outcome = command match
     case Command.ContractValidate(workspace, _) =>
@@ -67,18 +67,19 @@ object Main:
       AppSnapshotCommand.run(workspace) match
         case Right(snapshot) => Outcome.Snapshot(snapshot)
         case Left(failure) => Outcome.Report(failure, ReportSubject.Snapshot)
-    case Command.AppDev(workspace, port) =>
-      Outcome.Refusal(
-        CliEnv.sdkRoot() match
-          case None => "Run this command as marcel dev, which prepares the app for it."
-          case Some(sdkRoot) => DevServer(workspace, port, sdkRoot).run()
-      )
+    case Command.AppDev(workspace, port) => Outcome.Refusal(runDevServer(workspace, port))
     case Command.AppDevStatus(workspace) => Outcome.Development(DevStatus.await(workspace))
     case Command.I18n(workspace, _, mode, scope) =>
       Outcome.Report(
         I18nCommand.run(workspace, I18nOptions(mode = mode, scope = scope), translatorTransport),
         ReportSubject.Translations
       )
+
+  private def runDevServer(workspace: WorkspaceLayout, port: Int): DevRefusal =
+    CliEnv.sdkRoot().fold(DevRefusal.NotPrepared) { sdkRoot =>
+      val httpClient = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(2)).build()
+      DevServer(workspace, port, sdkRoot, httpClient).run()
+    }
 
   private def translatorTransport(): HttpTransport =
     JdkHttpTransport(
@@ -139,10 +140,12 @@ marcel dev runs the app on this machine, without Docker, until it is stopped. On
 every save it rebuilds what changed, restarts the server if it has to and reloads
 the open pages. A build that fails leaves the last working version running. The
 data stays in data/dev/; delete that folder, with marcel dev stopped, to start over.
+It exits with 5 when the app is already running, 6 when the port is in use and 1
+when it cannot start for another reason.
 
-marcel dev status waits until marcel dev has handled every saved file, then prints
-the app's address or what failed. It exits with 0 when the app runs the saved
-code, 3 when that code fails and 4 when marcel dev is not running.
+marcel dev status waits until marcel dev has started and handled every saved file,
+then prints the app's address or what failed. It exits with 0 when the app runs the
+saved code, 3 when that code fails and 4 when marcel dev is not running.
 
 marcel i18n check reports translation coverage and never writes; marcel i18n
 translate reconciles the catalogs and fills them through the translator."""

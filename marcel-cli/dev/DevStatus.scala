@@ -1,56 +1,57 @@
 package marcel.cli.dev
 
+import cats.data.NonEmptyList
 import marcel.cli.workspace.WorkspaceLayout
 
 import scala.annotation.tailrec
 
-/** The answer of `marcel dev status`. */
 enum DevStatus:
   case NotRunning
-  case Settled(state: DevState, hasDevAccount: Boolean)
+  case Ready(url: String, hasDevAccount: Boolean, logFile: String)
+  case Failed(problems: NonEmptyList[DevProblem], logFile: String)
 
   def exitCode: Int = this match
+    case Ready(_, _, _) => 0
+    case Failed(_, _) => 3
     case NotRunning => 4
-    case Settled(state, _) =>
-      state.outcome match
-        case DevOutcome.Ready => 0
-        case DevOutcome.Failed(_) | DevOutcome.Building => 3
 
   override def toString: String = this match
     case NotRunning => "marcel dev is not running for this app. Start it with: marcel dev"
-    case Settled(state, hasDevAccount) =>
-      val verdict = state.outcome match
-        case DevOutcome.Ready => List(s"Ready: ${state.url} runs the saved code.")
-        case DevOutcome.Building => List("Building.")
-        case DevOutcome.Failed(problems) => problems.map(_.toString)
+    case Ready(url, hasDevAccount, logFile) =>
       val account = Option.when(hasDevAccount)(s"To use the app, ${DevAccount.signInHint}.")
-      (verdict ++ account ++ List(s"App log: ${state.logFile}")).mkString("\n")
+      (List(s"Ready: $url runs the saved code.") ++ account ++ List(s"App log: $logFile"))
+        .mkString("\n")
+    case Failed(problems, logFile) =>
+      (problems.toList.map(_.toString) :+ s"App log: $logFile").mkString("\n")
 
 object DevStatus:
   private val PollMillis = 200L
   private val StartMillis = 5000L
 
-  /** Waits until the running `marcel dev` has handled every saved file. */
+  /** The answer `state` holds; none while the app builds. */
+  def of(state: DevState, hasDevAccount: Boolean): Option[DevStatus] = state.outcome match
+    case DevOutcome.Building => None
+    case DevOutcome.Ready => Some(Ready(state.url, hasDevAccount, state.logFile))
+    case DevOutcome.Failed(problems) => Some(Failed(problems, state.logFile))
+
+  /** Waits until `marcel dev` has started and handled every saved file. */
   def await(workspace: WorkspaceLayout): DevStatus =
     val directory = DevDirectory(workspace)
     val startDeadline = System.nanoTime() + StartMillis * 1000000L
 
-    @tailrec
-    def poll(): DevStatus =
-      if !directory.isRunning then
-        if System.nanoTime() > startDeadline then NotRunning
-        else
-          Thread.sleep(PollMillis)
-          poll()
-      else
-        directory.readState().filter(isSettled) match
-          case Some(state) => Settled(state, directory.hasDevAccount)
-          case None =>
-            Thread.sleep(PollMillis)
-            poll()
+    def current(): Option[DevStatus] =
+      if directory.isRunning then
+        directory
+          .readState()
+          .filter(_.sources == SourceSnapshot.read(workspace).fingerprint)
+          .flatMap(of(_, directory.hasDevAccount))
+      else Option.when(!directory.isStarting && System.nanoTime() > startDeadline)(NotRunning)
 
-    def isSettled(state: DevState): Boolean =
-      state.outcome != DevOutcome.Building &&
-        state.sources == SourceSnapshot.read(workspace).fingerprint
+    @tailrec
+    def poll(): DevStatus = current() match
+      case Some(status) => status
+      case None =>
+        Thread.sleep(PollMillis)
+        poll()
 
     poll()

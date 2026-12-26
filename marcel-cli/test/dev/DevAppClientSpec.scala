@@ -4,13 +4,13 @@ import com.sun.net.httpserver.HttpServer
 import munit.FunSuite
 
 import java.net.http.HttpClient
-import java.net.{InetAddress, InetSocketAddress}
+import java.net.{InetAddress, InetSocketAddress, ServerSocket}
 import java.nio.charset.StandardCharsets
 import java.util.concurrent.atomic.AtomicReference
 
 class DevAppClientSpec extends FunSuite:
 
-  /** Runs `check` against an app that answers `status`; returns the bootstrap body it received. */
+  /** The bootstrap body that an app answering `status` receives during `check`. */
   private def withApp(status: String)(check: DevAppClient => Unit): Option[String] =
     val received = AtomicReference(Option.empty[String])
     val server = HttpServer.create(InetSocketAddress(InetAddress.getLoopbackAddress, 0), 0)
@@ -54,7 +54,7 @@ class DevAppClientSpec extends FunSuite:
   }
 
   test("an app that is not listening does not answer") {
-    val port = java.net.ServerSocket(0)
+    val port = ServerSocket(0)
     val url = s"http://localhost:${port.getLocalPort}/"
     port.close()
     assert(!DevAppClient(url, HttpClient.newHttpClient()).isAnswering)

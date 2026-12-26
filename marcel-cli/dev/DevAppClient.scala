@@ -15,7 +15,6 @@ object DevAccount:
   val Password = "marcel-dev"
   val signInHint = s"sign in with $Email and the password $Password"
 
-/** Calls the development app over HTTP. */
 final class DevAppClient(url: String, client: HttpClient):
   import DevAppClient.*
 

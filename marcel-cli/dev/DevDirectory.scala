@@ -6,9 +6,9 @@ import io.circe.syntax.*
 import marcel.cli.workspace.WorkspaceLayout
 
 import java.nio.channels.{FileChannel, FileLock, OverlappingFileLockException}
-import java.nio.file.{Files, Path, StandardOpenOption}
+import java.nio.file.{Files, NoSuchFileException, Path, StandardOpenOption}
 import java.security.SecureRandom
-import java.time.Instant
+import java.time.{Duration, Instant}
 import scala.jdk.OptionConverters.*
 
 /** `data/dev/`: the development app's data, log and built files. */
@@ -25,6 +25,7 @@ final class DevDirectory(workspace: WorkspaceLayout):
   private val accountMarker: Path = root.resolve("account-created")
   private val processFile: Path = root.resolve("app-process.json")
   private val lockFile: Path = root.resolve("lock")
+  private val startingFile: Path = root.resolve("starting-pid")
   private val stateFile: String = s"$Location/web/${ReloadScript.StatePath}"
 
   /** Holds the app for this process until it exits; `None` when another does. */
@@ -32,28 +33,46 @@ final class DevDirectory(workspace: WorkspaceLayout):
     val _ = Files.createDirectories(root)
     // `marcel dev status` holds the lock for an instant when it looks.
     LazyList
-      .continually(tryLock())
+      .continually(tryLock(isShared = false))
       .take(LockAttempts)
       .tapEach(held => if held.isEmpty then Thread.sleep(LockRetryMillis))
       .collectFirst { case Some(held) => held }
 
-  private def tryLock(): Option[FileLock] =
-    val channel =
-      FileChannel.open(lockFile, StandardOpenOption.CREATE, StandardOpenOption.WRITE)
+  private def tryLock(isShared: Boolean): Option[FileLock] =
+    val channel = FileChannel.open(
+      lockFile,
+      StandardOpenOption.CREATE,
+      StandardOpenOption.READ,
+      StandardOpenOption.WRITE
+    )
     val held =
-      try Option(channel.tryLock())
+      try Option(channel.tryLock(0L, Long.MaxValue, isShared))
       catch case _: OverlappingFileLockException => None
     if held.isEmpty then channel.close()
     held
 
   def isRunning: Boolean =
-    Files.exists(lockFile) && tryLock().fold(true) { held =>
+    Files.exists(lockFile) && tryLock(isShared = true).fold(true) { held =>
       held.channel().close()
       false
     }
 
+  /** Whether `infra/app-sdk/dev.sh`, which wrote its process id, still prepares or runs the app. */
+  def isStarting: Boolean =
+    val starting = for
+      text <- Option.when(Files.exists(startingFile))(Files.readString(startingFile))
+      pid <- text.trim.toLongOption
+      process <- ProcessHandle.of(pid).toScala
+      startedAt <- process.info.startInstant.toScala
+      writtenAt = Files.getLastModifiedTime(startingFile).toInstant
+      // A process that started after the file was written reuses the id.
+      if process.isAlive && startedAt.isBefore(writtenAt.plus(ClockTolerance))
+    yield process
+    starting.isDefined
+
   def readState(): Option[DevState] =
-    workspace.read(stateFile).flatMap(text => decode[DevState](text).toOption)
+    try workspace.read(stateFile).flatMap(text => decode[DevState](text).toOption)
+    catch case _: NoSuchFileException => None
 
   def writeState(state: DevState): Unit = workspace.write(stateFile, state.asJson.noSpaces)
 
@@ -96,5 +115,6 @@ object DevDirectory:
     def of(process: ProcessHandle): RecordedProcess =
       RecordedProcess(process.pid, process.info.startInstant.toScala)
 
+  private val ClockTolerance = Duration.ofSeconds(5)
   private val LockAttempts = 5
   private val LockRetryMillis = 100L

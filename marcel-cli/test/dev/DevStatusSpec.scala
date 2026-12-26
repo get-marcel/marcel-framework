@@ -1,5 +1,6 @@
 package marcel.cli.dev
 
+import cats.data.NonEmptyList
 import marcel.cli.workspace.WorkspaceLayout
 import munit.FunSuite
 
@@ -12,18 +13,37 @@ class DevStatusSpec extends FunSuite:
   private def state(outcome: DevOutcome, sources: Fingerprint = Fingerprint.of(Nil)) =
     DevState("http://localhost:8080/", "/app/data/dev/app.log", sources, None, outcome)
 
-  private val failed =
-    DevOutcome.Failed(List(DevProblem(DevStep.CompileServer, "[error] jvm/A.scala:1:1")))
+  private val problems =
+    NonEmptyList.one(DevProblem(DevStep.CompileServer, "[error] jvm/A.scala:1:1"))
+  private val failed = DevOutcome.Failed(problems)
+
+  private val ready = DevStatus.Ready("http://localhost:8080/", true, "/app/data/dev/app.log")
+  private val notReady = DevStatus.Failed(problems, "/app/data/dev/app.log")
+
+  test("a state answers once the build has ended") {
+    assertEquals(DevStatus.of(state(DevOutcome.Ready), hasDevAccount = true), Some(ready))
+    assertEquals(DevStatus.of(state(failed), hasDevAccount = true), Some(notReady))
+    assertEquals(DevStatus.of(state(DevOutcome.Building), hasDevAccount = true), None)
+  }
 
   test("the exit code tells ready, failed and not running apart") {
-    assertEquals(DevStatus.Settled(state(DevOutcome.Ready), false).exitCode, 0)
-    assertEquals(DevStatus.Settled(state(failed), false).exitCode, 3)
+    assertEquals(ready.exitCode, 0)
+    assertEquals(notReady.exitCode, 3)
     assertEquals(DevStatus.NotRunning.exitCode, 4)
+  }
+
+  test("a refusal to start has an exit code of its own") {
+    val refusals = List(
+      DevRefusal.NotPrepared,
+      DevRefusal.AlreadyRunning(None),
+      DevRefusal.PortInUse(8080)
+    )
+    assertEquals(refusals.map(_.exitCode), List(1, 5, 6))
   }
 
   test("a ready app prints its address, its account and its log") {
     assertEquals(
-      DevStatus.Settled(state(DevOutcome.Ready), hasDevAccount = true).toString,
+      ready.toString,
       """Ready: http://localhost:8080/ runs the saved code.
         |To use the app, sign in with dev@example.com and the password marcel-dev.
         |App log: /app/data/dev/app.log""".stripMargin
@@ -32,7 +52,7 @@ class DevStatusSpec extends FunSuite:
 
   test("a failed build prints what failed") {
     assertEquals(
-      DevStatus.Settled(state(failed), hasDevAccount = false).toString,
+      notReady.toString,
       """The server does not compile:
         |[error] jvm/A.scala:1:1
         |App log: /app/data/dev/app.log""".stripMargin
@@ -50,7 +70,7 @@ class DevStatusSpec extends FunSuite:
       intercept[TimeoutException](answer.get(600, TimeUnit.MILLISECONDS))
       val latest = state(failed, SourceSnapshot.read(workspace).fingerprint)
       dev.writeState(latest)
-      assertEquals(answer.get(5, TimeUnit.SECONDS), DevStatus.Settled(latest, false))
+      assertEquals(answer.get(5, TimeUnit.SECONDS), notReady)
     }
     held.channel().close()
   }
