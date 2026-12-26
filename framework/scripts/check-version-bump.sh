@@ -53,5 +53,5 @@ echo
 echo "Published versions are immutable — without a bump the merged content never"
 echo "gets published and the version label becomes ambiguous (two contents, one"
 echo "version). Bump $VERSION_FILE (current: $(cat "$VERSION_FILE")):"
-echo "  major = breaking for generated app code, minor = compatible feature, patch = fix."
+echo "  before 1.0, minor = generated app code must change, patch = everything else."
 exit 1

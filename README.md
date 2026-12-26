@@ -11,7 +11,7 @@ log is the source of truth.
 > [!WARNING]
 > **Marcel is pre-alpha.** Any release can break apps made with an earlier one,
 > and there may be no upgrade path. Do not use it in production or for data you
-> cannot lose. The current release is **118.2.8**.
+> cannot lose. The current release is **0.1.0**.
 
 ## Make an app
 
@@ -22,7 +22,7 @@ and Docker. Download the SDK from
 an app:
 
 ```bash
-curl -fL https://github.com/get-marcel/marcel-framework/releases/download/v118.2.8/marcel-sdk.tar.gz | tar -xz
+curl -fL https://github.com/get-marcel/marcel-framework/releases/download/v0.1.0/marcel-sdk.tar.gz | tar -xz
 export PATH="$PWD/marcel-sdk:$PATH"
 marcel new my-app
 cd my-app
