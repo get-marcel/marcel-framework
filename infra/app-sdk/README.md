@@ -53,7 +53,8 @@ is yours. Its theme files use theme values from shadcn/ui, under the MIT License
 
 The app `marcel build` makes contains Marcel; keep the notices in `app.jar`,
 `web/app.js` and `web/assets/third-party-libraries.txt` when you distribute it.
-They cover the libraries Marcel brings, not those you add.
+They cover the libraries Marcel brings, not those you add. `marcel build` writes
+the last file over any of yours with that name.
 
 ## Pack it, from the Marcel repository
 
