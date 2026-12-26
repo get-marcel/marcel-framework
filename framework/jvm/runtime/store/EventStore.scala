@@ -37,7 +37,7 @@ trait EventStore:
     */
   def readAll: IO[List[Event]]
 
-  /** Folds every event in commit order, holding one page of events in memory at a time. */
+  /** Folds the log in commit order, with one page in memory at a time. */
   private[marcel] final def foldAll[S](initial: S)(step: (S, Event) => S): IO[S] =
     def foldAfter(seq: Long, state: S): IO[S] =
       readPage(seq, EventStore.ReplayPageSize).flatMap { page =>

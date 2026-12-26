@@ -756,13 +756,7 @@ object Runtime:
               )
             )
 
-  /** Always-on best-effort segment compaction, a no-op without an S3 bucket (no `s3State`). Run in
-    * the background under the held epoch, off the serving path: it repacks OLD segments (below the
-    * kept tail) into one write-once object and NEVER touches HEAD, so it does not race the
-    * single-writer ship fiber (which only ever creates brand-new tail segments). Errors are logged
-    * and swallowed — compaction is an optimization, never load-bearing, so a failure must not take
-    * the app down.
-    */
+  // Best effort: the app runs without compaction, so errors are only logged.
   private def maybeCompactInBackground(
       appName: Option[String],
       s3State: Option[S3LeaseState]
@@ -775,7 +769,7 @@ object Runtime:
               appName,
               s"compaction: repacked ${o.segmentsCompacted} segments (seq ${o.firstSeq}..${o.lastSeq}) " +
                 s"into ${o.mergedKey}"
-            )
+            ) *> maybeCompactInBackground(appName, s3State)
           case Right(None) => IO.unit
           case Left(e) =>
             MarcelLog.line(
@@ -1815,7 +1809,6 @@ object Runtime:
       )
     yield runtimeImpl
 
-  /** The events this boot appended after its replay. */
   private def bootWrites(replayed: ReplayedLog, store: EventStore): IO[List[Event]] =
     if replayed.eventCount == 0 then store.readAll
     else
@@ -3949,9 +3942,7 @@ object Runtime:
       ): Resource[IO, Stream[IO, PublishedCommit]] =
         topic.subscribeAwait(maxQueued)
 
-  /** Read the names of every migration whose marker is already in `db`. The migration runners use
-    * this to skip migrations that have run before.
-    */
+  /** The names of the migrations that `db` records as already run. */
   private[marcel] def appliedMigrationNames(db: RawDb): Set[String] =
     val definition = MarcelEntity.of[MigrationRecord]
     db.get(definition.name)

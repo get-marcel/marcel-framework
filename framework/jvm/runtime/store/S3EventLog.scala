@@ -220,13 +220,25 @@ object S3EventLog:
   // Keep compaction away from the live tail the shipper extends.
   private[marcel] val DefaultCompactionKeepTail = 4
 
+  // Bounds a merge's memory, and boot's, which prefetches many segments.
+  private[marcel] val DefaultCompactionMaxEvents = 5_000
+
   private[marcel] def planCompaction(
       chain: List[SegMeta],
       minSegments: Int,
-      keepTail: Int
+      keepTail: Int,
+      maxEvents: Int = DefaultCompactionMaxEvents
   ): Option[List[SegMeta]] =
-    val compactible = chain.dropRight(math.max(keepTail, 0))
-    if compactible.size < math.max(minSegments, 2) then None else Some(compactible)
+    val minGroupSize = math.max(minSegments, 2)
+    @tailrec
+    def firstGroup(segments: List[SegMeta]): Option[List[SegMeta]] =
+      segments match
+        case Nil => None
+        case first :: _ =>
+          val group = segments.takeWhile(_.lastSeq - first.firstSeq + 1 <= maxEvents)
+          if group.size >= minGroupSize then Some(group)
+          else firstGroup(segments.drop(math.max(group.size, 1)))
+    firstGroup(chain.dropRight(math.max(keepTail, 0)))
 
   private val SegmentReadAttemptTimeout = 2.minutes
 
@@ -546,7 +558,7 @@ final class S3EventLog private (
       case Some((bytes, _)) => IO.pure(bytes)
     }
 
-  // Compaction can merge the whole log into one segment, so decode by page.
+  // An old log may hold itself whole in one segment, so decode by page.
   private def decodeSegment(bytes: Array[Byte]): Stream[IO, Event] =
     Stream
       .suspend {
@@ -572,10 +584,13 @@ final class S3EventLog private (
       uuid: String,
       epoch: Long,
       minSegments: Int = DefaultCompactionMinSegments,
-      keepTail: Int = DefaultCompactionKeepTail
+      keepTail: Int = DefaultCompactionKeepTail,
+      maxEvents: Int = DefaultCompactionMaxEvents
   ): IO[Option[CompactionOutcome]] =
-    canonicalChain(uuid).flatMap { chain =>
-      planCompaction(chain, minSegments, keepTail) match
+    // HEAD is read last: a fenced writer must not merge a later log.
+    (canonicalChain(uuid), readCanonicalHead(uuid)).flatMapN { (chain, head) =>
+      val isFenced = head.exists(_.epoch > epoch)
+      planCompaction(chain, minSegments, keepTail, maxEvents).filterNot(_ => isFenced) match
         case None => IO.pure(None)
         case Some(group) =>
           val firstSeq = group.head.firstSeq

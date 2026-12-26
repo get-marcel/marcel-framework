@@ -8,12 +8,9 @@ import marcel.write.Projection
 
 import cats.effect.IO
 
-/** The state a whole log folds to, and how many events it holds. */
 private[marcel] final case class ReplayedLog(state: CommittedState, eventCount: Long)
 
 private[marcel] object ReplayedLog:
-
-  /** Folds the store's log, holding one page of events in memory at a time. */
   def of(
       store: EventStore,
       defs: Map[EntityName, EntityDef[?]],

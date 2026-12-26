@@ -221,12 +221,52 @@ class S3EventLogSpec extends CatsEffectSuite:
       "the merged segment is chosen; the small sources are ignored while still present"
     )
 
+  test("chooseChain: a merged segment inside the chain hides the sources a crash left"):
+    val segs = List(
+      S3EventLog.SegMeta(1, 1, 2, "a/1/seg-1-2.ndjson"),
+      S3EventLog.SegMeta(1, 3, 3, "a/1/seg-3-3.ndjson"),
+      S3EventLog.SegMeta(1, 4, 5, "a/1/seg-4-5.ndjson"),
+      S3EventLog.SegMeta(1, 6, 6, "a/1/seg-6-6.ndjson"),
+      S3EventLog.SegMeta(2, 3, 5, "a/2/seg-3-5.ndjson")
+    )
+    assertEquals(
+      S3EventLog.chooseChain(segs).map(_.key),
+      List("a/1/seg-1-2.ndjson", "a/2/seg-3-5.ndjson", "a/1/seg-6-6.ndjson")
+    )
+
   test("planCompaction: below minSegments → None; else the prefix under the kept tail"):
     val chain = (1 to 10).toList.map(i => S3EventLog.SegMeta(1, i.toLong, i.toLong, s"seg-$i"))
     assertEquals(S3EventLog.planCompaction(chain, minSegments = 20, keepTail = 4), None)
     val plan = S3EventLog.planCompaction(chain, minSegments = 3, keepTail = 4)
     // keepTail=4 leaves segments 7..10 untouched; the compactible prefix is 1..6.
     assertEquals(plan.map(_.map(_.firstSeq)), Some(List(1L, 2L, 3L, 4L, 5L, 6L)))
+
+  private def plannedSpans(maxEvents: Int, minSegments: Int)(
+      spans: (Long, Long)*
+  ): Option[List[(Long, Long)]] =
+    val chain = spans.toList.map((first, last) => S3EventLog.SegMeta(1, first, last, s"seg-$first"))
+    S3EventLog
+      .planCompaction(chain, minSegments, keepTail = 0, maxEvents)
+      .map(_.map(segment => (segment.firstSeq, segment.lastSeq)))
+
+  test("planCompaction: a group holds at most maxEvents events"):
+    assertEquals(
+      plannedSpans(maxEvents = 4, minSegments = 2)((1, 2), (3, 3), (4, 4), (5, 5), (6, 6)),
+      Some(List((1L, 2L), (3L, 3L), (4L, 4L)))
+    )
+
+  test("planCompaction: a segment at or over maxEvents is never merged"):
+    assertEquals(
+      plannedSpans(maxEvents = 4, minSegments = 2)((1, 9), (10, 13), (14, 14), (15, 15)),
+      Some(List((14L, 14L), (15L, 15L)))
+    )
+    assertEquals(plannedSpans(maxEvents = 4, minSegments = 2)((1, 9), (10, 13), (14, 14)), None)
+
+  test("planCompaction: a group below minSegments is passed over for a later one"):
+    assertEquals(
+      plannedSpans(maxEvents = 4, minSegments = 3)((1, 2), (3, 4), (5, 5), (6, 6), (7, 8), (9, 9)),
+      Some(List((5L, 5L), (6L, 6L), (7L, 8L)))
+    )
 
   // lease / fence
 
@@ -508,6 +548,50 @@ class S3EventLogSpec extends CatsEffectSuite:
       assertEquals(first.map(o => (o.firstSeq, o.lastSeq)), Some((1L, 5L)))
       assertEquals(second, None, "a single merged segment is not worth re-compacting → converged")
       assertEquals(tail.map(_.envelope.id.value), ids, "log intact after compaction")
+
+  test("compactOnce merges inside the chain and keeps the order, even when no source is deleted"):
+    val ids = (1 to 7).map(i => f"019ecc8f-c1cd-7fc2-ace1-f9f02316380$i").toList
+    for
+      (log, ops) <- freshLog
+      _ <- log.seedSegment(uuid, 1, 1, 3, ids.take(3).map(evt))
+      _ <- (4 to 7).toList.traverse(i =>
+        log.seedSegment(uuid, 1, i.toLong, i.toLong, List(evt(ids(i - 1))))
+      )
+      _ <- coverWithHead(log, 7)
+      withoutDeletes = InMemoryS3Ops.logOver(new S3Ops:
+        def put(k: String, b: Array[Byte], p: Precondition) = ops.put(k, b, p)
+        def get(k: String) = ops.get(k)
+        def list(prefix: String) = ops.list(prefix)
+        def deleteAll(k: List[String]) = IO.raiseError(RuntimeException("crashed"))
+        def until(deadline: RetryDeadline) = this)
+      compact = (target: S3EventLog) =>
+        target.compactOnce(uuid, epoch = 1, minSegments = 2, keepTail = 1, maxEvents = 3)
+      crashed <- compact(withoutDeletes).attempt
+      segments <- ops.list(uuid).map(_.filter(_.contains("seg-")))
+      afterCrash <- log.readContiguousTail(uuid)
+      again <- compact(log)
+    yield
+      assertEquals(crashed.left.map(_.getMessage), Left("crashed"))
+      assert(segments.contains(s"$uuid/1/seg-4-6.ndjson"), segments)
+      assertEquals(afterCrash.map(_.envelope.id.value), ids)
+      assertEquals(again, None)
+
+  test("compactOnce leaves the log alone once a later writer owns HEAD"):
+    val ids = (1 to 3).map(i => f"019ecc8f-c1cd-7fc2-ace1-f9f02316380$i").toList
+    for
+      (log, ops) <- freshLog
+      _ <- (1 to 3).toList.traverse(i =>
+        log.seedSegment(uuid, 1, i.toLong, i.toLong, List(evt(ids(i - 1))))
+      )
+      _ <- log.claimHead(uuid, epoch = 2, durableTailSeq = 3)
+      before <- ops.list(uuid)
+      fenced <- log.compactOnce(uuid, epoch = 1, minSegments = 2, keepTail = 0)
+      after <- ops.list(uuid)
+      owner <- log.compactOnce(uuid, epoch = 2, minSegments = 2, keepTail = 0)
+    yield
+      assertEquals(fenced, None)
+      assertEquals(after, before)
+      assertEquals(owner.map(o => (o.firstSeq, o.lastSeq)), Some((1L, 3L)))
 
   test("compactOnce returns None when there is nothing worth compacting"):
     for

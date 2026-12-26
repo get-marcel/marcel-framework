@@ -43,12 +43,6 @@ class ProjectionFoldSpec extends FunSuite:
   private val noDefs: Map[EntityName, EntityDef[?]] = Map.empty
   private val noMig: MigrationRegistry = MigrationRegistry.empty
 
-  test("projectFrom(Map.empty, evs) == projectAll(evs)") {
-    val viaFrom = Projection.projectFrom(Map.empty, sampleEvents, noDefs, noMig)
-    val viaAll = Projection.projectAll(sampleEvents, noDefs, noMig)
-    assertEquals(viaFrom, viaAll)
-  }
-
   test("projectFrom(projectAll(prefix), tail) == projectAll(prefix ++ tail)") {
     for split <- List(0, 1, 2, 3, 4) do
       val (prefix, tail) = sampleEvents.splitAt(split)

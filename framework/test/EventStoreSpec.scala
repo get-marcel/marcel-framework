@@ -199,7 +199,7 @@ class EventStoreSpec extends CatsEffectSuite:
       result <- EventStore.open(p).use { store =>
         for
           _ <- store.append(List(created("old-1"), created("old-2"), created("old-3"))) // seq 1..3
-          _ <- store.replaceAllWith(Stream(created("t1"), created("t2"))) // tail of 2 → seq 1..2
+          _ <- store.replaceAllWith(Stream(created("t1"), created("t2")))
           next <- store.append(List(created("live"))) // must be seq 3, not 6
         yield next
       }
@@ -221,31 +221,45 @@ class EventStoreSpec extends CatsEffectSuite:
     yield assertEquals(back, Nil)
   }
 
-  test("replaceAllWith keeps the old events when its stream fails or is canceled") {
-    val firstChunk = Stream(created("s3-a"))
+  test("a failed replaceAllWith leaves nothing for the next append to commit") {
+    val failing =
+      Stream(created("s3-a")) ++ Stream.raiseError[IO](RuntimeException("S3 is down"))
     for
       p <- freshPath
-      (failure, afterFailure, afterCancel, appended) <- EventStore.open(p).use { store =>
+      (failure, appended, contents) <- EventStore.open(p).use { store =>
         for
           _ <- store.append(List(created("old-1"), created("old-2")))
-          failure <- store
-            .replaceAllWith(firstChunk ++ Stream.raiseError[IO](RuntimeException("S3 is down")))
-            .attempt
-          afterFailure <- store.readAll
-          isInserted <- Deferred[IO, Unit]
-          replacing <- store
-            .replaceAllWith(firstChunk ++ Stream.exec(isInserted.complete(()) *> IO.never))
-            .start
-          _ <- isInserted.get *> replacing.cancel
-          afterCancel <- store.readAll
+          failure <- store.replaceAllWith(failing).attempt
           appended <- store.append(List(created("live")))
-        yield (failure, afterFailure, afterCancel, appended)
+          contents <- store.readAll
+        yield (failure, appended, contents)
       }
     yield
       assertEquals(failure.left.map(_.getMessage), Left("S3 is down"))
-      assertEquals(afterFailure, List(created("old-1"), created("old-2")))
-      assertEquals(afterCancel, afterFailure)
       assertEquals(appended, Some((3L, 3L)))
+      assertEquals(contents, List(created("old-1"), created("old-2"), created("live")))
+  }
+
+  test("a canceled replaceAllWith leaves nothing for the next append to commit") {
+    for
+      p <- freshPath
+      (appended, contents) <- EventStore.open(p).use { store =>
+        for
+          _ <- store.append(List(created("old-1"), created("old-2")))
+          isInserted <- Deferred[IO, Unit]
+          replacing <- store
+            .replaceAllWith(
+              Stream(created("s3-a")) ++ Stream.exec(isInserted.complete(()) *> IO.never)
+            )
+            .start
+          _ <- isInserted.get *> replacing.cancel
+          appended <- store.append(List(created("live")))
+          contents <- store.readAll
+        yield (appended, contents)
+      }
+    yield
+      assertEquals(appended, Some((3L, 3L)))
+      assertEquals(contents, List(created("old-1"), created("old-2"), created("live")))
   }
 
   test("foldAll visits every event once, in commit order, across pages") {

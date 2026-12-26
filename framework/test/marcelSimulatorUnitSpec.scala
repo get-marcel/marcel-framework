@@ -918,12 +918,6 @@ class MovableClockSpec extends munit.FunSuite:
     val _ = clock.advanceBy(1.hour)
     assertEquals(clock.now_!(), clock.currentInstant)
 
-/** The per-run isolation contract's other half: a run not only gets a FRESH directory for the
-  * runtime's whole storage footprint — the SQLite log with its WAL/SHM companions AND the
-  * `effect-traces.jsonl` sidecar `Runtime.create` opens next to `dbPath` — it also removes all of
-  * it when the run ends, so a suite of hundreds of scenarios neither fills the temp directory nor
-  * interleaves two runs' traces in one shared file.
-  */
 class ThrowawayRuntimeDirectorySpec extends munit.CatsEffectSuite:
   import cats.effect.IO
   import java.nio.file.{Files, Path}

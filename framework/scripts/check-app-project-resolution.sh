@@ -20,7 +20,9 @@ cat > "$workspace/jvm/Main.scala" <<'SCALA'
 package probe
 
 @main def linkedFrameworkVersion(): Unit =
-  println(marcel.server.FrameworkVersion.embedded.map(_.text).getOrElse("none"))
+  val frameworkLoader = marcel.server.FrameworkVersion.getClass.getClassLoader
+  val linked = marcel.server.FrameworkVersion.readEmbedded(frameworkLoader)
+  println(linked.map(_.text).getOrElse("none"))
 SCALA
 cat > "$workspace/js/Page.scala" <<'SCALA'
 package probe
