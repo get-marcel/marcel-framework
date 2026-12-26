@@ -655,6 +655,7 @@ class MarcelSimulatorSpec extends SalonScenarioSuite:
   */
 class SimulatorStorageIsolationSpec extends SalonScenarioSuite:
   import cats.effect.IO
+  import fs2.Stream
   import marcel.effects.{
     FileStorageBackend,
     FileStorageError,
@@ -709,7 +710,7 @@ class SimulatorStorageIsolationSpec extends SalonScenarioSuite:
       reached("an injected event store")
     private[marcel] def readPage(afterSeq: Long, limit: Int): IO[List[(Long, Event)]] =
       reached("an injected event store")
-    def replaceAllWith(events: fs2.Stream[IO, Event]): IO[Unit] = reached("an injected event store")
+    def replaceAllWith(events: Stream[IO, Event]): IO[Unit] = reached("an injected event store")
 
   private object ForbiddenShipper extends Shipper:
     def ship(firstSeq: Long, lastSeq: Long, events: List[Event]): IO[Unit] =

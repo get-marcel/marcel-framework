@@ -66,6 +66,7 @@ import marcel.webhooks.*
 import marcel.write.*
 import marcel.runtime.files.StoredFileUploads.LockedRound
 
+import java.nio.file.Files
 import java.time.Instant
 import scala.concurrent.duration.*
 import scala.util.control.NonFatal
@@ -756,41 +757,41 @@ object Runtime:
               )
             )
 
-  // Best effort: the app runs without compaction, so errors are only logged.
+  // A compaction failure must not stop the app.
   private def maybeCompactInBackground(
       appName: Option[String],
       s3State: Option[S3LeaseState]
   ): IO[Unit] =
-    s3State match
-      case Some(st) =>
-        st.s3log.compactOnce(st.appId, st.bootEpoch).attempt.flatMap {
-          case Right(Some(o)) =>
-            MarcelLog.line(
-              appName,
-              s"compaction: repacked ${o.segmentsCompacted} segments (seq ${o.firstSeq}..${o.lastSeq}) " +
-                s"into ${o.mergedKey}"
-            ) *> maybeCompactInBackground(appName, s3State)
-          case Right(None) => IO.unit
-          case Left(e) =>
-            MarcelLog.line(
-              appName,
-              s"compaction: skipped after error (non-fatal): ${e.getMessage}"
-            )
-        }
-      case _ => IO.unit
+    s3State.traverse_ { st =>
+      st.s3log
+        .compact(st.appId, writerEpoch = st.head.get.map(_.epoch))
+        .evalMap(o =>
+          MarcelLog.line(
+            appName,
+            s"compaction: repacked ${o.segmentsCompacted} segments (seq ${o.firstSeq}..${o.lastSeq}) " +
+              s"into ${o.mergedKey}"
+          )
+        )
+        .compile
+        .drain
+        .handleErrorWith(e =>
+          MarcelLog.line(appName, s"compaction: stopped after error (non-fatal): ${e.getMessage}")
+        )
+    }
 
   private def shipBootDelta(
       appName: Option[String],
       store: EventStore,
       st: S3LeaseState,
-      replayed: ReplayedLog
+      replayedCursor: EventId,
+      replayedCount: Long
   ): IO[Either[PromotionFailure, Unit]] =
-    bootWrites(replayed, store).attempt.flatMap {
+    bootWrites(replayedCursor, store).attempt.flatMap {
       case Left(error) => IO.pure(Left(PromotionFailure.NotWritten(error)))
       case Right(Nil) => IO.pure(Right(()))
       case Right(delta) =>
-        val firstSeq = replayed.eventCount + 1L
-        val lastSeq = replayed.eventCount + delta.size.toLong
+        val firstSeq = replayedCount + 1L
+        val lastSeq = replayedCount + delta.size.toLong
         MarcelLog.line(
           appName,
           s"boot: shipping ${delta.size} boot-writer events to S3 under epoch ${st.bootEpoch} " +
@@ -1592,6 +1593,10 @@ object Runtime:
         assertNoMissingMigrations(replayed.state.rows, opts.migrations)
       )
       writer = store
+      // Releases before 0.3.0 left every row here, password hashes included.
+      _ <- Resource.eval(
+        IO.blocking(Files.deleteIfExists(opts.dbPath.resolveSibling("snapshot.json"))).void
+      )
       effectTraceLog <- EffectTraceLog.open(
         opts.dbPath.resolveSibling("effect-traces.jsonl")
       )
@@ -1647,8 +1652,10 @@ object Runtime:
             s"duration_ms=${(reconciliationT1 - migrationT1).toMillis}"
         )
       )
+      // Captured for the runtime's life, so it must not hold the replayed rows.
       commitBootState = bootCommit match
-        case BootCommit.ShipDelta(lease) => shipBootDelta(opts.name, store, lease, replayed)
+        case BootCommit.ShipDelta(lease) =>
+          shipBootDelta(opts.name, store, lease, replayed.state.cursor, replayed.eventCount)
         case BootCommit.MoveCandidate(candidate) => candidate.replaceCanonical
         case BootCommit.InPlace => IO.pure(Right(()))
       // Runs after migrations so a migration can repair old shapes first.
@@ -1674,7 +1681,7 @@ object Runtime:
         )
       )
       initialEventCount <- Resource.eval(
-        bootWrites(replayed, store).map(replayed.eventCount + _.size)
+        bootWrites(replayed.state.cursor, store).map(replayed.eventCount + _.size)
       )
       eventCountRef <- Resource.eval(CatsRef.of[IO, Long](initialEventCount))
       historyDispatcher <- Dispatcher.parallel[IO](await = true)
@@ -1809,16 +1816,15 @@ object Runtime:
       )
     yield runtimeImpl
 
-  private def bootWrites(replayed: ReplayedLog, store: EventStore): IO[List[Event]] =
-    if replayed.eventCount == 0 then store.readAll
+  private def bootWrites(replayedCursor: EventId, store: EventStore): IO[List[Event]] =
+    if replayedCursor == EventId.logStart then store.readAll
     else
-      val cursor = replayed.state.cursor
       store
-        .eventsSince(cursor)
+        .eventsSince(replayedCursor)
         .flatMap(
           _.liftTo[IO](
             new IllegalStateException(
-              s"boot: replayed event ${cursor.value} disappeared from the event store"
+              s"boot: replayed event ${replayedCursor.value} disappeared from the event store"
             )
           )
         )
@@ -3899,7 +3905,7 @@ object Runtime:
         for
           eventCount <- eventCountRef.get
           dbBytes <- IO.blocking(
-            if java.nio.file.Files.exists(opts.dbPath) then java.nio.file.Files.size(opts.dbPath)
+            if Files.exists(opts.dbPath) then Files.size(opts.dbPath)
             else 0L
           )
         yield Runtime.OperatorStatsResponse(eventCount, dbBytes)
@@ -3942,7 +3948,6 @@ object Runtime:
       ): Resource[IO, Stream[IO, PublishedCommit]] =
         topic.subscribeAwait(maxQueued)
 
-  /** The names of the migrations that `db` records as already run. */
   private[marcel] def appliedMigrationNames(db: RawDb): Set[String] =
     val definition = MarcelEntity.of[MigrationRecord]
     db.get(definition.name)

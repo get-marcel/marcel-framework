@@ -3,6 +3,7 @@ package marcel.test
 import java.time.Instant
 
 import cats.effect.{Deferred, IO, Ref, Resource}
+import fs2.Stream
 import io.circe.Json
 import io.circe.syntax.*
 import marcel.boot.*
@@ -85,7 +86,7 @@ class RuntimeWritePoisonSpec extends CatsEffectSuite:
           private[marcel] def readCommand(id: ClientReqId) = durableStore.readCommand(id)
           private[marcel] def readPage(afterSeq: Long, limit: Int) =
             durableStore.readPage(afterSeq, limit)
-          def replaceAllWith(events: fs2.Stream[IO, Event]) = durableStore.replaceAllWith(events)
+          def replaceAllWith(events: Stream[IO, Event]) = durableStore.replaceAllWith(events)
           def append(events: List[Event]) =
             durableStore.append(events).flatMap { range =>
               if failed.compareAndSet(false, true) then

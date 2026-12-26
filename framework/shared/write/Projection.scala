@@ -663,9 +663,7 @@ object Projection:
       else attempt
     }
 
-  /** Folds `events` onto `initial` as a full replay does: `projectFrom(projectAll(prefix), tail)`
-    * equals `projectAll(prefix ++ tail)`.
-    */
+  /** Folds `events` onto `initial`, as [[projectAll]] does onto an empty state. */
   def projectFrom(
       initial: RawDb,
       events: List[Event],

@@ -393,6 +393,15 @@ class PromotionSpec extends CatsEffectSuite:
       }
     yield ()
 
+  test("a boot deletes the snapshot.json an older release left beside the database"):
+    for
+      directory <- IO(JFiles.createTempDirectory("promotion-spec-snapshot-"))
+      snapshot <- IO(JFiles.writeString(directory.resolve("snapshot.json"), "{}"))
+      isLeft <- Runtime
+        .create(opts(directory.resolve("app.db"), None), Promotion.BySupervisor)
+        .use(_ => IO(JFiles.exists(snapshot)))
+    yield assertEquals(isLeft, false)
+
   test("each promotion failure answers only its wire code"):
     val cause = RuntimeException("s3://bucket/app/HEAD is down")
     assertEquals(
