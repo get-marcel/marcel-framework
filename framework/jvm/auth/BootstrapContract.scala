@@ -25,7 +25,7 @@ import sttp.tapir.json.circe.*
 import AppServedSchemas.given
 import MarcelCodecSchemas.given
 
-// A missing password asks for a shell admin; it needs a social login.
+// The password is for a new account; an existing one ignores it.
 final case class BootstrapRequest(token: String, email: Email, password: Option[String])
     derives MarcelCodec
 

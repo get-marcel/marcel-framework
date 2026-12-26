@@ -13,7 +13,6 @@ object FrameworkErrors:
   inline val ScopeBudgetExceeded = "SCOPE_BUDGET_EXCEEDED"
   inline val AlreadyBootstrapped = "ALREADY_BOOTSTRAPPED"
   inline val UserDisabled = "USER_DISABLED"
-  inline val AccountOwnershipUnproven = "ACCOUNT_OWNERSHIP_UNPROVEN"
 
   inline val InvariantViolation = "INVARIANT_VIOLATION"
   inline val InvariantThrew = "INVARIANT_THREW"

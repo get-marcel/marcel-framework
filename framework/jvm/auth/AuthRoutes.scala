@@ -416,17 +416,22 @@ object AuthRoutes:
             given TypedDb[Any] = currentDb
             val claimTarget =
               if firstAdminScopes.isDefined then Users.findByEmail(body.email) else None
+            val isOwnershipUnproven = firstAdminScopes
+              .flatMap(BootstrapFirstAdminCommand.claimRefusal(body.email, _))
+              .contains(BootstrapFirstAdminCommand.ClaimRefusal.OwnershipUnproven)
             claimTarget match
+              case Some(_) if isOwnershipUnproven =>
+                rejectedCredentials(
+                  BootstrapCredentialsRejectedCode.NoLoginMethod,
+                  messages(FrameworkCopy.accountOwnershipUnproven)
+                )
               case Some(user) if !canSignIn(user.id, cfg) =>
                 rejectedCredentials(
                   BootstrapCredentialsRejectedCode.NoLoginMethod,
                   "that account has no way to sign in under the app's enabled login " +
                     "methods — claim a different email or enable a method it can use"
                 )
-              case Some(user) =>
-                val verifiedHash = UserCredentials
-                  .passwordHashOf(user.id)
-                  .filter(storedHash => body.password.exists(Password.verify(_, storedHash)))
+              case Some(_) =>
                 bootstrapAdmin(
                   runtime,
                   messages,
@@ -435,7 +440,7 @@ object AuthRoutes:
                   scopeRegistry,
                   firstAdminScopes,
                   body.email,
-                  verifiedHash
+                  body.password
                 )
               case None =>
                 createPathGates(
@@ -481,7 +486,7 @@ object AuthRoutes:
           scopeRegistry,
           firstAdminScopes,
           body.email,
-          maybePassword.map(Password.hash)
+          maybePassword
         )
 
   /** Whether the user can sign in at all under the app's currently enabled login methods: a usable
@@ -511,11 +516,12 @@ object AuthRoutes:
       scopeRegistry: ScopeRegistry[?],
       firstAdminScopes: Option[PermissionScopes],
       email: Email,
-      hashedPassword: Option[String]
+      password: Option[String]
   ): IO[BootstrapOutcome] =
+    val hashed = password.map(Password.hash)
     val args = BootstrapFirstAdminCommand(
       email = email,
-      hashedPassword = hashedPassword,
+      hashedPassword = hashed,
       scopes = firstAdminScopes.getOrElse(PermissionScopes(scopeRegistry.all)),
       claimByScopes = firstAdminScopes.isDefined
     )
@@ -530,18 +536,10 @@ object AuthRoutes:
       )
       .attempt
       .flatMap {
-        // A claim may grant an unproven account, so it signs no one in.
+        // A claim never proves the caller owns the email, so it signs no one in.
         case Right(_) =>
           if firstAdminScopes.isDefined then claimedUser(runtime, email)
           else signedInUser(runtime, cfg, isSecureRequest, email)
-        case Left(err: CommandRejectedError)
-            if err.errors.map(OperationError.code) == List(
-              FrameworkErrors.AccountOwnershipUnproven
-            ) =>
-          rejectedCredentials(
-            BootstrapCredentialsRejectedCode.PasswordRequired,
-            messages(FrameworkCopy.accountOwnershipUnproven)
-          )
         case Left(err: CommandRejectedError) =>
           IO.pure(Left(OperationRejectedBody.of(err.errors, messages)))
         case Left(other) =>

@@ -233,12 +233,16 @@ Studio email. It creates the User, an Active membership, the reserved
 This membership is removable. The app creation prompt is the primary source for
 the builder's app-defined roles. If the prompt does not say, Studio asks. If
 Studio cannot obtain an answer, it declares the greatest access expressible by
-the declared roles. Builder roles do not bypass business rules. Password
-registration never proves the email, so the bootstrap grants nothing to an
-existing password-only account unless the call carries that account's current
-password; otherwise a stranger who registered the builder's email first would
-become administrator. This bootstrap
+the declared roles. Builder roles do not bypass business rules. This bootstrap
 replaces `firstAdminScopes`, the claim banner, and the first-user claim flow.
+
+The bootstrap never grants anything to an existing account that has only a
+password. Password registration does not prove the email, so a stranger may
+have registered the builder's address first. Neither that account's password
+nor a password reset is accepted as proof: sessions already issued stay valid
+after a reset, so the stranger would keep an administrator session. The builder
+uses a different email. An account linked to Google or GitHub, or one with no
+credential, is granted.
 
 Studio infers the entry mode from the original prompt in almost all cases and
 includes it in the proposed contract. It asks the Studio user only when the

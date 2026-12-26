@@ -211,7 +211,7 @@
     "The owner already exists — this app's first admin has already been set up.": "O dono já existe — o primeiro administrador deste app já foi configurado.",
     "The first admin already exists; bootstrap only works on an empty user table.": "O primeiro administrador já existe; o bootstrap só funciona com a tabela de usuários vazia.",
     "That email belongs to a disabled account — reactivate it or claim a different email.": "Esse e-mail pertence a uma conta desativada — reative-a ou use outro e-mail.",
-    "That email already has an account, and nothing proves it is yours — send that account's current password or use a different email.": "Esse e-mail já tem uma conta, e nada prova que ela é sua — envie a senha atual dessa conta ou use outro e-mail.",
+    "That email already has a password account in this app, and nothing proves who created it. Use a different email.": "Esse e-mail já tem uma conta com senha neste app, e nada prova quem a criou. Use outro e-mail.",
     "An account with this email already exists; sign in and link the provider from your account.": "Já existe uma conta com este e-mail; entre nela e vincule o provedor pela sua conta.",
     "Public registration is closed.": "O cadastro público está fechado.",
     "You can't invite people to this app.": "Você não pode convidar pessoas para este app.",
