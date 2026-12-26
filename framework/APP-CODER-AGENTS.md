@@ -13,6 +13,10 @@
 > http-request, …) are auto-discovered skills in
 > `<workspace>/.agents/skills/<name>/SKILL.md` — read the relevant body
 > when its trigger matches.
+>
+> The framework's numbering restarted at 0.1.0: an upgrade guide
+> (`UPGRADING-*.md`) that names release 118 or lower is about a release
+> older than every 0.x release.
 
 ## Worldview
 

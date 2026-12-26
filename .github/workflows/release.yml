@@ -23,6 +23,15 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: the README installs this version
+        if: github.ref == 'refs/heads/main'
+        run: |
+          version="$(cat framework/version.txt)"
+          for text in "**$version**" "/download/v$version/marcel-sdk.tar.gz"; do
+            grep -qF "$text" README.md \
+              || { echo "::error file=README.md::The README does not contain $text, which framework/version.txt requires."; exit 1; }
+          done
+
       - uses: ./.github/actions/setup-scala-build
 
       - name: pack
@@ -94,6 +103,8 @@ jobs:
           for draft_id in $same_tag; do
             gh api -X DELETE "repos/$GH_REPO/releases/$draft_id"
           done
-          gh release create "$tag" marcel-sdk.tar.gz --draft \
-            --target "$GITHUB_SHA" --title "Marcel $version" \
-            --notes "To install it and create an app, follow the [README](https://github.com/$GH_REPO/blob/$tag/README.md)."
+          gh release create "$tag" marcel-sdk.tar.gz --draft --prerelease \
+            --target "$GITHUB_SHA" --title "Marcel $version (pre-alpha)" \
+            --notes "**Pre-alpha.** Any release can break apps made with an earlier one, and there may be no upgrade path. Do not use it in production or for data you cannot lose.
+
+          To install it and create an app, follow the [README](https://github.com/$GH_REPO/blob/$tag/README.md)."

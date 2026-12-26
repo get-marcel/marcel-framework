@@ -4,6 +4,10 @@ Runs one Marcel app as one container, without a hosting
 platform. The image is provider-neutral: any host that keeps a container
 running and terminates TLS in front of it can serve the app.
 
+**Marcel is pre-alpha.** Any release can break apps made with an earlier one, and
+there may be no upgrade path. Do not use it in production or for data you cannot
+lose.
+
 ## Build
 
 ```bash
