@@ -2567,17 +2567,9 @@ object MarcelServer:
         }
         .getOrElse(true)
 
-  /** Per-connection stream state: the committed state the client is at and who its viewer is there,
-    * which slices of `@unbounded` entities this client has hydrated (drives the partial-row patch
-    * filter), and — per entity with a covered `Latest` window — the `createdAt` of the window's
-    * oldest hydrated row. Rows at or above the cutoff flow in commit patches (the live window
-    * shifts upward as rows are created); rows below it are stripped, so one `latest(n)`
-    * subscription can't turn a busy feed's entire history of updates/deletes back into unbounded
-    * traffic.
-    */
+  // A row older than its entity's cutoff needs another cover to reach a patch.
   private final case class WsConnState[A](
-      committed: CommittedState,
-      viewer: AuthorizedViewer[A],
+      view: SessionView[A],
       covered: CoverState,
       latestCutoffs: Map[EntityName, Instant]
   )
@@ -2587,23 +2579,10 @@ object MarcelServer:
     * reads the connection's current authorized state.
     */
   private enum WsInbound:
-    case FromCommit(commit: Commit)
+    case FromCommit(publication: PublishedCommit)
     case FromSub(key: CoveringKey)
     case FromPresence(delta: PresenceDelta)
 
-  private def readableRows[A](
-      policy: ReadPolicy.Aux[?, A],
-      state: WsConnState[A],
-      defs: Map[EntityName, EntityDef[?]]
-  ): ViewerRows =
-    policy.viewerRows(state.viewer, state.committed.db, defs)
-
-  /** The WS outbound stream: authorized commit patches merged with slice-subscription handling.
-    * Commits become patches of the rows the viewer may read, minus the partial-entity rows the
-    * connection hasn't covered. Subscriptions answer with a hydration frame (`{"hydration":
-    * {covering, exhausted, upserts}}`) read from the connection's current state, then widen the
-    * covered set so subsequent commits flow for that slice.
-    */
   private def authorizedFrames[A](
       runtime: Runtime[IO, ?, ?, ?],
       policy: ReadPolicy.Aux[?, A],
@@ -2641,12 +2620,11 @@ object MarcelServer:
     // SQLite, whose heavier boot/scheduling widens the window). Subscribing first closes it; a
     // commit that lands in the small overlap is in both the snapshot and the stream, but
     // re-applying its (self-contained, commit-local) patch is idempotent on the client.
-    Stream.resource(runtime.subscribe()).flatMap { commitStream =>
+    Stream.resource(runtime.subscribePublished()).flatMap { commitStream =>
       Stream.eval(runtime.publishedState).flatMap { published =>
         val initial =
           WsConnState(
-            published.state,
-            policy.viewerAt(subject, published.db),
+            SessionView.at(published, subject, policy, defs),
             CoverState.empty,
             Map.empty
           )
@@ -2656,8 +2634,8 @@ object MarcelServer:
           // stale state), then applies in-order deltas from the same socket.
           val snapshotStream: Stream[IO, WebSocketFrame] =
             if presenceChan.isDefined then
-              val readable = readableRows(policy, initial, defs)
-              val onlineVisible = PresenceRegistry.online.filter(id => readable.containsId(Ref(id)))
+              val onlineVisible =
+                PresenceRegistry.online.filter(id => initial.view.rows.containsId(Ref(id)))
               Stream.emit(
                 WebSocketFrame.Text(
                   ServerWebSocketFrame
@@ -2672,17 +2650,13 @@ object MarcelServer:
             .merge(Stream.fromQueueUnterminated(subs).map(WsInbound.FromSub(_)))
             .merge(presence)
             .evalMap {
-              case WsInbound.FromCommit(commit) =>
+              case WsInbound.FromCommit(publication) =>
                 stateRef.modify { st =>
-                  // A commit queued before the snapshot starts from an older state than `st`.
-                  val previous =
-                    if commit.before eq st.committed.rows then st.viewer
-                    else policy.viewerAt(subject, commit.beforeDb)
-                  val change = policy.viewerChange(subject, previous, commit, defs)
+                  val (view, change) = st.view.advance(publication, subject, policy, defs)
                   val filtered =
                     AuthorizedProjection.filterPartialPatch(
                       change.patch,
-                      commit,
+                      publication.commit,
                       st.covered,
                       st.latestCutoffs,
                       defs
@@ -2718,10 +2692,7 @@ object MarcelServer:
                         .map(_.ref.value)
                         .map(presenceJson(_, false))
                         .toList
-                  (
-                    st.copy(committed = commit.afterState, viewer = change.viewer),
-                    patchFrame ++ presenceFrames
-                  )
+                  (st.copy(view = view), patchFrame ++ presenceFrames)
                 }
               case WsInbound.FromSub(key) =>
                 stateRef.modify { st =>
@@ -2743,7 +2714,7 @@ object MarcelServer:
                       (st, Nil)
                     case Some(k) =>
                       val (upserts, exhausted, cutoff) =
-                        AuthorizedProjection.hydrationRows(readableRows(policy, st, defs), k)
+                        AuthorizedProjection.hydrationRows(st.view.rows, k)
                       val payload = ServerWebSocketFrame
                         .Hydration(HydrationFrame(k, exhausted, upserts))
                         .asJson
@@ -2762,7 +2733,7 @@ object MarcelServer:
                 // Scope by the connection's CURRENT authorized state (read-only): it receives a
                 // subject's presence iff it can see that subject's row.
                 stateRef.get.map { st =>
-                  if readableRows(policy, st, defs).containsId(Ref(delta.subjectId)) then
+                  if st.view.rows.containsId(Ref(delta.subjectId)) then
                     List(
                       ServerWebSocketFrame
                         .PresenceDelta(

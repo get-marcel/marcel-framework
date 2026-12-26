@@ -60,15 +60,14 @@ object DbPatch:
       acc.updated(entity, merged)
     }
 
-/** What one commit changed for one viewer: who they are after it, the patch of their rows, and
-  * which of those rows they could not read before it.
-  */
+/** What one commit changed for one viewer; `rows` are theirs after it. */
 private[marcel] final case class ViewerChange[+A](
-    viewer: AuthorizedViewer[A],
+    rows: ViewerRows[A],
     patch: DbPatch,
     gained: Set[RowKey]
 ):
-  /** The rows the viewer can no longer read. */
+  def viewer: AuthorizedViewer[A] = rows.viewer
+
   def lost: Set[RowKey] =
     patch.deletes.toSet.flatMap((entity, refs) => refs.map(RowKey(entity, _)))
 
@@ -259,6 +258,10 @@ object ReadRule:
     * without the declaration — asserting "this lambda reads no other rows" is an explicit
     * `Invalidation.selfRowOnly`. Prefer `ReadPredicate` (auth facts go in AuthContext, row joins go
     * through viaRef); reach for this only when neither channel fits.
+    *
+    * An open session never remembers a verdict. When one turns false with no commit (the lambda
+    * reads the clock) or through a read `invalidation` omits, the row stays on the open page, and
+    * no later commit removes it, not even the one that deletes it.
     */
   def unsafeOpaque[S, AuthContext, A](
       invalidation: Invalidation[A],
@@ -439,26 +442,23 @@ trait ReadPolicy[S]:
       db: TypedDb[Any],
       defs: Map[EntityName, EntityDef[?]]
   ): RawDb =
-    viewerRows(viewerAt(actor, db), db, defs).ofEntities(_ => true)
+    viewerRows(actor, db, defs).ofEntities(_ => true)
 
-  /** The viewer `actor` is at `db`: their admission and the context built from it. */
-  private[marcel] final def viewerAt(
-      actor: Option[RefTo[User]],
-      db: TypedDb[Any]
-  ): AuthorizedViewer[AuthContext] =
-    val access = accessAt(actor, db)
-    access.actor.fold(AuthorizedViewer.Anonymous(access.authContext))(
-      AuthorizedViewer.Admitted(_, access.authContext)
-    )
-
-  /** The rows of `db` that `viewer`, resolved at `db`, may read. */
+  /** The rows of `db` that `actor` may read there. */
   private[marcel] final def viewerRows(
-      viewer: AuthorizedViewer[AuthContext],
+      actor: Option[RefTo[User]],
       db: TypedDb[Any],
       defs: Map[EntityName, EntityDef[?]]
-  ): ViewerRows =
-    val access = AccessCtx(viewer.actor, db.as[S], viewer.authContext)
-    ViewerRows(db.rawDb, rules.visible(_, _, access, defs))
+  ): ViewerRows[AuthContext] =
+    rowsReadableBy(accessAt(actor, db), defs)
+
+  private def rowsReadableBy(
+      access: AccessCtx[S, AuthContext],
+      defs: Map[EntityName, EntityDef[?]]
+  ): ViewerRows[AuthContext] =
+    ViewerRows(access.db.rawDb, AuthorizedViewer.of(access.actor, access.authContext))(
+      rules.visible(_, _, access, defs)
+    )
 
   /** Filters supplied row payloads using admission, context, and dependencies from currentDb. */
   private[marcel] final def filterReadableRows(
@@ -481,8 +481,9 @@ trait ReadPolicy[S]:
       keys: Set[RowKey],
       defs: Map[EntityName, EntityDef[?]]
   ): Set[RowKey] =
-    val viewer = AuthorizedViewer.resolve(actor, db, authContext)
-    keys.filter(viewerRows(viewer, db, defs).contains)
+    val typedDb = db.as[S]
+    val access = AccessCtx(actorUser(actor, typedDb), typedDb, authContext)
+    keys.filter(rowsReadableBy(access, defs).contains)
 
   /** `ref`'s history at `db` as `actor` may see it there. `Pending` passes through. Otherwise
     * `Absent` unless the read rule allows the last version (the current row, or the row as
@@ -574,58 +575,52 @@ trait ReadPolicy[S]:
     }
     DbPatch(baseCursor, state.cursor, upserts, deletes, clientReqIdsFrom(tail))
 
-  /** What `commit` changes in the rows `actor` sees. Read rules run only on rows the commit can
-    * change, against the states before and after it.
-    */
+  /** What `commit` changes in the rows `actor` sees. */
   final def patchForCommit(
       actor: Option[RefTo[User]],
       commit: Commit,
       defs: Map[EntityName, EntityDef[?]]
   ): DbPatch =
-    viewerChange(actor, viewerAt(actor, commit.beforeDb), commit, defs).patch
+    viewerChange(actor, viewerRows(actor, commit.beforeDb, defs), commit, defs).patch
 
-  /** [[patchForCommit]] for a session that holds `previous`, the viewer `actor` was right before
-    * `commit`.
-    */
+  /** A commit that does not start at `held` is compared with its own start. */
   private[marcel] final def viewerChange(
       actor: Option[RefTo[User]],
-      previous: AuthorizedViewer[AuthContext],
+      held: ViewerRows[AuthContext],
       commit: Commit,
       defs: Map[EntityName, EntityDef[?]]
   ): ViewerChange[AuthContext] =
-    val viewer = viewerAt(actor, commit.afterDb)
+    val rowsBefore =
+      if held.committed eq commit.before then held
+      else viewerRows(actor, commit.beforeDb, defs)
+    val rowsAfter = viewerRows(actor, commit.afterDb, defs)
     val candidates =
-      if viewer.actor != previous.actor then
+      if rowsAfter.viewer.actor != rowsBefore.viewer.actor then
         (rowKeys(commit.before) ++ rowKeys(commit.after))
           .filter(key => defs.get(key.entity).forall(!_.system))
       else
         candidateRows(
           touchedRefs(commit.events),
-          viewer.authContext != previous.authContext,
+          rowsAfter.viewer.authContext != rowsBefore.viewer.authContext,
           commit.before,
           commit.after,
           defs
         )
-    val rowsBefore = viewerRows(previous, commit.beforeDb, defs)
-    val rowsAfter = viewerRows(viewer, commit.afterDb, defs)
-
-    var upserts: DbRows = Map.empty
-    var deletes = Map.empty[EntityName, Set[Ref]]
-    var gained = Set.empty[RowKey]
-
-    candidates.foreach { key =>
-      (rowsBefore.row(key), rowsAfter.row(key)) match
-        case (before, Some(row)) =>
-          if !before.contains(row) then upserts = addUpsert(upserts, key.entity, key.ref, row)
-          if before.isEmpty then gained += key
-        case (Some(_), None) => deletes = addDelete(deletes, key.entity, key.ref)
-        case (None, None) => ()
-    }
-
+    val changed = candidates.toList
+      .map(key => (key, rowsBefore.row(key), rowsAfter.row(key)))
+      .filter((_, before, after) => before != after)
+    val upserts = changed
+      .collect { case (key, _, Some(row)) => key -> row }
+      .groupMap((key, _) => key.entity)((key, row) => key.ref -> row)
+      .map((entity, rows) => entity -> rows.toMap)
+    val deletes = changed
+      .collect { case (key, Some(_), None) => key }
+      .groupMap(_.entity)(_.ref)
+      .map((entity, refs) => entity -> refs.toSet)
     ViewerChange(
-      viewer,
+      rowsAfter,
       DbPatch(commit.baseCursor, commit.cursor, upserts, deletes, clientReqIdsFrom(commit.events)),
-      gained
+      gained = changed.collect { case (key, None, Some(_)) => key }.toSet
     )
 
   private def rowKeys(db: RawDb): Set[RowKey] =

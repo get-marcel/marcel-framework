@@ -184,6 +184,61 @@ class ReadPredicateSpec extends FunSuite:
       policyWithTaskRule(opaqueLyingRule).visibleDb(None, TypedDb.detached(after), defs)
     assert(!holds(fresh, taskEntity, task1), "fresh snapshot hides the task")
 
+  test(
+    "a verdict that turned false with no commit is never sent, not even when its row is deleted"
+  ):
+    var now = Instant.ofEpochSecond(1)
+    val untilTwo = policyWithTaskRule(
+      ReadRule.unsafeOpaque[Schema, Unit, Task](
+        invalidation = Invalidation.selfRowOnly,
+        dependsOnAuthContext = false
+      )((_, _) => now.isBefore(Instant.ofEpochSecond(2)))
+    )
+    val before = db()
+    val after = before.updated(taskEntity, Map.empty)
+    val deleted = Event.EntityDeleted(
+      EventEnvelope(EventId("event-deleted"), Instant.EPOCH, TxnId("txn-deleted")),
+      taskEntity,
+      task1,
+      Version(2)
+    )
+    val (whileReadable, _) = patchFor(untilTwo, before, after, deleted)
+    now = Instant.ofEpochSecond(3)
+    val (onceExpired, _) = patchFor(untilTwo, before, after, deleted)
+
+    assertEquals(whileReadable.deletes, Map(taskEntity -> Set(task1)))
+    assertEquals(onceExpired.deletes, Map.empty)
+
+  test("a context fact that changed with no commit reaches a session with the next commit"):
+    var now = Instant.ofEpochSecond(1)
+    val clockedContext = new ReadPolicy[Schema]:
+      type AuthContext = Boolean
+      def buildAuthContext(actor: Option[User])(using db: TypedDb[Schema]): Boolean =
+        now.isBefore(Instant.ofEpochSecond(2))
+      def rules: ReadRules[Schema, Boolean] =
+        ReadRules.unsafePartial[Schema, Boolean](
+          ReadRuleEntry.of[Schema, Boolean, Task](
+            ReadPredicate.auth[Schema, Boolean, Task]((_, isOpen) => isOpen)
+          )
+        )
+    val before = db(projectShared = true)
+    val after = db(projectShared = false)
+    val held = clockedContext.viewerRows(None, TypedDb.detached(before), defs)
+    now = Instant.ofEpochSecond(3)
+    val unrelated =
+      Commit(
+        List(projectSharedChanged(false)),
+        before,
+        after,
+        EventId("base"),
+        EventId("cursor")
+      )
+
+    assertEquals(
+      clockedContext.viewerChange(None, held, unrelated, defs).lost,
+      Set(RowKey(taskEntity, task1))
+    )
+
   test("viaRef emits the task delete with zero invalidation declared anywhere"):
     val before = db(projectShared = true)
     val after = db(projectShared = false)

@@ -143,6 +143,10 @@ Invalidation.byRef(_.projectId), dependsOnAuthContext = true)((row, ctx) => ...)
 `invalidation` (or assert `Invalidation.selfRowOnly`), and the entry is flagged
 UNSAFE OPAQUE in the boot visibility report. Treat it as a smell.
 
+After a framework upgrade, if a read rule reads the clock, or a row that should
+have disappeared stays on an open page until it is reloaded, follow
+`UPGRADING-TIMED-READ-RULES.md` beside this skill.
+
 Every app boot logs an effective-visibility report (one line per entity,
 also on `/__marcel/schema` as `visibility`) — read it after changing rules and check
 it says what you meant.

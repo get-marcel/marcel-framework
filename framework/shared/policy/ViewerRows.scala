@@ -1,49 +1,48 @@
 package marcel.policy
 
 import marcel.core.{DbRows, EntityInstance, EntityName, RawDb, Ref}
+import marcel.sync.AuthorizedViewer
 
-/** The rows of one committed state that one viewer may read. Every read runs the read rules on the
-  * rows it looks at, and none of the verdicts are kept.
-  */
-private[marcel] final class ViewerRows private[policy] (
-    rows: RawDb,
-    isReadable: (EntityName, EntityInstance) => Boolean
-):
+/** The rows of `committed` that `viewer`, resolved there, may read. */
+private[marcel] final case class ViewerRows[+A] private[policy] (
+    committed: RawDb,
+    viewer: AuthorizedViewer[A]
+)(isReadable: (EntityName, EntityInstance) => Boolean):
   def row(key: RowKey): Option[EntityInstance] =
-    rows.get(key.entity).flatMap(_.get(key.ref)).filter(isReadable(key.entity, _))
+    committed.get(key.entity).flatMap(_.get(key.ref)).filter(isReadable(key.entity, _))
 
   def contains(key: RowKey): Boolean = row(key).isDefined
 
-  /** Whether the viewer may read a row with this id, whatever its entity. */
+  /** Whatever the entity of the row with this id. */
   def containsId(id: Ref): Boolean =
-    rows.keysIterator.exists(entity => contains(RowKey(entity, id)))
+    committed.keysIterator.exists(entity => contains(RowKey(entity, id)))
 
-  /** The readable rows of `entity` that `isWanted` accepts; rules run only on those. */
   def matching(
       entity: EntityName,
       isWanted: EntityInstance => Boolean
   ): Map[Ref, EntityInstance] =
-    rows
+    committed
       .getOrElse(entity, Map.empty)
       .filter((_, row) => isWanted(row) && isReadable(entity, row))
 
-  /** The first `count` readable rows of `entity` in `order`; rules stop at the last one. */
-  def first(entity: EntityName, count: Int)(using
-      order: Ordering[(Ref, EntityInstance)]
+  /** The first `count` readable rows of `entity`, ordered by `sortKey`. */
+  def first[K](entity: EntityName, count: Int)(sortKey: (Ref, EntityInstance) => K)(using
+      Ordering[K]
   ): List[(Ref, EntityInstance)] =
-    rows
+    // Decoding a key costs more than comparing two, so decode one per row.
+    committed
       .getOrElse(entity, Map.empty)
       .toList
-      .sorted
+      .map((ref, row) => (sortKey(ref, row), ref, row))
+      .sortBy((key, _, _) => key)
       .iterator
-      .filter((_, row) => isReadable(entity, row))
+      .collect { case (_, ref, row) if isReadable(entity, row) => ref -> row }
       .take(count)
       .toList
 
-  /** Every readable row of the entities `isWanted` accepts. */
   def ofEntities(isWanted: EntityName => Boolean): DbRows =
-    rows.keysIterator
+    committed.keysIterator
       .filter(isWanted)
       .map(entity => entity -> matching(entity, _ => true))
-      .filter((_, readable) => readable.nonEmpty)
+      .filter((_, rows) => rows.nonEmpty)
       .toMap

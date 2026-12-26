@@ -334,33 +334,63 @@ class CommandPatchVisibilitySpec extends ScalaCheckSuite:
       )
     }
 
+  /** The states one to six commits pass through, the starting one first. */
+  private val timeline: Gen[List[PublishedState]] =
+    Gen
+      .choose(1, 6)
+      .flatMap(Gen.listOfN(_, Gen.choose(0, 3)))
+      .flatMap { sizes =>
+        Gen.sequence[List[List[Change]], List[Change]](sizes.map(Gen.listOfN(_, change)))
+      }
+      .map(
+        _.scanLeft(fullDb)(applied).zipWithIndex.map((rows, index) => published(rows, index + 1))
+      )
+
+  private def publicationOf(before: PublishedState, after: PublishedState): PublishedCommit =
+    PublishedCommit(before.position, after.position, commitOf(before, after))
+
   property("a session that keeps no rows still turns every commit into exactly what changed"):
-    val changes = Gen.choose(1, 6).flatMap(Gen.listOfN(_, Gen.choose(0, 3))).flatMap { sizes =>
-      Gen.sequence[List[List[Change]], List[Change]](sizes.map(Gen.listOfN(_, change)))
-    }
-    forAll(changes, actor) { (commits, subject) =>
-      val states = commits
-        .scanLeft(fullDb)(applied)
-        .zipWithIndex
-        .map((rows, index) => published(rows, index + 1))
-      val opened = policy.viewerAt(subject, states.head.db)
+    forAll(timeline, actor) { (states, subject) =>
+      val opened = SessionView.at(states.head, subject, policy, defs)
       val _ = states.zip(states.tail).foldLeft((opened, visibleRows(subject, states.head))) {
-        case ((viewer, held), (before, after)) =>
-          val change = policy.viewerChange(subject, viewer, commitOf(before, after), defs)
+        case ((view, held), (before, after)) =>
+          val (next, change) =
+            view.advance(publicationOf(before, after), subject, policy, defs)
           val readable = visibleRows(subject, after)
           assertEquals(patched(held, change.patch), readable)
           assertEquals(change.gained, readable.keySet -- held.keySet)
           assertEquals(change.lost, held.keySet -- readable.keySet)
-          assertEquals(change.viewer, policy.viewerAt(subject, after.db))
-          (change.viewer, readable)
+          assertEquals(next.published, after)
+          assertEquals(next.viewer, policy.viewerRows(subject, after.db, defs).viewer)
+          (next, readable)
       }
     }
 
+  property("commits queued before a session's snapshot keep their patches and never move it back"):
+    forAll(timeline, actor, Gen.choose(0, 6)) { (states, subject, opening) =>
+      val openedAt = opening.min(states.size - 1)
+      val snapshot = states(openedAt)
+      val opened = SessionView.at(snapshot, subject, policy, defs)
+      val publications = states.zip(states.tail).map(publicationOf)
+      val (_, held) = publications.zipWithIndex.foldLeft(
+        (opened, visibleRows(subject, snapshot))
+      ) { case ((view, held), (publication, index)) =>
+        val (next, change) = view.advance(publication, subject, policy, defs)
+        assertEquals(change.patch, policy.patchForCommit(subject, publication.commit, defs))
+        assertEquals(next.published, states((index + 1).max(openedAt)))
+        assertEquals(
+          rowsOf(next.rows.ofEntities(_ => true)),
+          visibleRows(subject, next.published)
+        )
+        (next, patched(held, change.patch))
+      }
+      assertEquals(held, visibleRows(subject, states.last))
+    }
+
   property("a viewer's rows answer every read as their whole visible db would"):
-    val newestFirst = Ordering.by[(Ref, EntityInstance), String]((ref, _) => ref.value).reverse
     forAll(history, actor, Gen.choose(1, 4)) { (history, subject, count) =>
       val state = history.after
-      val readable = policy.viewerRows(policy.viewerAt(subject, state.db), state.db, defs)
+      val readable = policy.viewerRows(subject, state.db, defs)
       val whole = policy.visibleDb(subject, state.db, defs)
       val wholeRows = rowsOf(whole)
       rowsOf(state.rows).keys.foreach { key =>
@@ -374,22 +404,26 @@ class CommandPatchVisibilitySpec extends ScalaCheckSuite:
         val rows = whole.getOrElse(entity, Map.empty)
         assertEquals(readable.matching(entity, isWanted), rows.filter((_, row) => isWanted(row)))
         assertEquals(
-          readable.first(entity, count)(using newestFirst),
-          rows.toList.sorted(using newestFirst).take(count)
+          readable.first(entity, count)((ref, _) => ref.value)(using Ordering.String.reverse),
+          rows.toList.sortBy((ref, _) => ref.value)(using Ordering.String.reverse).take(count)
         )
       }
       assertEquals(readable.ofEntities(_ == taskName), whole.filter((name, _) => name == taskName))
     }
 
-  test("the first rows of an entity run its rule on no row past the last one taken"):
+  test("the first rows of an entity read one key per row and check none past the last one taken"):
     val checked = scala.collection.mutable.ListBuffer.empty[Ref]
     val counting = Rules(checked += _)
     val db = published(fullDb, 1).db
-    val byRef = Ordering.by[(Ref, EntityInstance), String]((ref, _) => ref.value)
+    val keyed = scala.collection.mutable.ListBuffer.empty[Ref]
     val taken = counting
-      .viewerRows(counting.viewerAt(Some(caller), db), db, defs)
-      .first(projectName, 2)(using byRef)
+      .viewerRows(Some(caller), db, defs)
+      .first(projectName, 2) { (ref, _) =>
+        keyed += ref
+        ref.value
+      }
     assertEquals(taken.map(_._1), projects.take(2).map(_.toRef))
+    assertEquals(keyed.toList.sortBy(_.value), projects.map(_.toRef))
     assertEquals(checked.toList, projects.take(2).map(_.toRef))
 
   property(

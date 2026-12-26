@@ -14,13 +14,14 @@ import scala.math.Ordering.Implicits.infixOrderingOps
 import scala.util.control.NonFatal
 
 private[marcel] final case class AuthorizedBaseline[A](
-    published: PublishedState,
-    viewer: AuthorizedViewer[A],
+    view: SessionView[A],
     covers: CoverState,
     cutoffs: Map[EntityName, Instant],
     liveQueries: Map[LiveQueryKey, LiveSubscription],
     histories: Map[CoveringKey.History, HeldHistory]
-)
+):
+  def published: PublishedState = view.published
+  def viewer: AuthorizedViewer[A] = view.viewer
 
 private[marcel] enum HeldHistory:
   // Never read a system record's history log.
@@ -102,8 +103,7 @@ private[marcel] final case class OpenedSession[A](
 private[marcel] final case class AuthorizedAdvance[A](
     baseline: AuthorizedBaseline[A],
     delta: AuthorizedDelta[A],
-    gained: Set[RowKey],
-    lost: Set[RowKey],
+    change: ViewerChange[A],
     incidents: List[SessionIncident]
 )
 
@@ -136,14 +136,11 @@ private[marcel] final class AuthorizedProjection[A](
       subject: Option[RefTo[User]],
       desired: Set[CoveringKey]
   ): AuthorizedBaseline[A] =
-    val viewer = policy.viewerAt(subject, state.db)
+    val view = SessionView.at(state, subject, policy, defs)
     withCovers(
-      AuthorizedBaseline(state, viewer, CoverState.empty, Map.empty, Map.empty, Map.empty),
+      AuthorizedBaseline(view, CoverState.empty, Map.empty, Map.empty, Map.empty),
       desired
     )
-
-  private def rowsOf(baseline: AuthorizedBaseline[A]): ViewerRows =
-    policy.viewerRows(baseline.viewer, baseline.published.db, defs)
 
   /** Invalid covers leave the baseline unchanged; Latest windows clamp to MaxLatestWindow. */
   def hydrate(
@@ -159,12 +156,12 @@ private[marcel] final class AuthorizedProjection[A](
         (
           baseline.copy(histories = baseline.histories.updated(history, held)),
           Some(
-            positioned(Hydrated.History(held.answer(history, canSee(rowsOf(baseline), history))))
+            positioned(Hydrated.History(held.answer(history, canSee(baseline.view.rows, history))))
           )
         )
       case None =>
         normalize(key).fold((baseline, Option.empty[PositionedHydration])) { normalized =>
-          val (rows, isExhausted, cutoff) = hydrationRows(rowsOf(baseline), normalized)
+          val (rows, isExhausted, cutoff) = hydrationRows(baseline.view.rows, normalized)
           (
             addCover(baseline, normalized, isExhausted, cutoff),
             Some(positioned(Hydrated.Rows(normalized, isExhausted, rows)))
@@ -230,7 +227,7 @@ private[marcel] final class AuthorizedProjection[A](
       desired: Iterable[CoveringKey]
   ): AuthorizedBaseline[A] =
     desired.flatMap(normalize).foldLeft(baseline) { (current, key) =>
-      val (_, isExhausted, cutoff) = hydrationRows(rowsOf(current), key)
+      val (_, isExhausted, cutoff) = hydrationRows(current.view.rows, key)
       addCover(current, key, isExhausted, cutoff)
     }
 
@@ -282,10 +279,9 @@ private[marcel] final class AuthorizedProjection[A](
     )
 
   def snapshot(baseline: AuthorizedBaseline[A]): AuthorizedSnapshot[A] =
-    val readable = rowsOf(baseline)
-    val rows = readable.ofEntities(entity => defs.get(entity).forall(!_.unbounded))
+    val rows = baseline.view.rows.ofEntities(entity => defs.get(entity).forall(!_.unbounded))
     val coveredRows = baseline.covers.keys.foldLeft(rows) { (rows, key) =>
-      val (supplement, _, _) = hydrationRows(readable, key)
+      val (supplement, _, _) = hydrationRows(baseline.view.rows, key)
       supplement.foldLeft(rows) { case (rows, (entity, additions)) =>
         rows.updated(entity, rows.getOrElse(entity, Map.empty) ++ additions)
       }
@@ -297,7 +293,7 @@ private[marcel] final class AuthorizedProjection[A](
       baseline.viewer,
       baseline.covers,
       LiveQueryResults(baseline.liveQueries.view.mapValues(_.outcome).toMap),
-      records(baseline.histories, readable)
+      records(baseline.histories, baseline.view.rows)
     )
 
   /** Reuse excludes historical Latest windows and ByRef sets without complete collection coverage.
@@ -366,9 +362,8 @@ private[marcel] final class AuthorizedProjection[A](
       state: AuthorizedBaseline[A],
       online: Option[Set[String]]
   ): List[SyncServerFrame[A]] =
-    val readable = rowsOf(state)
     online.toList.map(ids =>
-      SyncServerFrame.PresenceSnapshot(ids.filter(id => readable.containsId(Ref(id))))
+      SyncServerFrame.PresenceSnapshot(ids.filter(id => state.view.rows.containsId(Ref(id))))
     )
 
   /** Rebase replaces coverage and watched keys before later publications; duplicates emit no
@@ -380,19 +375,18 @@ private[marcel] final class AuthorizedProjection[A](
       input: AuthorizedSessionInput,
       online: Option[Set[String]]
   ): AuthorizedSessionStep[A] = input match
-    case AuthorizedSessionInput.Publication(publication)
-        if PublishedPosition
-          .compare(publication.position, state.published.position)
-          .exists(_ <= 0) =>
+    case AuthorizedSessionInput.Publication(publication) if state.view.includes(publication) =>
       AuthorizedSessionStep(state, Nil, Nil)
     case AuthorizedSessionInput.Publication(publication) =>
       val advanced = advance(state, subject, publication)
       val next = advanced.baseline
       val presence = online.toList.flatMap { online =>
-        advanced.gained.toList
+        advanced.change.gained.toList
           .map(_.ref.value)
           .filter(online.contains)
-          .map(id => SyncServerFrame.PresenceDelta(id, connected = true)) ++ advanced.lost.toList
+          .map(id =>
+            SyncServerFrame.PresenceDelta(id, connected = true)
+          ) ++ advanced.change.lost.toList
           .map(key => SyncServerFrame.PresenceDelta(key.ref.value, connected = false))
       }
       AuthorizedSessionStep(
@@ -437,7 +431,7 @@ private[marcel] final class AuthorizedProjection[A](
       AuthorizedSessionStep(state.copy(liveQueries = state.liveQueries - key), Nil, Nil)
     case AuthorizedSessionInput.Presence(id, isConnected) =>
       val frames = Option
-        .when(online.isDefined && rowsOf(state).containsId(Ref(id)))(
+        .when(online.isDefined && state.view.rows.containsId(Ref(id)))(
           SyncServerFrame.PresenceDelta(id, isConnected)
         )
         .toList
@@ -453,12 +447,9 @@ private[marcel] final class AuthorizedProjection[A](
       subject: Option[RefTo[User]],
       publication: PublishedCommit
   ): AuthorizedAdvance[A] =
-    val change = policy.viewerChange(subject, baseline.viewer, publication.commit, defs)
-    val viewer = change.viewer
-    val published = PublishedState(publication.commit.afterState, publication.position)
-    val next = baseline.copy(published = published, viewer = viewer)
-    val readableBefore = rowsOf(baseline)
-    val readable = rowsOf(next)
+    val (view, change) = baseline.view.advance(publication, subject, policy, defs)
+    val viewer = view.viewer
+    val next = baseline.copy(view = view)
     val hasViewerChanged = viewer != baseline.viewer
     val isSameState = publication.commit.after eq baseline.published.rows
     val reruns = next.liveQueries.toList.sortBy((key, _) => key).collect {
@@ -472,12 +463,12 @@ private[marcel] final class AuthorizedProjection[A](
         key -> evaluation.subscription.outcome
     }
     val histories = baseline.histories.map((key, held) =>
-      key -> advanceHistory(key, held, published, publication.commit, hasViewerChanged, viewer)
+      key -> advanceHistory(key, held, view.published, publication.commit, hasViewerChanged, viewer)
     )
     val changedHistories = histories.filter((key, held) =>
       !baseline
         .histories(key)
-        .answersAlike(canSee(readableBefore, key), held, canSee(readable, key))
+        .answersAlike(canSee(baseline.view.rows, key), held, canSee(view.rows, key))
     )
     AuthorizedAdvance(
       next.copy(
@@ -492,10 +483,9 @@ private[marcel] final class AuthorizedProjection[A](
         change.patch,
         viewer,
         LiveQueryResults(changed.toMap),
-        records(changedHistories, readable)
+        records(changedHistories, view.rows)
       ),
-      change.gained,
-      change.lost,
+      change,
       reruns.flatMap((_, _, evaluation) => evaluation.error) ++
         failedSince(baseline.histories, histories)
     )
@@ -645,12 +635,12 @@ private[marcel] object AuthorizedProjection:
 
   private def records(
       histories: Map[CoveringKey.History, HeldHistory],
-      readable: ViewerRows
+      viewerRows: ViewerRows[?]
   ): List[RecordHistory] =
-    sorted(histories).map((key, held) => held.answer(key, canSee(readable, key)))
+    sorted(histories).map((key, held) => held.answer(key, canSee(viewerRows, key)))
 
-  private def canSee(readable: ViewerRows, key: CoveringKey.History): Boolean =
-    readable.contains(RowKey(key.entity, key.ref))
+  private def canSee(viewerRows: ViewerRows[?], key: CoveringKey.History): Boolean =
+    viewerRows.contains(RowKey(key.entity, key.ref))
 
   private def sorted(
       histories: Map[CoveringKey.History, HeldHistory]
@@ -672,9 +662,6 @@ private[marcel] object AuthorizedProjection:
       error: Option[LiveQueryError]
   )
 
-  private val newestFirst: Ordering[(Ref, EntityInstance)] =
-    latestWindowOrder.on((ref, row) => (readCreatedAt(row), ref.value))
-
   /** `cutoffs` with `cutoff` added for `entity`; several `Latest` windows keep the oldest. */
   private[marcel] def withOldestCutoff(
       cutoffs: Map[EntityName, Instant],
@@ -685,23 +672,26 @@ private[marcel] object AuthorizedProjection:
 
   /** Authorized rows, exhaustion, and a `Latest` window's cutoff: the epoch once exhausted. */
   private[marcel] def hydrationRows(
-      readable: ViewerRows,
+      viewerRows: ViewerRows[?],
       key: CoveringKey.Slice
   ): (DbRows, Boolean, Option[Instant]) =
     key match
       case CoveringKey.ByRef(entity, field, ref) =>
-        val rows = readable.matching(
+        val rows = viewerRows.matching(
           entity,
           _.get(field).flatMap(_.asString).contains(ref.value)
         )
         (if rows.isEmpty then Map.empty else Map(entity -> rows), false, None)
       case CoveringKey.Row(entity, ref) =>
-        readable.row(RowKey(entity, ref)) match
+        viewerRows.row(RowKey(entity, ref)) match
           case Some(row) => (Map(entity -> Map(ref -> row)), false, None)
           case None => (Map.empty, false, None)
       case CoveringKey.Latest(entity, n) =>
         // One row past the window tells whether it holds every readable row.
-        val newest = readable.first(entity, n + 1)(using newestFirst)
+        val newest =
+          viewerRows.first(entity, n + 1)((ref, row) => (readCreatedAt(row), ref.value))(using
+            latestWindowOrder
+          )
         val window = newest.take(n)
         val isExhausted = newest.sizeIs <= n
         val cutoff =

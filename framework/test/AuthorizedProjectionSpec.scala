@@ -188,6 +188,7 @@ class AuthorizedProjectionSpec extends FunSuite:
     assertEquals(resolved.actor, Some(user))
     assertEquals(resolved.authContext, Context(true, "member"))
     assertEquals(resolved.pageViewer, Viewer.LoggedIn(user))
+    assertEquals(AuthorizedViewer.of(Some(user), Context(true, "member")), resolved)
     val removed = AuthorizedViewer.resolve(
       Some(user.id),
       state(2, status = MembershipStatus.Removed(RemovedFrom.Active)).db,
@@ -253,7 +254,7 @@ class AuthorizedProjectionSpec extends FunSuite:
         )
       )
     )
-    val AuthorizedAdvance(next, delta, _, _, _) = projection.advance(
+    val AuthorizedAdvance(next, delta, _, _) = projection.advance(
       baseline(before),
       Some(user.id),
       PublishedCommit(before.position, after.position, changed)
@@ -397,7 +398,7 @@ class AuthorizedProjectionSpec extends FunSuite:
     )
     val cover: CoveringKey.Row = CoveringKey.Row(activity.name, activityRef)
     val initialBaseline = scoped.baseline(before, Some(user.id), Set(cover))
-    val AuthorizedAdvance(next, delta, _, _, _) = scoped.advance(
+    val AuthorizedAdvance(next, delta, _, _) = scoped.advance(
       initialBaseline,
       Some(user.id),
       PublishedCommit(before.position, revoked.position, revoke)
@@ -435,7 +436,7 @@ class AuthorizedProjectionSpec extends FunSuite:
       restored,
       List(Event.UserScopesGranted(envelope("grant"), user.id, Set(PermissionScope.MarcelAdmin)))
     )
-    val AuthorizedAdvance(granted, gained, _, _, _) = scoped.advance(
+    val AuthorizedAdvance(granted, gained, _, _) = scoped.advance(
       next,
       Some(user.id),
       PublishedCommit(revoked.position, restored.position, grant)
@@ -521,7 +522,7 @@ class AuthorizedProjectionSpec extends FunSuite:
         NoLiveQueries.evaluator,
         MigrationRegistry.empty
       )
-    val AuthorizedAdvance(next, delta, _, _, _) = unitProjection.advance(
+    val AuthorizedAdvance(next, delta, _, _) = unitProjection.advance(
       unitProjection.baseline(before, Some(user.id), Set.empty),
       Some(user.id),
       PublishedCommit(before.position, after.position, changed)
@@ -824,7 +825,7 @@ class AuthorizedProjectionSpec extends FunSuite:
         )
       )
     )
-    val AuthorizedAdvance(accumulated, delta, _, _, _) = projection.advance(
+    val AuthorizedAdvance(accumulated, delta, _, _) = projection.advance(
       baseline(initial, Set(key)),
       Some(user.id),
       PublishedCommit(initial.position, current.position, changed)
@@ -1227,7 +1228,7 @@ class AuthorizedProjectionSpec extends FunSuite:
         hydration.collect { case PositionedHydration(_, _, Hydrated.Rows(_, _, rows)) => rows },
         Some(Map(activity.name -> initial.rows(activity.name)))
       )
-      val AuthorizedAdvance(_, delta, _, _, _) = projection.advance(
+      val AuthorizedAdvance(_, delta, _, _) = projection.advance(
         hydrated,
         Some(user.id),
         PublishedCommit(initial.position, moved.position, move)
@@ -1290,13 +1291,13 @@ class AuthorizedProjectionSpec extends FunSuite:
         )
       )
     )
-    val AuthorizedAdvance(advanced, delta, _, _, _) = producer.advance(
+    val AuthorizedAdvance(advanced, delta, _, _) = producer.advance(
       hydrated,
       Some(user.id),
       PublishedCommit(initial.position, moved.position, move)
     )
     assertEquals(delta.patch.deletes, Map(activity.name -> Set(activityRef)))
-    val AuthorizedAdvance(denied, revocation, _, _, _) = producer.advance(
+    val AuthorizedAdvance(denied, revocation, _, _) = producer.advance(
       advanced,
       Some(user.id),
       PublishedCommit(moved.position, revoked.position, commit(moved, revoked, Nil))
@@ -1451,8 +1452,7 @@ class AuthorizedProjectionSpec extends FunSuite:
 
   test("coverage projection selects exact rows and filters unrequested partial changes"):
     val current = state(1)
-    val readable =
-      policy.viewerRows(policy.viewerAt(Some(user.id), current.db), current.db, defs)
+    val readable = policy.viewerRows(Some(user.id), current.db, defs)
     val key: CoveringKey.Row = CoveringKey.Row(activity.name, activityRef)
     assertEquals(
       AuthorizedProjection.hydrationRows(readable, key),
