@@ -129,9 +129,6 @@ object SchemaEntitiesMacro:
                  |  Add to ${tSym.name}:
                  |    def $sLabel(using db: Db): List[${sSym.name}] =
                  |      db.$sLabel.where(_.$fieldName == this.id)
-                 |
-                 |  (Phase 6 will replace the scan with an O(1) inverse-index lookup; the body
-                 |   stays semantically the same.)
                  |""".stripMargin
             )
         else

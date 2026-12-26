@@ -27,10 +27,10 @@ import scala.concurrent.duration.*
 class HttpRequestLoggingSpec extends CatsEffectSuite:
   private val IncomingId = "7a1f0c52-3a0e-4d8b-9a55-0c9f1a2b3c4d"
   private val ExternalRequestIdHeader = CIString("X-Request-Id")
-  private val AppRouterServer = HttpRequestLogging.ServerName.named("app-router").get
-  private val AppRouterCredentialsServer =
-    HttpRequestLogging.ServerName.named("app-router-credentials").get
-  private val AppControllerServer = HttpRequestLogging.ServerName.named("app-controller").get
+  private val ProxyServer = HttpRequestLogging.ServerName.named("edge-proxy").get
+  private val ProxyCredentialsServer =
+    HttpRequestLogging.ServerName.named("proxy-credentials").get
+  private val AdminServer = HttpRequestLogging.ServerName.named("admin-api").get
   private final case class RawResponse(
       statusLine: String,
       headers: List[String],
@@ -40,10 +40,10 @@ class HttpRequestLoggingSpec extends CatsEffectSuite:
 
   test("server identities accept bounded names owned by consumers"):
     assertEquals(
-      HttpRequestLogging.ServerName.named("app-router").map(_.value),
-      Some("app-router")
+      HttpRequestLogging.ServerName.named("edge-proxy").map(_.value),
+      Some("edge-proxy")
     )
-    assertEquals(HttpRequestLogging.ServerName.named("AppRouter"), None)
+    assertEquals(HttpRequestLogging.ServerName.named("EdgeProxy"), None)
     assertEquals(HttpRequestLogging.ServerName.named("a" * 33), None)
 
   private def headerValue(response: Response[IO]): Option[String] =
@@ -107,7 +107,7 @@ class HttpRequestLoggingSpec extends CatsEffectSuite:
     )
     Ref.of[IO, List[String]](Nil).flatMap { lines =>
       val app = HttpRequestLogging(
-        AppControllerServer,
+        AdminServer,
         line => lines.update(_ :+ line)
       )(Kleisli(_ => IO.pure(Response[IO](Status.Ok))))
       invalidRequests.traverse(app.run).flatMap { responses =>
@@ -191,7 +191,7 @@ class HttpRequestLoggingSpec extends CatsEffectSuite:
     for
       lines <- Ref.of[IO, List[String]](Nil)
       app = HttpRequestLogging(
-        AppRouterCredentialsServer,
+        ProxyCredentialsServer,
         line => lines.update(_ :+ line)
       )(routes)
       rejected <- app.run(Request[IO](Method.GET, Uri.unsafeFromString("/rejected")))
@@ -208,11 +208,11 @@ class HttpRequestLoggingSpec extends CatsEffectSuite:
       lines <- Ref.of[IO, List[String]](Nil)
       entered <- Deferred[IO, Unit]
       errorApp = HttpRequestLogging(
-        AppRouterServer,
+        ProxyServer,
         line => lines.update(_ :+ line)
       )(Kleisli(_ => IO.raiseError[Response[IO]](new RuntimeException("secret failure"))))
       canceledApp = HttpRequestLogging(
-        AppRouterServer,
+        ProxyServer,
         line => lines.update(_ :+ line)
       )(Kleisli(_ => entered.complete(()).void *> IO.never[Response[IO]]))
       errorResult <- errorApp.run(Request[IO](Method.GET, Uri.unsafeFromString("/error"))).attempt
@@ -262,7 +262,7 @@ class HttpRequestLoggingSpec extends CatsEffectSuite:
       body = Stream.emit[IO, Byte](1) ++ Stream.never[IO]
       inner = Kleisli((_: Request[IO]) => IO.pure(Response[IO](Status.Ok).withBodyStream(body)))
       app = HttpRequestLogging(
-        AppControllerServer,
+        AdminServer,
         line => lines.update(_ :+ line)
       )(inner)
       response <- app

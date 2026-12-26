@@ -501,11 +501,7 @@ class WebhookVerifierSpec extends FunSuite:
       )
 
   test("a secret bound to the empty string reports MissingSecret, not an uncaught throw"):
-    // An empty binding is PRESENT as far as `Secret.value` is concerned, but `SecretKeySpec`
-    // refuses a zero-length key by throwing `IllegalArgumentException("Empty key")` and `check`
-    // has no catch — so an operator who binds a blank secret would turn every
-    // delivery into a 500 from an uncaught exception instead of the MissingSecret/500 the enum
-    // was designed to express (misconfiguration; the provider keeps retrying).
+    // SecretKeySpec throws on an empty key, and check does not catch it.
     withSecrets(Map("HOOK_SECRET" -> "")):
       assertEquals(
         WebhookVerifier

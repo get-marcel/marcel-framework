@@ -31,11 +31,10 @@ while it writes an app — prompt, skills, contract, compiler, and the feedback 
 
   <!-- prompt -->
   <rect x="20" y="40" width="230" height="100" rx="6" fill="none" stroke="currentColor" stroke-width="1.3"/>
-  <text x="135" y="63" text-anchor="middle" font-size="12.5" font-weight="700" fill="currentColor">system prompt</text>
-  <text x="135" y="82" text-anchor="middle" font-size="10.5" fill="currentColor">2-phase header (propose → implement)</text>
-  <text x="135" y="97" text-anchor="middle" font-size="10.5" fill="currentColor">+ APP-CODER-AGENTS.md inlined</text>
-  <text x="135" y="112" text-anchor="middle" font-size="10.5" fill="currentColor">+ PLANNING-DECISIONS.md inlined</text>
-  <text x="135" y="127" text-anchor="middle" font-size="10.5" fill="currentColor">+ API-CHEATSHEET on demand</text>
+  <text x="135" y="63" text-anchor="middle" font-size="12.5" font-weight="700" fill="currentColor">instructions</text>
+  <text x="135" y="82" text-anchor="middle" font-size="10.5" fill="currentColor">APP-CODER-AGENTS.md</text>
+  <text x="135" y="97" text-anchor="middle" font-size="10.5" fill="currentColor">2-phase flow (propose → implement)</text>
+  <text x="135" y="112" text-anchor="middle" font-size="10.5" fill="currentColor">+ API-CHEATSHEET.md on demand</text>
 
   <!-- skills -->
   <rect x="20" y="170" width="230" height="66" rx="6" fill="none" stroke="currentColor" stroke-width="1" stroke-dasharray="5 4"/>
@@ -61,7 +60,7 @@ while it writes an app — prompt, skills, contract, compiler, and the feedback 
   <text x="755" y="192" text-anchor="middle" font-size="12.5" font-weight="700" fill="currentColor">App build</text>
   <text x="755" y="211" text-anchor="middle" font-size="10.5" fill="currentColor">-Werror · exhaustiveness macros · lints with</text>
   <text x="755" y="227" text-anchor="middle" font-size="10.5" fill="currentColor">copy-pasteable fixes · effect-boundary TASTy check</text>
-  <text x="755" y="243" text-anchor="middle" font-size="10.5" fill="currentColor">→ publish immutable artifact (framework version pinned)</text>
+  <text x="755" y="243" text-anchor="middle" font-size="10.5" fill="currentColor">→ app jar and web bundle (framework version pinned)</text>
 
   <!-- feedback -->
   <rect x="330" y="300" width="590" height="66" rx="6" fill="none" stroke="var(--danger)" stroke-width="1.3"/>
@@ -99,7 +98,7 @@ only as the <code>app-contract</code> skill allows — and finishes only when <c
 </p>
 
 <p>
-A platform can run two more agents around the coder. Before implementation, a <strong>Breaker</strong>
+A platform can run two more agents around the Coder. Before implementation, a <strong>Breaker</strong>
 writes an adversarial test suite from the approved contract without seeing the code; the suite is
 frozen, and <code>marcel app verify</code> fails on any change to it. After implementation, a
 <strong>Reviewer</strong> reviews the diff. The framework ships neither.
@@ -310,8 +309,8 @@ TASTy, not from annotations someone remembered to add. The run, step by step:
 <p>
 <code>marcel app verify</code> is the read-only publish gate over the same comparison: no scaffolds, no
 comment regeneration, just conformance diagnostics plus the boundary, completeness and frozen-suite
-checks. A clean scaffold does not mean it passes. The agent runs it before finishing a turn, and the
-publish pipeline runs it again as a hard gate — an app whose code disagrees with its contract does
+checks. A clean scaffold does not mean it passes. The agent runs it before it finishes, and the
+app build runs it again as a hard gate — an app whose code disagrees with its contract does
 not ship.
 </p>
 
@@ -333,7 +332,7 @@ Scala, where <code>-Werror</code> and the macros own it.</p>
 <h3>11.4 Skills: workflows load on demand</h3>
 <p>
 Specific workflows (bootstrap-app, create-entity, add-field, external-effect, invariants,
-frontend-tyrian, …) do <em>not</em> live in the system prompt. Each app carries auto-discovered
+frontend-tyrian, …) do <em>not</em> live in APP-CODER-AGENTS.md. Each app carries auto-discovered
 skills under <code>.agents/skills/</code>; the agent reads a skill's body when the request matches
 its trigger. APP-CODER-AGENTS.md's router table maps request shapes to skills ("capacity/limit per
 parent → <code>invariants</code>"). Skills are framework-owned: they come from the framework

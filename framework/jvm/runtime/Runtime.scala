@@ -325,18 +325,18 @@ trait Runtime[F[_], AuthContext, CPorts, EPorts]:
     */
   def quiesce: F[Unit]
 
-  /** The inverse of [[quiesce]], for when a reload's replacement VM FAILED to boot and this
-    * still-alive old VM should go back to full read/write service: re-acquire the S3 lease (bounded
-    * — the dead replacement usually never released the lease it briefly held, so this legitimately
-    * waits out that lease's TTL, but never spins forever), re-claim HEAD under the new epoch, and
-    * un-flip [[isQuiesced]] so writes flow again. Returns whether writes are accepted afterwards:
-    * `false` means writes stay refused (reads only) — the lease/HEAD could not be re-taken within
-    * the bound, or the canonical tail ADVANCED past this runtime (the failed replacement committed
-    * its boot state before dying; resuming this writer would fork the log), or it was never
-    * promoted. `true` immediately when it is the unquiesced writer (idempotent) or when the S3
-    * durability flip is off (only the flag to un-flip). Only safe to call once the failed
-    * replacement is confirmed dead — two live writers racing the lease is the exact wedge quiesce
-    * exists to prevent.
+  /** The inverse of [[quiesce]], for when a reload's replacement FAILED to boot and this
+    * still-alive old process should go back to full read/write service: re-acquire the S3 lease
+    * (bounded — the dead replacement usually never released the lease it briefly held, so this
+    * legitimately waits out that lease's TTL, but never spins forever), re-claim HEAD under the new
+    * epoch, and un-flip [[isQuiesced]] so writes flow again. Returns whether writes are accepted
+    * afterwards: `false` means writes stay refused (reads only) — the lease/HEAD could not be
+    * re-taken within the bound, or the canonical tail ADVANCED past this runtime (the failed
+    * replacement committed its boot state before dying; resuming this writer would fork the log),
+    * or it was never promoted. `true` immediately when it is the unquiesced writer (idempotent) or
+    * when the S3 durability flip is off (only the flag to un-flip). Only safe to call once the
+    * failed replacement is confirmed dead — two live writers racing the lease is the exact wedge
+    * quiesce exists to prevent.
     */
   def unquiesce: F[Boolean]
 
@@ -497,7 +497,7 @@ object Runtime:
 
   /** Raised by the durable-write path (`withAdmission`) once the runtime is quiesced for a reload
     * handoff. `POST /__marcel/commands` maps it to 503 (retryable), so the client retries against
-    * the promoted VM after the Caddy route flips.
+    * the promoted process once traffic moves to it.
     */
   case object QuiescedException
       extends RuntimeException("app is quiesced for a reload handoff — writes are paused")
@@ -565,10 +565,10 @@ object Runtime:
 
   /** The acquired S3 lease + the per-app HEAD ETag ref + the fenced shipper, present when the
     * event-log durability flip is ON (`MARCEL_S3_EVENT_LOG_BUCKET` set). `None` keeps the runtime
-    * on `Shipper.noop` + local replay (today's prod behavior). `bootEpoch` is the epoch acquired at
-    * boot, valid for boot-time consumers only (compaction kickoff, boot-delta ship) — `unquiesce`
-    * re-acquires at a HIGHER epoch, so anything long-lived must read the current epoch from `head`
-    * instead. `cfg` is kept so `unquiesce` can re-acquire with the same TTL/renew knobs.
+    * on `Shipper.noop` + local replay. `bootEpoch` is the epoch acquired at boot, valid for
+    * boot-time consumers only (compaction kickoff, boot-delta ship) — `unquiesce` re-acquires at a
+    * HIGHER epoch, so anything long-lived must read the current epoch from `head` instead. `cfg` is
+    * kept so `unquiesce` can re-acquire with the same TTL/renew knobs.
     */
   private[marcel] final case class S3LeaseState(
       s3log: S3EventLog,
@@ -1617,13 +1617,8 @@ object Runtime:
             s"events=${events.size}"
         )
       )
-      // Stage C: the structural schema hash for snapshot version-pinning. Computed once; stamped
-      // into a written snapshot and compared against a loaded one. Cheap (folds entity defs).
       schemaHash = SchemaHash.of(opts.entities)
-      // Stage C: the DECLARED migration-name set, sorted — stamped into a written snapshot and
-      // compared against a loaded one. Declared (not marker-based) so the check fires only when the
-      // code's migration list actually changes; declared-but-unrun migrations (schema-evolution-only
-      // or not-yet-run) carry no marker and would otherwise over-invalidate every boot.
+      // Declared, not run: an unrun migration has no marker to compare.
       declaredMigrationNames = opts.migrations.map(_.name).sorted
       snapshotPath = SnapshotStore.pathFor(opts.dbPath)
       // `loadedFreshSnapshot` gates the post-boot write of a new snapshot.

@@ -7,7 +7,7 @@ status: accepted
 App admission and membership are framework concepts. Generated apps declare
 roles and entry policy, while the framework owns the membership lifecycle and
 enforces it before an app user reaches authenticated app behavior. This avoids
-parallel access models in generated code and gives agents one vocabulary for
+parallel access models in generated code and gives Coders one vocabulary for
 planning and explaining access.
 
 Amended on 2026-10-15 for FEL-129 and on 2026-10-21 for the trusted
@@ -93,13 +93,13 @@ admitted twice.
 
 ### Authority
 
-Apps have no default role. The builder defines whether members of each role
+Apps have no default role. The Builder defines whether members of each role
 may invite people and, separately, which roles they may assign. Invitation
 authority may permit an invitation without any role. App-defined commands for
 granting roles remain available for business workflows. They operate within
 the framework's membership model rather than creating another admission gate.
 For Approval-required sign-up, the original prompt also determines who may
-decide an application. The agent asks when that authority is missing or
+decide an application. The Coder asks when that authority is missing or
 unclear. When the contract declares no role with approval authority, holders
 of `marcel:admin` may approve, decline, and block applications. That fallback
 covers those decisions only. Invitation, role-assignment, and
@@ -227,18 +227,18 @@ shows the delivery failure and offers the resend operation.
 
 ### Builder
 
-Every new app starts with the builder inside it. The platform, or the builder
-when the app is hosted on its own, makes the bootstrap call with the builder's
+Every new app starts with the Builder inside it. The platform, or the Builder
+when the app is hosted on its own, makes the bootstrap call with the Builder's
 email. It creates the User, an Active membership, the reserved `marcel:admin`
 permission, and the builder roles declared in the app contract. This
 membership is removable. The app creation prompt is the primary source for the
-builder's app-defined roles. If the prompt does not say, the agent asks. If it
+Builder's app-defined roles. If the prompt does not say, the Coder asks. If it
 cannot obtain an answer, it declares the greatest access expressible by the
 declared roles. Builder roles do not bypass business rules. This bootstrap
 replaces `firstAdminScopes`, the claim banner, and the first-user claim flow.
 
-The agent infers the entry mode from the original prompt in almost all cases
-and includes it in the proposed contract. It asks the user only when the
+The Coder infers the entry mode from the original prompt in almost all cases
+and includes it in the proposed contract. It asks the Builder only when the
 prompt leaves the choice unclear.
 
 ### Trusted migrations

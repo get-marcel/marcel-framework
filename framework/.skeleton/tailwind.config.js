@@ -1,12 +1,3 @@
-/** `.framework-sources/` is a symlink the app build creates to the framework's
- *  `framework/` directory. Tailwind follows the symlink so utility classes used inside framework
- *  components (`bg-destructive` in the error banner, marcel.ui.* variants, ...) make it into
- *  this app's `web/app.css`. Without the framework scan, those classes appear in the rendered
- *  HTML but have no matching CSS rule — banner shows up as plain text with no background.
- *  Color mapping: shadcn CSS vars → Tailwind utilities. Components in marcel.ui.* read these exact
- *  utility names (`bg-primary`, `text-foreground`, etc.). Don't rename the keys without updating
- *  the components in framework/js/ui/.
- */
 const typeRoles = ["display", "title", "section", "body", "label", "caption"];
 const displayFamilyRoles = ["display", "title"];
 
@@ -15,11 +6,13 @@ module.exports = {
   content: [
     "./js/**/*.scala",
     "./shared/**/*.scala",
+    // A link the app build makes to framework/: its classes need CSS rules here.
     "./.framework-sources/js/**/*.scala",
     "./.framework-sources/shared/**/*.scala",
   ],
   theme: {
     extend: {
+      // marcel.ui.* components use these names: rename them there too.
       colors: {
         border:      "hsl(var(--border))",
         input:       "hsl(var(--input))",

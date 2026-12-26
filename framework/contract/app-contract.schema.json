@@ -63,7 +63,7 @@
       "default": []
     },
     "decision": {
-      "description": "A choice the app's behaviour rests on that the user's request did not make by itself. `kind` says which lifecycle it has: a `deviation` is a disclosure — the app cannot deliver what the user asked for, so the contract says so instead of quietly delivering something else, and it is meant to reach the user before the proposal is approved — while a `resolution` is the record, written afterwards, of a question the request left open that the approved proposal already answered in front of the user. `id` is the entry's stable identity — keep it unchanged when the array or the `satisfies` list is reordered; `satisfies` remains traceability to the user's clauses, never the identity. Neither is rendered to the Studio user yet.",
+      "description": "A choice the app's behaviour rests on that the user's request did not make by itself. `kind` says which lifecycle it has: a `deviation` is a disclosure — the app cannot deliver what the user asked for, so the contract says so instead of quietly delivering something else, and it is meant to reach the user before the proposal is approved — while a `resolution` is the record, written afterwards, of a question the request left open that the approved proposal already answered in front of the user. `id` is the entry's stable identity — keep it unchanged when the array or the `satisfies` list is reordered; `satisfies` remains traceability to the user's clauses, never the identity.",
       "oneOf": [{ "$ref": "#/$defs/decisionDeviation" }, { "$ref": "#/$defs/decisionResolution" }]
     },
     "decisionDeviation": {

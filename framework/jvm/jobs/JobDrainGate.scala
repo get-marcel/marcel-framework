@@ -175,9 +175,9 @@ final class JobDrainGate private (
       case _ => false
   }
 
-  /** A Firecracker RAM restore revives the old coordinator sleep along with this in-memory gate.
-    * Drop only a temporary page-out hold so due work resumes immediately after wake. Permanent
-    * reload quiesce remains fail-closed and must never be revived from a snapshot.
+  /** A microVM RAM restore revives the old coordinator sleep along with this in-memory gate. Drop
+    * only a temporary page-out hold so due work resumes immediately after wake. Permanent reload
+    * quiesce remains fail-closed and must never be revived from a snapshot.
     */
   def resetTemporaryAfterWake: IO[Boolean] =
     state

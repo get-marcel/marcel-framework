@@ -12,23 +12,22 @@ import org.typelevel.ci.CIString
   *
   * The trap this exists to avoid: `X-Forwarded-For`'s LEFTMOST entry is whatever the caller typed,
   * so a limiter keyed on it is defeated by a header. The chain is therefore read from the RIGHT,
-  * counting back a configured number of trusted hops — Caddy + app-router in production, the router
-  * alone in dev.
+  * counting back a configured number of trusted hops.
   */
 class ClientAddressSpec extends FunSuite:
 
-  private val routerPeer =
+  private val proxyPeer =
     SocketAddress(IpAddress.fromString("127.0.0.1").get, Port.fromInt(51234).get)
 
   private def request(
       forwardedFor: Option[String],
-      peer: Option[SocketAddress[IpAddress]] = Some(routerPeer)
+      peer: Option[SocketAddress[IpAddress]] = Some(proxyPeer)
   ): Request[IO] =
     val base = Request[IO](Method.POST, uri"/__marcel/commands/CancelBooking")
     val withPeer = peer.fold(base)(address =>
       base.withAttribute(
         Request.Keys.ConnectionInfo,
-        Request.Connection(routerPeer, address, secure = false)
+        Request.Connection(proxyPeer, address, secure = false)
       )
     )
     forwardedFor.fold(withPeer)(value =>
@@ -40,48 +39,35 @@ class ClientAddressSpec extends FunSuite:
 
   // Counting from the right
 
-  test("dev — one trusted hop, the router's appended peer IS the client"):
+  test("one trusted hop: the proxy's appended peer IS the client"):
     assertEquals(keyOf("203.0.113.7", hops = 1), "203.0.113.7/32")
 
   test("two trusted hops select the entry left of the last appended peer"):
     assertEquals(keyOf("203.0.113.7, 10.0.0.9", hops = 2), "203.0.113.7/32")
 
-  // The production chain, Cloudflare -> Caddy -> app-router (three hops).
-  //
-  // Each case is a chain one of those hops actually produces. The hop behaviours were verified
-  // against the deployed versions rather than assumed: Cloudflare APPENDS the connecting address
-  // to any inbound X-Forwarded-For, Caddy v2.11.4 APPENDS its peer when that peer is in
-  // `trusted_proxies` and REPLACES the whole chain when it is not, and the router appends its peer
-  // (`RouterForwardedHeadersSpec`).
-  test("prod — the browser's address is three from the right"):
-    // Cloudflare set `<client>`; Caddy appended its Cloudflare peer; the router appended Caddy.
+  // A CDN that appends, a TLS proxy that trusts only the CDN, then a router.
+
+  test("three hops: the browser's address is three from the right"):
     assertEquals(keyOf("203.0.113.7, 172.68.1.9, 127.0.0.1", hops = 3), "203.0.113.7/32")
 
-  test("prod — a browser that forges the header only lengthens the chain"):
-    // Cloudflare appends rather than replaces, so the forged entry is pushed left and the real
-    // client keeps its position relative to the RIGHT. This is the whole reason for counting from
-    // that end.
+  test("three hops: a browser that forges the header only lengthens the chain"):
     assertEquals(
       keyOf("evil.forged, 203.0.113.7, 172.68.1.9, 127.0.0.1", hops = 3),
       "203.0.113.7/32"
     )
 
-  test("prod — a caller who bypasses Cloudflare is keyed on their real address, not their forgery"):
-    // Caddy does not trust them, and an untrusted peer makes Caddy REPLACE the inbound chain — so
-    // whatever they wrote is gone before the router ever sees it, leaving a chain shorter than the
-    // configured depth that the fallback resolves to the caller.
+  test("three hops: a caller who bypasses the CDN is keyed on their real address"):
+    // The TLS proxy replaces an untrusted chain, so it is shorter than the depth.
     assertEquals(keyOf("198.51.100.4, 127.0.0.1", hops = 3), "198.51.100.4/32")
 
   test(
-    "prod — an unlisted Cloudflare egress range degrades to a coarse bucket, never to a forgery"
+    "three hops: an untrusted CDN egress degrades to a coarse bucket, never to a forgery"
   ):
-    // A stale `trusted_proxies` list makes that hop untrusted, so Caddy replaces the chain with the
-    // Cloudflare egress address. Everyone behind that egress shares a bucket — coarser than
-    // intended, but never attacker-controlled.
+    // Everyone behind that egress shares the bucket.
     assertEquals(keyOf("172.68.1.9, 127.0.0.1", hops = 3), "172.68.1.9/32")
 
   test("a spoofed leading entry only lengthens the chain; the real client still wins"):
-    // The caller sent `X-Forwarded-For: 1.2.3.4`; the router appended the socket peer it saw.
+    // The caller sent `1.2.3.4`; the proxy appended the socket peer it saw.
     assertEquals(keyOf("1.2.3.4, 203.0.113.7", hops = 1), "203.0.113.7/32")
     // Even a long forged prefix is inert — the count is from the right, not the left.
     assertEquals(keyOf("1.1.1.1, 2.2.2.2, 3.3.3.3, 203.0.113.7", hops = 1), "203.0.113.7/32")
@@ -120,7 +106,7 @@ class ClientAddressSpec extends FunSuite:
   test("no forwarded header falls back to the socket peer, marked SHARED"):
     val address = ClientAddress.of(request(None), 1)
     assertEquals(address.key, "127.0.0.1/32")
-    // Behind the router that peer is the router, i.e. everybody — so it must never be refusable.
+    // Behind a proxy that peer stands for everybody, so it is never refusable.
     assert(!address.isAttributed)
 
   test("an unparseable entry falls back to the socket peer rather than keying on garbage"):
@@ -136,10 +122,7 @@ class ClientAddressSpec extends FunSuite:
     assert(ClientAddress.of(request(Some("203.0.113.7")), 1).isAttributed)
 
   test("a very long chain is parsed, not discarded — padding must not collapse the buckets"):
-    // Regression. Discarding an over-long chain sent the caller to the socket-peer fallback, which
-    // behind the router is ONE refusable bucket for everybody: an attacker who padded this header
-    // on every request could have every legitimate client throttled. The header length is theirs
-    // to choose, which is what turned a memory guard into the abuse path.
+    // A discarded chain would put every caller in the shared proxy bucket.
     val padding = List.fill(500)("198.51.100.1").mkString(", ")
     assertEquals(keyOf(padding + ", 203.0.113.7", hops = 1), "203.0.113.7/32")
     assert(ClientAddress.of(request(Some(padding + ", 203.0.113.7")), 1).isAttributed)

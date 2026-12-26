@@ -3,7 +3,7 @@
 # framework/version.txt value rather than silently diverging under an old pin.
 # Usage: check-version-bump.sh [<base-ref>]   (default: origin/main)
 # Diffs against the merge-base with <base-ref>, mirroring what a PR merge
-# would introduce. Portable bash 3.2 (macOS) like check-migration-versions.sh.
+# would introduce. Portable bash 3.2 (macOS).
 set -euo pipefail
 cd "$(dirname "$0")/../.."  # repo root
 

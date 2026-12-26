@@ -8,8 +8,8 @@ import scala.collection.immutable.SortedSet
 import scala.concurrent.duration.*
 
 /** A login method an app offers on its sign-in page. Email/password is the framework default;
-  * Google/GitHub appear only when the Marcel-Cloud OAuth broker is configured AND the method is
-  * enabled for the app. The set is the single source of truth the default `login.html` reads (via
+  * Google/GitHub appear only when an OAuth broker is configured AND the method is enabled for the
+  * app. The set is the single source of truth the default `login.html` reads (via
   * `GET /__marcel/auth/config`) to decide which buttons to render.
   */
 enum LoginMethod:

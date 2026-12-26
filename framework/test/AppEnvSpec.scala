@@ -316,9 +316,6 @@ class AppEnvSpec extends FunSuite:
     assertEquals(AuthSecretSource.parse(Map.empty), AuthSecretSource.Ephemeral)
 
   test("a blank MARCEL_AUTH_SECRET never becomes a zero-length signing key"):
-    // `MARCEL_AUTH_SECRET=` in a systemd env file must fall through to the path a supervisor
-    // points at (and to the ephemeral secret when there is none), not pin an empty JWT key that
-    // only explodes at the first login.
     assertEquals(
       AuthSecretSource.parse(Map("MARCEL_AUTH_SECRET" -> "  ", "MARCEL_AUTH_SECRET_PATH" -> "/s")),
       AuthSecretSource.File(Path.of("/s"))

@@ -38,7 +38,7 @@ gettext there is no <code>.po</code> toolchain — the catalog is plain JSON the
 <tr>
   <td><code>.studio/app-contract.&lt;locale&gt;.json</code></td>
   <td>the AppContract's translatable text, keyed by stable contract id</td>
-  <td>a platform that shows the contract in the user's language — the runtime never opens it</td>
+  <td>the CLI, and a platform that shows the contract in the user's language — the runtime never opens it</td>
 </tr>
 </table>
 
@@ -408,16 +408,16 @@ not ours to destroy in order to recover automatically.
 <h3 id="tests">10.6 Tests run in English</h3>
 
 <p>
-The test gate boots the app with <code>MARCEL_LOCALE=en</code>, so a browser spec asserts the
-English source the code carries — never a translation nobody has read. Write
-<code>page.getByText("Book an appointment")</code>. Portuguese coverage is
+The app build's test step sets <code>MARCEL_LOCALE=en</code>, so an app that a spec boots shows the
+English source the code carries — never a translation nobody has read. A browser
+spec asserts <code>page.getByText("Book an appointment")</code>. Portuguese coverage is
 <code>marcel i18n check</code>'s job, and it is a different question: not "does the copy look
 right" but "is every string reachable in the reader's language".
 </p>
 
 <p class="footnote">
 <code>MARCEL_LOCALE</code> shows one PROCESS in another of the languages the app can render; the
-source locale is always available. It is a knob for the gate, not a per-user setting — per-user
+source locale is always available. It is a knob for tests, not a per-user setting — per-user
 locale switching (a cookie, <code>Accept-Language</code>, a switcher in the shell) is a later
 phase. Today an app declares its languages with <code>Locales.only(Locale.PtBr)</code> — or
 <code>Locales.of(default, supported)</code>, which rejects a default outside the supported set —

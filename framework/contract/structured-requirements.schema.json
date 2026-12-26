@@ -36,7 +36,7 @@
         },
         "value": { "$ref": "#/$defs/requirementValue" },
         "ambiguity": {
-          "description": "A question for the user, in the user's language, when the clause admits more than one reading. It is meant to be rendered to them; that rendering is not built yet.",
+          "description": "A question for the user, in the user's language, when the clause admits more than one reading. It is meant to be shown to them.",
           "type": ["string", "null"]
         }
       }

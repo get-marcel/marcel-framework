@@ -16,9 +16,9 @@ import IntervalTestSupport.built
 
 /** Unit tests for declared cross-entity invariants (`Invariants.validate` post-batch evaluation,
   * touched-group collection, parent triggers, declared deps, and the boot backstop
-  * `Invariants.validateState`). Fixtures mirror the wedding bench app (T1.2/T1.3 capacity rules)
-  * plus a bookings/no-overlap and tasks/row-check domain. Runtime integration (rejection through
-  * the writer chokepoint) lives in `WriteValidation`-level tests at the bottom.
+  * `Invariants.validateState`). Fixtures cover a wedding (capacity), bookings (no overlap) and
+  * tasks (row checks). Runtime integration (rejection through the writer chokepoint) lives in
+  * `WriteValidation`-level tests at the bottom.
   */
 class InvariantsSpec extends FunSuite:
 
@@ -217,7 +217,7 @@ class InvariantsSpec extends FunSuite:
   private val fullTableState =
     stateOf(createdEv(w1), createdEv(t1), createdEv(t2), createdEv(g1), createdEv(g2))
 
-  // count + where (table capacity — the wedding T1.2/T1.3 rules)
+  // count + where (table capacity)
 
   test("count atMost: seating a guest at a full table is rejected"):
     val g3 = guest("g3", w1, Some(t1))

@@ -3,10 +3,9 @@ package marcel.schema
 import marcel.core.*
 import marcel.policy.EntityRecordPolicy
 
-/** Deterministic structural hash over an app's declared entity set. Stage C uses it to version-pin
-  * a state snapshot: if the schema changed since a snapshot was written, the snapshot is discarded
-  * and boot falls back to a full replay (the snapshot is a pure cache, never a second source of
-  * truth).
+/** Deterministic structural hash over an app's declared entity set. It version-pins a state
+  * snapshot: if the schema changed since a snapshot was written, the snapshot is discarded and boot
+  * falls back to a full replay (the snapshot is a pure cache, never a second source of truth).
   *
   * The hash folds only the structural facts that change how the projection reads rows — entity
   * name, the sorted set of declared fields (rendered via the stable `FieldDef`/`FieldConstraint`

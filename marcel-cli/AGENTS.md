@@ -110,7 +110,7 @@ back-reference reads `db.<childLabel>`, so it is emitted only when **both** enti
 `Schema` the workspace has after this scaffold — inline for an entity this scaffold writes
 (`ScaffoldSourceSupport.entityMethods`), and inserted into an entity the app already declares
 (`addBackReferencesToExistingTargets`, deduped against the methods that declaration compiled
-with). A pending entity is in no `Schema`, so its parents get nothing; the scaffold after the coder
+with). A pending entity is in no `Schema`, so its parents get nothing; the scaffold after the Coder
 registers it adds them.
 
 An owned entity (`ownership.ownerField`) is scaffolded ACTIVE like any other: `@ownedBy`,
@@ -119,7 +119,7 @@ command argument: `New<Entity>` omits it and the runtime stamps it from the logg
 create, while `WriteRule.ownedBy` guards create, update, delete and every transition, admitting
 only the logged-in owner of the row. Declaring `ownership` therefore makes every write
 owner-only: `authenticated` access on a writer of an owned entity means its owner. An owned
-entity stays pending, leaving the write rule to the coder, when a writer the contract names may
+entity stays pending, leaving the write rule to the Coder, when a writer the contract names may
 not be the owner: a public create; an update, delete or transition (driven by a command or not)
 whose access is neither `authenticated` nor `owner` of that entity; or any delete that cascades
 or nullifies into it, since the parent's access says nothing about who owns the child rows. Any
@@ -180,7 +180,7 @@ The JSON Schema owns the structural rules: identifier spellings, lists that cann
 value sets, numeric bounds, and which fields each use-case `type` may fill (the `description` of
 each `type` branch of `$defs/useCase` states its rule). The semantic rules never re-check one;
 `ContractSchemaSpec` holds each such guarantee against the canonical schema. A schema rule the
-coder needs explained states it as a `pattern` in a described subschema, as the navigation
+Coder needs explained states it as a `pattern` in a described subschema, as the navigation
 branch's non-blank `route` does. Two text rules are semantic rules: an enforcement `code` is
 UPPER_SNAKE_CASE (`INVALID_ERROR_CODE`, in `RuleValidation`), because the code sits under the
 enforcement `oneOf` where no hint can explain a regex violation; and these fields are not blank
@@ -258,8 +258,8 @@ category rule, not a rendering one: an invisible letter, symbol or mark (U+3164,
 U+034F) is not blank. The blank and non-blank samples live in
 `marcel-cli/test/fixtures/blank-prose.json`, each non-ASCII character written as a `\uXXXX`
 escape: `ContractSchemaSpec` pins the schema to the decoder on them, and a reader in another
-language can pin its validator to the same file. The schema an extractor sends to a model carries
-no `pattern`, since OpenAI refuses `\p` escapes; the extractor enforces it on the decoded answer.
+language can pin its validator to the same file. OpenAI refuses `\p` escapes, so a tool that
+sends this schema to a model must drop `pattern` and check the answer itself.
 
 Every closed value set the contract and structured-requirements schemas enumerate decodes to an
 enum whose wire spelling is its case name in kebab-case (`KebabWireName`, its companion extending
@@ -284,7 +284,7 @@ Every schema check reports through `JsonSchemaCheck.diagnostics`, and a violatio
 deepest `description` along the path the validator evaluated, following each `$ref` from its
 referrer; the schema document's own root `description` is never one. A violation under a `oneOf`
 or `anyOf` gets none: every failed branch reports, and the branch the author meant is unknown. A
-rule that needs explaining to the coder therefore carries the explanation in the `description` of
+rule that needs explaining to the Coder therefore carries the explanation in the `description` of
 a subschema outside such a union, as each use-case `type` branch does. Each distinct hint is
 attached to the first diagnostic that carries it.
 
@@ -343,7 +343,7 @@ MarcelCodec` next to the declaration that uses it. The point is that the name ex
 before the code does: whoever writes the tests first and whoever implements the
 operation later reach the same one without agreeing on anything. The app is never
 held to it — the diff compares a product structurally
-(`ShapeConformance.isConformant` against `AppContractSnapshot.products`), so a coder's own
+(`ShapeConformance.isConformant` against `AppContractSnapshot.products`), so the Coder's own
 DTO name is fine. Two positions deriving one name is a contract error
 (`DERIVED_DTO_NAME_COLLISION`). The ACTIVE scaffolder still refuses object shapes;
 `ActiveSourceScaffolder.supportsActiveScaffold` says why.
@@ -352,8 +352,8 @@ DTO name is fine. Two positions deriving one name is a contract error
 
 `.studio/structured-requirements.json` (`framework/contract/structured-requirements.schema.json`,
 located by `CliEnv`; without a schema file only decoding checks it) is one entry per quantitative,
-enumerable or decision-bearing clause of what the user asked for — extracted from the prompt, the
-Phase-1 answers and the approved proposal and nothing else, before the contract exists. Its value
+enumerable or decision-bearing clause of what the Builder asked for — extracted from the prompt,
+the Phase-1 answers and the approved proposal and nothing else, before the contract exists. Its value
 kinds are named after the contract facets that answer them (`allowed-values`, `min-time-before`,
 `audience`, …), so the spec phase reads a clause and knows which facet to declare.
 
@@ -371,8 +371,8 @@ request left open and the answer the approved proposal settled on (`question`, `
 ## The frozen adversarial suite
 
 `test/adversarial/**`, `test-js/adversarial/**` and `.studio/breaker-manifest.json` are written by
-the breaker, a separate agent a platform may run before the coder, and are the one oracle the
-coder did not write. `app verify` re-hashes every manifest entry
+the breaker, a separate agent a platform may run before the Coder, and are the one oracle the
+Coder did not write. `app verify` re-hashes every manifest entry
 (`workspace/AdversarialSuiteCheck.scala`) and reports `ADVERSARIAL_SUITE_MODIFIED` — a blocking
 error, one per path — for a file that is gone, whose content moved, or that sits under those
 directories without being in the manifest, and for a directory or manifest the check cannot read
@@ -493,8 +493,8 @@ own the build:
 - `build-assembly.sh <out>` runs both and owns freshness: `<out>.fingerprint` digests the
   framework fingerprint and the CLI's `.scala` sources outside `test/`, and an unchanged
   fingerprint skips the build. It packages to `<out without .jar>.tmp.jar` (removed on any exit),
-  then moves the jar and writes the fingerprint. `smoke-assembly.sh` calls it; a release build
-  calls `package-assembly.sh` with its prebuilt framework jar.
+  then moves the jar and writes the fingerprint. `smoke-assembly.sh` and
+  `infra/app-sdk/build-sdk.sh` call it.
 
 The specs that compile fixture apps and `FrameworkTypesConformanceSuite` need
 `.lib/marcel-framework-jvm.jar` and the framework's dependency classpath in
@@ -634,7 +634,7 @@ pass the `AppScope` enum cases directly. A spread sequence (`requireAnyScope(sco
 such unreadable scope, even when empty. The one framework scope an app can name,
 `PermissionScope.MarcelAdmin`, reads as its wire value. `ActualAccess.expectedFor` is the one
 mapping from a contract `Access` to it. The framework has no builder for contract `owner` access
-(the caller owns the row an argument references), so the coder writes that rule and it is
+(the caller owns the row an argument references), so the Coder writes that rule and it is
 expected as `Custom`, like a contract `custom` rule. A spec's access is a `SpecAccess`:
 `Declared(access)`, or `Uninspectable` when the spec has no `access` member
 (`UNINSPECTABLE_ACCESS_DECLARATION`). A transition always has an access: omitted is
@@ -657,8 +657,8 @@ Failures are `InspectionFailure`: `AppDoesNotCompile` is exit 3 (including a wor
 names its stage — `project.scala` could not be read, scala-cli could not be launched or its
 destination created, the TASTy inspector failed, or a pass the command surfaces threw.
 `UndecodableCalls` carries the `InspectorFault`s of the framework calls the contract inventory
-cannot decode, put in words only by `report`. The agent writing the app cannot recover from an
-exit-4 report. A pass maps positions to workspace files only through `WorkspaceSources`.
+cannot decode, put in words only by `report`. A pass maps positions to workspace files only through
+`WorkspaceSources`.
 
 A pass is a `TastyPass[A]`: it reads one `WorkspaceTasty` (the platform's trees and
 `WorkspaceSources`) into its result, which the pass keeps because `Inspector.inspect` returns

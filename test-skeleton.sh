@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
-# Build the skeleton the way an app build does: render the project, then compile,
-# bundle, test and package it.
+# Builds the skeleton as an app build does.
 #
 #   ./test-skeleton.sh         # run, then delete the throwaway workdir
 #   KEEP=1 ./test-skeleton.sh  # keep the workdir (path printed) for debugging

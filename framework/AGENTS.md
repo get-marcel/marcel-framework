@@ -4,7 +4,7 @@ Loaded when you work inside `framework/`. Repo-wide principles and
 conventions live in the root `AGENTS.md` and still apply.
 
 **Not to be confused with `framework/APP-CODER-AGENTS.md`.** That one is not for you: it is the
-reference + skill router for the agent that writes *apps on top of* Marcel. This file is for
+reference + skill router for the Coder, who writes *apps on top of* Marcel. This file is for
 whoever changes the framework itself.
 
 ## Scala conventions
@@ -148,8 +148,7 @@ imports.
   no DOM of its own. An app writes them under `js/widgets/` and `js/ports/`;
   everywhere else under `js/` sees only Scala values, which `marcel app
   verify` enforces (`marcel-cli/AGENTS.md`).
-- `framework/APP-CODER-AGENTS.md` — reference + skill router for the agent
-  that writes an app.
+- `framework/APP-CODER-AGENTS.md` — reference + skill router for the Coder.
   `framework/.skeleton/` — template copied to every new app, with
   `.agents/skills/` (auto-discovered skills).
 - **Guidance code compiles.** Every ```` ```scala ```` block in
@@ -251,9 +250,9 @@ only when the app is rebuilt.
   `version.txt` is unchanged (`check-version-bump.sh`). Choose the part by the
   effect on generated apps: **major** = breaking, **minor** =
   backward-compatible feature, **patch** = fix or no app-visible change.
-- **Why:** a published version is immutable. A publisher compares
-  `framework-version.sh fingerprint` with the one it recorded for that version and refuses other
-  content.
+- **Why:** a published version is immutable. `framework-version.sh publish` skips a version its
+  destination already has, even when the sources differ. Whoever publishes must record
+  `framework-version.sh fingerprint` per version and refuse a version whose fingerprint changed.
 - **The jar carries its version.** Every framework artifact (Maven, the prebuilt
   `marcel-framework-{jvm,js}.jar`, local builds) contains the resource
   `marcel/framework-version.txt`: `X.Y.Z` for release builds (`--release`), `X.Y.Z+dev.<hash>` for

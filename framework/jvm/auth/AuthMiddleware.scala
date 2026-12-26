@@ -35,8 +35,7 @@ object AuthMiddleware:
 
   /** Name of the httpOnly session cookie the browser carries. Set by `AuthRoutes` on
     * login/register/bootstrap; read here on every request (including the WS upgrade, which is an
-    * HTTP GET and so carries cookies automatically). Distinct from the admin's
-    * `__Host-marcel-admin-refresh` so the two never collide on a shared host in dev.
+    * HTTP GET and so carries cookies automatically).
     */
   val SessionCookieName: String = "marcel-jwt"
 

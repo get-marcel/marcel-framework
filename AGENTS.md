@@ -13,8 +13,7 @@ change, and ease of explanation.
 
 This file owns repository-wide rules. Before changing a subsystem, read its
 nearest `AGENTS.md`: `framework/AGENTS.md` or `marcel-cli/AGENTS.md`.
-`framework/APP-CODER-AGENTS.md` is for agents that write apps, not for this
-repository.
+`framework/APP-CODER-AGENTS.md` is for the Coder, not for this repository.
 
 ## Working agreement
 
@@ -41,9 +40,11 @@ repository.
   `.studio/app-contract.json`. Readers may fall back to legacy
   `.studio/use-cases.json` only when that file is absent.
 - **Effect job**: the job that runs a tracked effect.
+- **Builder**: the person an app is made for. The bootstrap call makes them its
+  first administrator.
 - **Coder**: the agent, or person, that writes an app.
 - **Platform**: a product outside this repository that builds or hosts apps with
-  a copy of the framework. It may drive the agent that writes an app.
+  a copy of the framework. It may drive the Coder.
 - **Supervisor**: the process that starts an app, promotes its writer and makes
   its admin calls. An app hosted on its own has none.
 

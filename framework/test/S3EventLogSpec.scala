@@ -541,7 +541,7 @@ class S3EventLogSpec extends CatsEffectSuite:
       )
       assertEquals(segments, List(s"$uuid/1/seg-1-1.ndjson"))
 
-  test("fencedWipePrefix (CD-12) bumps the epoch + wipes; a stale-epoch shipper is then refused"):
+  test("fencedWipePrefix bumps the epoch + wipes; a stale-epoch shipper is then refused"):
     for
       (log, ops) <- freshLog
       // App A owns epoch 1, claimed HEAD, shipped a segment.

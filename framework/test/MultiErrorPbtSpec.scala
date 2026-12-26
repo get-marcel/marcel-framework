@@ -11,11 +11,10 @@ import munit.ScalaCheckSuite
 import org.scalacheck.Prop.forAll
 import org.scalacheck.{Gen, Prop}
 
-/** Phase 3 / multi-error pass-through.
+/** Multi-error pass-through.
   *
-  * The Phase 0 contract says `validate` returns `List[OperationError]` so a form with K bad fields
-  * can surface K errors at once, not "first error wins". That contract has two pieces and PBT pins
-  * both:
+  * `validate` returns `List[OperationError]` so a form with K bad fields can surface K errors at
+  * once, not "first error wins". That contract has two pieces and PBT pins both:
   *
   *   1. `validate` returns the *full* list a spec defines — not deduped, not truncated. 2.
   *      `Optimistic.dispatch` passes the whole list through to its `Left`.

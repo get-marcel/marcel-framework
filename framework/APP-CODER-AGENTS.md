@@ -879,8 +879,8 @@ reads a line of your code; a full run reads the manifest out of the PACKAGED
 jar, so it needs `--jar PATH`. What fails it is a definition with no entry, a
 translation whose shape or placeholders contradict the definition, a catalog
 that does not decode, or a ContractTranslation that drifted from the contract. An entry
-still untranslated is a warning, not a failure. The test gate boots the app with
-`MARCEL_LOCALE=en`, so browser tests assert the English copy you wrote. Full
+still untranslated is a warning, not a failure. The app build's test step
+sets `MARCEL_LOCALE=en`, so an app that a spec boots shows the English copy you wrote. Full
 rules: the `i18n` skill.
 
 AppContract v13 represents per-row temporal behavior in top-level `temporalRules`. Commands that

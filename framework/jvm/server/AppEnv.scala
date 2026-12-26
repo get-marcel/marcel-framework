@@ -256,9 +256,7 @@ object FileStorageEnv:
         publicBaseUrl = EnvParsing.trimmed(env, S3FileStorage.EnvPublicBaseUrl),
         publicPrefix = publicPrefix
       ),
-      // Mirrors S3EventLogEnv: prefer the file-storage-specific var, then the standard
-      // MARCEL_AWS_REGION / AWS_REGION (already in prod's /run/marcel/env), then a default — so
-      // prod needs only the bucket var set, no extra region env.
+      // Falls back to the shared region vars, so the bucket alone is enough.
       region = EnvParsing.firstNonEmpty(
         env,
         List(S3FileStorage.EnvRegion, AwsRegionEnv.EnvMarcelRegion, AwsRegionEnv.EnvAwsRegion)
@@ -317,8 +315,7 @@ object S3EventLogEnv:
 
   /** Concurrency cap for the boot-time segment GETs and for compaction's repack reads. This is NOT
     * an S3 throttle (S3 sustains 5,500 GET/s per prefix); it bounds THIS process — the number of
-    * segment bodies held in flight (heap) and the SDK's HTTP connection pool. The default 48 sits
-    * mid of the design's 32–64 band.
+    * segment bodies held in flight (heap) and the SDK's HTTP connection pool.
     */
   val DefaultSegmentReadConcurrency = 48
 
@@ -330,9 +327,7 @@ object S3EventLogEnv:
       .map(bucket =>
         S3EventLogEnv(
           bucket = bucket,
-          // Trim+filter EACH branch before falling through — otherwise an empty/whitespace
-          // MARCEL_AWS_REGION would short-circuit and skip AWS_REGION (prod sets it to sa-east-1
-          // via /run/marcel/env, inherited by app processes), so prod needs NO extra region env.
+          // A blank MARCEL_AWS_REGION must not hide AWS_REGION.
           region = EnvParsing.firstNonEmpty(
             env,
             List(AwsRegionEnv.EnvMarcelRegion, AwsRegionEnv.EnvAwsRegion)
@@ -391,9 +386,7 @@ object AuthSecretSource:
   val EnvSecretPath = "MARCEL_AUTH_SECRET_PATH"
 
   def parse(env: Map[String, String]): AuthSecretSource =
-    // A blank/whitespace value is treated as unset (same rule as BootstrapTokenSource): an empty
-    // `MARCEL_AUTH_SECRET=` in a systemd env file would otherwise pin a ZERO-LENGTH signing key —
-    // skipping the path a supervisor points at and only exploding at the first login.
+    // Blank means unset: an empty signing key fails only at the first login.
     EnvParsing.trimmed(env, EnvSecret) match
       case Some(base64) => Inline(base64)
       case None =>
@@ -419,8 +412,7 @@ object BootstrapTokenSource:
   val EnvBootstrapTokenPath = "MARCEL_BOOTSTRAP_TOKEN_PATH"
 
   def parse(env: Map[String, String]): BootstrapTokenSource =
-    // A blank/whitespace token is treated as unset, so it falls through to the path rather than
-    // pinning `Absent` and skipping the file a supervisor points at.
+    // Blank means unset, so the token path still applies.
     EnvParsing.trimmed(env, EnvBootstrapToken) match
       case Some(token) => Inline(token)
       case None =>
@@ -447,8 +439,7 @@ object AuthEnv:
       configuredLoginMethods = loginMethods
     )
 
-/** The OAuth broker wiring. `None` when the broker isn't deployed for this app.
-  */
+/** The OAuth broker wiring. `None` when the broker isn't deployed for this app. */
 object BrokerEnv:
   val EnvStartUrl = "MARCEL_BROKER_START_URL"
   val EnvIssuer = "MARCEL_BROKER_ISSUER"
@@ -513,8 +504,8 @@ object EnabledLoginMethodsEnv:
   *
   * CORS is OFF by default. The app's page and its fetch/WS calls share one origin, embedded in a
   * platform's preview iframe or not, so no cross-origin request exists in the sanctioned
-  * architecture. `MARCEL_CORS_ALLOW_ALL=true` restores the old allow-all behavior for local
-  * experiments that hit an app port directly.
+  * architecture. `MARCEL_CORS_ALLOW_ALL=true` allows every origin, for local experiments that hit
+  * an app port directly.
   *
   * The default CSP assumes the framework's app shape: same-origin scripts only (no inline —
   * index.html and the auth pages load external .js files), Tyrian's inline style attributes, Google

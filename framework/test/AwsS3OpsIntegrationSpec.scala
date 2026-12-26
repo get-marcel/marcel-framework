@@ -26,12 +26,12 @@ import scala.concurrent.duration.*
 /** Runs [[AwsS3Ops]] against a real S3 (MinIO locally).
   *
   * Env-gated: the whole suite is IGNORED unless `MARCEL_S3_IT_ENDPOINT` is set, so CI without MinIO
-  * skips it cleanly. Run locally against the docker MinIO:
+  * skips it cleanly. Run against a local MinIO:
   * {{{
   *   MARCEL_SBT_BATCH=1 MARCEL_S3_IT_ENDPOINT=http://localhost:9100 \
-  *     scripts/sbt.sh 'supervision/testOnly marcel.test.AwsS3OpsIntegrationSpec'
+  *     scripts/sbt.sh 'frameworkTests/testOnly marcel.test.AwsS3OpsIntegrationSpec'
   * }}}
-  * Defaults match the docker MinIO (creds minioadmin/minioadmin, bucket `marcel-event-log`, region
+  * Defaults match a fresh MinIO (creds minioadmin/minioadmin, bucket `marcel-event-log`, region
   * us-east-1); override via `MARCEL_S3_IT_{ACCESS_KEY,SECRET_KEY,BUCKET,REGION}`. Every test scopes
   * its objects under a unique key prefix and wipes them afterward, so re-runs never collide.
   */

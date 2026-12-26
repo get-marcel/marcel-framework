@@ -1797,8 +1797,7 @@ class ServerRoutesSpec extends CatsEffectSuite:
   test(
     "GET /__marcel/admin/jobs with the internal-admin subject returns jobs without any User row"
   ) {
-    // The supervisor mints a token with the reserved subject signed by the app secret. No User is
-    // seeded — the bypass must grant on the verified subject alone.
+    // No User row is seeded: the grant rests on the verified subject alone.
     val internalRef = RefTo[User](marcel.auth.AuthMiddleware.InternalAdminSubject)
     for
       (app, secret, _) <- standWithAuth(adminJobsEnabled = true)
@@ -2195,9 +2194,7 @@ class ServerRoutesSpec extends CatsEffectSuite:
   test(
     "POST /__marcel/admin/presence/wake-reset with the internal-admin subject returns 204 and keeps the secret map"
   ) {
-    // The supervisor fires this at spawn time after a microVM restore to clear stale ghost counts
-    // after a RAM restore. It must zero `counts` but PRESERVE `secretToSubject`, so a
-    // reconnecting client re-announces the same secret without a presence-rejected round-trip.
+    // Keeps secretToSubject, so a reconnecting client is not rejected.
     marcel.effects.PresenceRegistry.clear()
     val internalRef = RefTo[User](marcel.auth.AuthMiddleware.InternalAdminSubject)
     for
@@ -2273,8 +2270,6 @@ class ServerRoutesSpec extends CatsEffectSuite:
   test(
     "GET /__marcel/admin/incidents with the internal-admin subject reads the feed, since-cursor filters"
   ) {
-    // End-to-end over the same app: two client-error reports feed the ring; the supervisor's
-    // minted internal-admin token reads them back; `?since=` skips what was already seen.
     val internalRef = RefTo[User](marcel.auth.AuthMiddleware.InternalAdminSubject)
     def report(msg: String) =
       Request[IO](Method.POST, uri"/__marcel/client-error")

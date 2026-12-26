@@ -22,7 +22,7 @@ import scala.concurrent.duration.DurationInt
 object StartupCacheTrainer extends IOApp:
 
   // $COVERAGE-OFF$
-  // infra/build-startup-cache.sh runs this in CI and on every deploy.
+  // It runs in a JVM of its own, which records no coverage.
   override protected def runtime: IORuntime = MarcelRuntime.global
 
   def run(args: List[String]): IO[ExitCode] =
