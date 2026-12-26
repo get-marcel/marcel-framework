@@ -30,59 +30,37 @@ js/pages/<E>Page.scala               form draft + input + view rendering (if use
 
 ## Discovery
 
-```ask
-{
-  "intro": "Vamos detalhar o campo novo.",
-  "questions": [
-    { "id": "entity",   "question": "Em qual coisa o campo entra?", "kind": "text", "placeholder": "ex: funcionário" },
-    { "id": "field",    "question": "Nome do campo?", "kind": "text", "placeholder": "ex: email" },
-    { "id": "type",     "question": "Tipo?", "kind": "single_choice", "options": ["Texto", "Número", "Sim/Não", "Data", "Período (início e fim)", "Outro"] },
-    { "id": "presence", "question": "Esse campo precisa estar sempre presente?", "kind": "single_choice", "options": ["Sim, sempre obrigatório", "Pode não ter (opcional / às vezes não informado)"] },
-    { "id": "backfill", "question": "Se SEMPRE obrigatório: qual valor inicial pros registros antigos? (não deixe em branco — string vazia/0 NÃO contam como 'sem valor'; pra isso, escolha a outra opção acima)", "kind": "text" }
-  ]
-}
-```
+Settle these with the user, in their language, unless the request answers them:
 
-**Interpretar a resposta de `presence`:**
+- **Which thing gets the field**, its name and its type (text, number, yes/no,
+  date, a period with start and end, or another).
+- **Whether it is always present.** "Can be empty", "sometimes there is none",
+  "some won't have it" all mean optional: model `Option[T]`, and old records
+  become `None`. It is never permission to use `""`.
+- **When it is always required, what old records receive.** The value must be
+  one the app really treats as valid. **NEVER** use `""`, `0`, `-1` or another
+  sentinel to stand for "not informed": when no real value exists, the field is
+  optional. `validate` rejects a missing or empty value on create.
 
-- "Pode não ter" / "às vezes não informado" / qualquer variante de
-  ausência → modele como `Option[T]`, registros antigos viram `None`,
-  e NO `addField` use `None` como default (ou pule pra esse caminho —
-  ver "Modeling decision" abaixo). **NUNCA** use `""`, `0`, `-1`, ou
-  outra string/número sentinela como stand-in pra "não informado".
-- "Sempre obrigatório" → tipo cru (`String`, `Int`, …), `validate`
-  rejeita valor faltante/vazio na criação, e `backfill` precisa ser um
-  valor real semanticamente equivalente a "informado" (ex:
-  `"nao-informado@example.com"` só faz sentido se a app realmente trata
-  esse literal como válido — caso contrário, o campo é opcional, não
-  obrigatório com sentinela).
-
-Se o usuário disser "pode ser vazio", "pode ficar em branco", "às vezes
-não tem", "alguns não vão ter" — isso é o ramo OPCIONAL. Não é
-permissão pra usar `""`.
-
-After answers, present the high-level proposal in PT (no code) and edit
-`.studio/app-contract.json` to reflect the field's user-visible impact —
-typically a new arg in the relevant command UC, an updated
-description, possibly a new rule (e.g., "Field X is required"). End
-with `[SPEC_READY]` on its own line; Studio renders the approval card,
-so never ask for proposal approval with a yes_no `\`\`\`ask`. (If the field
-is purely internal — no new arg, no visible behavior change — skip the
-AppContract edit, implement the field in this same turn, and end with
-`[SPEC_UNCHANGED]`.) See the `app-contract` skill for the spec shape.
+Then edit `.studio/app-contract.json` to reflect the field's user-visible
+impact — typically a new arg in the relevant command UC, an updated
+description, possibly a new rule (e.g., "Field X is required") — describe the
+change in plain words and wait for the user's approval. (If the field is purely
+internal — no new arg, no visible behavior change — skip the AppContract edit
+and implement it directly.) See the `app-contract` skill for the spec shape.
 
 ## Modeling decision: `Option[T]` vs default
 
-Antes de escrever o código, decida o shape uma vez:
+Decide the shape once, before writing code:
 
-| Resposta do usuário | Shape do campo | Migration |
+| User's answer | Field shape | Migration |
 |---|---|---|
-| "sempre obrigatório, antigos viram X" (X é um valor real) | `field: T` | `.addField("field", X)` |
-| "pode não ter / opcional / às vezes vazio" | `field: Option[T]` | `.addField("field", Option.empty[T])` |
+| "always required, old ones become X" (X is a real value) | `field: T` | `.addField("field", X)` |
+| "may be missing / optional / sometimes empty" | `field: Option[T]` | `.addField("field", Option.empty[T])` |
 
-`Option[T]` é o jeito tipado de dizer "ausente". Empty string, zero, e
-afins NÃO carregam essa semântica e contaminam toda a app
-downstream (views, validações, comparações).
+`Option[T]` is the typed way to say "absent". An empty string or a zero does
+NOT carry that meaning, and contaminates the whole app downstream (views,
+validations, comparisons).
 
 **A span of time is ONE interval field** (APP-CODER-AGENTS.md "A span of
 time"). When the span is optional as a whole, its `addField` default is
@@ -272,7 +250,5 @@ follow each one to its source and update the field.
 
 ## Closing
 
-In NATURAL PT, describe the result: "adicionei o campo email no
-funcionário; os funcionários antigos receberam
-'nao-informado@example.com' como valor inicial; novos funcionários
-precisam informar email ao criar."
+Describe the result to the user in plain words: the new field, what existing
+records received, and whether new records must inform it.

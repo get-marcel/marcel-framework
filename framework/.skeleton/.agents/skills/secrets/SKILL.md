@@ -7,11 +7,26 @@ description: "Use when a feature needs an API key, token, password, signing secr
 
 When a feature needs a credential (API key, webhook token, signing secret,
 DB password), declare it in `AppSecrets` and read it via `.value`. The
-runtime populates the registry at boot from the secrets the user bound to
-the app in the Studio Secrets tab.
+runtime populates the registry at boot from the secrets bound to the app.
 
 Secrets are **never persisted** to the event log — neither the value nor the
-fact that you read one. The user manages them in the Studio UI.
+fact that you read one.
+
+## Binding the values
+
+The app reads its secrets once, at boot, from the environment variable
+`MARCEL_SECRETS`: one JSON object from secret name to value. Binding or
+changing a value takes a restart.
+
+```bash
+MARCEL_SECRETS='{"STRIPE_SECRET_KEY":"...","SHIPPING_API_KEY":"..."}'
+```
+
+Set it with the host's own secret store (`fly secrets set`, a Docker env file
+kept out of git). A platform that hosts the app may have its own screen for
+this; follow its instructions. The user enters the values: name the secrets
+the app needs, and never ask for a value in conversation or write one in a
+file of the app.
 
 ## Secret-typed command args are auto-redacted
 
@@ -48,8 +63,8 @@ object AppSecrets extends AppSecretsBase:
 ```
 
 Take a provider's name from `KnownSecrets` (or the provider object, such as
-`ResendEmailSender.apiKey`) when the framework declares one: Marcel's managed
-integrations match on that exact name.
+`ResendEmailSender.apiKey`) when the framework declares one, so every app
+uses the same name.
 
 Declare them on `AppMain`. `AppSecrets.all` is macro-derived: it lists the
 `Secret` vals in declaration order.
@@ -60,8 +75,8 @@ override def declaredSecrets: List[Secret] = AppSecrets.all
 ```
 
 The runtime publishes the declared secrets over `GET /__marcel/schema`
-(`secrets: [{name, description, present}]`), and Studio shows a
-missing-secret banner for each declared name that is not bound. Add a `val`
+(`secrets: [{name, description, present}]`): a name with `present: false` is
+declared and not bound. Add a `val`
 to declare a secret; remove it to drop the declaration.
 
 ## Reading a secret — required by default
@@ -122,8 +137,8 @@ different formats (Bearer vs raw vs query param) and keeps the admin UI simple.
 ## Don't do this
 
 - **Don't read env vars or sys props for secrets.** Declare them in
-  `AppSecrets`. App Supervision doesn't propagate raw env vars beyond
-  `MARCEL_*`, and even if it did, that bypasses binding/rotation.
+  `AppSecrets`. A raw environment variable is invisible to
+  `/__marcel/schema` and to the missing-secret error.
 - **Don't put secret values in `EventDraft`, command args, or logs.** Args
   and events are persisted to the event log. Read the secret inside `handle`,
   use it to build the request, and discard it.

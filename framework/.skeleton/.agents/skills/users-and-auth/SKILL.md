@@ -186,22 +186,23 @@ stores the non-secret user id hint → POST `/__marcel/commands/CreateMyProfileC
 round-trips, but each is well-typed and the user's email is already on the
 returned User from /__marcel/auth/register.
 
-## Login methods are OPERATOR config — never yours
+## Login methods are OPERATOR config — never app code
 
 Which sign-in methods the app offers (email/password, Google, GitHub) is
-chosen by the operator in the Studio and stored as per-app runtime config.
-It is not app code or your decision. Every turn's `[SYSTEM]` context reports the
-current state.
+configuration of the running app: `MARCEL_ENABLED_LOGIN_METHODS`, a comma
+list of `email`, `google` and `github`. Unset means email/password only.
+Google and GitHub also need a login broker (the `MARCEL_BROKER_*` variables);
+without one the app does not offer them.
 
-- For a new app, set AppContract `identity` to `public-only`, `logged-in`, or `mixed`. Studio asks
-  the operator to confirm providers after a proposal whose identity is `logged-in` or `mixed`.
-  It skips provider configuration for `public-only`. Do not ask about providers in your
-  ```ask block and do not emit `[NEEDS_AUTH]` during the initial proposal.
-- Emit `[NEEDS_AUTH]` only when the Studio user explicitly asks to change an existing app's login
-  providers.
+- For a new app, set AppContract `identity` to `public-only`, `logged-in`, or `mixed`.
+  A `public-only` app needs no login method.
 - Never hand-roll OAuth, add provider SDKs, or build social buttons. The
   framework serves the whole login surface (pages, routes, JWT, social
   buttons, forgot/reset password) from the chosen config.
+- Password-reset and first-password links go out by email, which needs
+  `MARCEL_PLATFORM_RESEND_API_KEY` and `MARCEL_PLATFORM_EMAIL_FROM` on the
+  running app. `canResetPassword` in `GET /__marcel/auth/config` is false
+  without them.
 - A shadowed `web/auth-login.html` must read `GET /__marcel/auth/config`, render ONLY
   the enabled methods, and show its `forgot-password` link only when
   `canResetPassword` is true. On a social-only app the password routes answer
@@ -246,43 +247,58 @@ to retain access, follow `UPGRADING-LEGACY-MEMBERSHIP.md` beside this skill.
 
 ## Bootstrapping the first user
 
-An app needs its builder inside it, and the Studio does that without app code:
-when the Studio user opens the app, the Studio sends their own Studio email to
-the app, and that person receives an Active membership, the contract's
-`builderRoles` and `marcel:admin`.
+An app needs its builder inside it, the person who runs it. One bootstrap call
+does that without app code: the builder's email receives an Active membership,
+the contract's `builderRoles` and `marcel:admin`.
 
-> **NEVER ask the user for a login email/password in chat, and NEVER seed or
-> hardcode an admin "to have it ready".** The builder's access comes from the
-> Studio, not from you. Your job is to build the auth feature and stop.
-> Collecting credentials conversationally, or guessing a value to seed, is
-> wrong. This is enforced at compile time, not just by convention:
-> `Password.hash("literal")` is a COMPILE ERROR (see "Don't do this" below).
+> **NEVER ask the user for a login email/password in conversation, and NEVER
+> seed or hardcode an admin "to have it ready".** Collecting credentials
+> conversationally, or guessing a value to seed, is wrong. This is enforced at
+> compile time, not just by convention: `Password.hash("literal")` is a COMPILE
+> ERROR (see "Don't do this" below).
 
-### Default: the Studio grants the builder (no app code)
+### Default: the bootstrap call (no app code)
 
-App Supervision injects a per-app bootstrap token server-side, so the token
-never reaches the browser, and the Studio never sends a password. The grant is
-idempotent: it runs once, and the app answers "already bootstrapped" after
-that, even if the builder later removes themselves.
+A platform that hosts the app may make this call for the builder; its
+instructions say so. Otherwise the user makes it once, from their own
+terminal. Give them the steps:
+
+1. Start the app with `MARCEL_BOOTSTRAP_TOKEN` set to a long random value
+   (`openssl rand -hex 32`), kept as secret as a password. Without a token the
+   app refuses every bootstrap.
+2. Send the builder's email and a password of 8 or more characters:
+
+```bash
+curl -X POST https://my-app.example.com/__marcel/auth/bootstrap \
+  -H 'Content-Type: application/json' \
+  -d '{"token":"<token>","email":"<email>","password":"<password>"}'
+```
+
+3. Sign in at `/auth/login`, then remove the variable and restart.
+
+`password` is optional. Leave it out when the builder signs in with Google or
+GitHub, whose first sign-in adopts the pre-authorized account, or when the app
+can send email: an email/password app then emails a link to set the password.
+On an account that already exists the password is ignored.
+
+The grant runs once: the app answers `ALREADY_BOOTSTRAPPED` after that, even
+if the builder later removes themselves. An app with no signed-in operation
+needs no administrator and answers `BOOTSTRAP_NOT_NEEDED`. `GET /__marcel/auth/bootstrap-status`
+says whether it is still needed.
 
 **Which scopes get granted** — the contract's `builderRoles` plus
 `marcel:admin`, in every entry mode. A contract with no business roles is
 valid: the builder then holds only `marcel:admin`. See "Open sign-up + a
 privileged owner" below.
 
-**How the builder signs in** — if the app has Google/GitHub enabled, the
-builder's first "Entrar com Google" adopts the pre-authorized row; in an
-email/password app the builder sets a password through the emailed link.
-
-**Do NOT write a seed migration just to get an admin in.** The Studio path needs
-zero app code. (It's backed by a token-gated `POST /__marcel/auth/bootstrap`; scripted
-setups can call it directly, but the Studio is the normal path.)
+**Do NOT write a seed migration just to get an admin in.** The bootstrap call
+needs zero app code.
 
 ### Open sign-up + a privileged owner
 
 For "anyone can sign up, but there's one privileged owner" (e.g. a bolão:
 participants register freely, the organizer manages rounds), declare
-`open-sign-up` entry and put the organizer role in `builderRoles`. The Studio
+`open-sign-up` entry and put the organizer role in `builderRoles`. The bootstrap
 grants it even after participants have already registered.
 
 This is find-or-create: if the builder's email already registered as an
@@ -291,7 +307,7 @@ account (password kept as-is); if it's new, the framework creates it.
 
 ### Headless / CI: a seed migration
 
-When there is no Studio, create the account and admission in one boot-time
+When nobody can make the bootstrap call, create the account and admission in one boot-time
 migration using the existing typed constructors. A working account needs a
 `User` with `isActive = true` and an `AppMembership` with `email = None`,
 `userId = Some(user.id)`, and `status = MembershipStatus.Active`. Roles live
@@ -304,7 +320,7 @@ email adopts that User. A password-only account cannot be adopted through
 Google/GitHub and returns `ACCOUNT_EXISTS`.
 
 For email/password apps, declare `bootstrapAdminPassword` in `AppSecrets`
-and bind it through Studio. Keep the migration in `jvm/`, since credentials
+and bind it (`secrets` skill). Keep the migration in `jvm/`, since credentials
 and hashing are server-only. `Password.hash` requires a non-constant secret
 value, and its random salt is safe here because the hash is persisted once.
 
@@ -615,16 +631,15 @@ carve-out: the user is reading their email client, not the HTTP response.
 - **Don't accept the `actor` field in `CommandRequest` body** — it's gone.
   The middleware is the only source of truth, which is what prevents
   spoofing.
-- **Don't store the JWT secret in app code.** App Supervision generates a
-  per-app secret on first seed (`<appDir>/data/auth-secret`) and injects it
-  via env. Apps never see it.
+- **Don't store the JWT secret in app code.** The host sets it in
+  `MARCEL_AUTH_SECRET`; app code never reads it.
 - **Don't roll your own bcrypt or JWT.** Use `marcel.auth.Password.hash` /
   `marcel.auth.JwtCodec.sign` if you genuinely need them inside an app
   handler (rare — usually the route layer handles all crypto).
 - **Don't try to hardcode a password.** `Password.hash("literal")` is a
   COMPILE ERROR — `hash` is an `inline` macro that rejects a compile-time
   string constant. There is no seed/dev/demo exception: use `AppSecrets` for
-  a real secret, or the Studio's builder bootstrap (`builderRoles` above)
+  a real secret, or the bootstrap call (`builderRoles` above)
   for a first admin. The check is a tripwire against the obvious mistake, not
   full dataflow analysis (`val p = "literal"; Password.hash(p)` still
   compiles) — don't defeat it with an indirection either; if a credential is

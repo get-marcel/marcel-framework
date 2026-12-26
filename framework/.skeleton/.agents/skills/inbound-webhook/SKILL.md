@@ -10,23 +10,21 @@ service POSTs a delivery to `/webhooks/<name>` and your handler records the
 external fact as events. Direction matters — this is the *inbound* twin of
 the outbound effect ports (`external-effect`, `tracked-effect`).
 
-## Builder setup — include in the Coder Reply
+## Provider setup — include it in your final reply
 
-When adding or changing webhook setup, include the builder's remaining setup
-steps, in execution order, in this job's Coder Reply `workSummary`. The
-Reporter uses that reply to tell the Studio user what to do:
+When adding or changing webhook setup, your final reply lists the setup steps
+left for the user, in execution order:
 
-- Name the provider dashboard area where the builder must register the
-  endpoint, and the environment or mode that matches the app's configuration.
-- Give the complete endpoint URL, combining the app's public address supplied
-  by Studio with the registered webhook path, preserving any base path. Put
-  the complete URL in one copyable value. The app's declared paths are
-  listed in `/__marcel/schema` under `webhooks`.
-- List the exact event types or subscriptions required by the implemented
-  handlers, when the provider requires a selection.
-- Explain where to obtain or create each required signing secret or verify
-  token and where to enter it, using its declared Studio secret field name.
-  Refer to secret names, never secret values.
+- The provider dashboard area where they register the endpoint, and the
+  environment or mode that matches the app's configuration.
+- The complete endpoint URL in one copyable value: the app's public address
+  plus the registered webhook path, preserving any base path. The app's
+  declared paths are listed in `/__marcel/schema` under `webhooks`.
+- The exact event types or subscriptions the implemented handlers need, when
+  the provider requires a selection.
+- Where to obtain or create each signing secret or verify token, and the
+  declared secret name it is bound under (`secrets` skill, "Binding the
+  values"). Refer to secret names, never secret values.
 
 Follow the provider's setup order. For Stripe, create the event destination
 in Workbench in the matching environment. Specify the event source (your
@@ -34,7 +32,7 @@ account or connected accounts) and Snapshot or Thin payload format that match
 the implemented handler before selecting its exact event types; a handler
 reading a Checkout Session from `data.object` needs Snapshot events. Save
 the complete endpoint URL. Then reveal that destination's signing secret
-and enter it in Studio **Configurações** under the declared secret field.
+and bind it under the declared secret name.
 
 For a local-only address, use the provider's supported forwarding tool.
 Stripe Dashboard destinations require publicly reachable HTTPS. For local
@@ -44,19 +42,18 @@ command is available, give `stripe listen --events <implemented-event-types>
 --forward-to <complete-local-endpoint-URL>` with actual values only for one
 event type or multiple event types known to share one payload format. One
 forwarding URL cannot combine Snapshot and Thin events; for mixed or unknown
-formats, give the tool, exact URL and event names separately. Tell the builder
-to enter the signing secret printed by the listener in Studio
-**Configurações** under the declared secret field, then keep the listener
-running while testing. Use a complete mode-appropriate command for LIVE;
-when the mode is unknown, ask the builder to confirm it before giving a command.
+formats, give the tool, exact URL and event names separately. The signing
+secret to bind is the one the listener prints; keep the listener running
+while testing. Use a complete mode-appropriate command for LIVE; when the mode
+is unknown, ask the user to confirm it before giving a command.
 
-After saving a secret, follow any Studio notice to restart the app before
-testing, so the running app uses the new secret.
+A secret takes effect when the app restarts, so the restart comes before the
+test.
 
-Use the configured mode and Studio-supplied public address. If either is
-unavailable, say what the builder must confirm; for a missing public address,
-give the registered path and explain how to combine it with the published
-app's address. Keep the other setup steps actionable.
+When the mode or the public address is unknown, say what the user must
+confirm; for a missing public address, give the registered path and explain
+how to combine it with the app's address. Keep the other setup steps
+actionable.
 
 ## The pieces
 
@@ -136,12 +133,11 @@ reaches `handle`, never gets a dedupe key, and never appends to the log.
 | Slack (Events API) | `WebhookChallenge.slackUrlVerification` | SIGNED `POST {"type":"url_verification","challenge":…}`; verified first (an unsigned one is 401), then echoed (a signed one with no challenge value is 400) |
 | Everyone else | `WebhookChallenge.none` (default) | nothing — the URL is saved without being called |
 
-The Meta verify token is a value the **builder creates** — Meta does not
-issue it. In the setup steps, tell the builder to generate a long random
-string (32+ chars, e.g. `openssl rand -hex 32`) and enter the same value in
-the app's declared Studio secret field first. Save it and follow any Studio
-restart notice before submitting or verifying the callback URL with the same
-token in the Meta dashboard's "Verify token" field. The **app secret** is
+The Meta verify token is a value the **user creates** — Meta does not
+issue it. In the setup steps, tell them to generate a long random
+string (32+ chars, e.g. `openssl rand -hex 32`), bind it under the app's
+declared secret name and restart the app, before submitting or verifying the
+callback URL with the same token in the Meta dashboard's "Verify token" field. The **app secret** is
 different: Meta issues it (App dashboard → Settings → Basic → App secret)
 and it signs deliveries,
 not the handshake. After saving the URL the user must

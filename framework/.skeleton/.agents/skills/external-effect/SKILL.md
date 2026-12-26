@@ -194,7 +194,7 @@ Marcel is not a JVM sandbox: global Live singletons, separately captured raw por
 direct HTTP/disk/network calls bypass that boundary and are unsupported in handlers. Always call IO
 through the supplied `ports` parameter. Non-case registry types fail app compilation (`Unit`
 is reserved for effect-less apps) rather than silently receiving a no-op wrapper.
-The publish gate checks command, webhook, event, job, and effect callbacks and workspace helpers
+`marcel app verify` checks command, webhook, event, job, and effect callbacks and workspace helpers
 with statically known implementations. Pass `ports`, `ports.port`, or an immutable alias to a helper
 so the gate can verify the receiver of each `_!` call. It rejects recognized async hops and direct
 IO. Dynamic dispatch, opaque function values, unknown SDKs, reflection, and retained values can
@@ -221,7 +221,7 @@ tracked effect handlers.
 
 In tests under `test/`, import the grants:
 `import marcel.effects.TestOnlyEffectCapabilities.given`.
-Never import them in `shared/`, `jvm/`, or `js/`: App Supervision's production build rejects that symbol.
+Never import them in `shared/`, `jvm/`, or `js/`: the production build rejects that symbol.
 App sources also may not declare the framework-owned `marcel` package to reach package-private
 grants. The grants are testing ergonomics, not a production capability or security boundary —
 capabilities steer code and catch mistakes, not hostile bytecode/reflection.
@@ -703,8 +703,9 @@ Every public `_!` call made from a command handler is traced by the
 framework: a per-call `effect.call` log line (duration + outcome), and
 one record per command evaluation, rejected ones included, carrying each
 call's args and result as best-effort JSON. The running app serves these
-records to the Studio Integrações tab. They live on the app's runtime
-disk only, so a restart or new publish in production starts with none.
+records to a signed-in `marcel:admin` at `GET /__marcel/admin/effect-traces`.
+They live on the app's local disk only, so a host that discards the disk
+starts with none after a restart.
 You get this for free — no registration, no code.
 Two things worth knowing:
 

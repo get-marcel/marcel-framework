@@ -9,4 +9,4 @@
 // This scope runs the SCENARIO tests too (`test/ScenarioSpec.scala`): `MarcelSimulator` and the
 // typed scenario DSL live in the framework JVM jar that `jvm/project.scala` already puts on this
 // classpath, and munit-cats-effect above is what runs their `IO`. Nothing else to declare.
-// The publish gate runs this exact command, so a red scenario blocks the app update.
+// The app's build runs this exact command, so a red scenario stops it.

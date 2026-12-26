@@ -6,7 +6,7 @@ description: "Use whenever you write text a PERSON reads — page copy, button l
 # i18n — every user-visible string declared once, in `shared/Copy.scala`
 
 The app's code is **English**. What the user sees is **Portuguese**. Nothing in
-between is your job: you declare the English in one place, and
+between is written by hand: you declare the English in one place, and
 `marcel i18n translate` translates it.
 
 Four rules and you are done:
@@ -70,8 +70,8 @@ Two JSON files carry the Portuguese, and neither is ever a compile input:
 | `web/i18n/pt-BR.json` | runtime copy: messages + enum labels | keys from `Copy.definitions`, values by `marcel i18n translate` |
 | `.studio/app-contract.pt-BR.json` | the ContractText, by stable id | `marcel i18n translate` |
 
-Changing only their VALUES is a translations-only turn: no compile, no tests —
-the Studio publishes the new catalog and restarts the app.
+Changing only their VALUES needs no compile and no tests. A running app shows
+the new catalog after its next build and restart.
 
 ## Name a definition after its sentence
 
@@ -347,10 +347,9 @@ error at `CopyCatalog.complete[Schema](...)`.
 ## The contract is English too
 
 `.studio/app-contract.json` ContractText — `title`, `description`, `precondition`,
-`postcondition`, access rationale, rule and diagram prose — is **English**. The
-Studio user still reads Portuguese: the ContractTranslation
-`.studio/app-contract.pt-BR.json` is merged over it on read, and
-`marcel i18n translate` is what fills the ContractTranslation. Managed
+`postcondition`, access rationale, rule and diagram prose — is **English**. Its
+Portuguese lives in the ContractTranslation `.studio/app-contract.pt-BR.json`,
+which `marcel i18n translate` fills. Managed
 `marcel-contract:start/end` comment blocks are English as well; never edit them
 by hand.
 
@@ -394,17 +393,17 @@ These are build errors, at the call site, with the reason spelled out:
   renders Portuguese. `lazy val` freezes at the first render instead. Use
   `def`. A lambda or a local `def` inside the field is fine.
 
-## The catalog, and why you do not write it
+## The catalog, and how it gets translated
 
 `web/i18n/pt-BR.json` is DATA. `marcel i18n translate` reconciles it against the
 manifest: it scaffolds every new definition as `null`, prunes what no
 definition asks for any more, and fills each `null` through the translator.
-`marcel i18n check` is the publish gate.
+`marcel i18n check` is the build's gate.
 
 ```console
 # Full run — reads `app.Copy.definitions` out of a PACKAGED jar, so it only
 # runs after the app is assembled.
-marcel i18n check     --jar data/app.jar [--json]   # analysis only, never writes — the publish gate
+marcel i18n check     --jar data/app.jar [--json]   # analysis only, never writes — the build's gate
 marcel i18n translate --jar data/app.jar [--json]   # reconcile the catalog + ContractTranslation, then translate
 
 # Spec phase, before any artifact exists — the ContractTranslation alone.
@@ -412,15 +411,29 @@ marcel i18n check     --contract-only [--json]
 marcel i18n translate --contract-only [--json]
 ```
 
-The Studio owns both `translate` runs. After `[SPEC_READY]` it captures the proposed
-contract and translates it in your workspace, so the proposal is shown in Portuguese, then
-restores the workspace to its baseline; the build gate runs the full
-`marcel i18n translate --jar <candidate>` right after the assembly is packaged. Your shell
-reaches the translator, so every `translate` you run is a model call whose work the Studio
-already does: do not run it, except when a
-Studio message asks you to fix the ContractTranslation or for dictated wording (below).
-`marcel i18n check` is offline analysis — run it to catch the real errors below.
-`translate` never overwrites an existing value, so a wording the user dictated survives.
+Run `translate` once the change is finished, after adding or rewording a
+definition and before building the app: a definition with no entry fails the
+build. It asks a model for the Portuguese through the Anthropic API, with the
+key in `ANTHROPIC_API_KEY`, and each such run costs a paid call. Without a key
+it still scaffolds the entries as `null` and warns, so the build passes and
+the app shows those sentences in English.
+
+The full run reads a packaged jar. With the Marcel SDK, package one from the
+app's folder:
+
+```bash
+export COURSIER_REPOSITORIES="ivy2Local|central|file:///path/to/marcel-sdk/sdk/maven"
+mkdir -p data
+scala-cli --power package project.scala shared jvm --platform jvm \
+  --main-class marcel.server.AppRunner --assembly --preamble=false \
+  -o data/app.jar -f
+marcel i18n translate --jar data/app.jar
+```
+
+A platform that builds the app may run `translate` for you; when your
+instructions say so, do not run it yourself. `marcel i18n check` is offline
+analysis — run it to catch the real errors below. `translate` never overwrites
+an existing value, so a wording the user dictated survives.
 
 `check`'s errors fail the gate: `I18N_MISSING` (a definition with no entry),
 `I18N_SHAPE_MISMATCH` (a plural translated as a single value or the reverse),
@@ -433,13 +446,13 @@ two entries claim one translation identity, and leaves that file unwritten.
 Untranslated is *not* an error:
 `I18N_PENDING`, `I18N_ORPHAN`, `TRANSLATION_PENDING`, `TRANSLATION_ORPHAN`,
 `I18N_TRANSLATION_REJECTED` (the translator's answer failed validation) and
-`I18N_TRANSLATOR_UNAVAILABLE` are warnings — the app publishes with English
+`I18N_TRANSLATOR_UNAVAILABLE` are warnings — the app builds with English
 fallbacks and the next `translate` retries or prunes.
 
 So:
 
 - **Do not invent keys.** The key IS the English source text.
-- **Do not translate.** A `null` is filled by the Studio's `translate`, and the app
+- **Do not translate by hand.** A `null` is filled by `translate`, and the app
   renders the English source until it is. The one exception is wording the user
   dictated word-for-word: declare it in `Copy`, run `translate` to create its
   entry, then overwrite that entry's value with the user's exact wording.

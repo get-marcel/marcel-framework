@@ -117,8 +117,8 @@ an undeclared global; a bare read throws `ReferenceError`.
    ```
 4. Declare a typed facade in the hatch module by dotted global path
    (`@JSGlobal("ZXing.MultiFormatReader")`) and feature-detect the root global.
-5. Tell the Studio user what was added: name, version, licence, size. The
-   whole `web/` tree is checkpointed and ships in the published bundle.
+5. Tell the user what was added: name, version, licence, size. The
+   whole `web/` tree ships in the app's build.
 
 The framework's `Markdown` component reads two files vendored this way,
 `marked` and KaTeX; the `llms` skill lists them.
@@ -706,7 +706,7 @@ prevents it.
   Model so `subscriptions` asks for the new one.
 
 Emit the typed `Unsupported`/`LibraryMissing` case, render it, and tell the
-Studio user what the browser or the platform cannot do.
+user what the browser or the platform cannot do.
 
 ## Done when
 

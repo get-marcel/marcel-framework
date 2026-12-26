@@ -19,7 +19,7 @@ Use the components in `marcel.ui.*` before hand-rolling controls; route to the
 | `tailwind.config.js` | Framework | Token-to-utility mapping and scan paths — **never edit** |
 | `web/theme-presets.css` | App | Stock presets copied from the skeleton; the active preset's block outranks `app.css.src` (see Theme workflow) |
 
-Every build (the Atelier's) compiles `app.css.src` into the served `app.css`, a
+Every build compiles `app.css.src` into the served `app.css`, a
 build output outside `web/`, and overwrites `tailwind.config.js`. A theme change
 made in a framework-owned file is lost. The app-owned variables in
 `app.css.src` are the stable customization surface.

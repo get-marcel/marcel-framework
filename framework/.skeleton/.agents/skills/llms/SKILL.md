@@ -9,7 +9,7 @@ Call every LLM through `marcel.llm.LlmClient`, which the framework already
 ships: no dependency to add, no other LLM library. Wrap it in a port
 (`external-effect`): a trait, a Live class that holds the client, and a
 `_!` method whose body is one client call. A handler that calls the client
-directly fails the publish gate.
+directly fails `marcel app verify`.
 
 The client gives two calls, both returning
 `Either[PortFailure[LlmError], A]`:
@@ -26,7 +26,7 @@ The client gives two calls, both returning
 
 ## Pick the model
 
-Use these unless the Studio user names another model:
+Use these unless the user names another model:
 
 | Provider | Model | Secret |
 | --- | --- | --- |
@@ -35,16 +35,15 @@ Use these unless the Studio user names another model:
 
 Default to OpenAI. The client reasons at `LlmEffort.Medium` and never sends a
 temperature; pass `effort = LlmEffort.High` only for a hard task the user
-cares about more than latency. A model the Studio user names that takes no
+cares about more than latency. A model the user names that takes no
 reasoning effort, such as `gpt-4.1-mini`, needs `effort = LlmEffort.ModelDefault`,
 or the provider rejects every call. Gemini and other providers are not
-supported: tell the Studio user so and offer one of the two above.
+supported: tell the user so and offer one of the two above.
 
 Declare the provider's secret from `KnownSecrets` in `jvm/AppSecrets.scala`
-(`secrets` skill): `val openAiKey = KnownSecrets.openAiKey`. Marcel provides
-both providers as managed integrations, so a deployed app works without the
-Studio user's own key: never ask them for one. Local development has no
-platform key; bind a dev key in the Secrets tab.
+(`secrets` skill): `val openAiKey = KnownSecrets.openAiKey`. The user binds
+their own key under that name. A platform that hosts the app may provide the
+key; its instructions say so.
 
 ## Declare the answer as a type
 
@@ -342,8 +341,8 @@ Load both before `app.js` in `web/index.html`:
 
 KaTeX writes MathML, so neither its stylesheet nor its fonts are needed.
 Without `marked` a reply shows as plain text with its line breaks;
-without KaTeX each formula shows as its LaTeX source. Tell the Studio
-user what was added: name, version, licence, size.
+without KaTeX each formula shows as its LaTeX source. Tell the user
+what was added: name, version, licence, size.
 
 ## Keep to the boundary
 
@@ -352,4 +351,4 @@ user what was added: name, version, licence, size.
 - Store the model's answer as events. Replay applies them and never calls
   the model again.
 - Embeddings, tools and streaming are not in `LlmClient` yet; tell the
-  Studio user rather than adding another LLM library.
+  user rather than adding another LLM library.

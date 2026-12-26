@@ -98,9 +98,10 @@ rule, and account for the remaining domain rules through the `db-aggregates` gui
 
 ## Step 0 — Start from the scaffold output
 
-Studio runs `marcel app scaffold` automatically after the validated spec
-phase and before implementation. It deterministically emits every safe,
-net-new declaration described by `.studio/app-contract.json`:
+Run `marcel app scaffold` once the user approves the validated spec, before
+writing code, unless its report is already in your prompt. It
+deterministically emits every safe, net-new declaration described by
+`.studio/app-contract.json`:
 
 - entity + `New<E>` + Schema membership + RefTo accessors/back-refs;
 - exhaustive read/write policy and invariant entries;
@@ -114,10 +115,8 @@ The scaffold adds no import to a file that already exists: a framework name it w
 the file does not import fails the compile until the file imports that name's subpackage (each
 area of the framework's `API-CHEATSHEET.md` states its import).
 
-The scaffold recompiles JVM and Scala.js before handing control to you. Read the
-`[SYNC HANDOFF]` generated-file/pending-obligation list, the `[CONTRACT]`
-report, and the generated files already present in the workspace;
-do not recreate their boilerplate. Owner/custom/scoped access, rule-bearing
+Read the scaffold's report and the generated files already present in the
+workspace; do not recreate their boilerplate. Owner/custom/scoped access, rule-bearing
 commands, external effects, queries, page routing/content, tests, and other
 non-mechanical behavior remain marked `marcel-pending` and unregistered.
 
@@ -156,7 +155,7 @@ js/App.scala              if main entity: wire the page (Page enum + tier marker
 
 ## Discovery (before touching a file)
 
-Ask the user via an `\`\`\`ask` block in PT. You need:
+Settle these with the user, in their language, unless the request answers them:
 
 - **Which record kind does it have?** Use `current-state` only for replaceable truth about now;
   `immutable-record` for a fact/commitment/transaction; `lifecycle-record` for frozen terms plus
@@ -251,9 +250,8 @@ Ask the user via an `\`\`\`ask` block in PT. You need:
 - **What actions does the user perform with this thing?** (create / edit
   / delete / custom command).
 
-After the answers, present a high-level proposal in PT (bullets, no code)
-and, in the same response, edit `.studio/app-contract.json` to capture
-the new entity:
+After the answers, edit `.studio/app-contract.json` to capture the new
+entity and describe the change in plain words:
 
 - Add the entity to `model.entities` with a stable ID, English ContractText,
   exact Scala `ref`, ordered typed fields, and policy/lifecycle metadata.
@@ -265,11 +263,9 @@ the new entity:
 - If the entity has named lifecycle states, add `model.enums`, structured
   lifecycle transitions, and a `state-machine` diagram.
 
-End your response with `[SPEC_READY]` on its own line; Studio renders the
-approval card, so never ask for proposal approval with a yes_no `\`\`\`ask`.
-(If the request leaves the contract unchanged, skip the AppContract edit,
-implement it in this same turn, and end with `[SPEC_UNCHANGED]`.) See the
-`app-contract` skill for the v13 AppContract shape and naming conventions.
+Run `marcel contract validate`, then wait for the user's approval before
+writing code. (If the request leaves the contract unchanged, skip the
+AppContract edit and implement it directly.) See the `app-contract` skill for the v13 AppContract shape and naming conventions.
 
 ## Application
 

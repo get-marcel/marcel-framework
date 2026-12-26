@@ -1,6 +1,6 @@
 ---
 name: "inspect-app-log"
-description: "Use whenever the user reports that the running app is broken, misbehaving, throwing errors, returning unexpected results, or 'not working' — e.g. 'isso aqui não tá funcionando', 'apareceu um erro', 'cliquei em X e nada acontece', 'tá dando erro 500', 'o comando não salvou'. Before guessing or editing code, read the app's runtime failures with the `runtime_logs` tool, then reproduce the report in a MarcelSimulator scenario."
+description: "Use whenever the user reports that the running app is broken, misbehaving, throwing errors, returning unexpected results, or 'not working' — e.g. 'isso aqui não tá funcionando', 'apareceu um erro', 'cliquei em X e nada acontece', 'tá dando erro 500', 'o comando não salvou'. Before guessing or editing code, read the runtime failures the app recorded, then reproduce the report in a MarcelSimulator scenario."
 ---
 
 # inspect-app-log — read what the running app recorded first
@@ -8,40 +8,38 @@ description: "Use whenever the user reports that the running app is broken, misb
 When the user says the app is broken, find out what actually happened
 before reading handler code or proposing a fix.
 
-The app runs under App Supervision, outside your workspace: its process
-output and event log are not files here. You see the running app through
-two things:
+You see the running app through two things:
 
-- **The `runtime_logs` tool**: the app process's recent runtime failures,
+- **The incident feed**: the app process's recent runtime failures,
   each with its kind, name and message, and a stack trace when code threw
   (commands, queries, webhooks, browser errors). It records commands
   and queries that threw (the caller sees `HANDLER_THREW` or `QUERY_THREW`),
   webhooks that threw (the provider sees a 5xx), jobs and tracked effects
   that failed terminally, and errors the browser client reported. The feed
   lives in the app process's memory: it keeps the latest 100 distinct
-  failures (repeats are counted) since that process last started, and while
-  the app sleeps the tool reports that it is not running.
+  failures (repeats are counted) since that process last started. Read it
+  with your runtime-log tool when you have one. Otherwise a person who holds
+  `marcel:admin` opens `GET /__marcel/admin/incidents` while signed in to the
+  app. The process output (`docker logs`, `fly logs`) has the same stack
+  traces, and what happened before the last restart.
 - **A MarcelSimulator scenario** that replays the user's steps in-process
   (`tests` skill). It shows every rejection with its typed
   `OperationError`, every committed event and the resulting state.
 
-A `[RUNTIME]` note at the top of the prompt is a summary of the same feed;
-call `runtime_logs` for the stack traces.
-
 ## Steps
 
-1. Call `runtime_logs`. When it lists a failure matching the report, the
+1. Read the feed. When it lists a failure matching the report, the
    stack trace names the file and line that threw. Fix the cause there.
 2. When the feed has nothing matching, no retained failure explains the
    report. The failure may predate the last restart or have fallen out of
    the feed; or the request was rejected with a typed error, succeeded with
-   the wrong result, or was never sent by the UI. A tool reply that the feed
-   cannot be read is not an empty feed. Either way, write a scenario that
+   the wrong result, or was never sent by the UI. A feed you could not read
+   is not an empty feed. Either way, write a scenario that
    performs the user's steps and asserts the outcome the user expected. Run
    it; the failure shows the rejection code or the state that differs.
 3. In your reply, quote what you found: the incident's message and the
    relevant stack-trace lines, or the rejection code and the scenario
-   assertion that failed. When `runtime_logs` had nothing matching, say so.
+   assertion that failed. When the feed had nothing matching, say so.
 
 ## Where a rejection comes from
 
