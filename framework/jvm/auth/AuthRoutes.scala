@@ -423,7 +423,10 @@ object AuthRoutes:
                   "that account has no way to sign in under the app's enabled login " +
                     "methods — claim a different email or enable a method it can use"
                 )
-              case Some(_) =>
+              case Some(user) =>
+                val verifiedHash = UserCredentials
+                  .passwordHashOf(user.id)
+                  .filter(storedHash => body.password.exists(Password.verify(_, storedHash)))
                 bootstrapAdmin(
                   runtime,
                   messages,
@@ -432,7 +435,7 @@ object AuthRoutes:
                   scopeRegistry,
                   firstAdminScopes,
                   body.email,
-                  body.password
+                  verifiedHash
                 )
               case None =>
                 createPathGates(
@@ -478,7 +481,7 @@ object AuthRoutes:
           scopeRegistry,
           firstAdminScopes,
           body.email,
-          maybePassword
+          maybePassword.map(Password.hash)
         )
 
   /** Whether the user can sign in at all under the app's currently enabled login methods: a usable
@@ -508,12 +511,11 @@ object AuthRoutes:
       scopeRegistry: ScopeRegistry[?],
       firstAdminScopes: Option[PermissionScopes],
       email: Email,
-      password: Option[String]
+      hashedPassword: Option[String]
   ): IO[BootstrapOutcome] =
-    val hashed = password.map(Password.hash)
     val args = BootstrapFirstAdminCommand(
       email = email,
-      hashedPassword = hashed,
+      hashedPassword = hashedPassword,
       scopes = firstAdminScopes.getOrElse(PermissionScopes(scopeRegistry.all)),
       claimByScopes = firstAdminScopes.isDefined
     )
@@ -532,6 +534,14 @@ object AuthRoutes:
         case Right(_) =>
           if firstAdminScopes.isDefined then claimedUser(runtime, email)
           else signedInUser(runtime, cfg, isSecureRequest, email)
+        case Left(err: CommandRejectedError)
+            if err.errors.map(OperationError.code) == List(
+              FrameworkErrors.AccountOwnershipUnproven
+            ) =>
+          rejectedCredentials(
+            BootstrapCredentialsRejectedCode.PasswordRequired,
+            messages(FrameworkCopy.accountOwnershipUnproven)
+          )
         case Left(err: CommandRejectedError) =>
           IO.pure(Left(OperationRejectedBody.of(err.errors, messages)))
         case Left(other) =>

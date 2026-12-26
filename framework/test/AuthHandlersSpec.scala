@@ -533,13 +533,11 @@ class AuthHandlersSpec extends CatsEffectSuite:
               ),
               clientReqId = ClientReqId("rid-1")
             )
-            // Claim mode: the request's own password (if any) is ignored on the grant path — the
-            // existing row keeps its own credential.
             _ <- rt.invoke(
               bootstrapHandler,
               BootstrapFirstAdminCommand(
                 email = Email.unsafe("owner@x.com"),
-                hashedPassword = Some("ignored-hash"),
+                hashedPassword = Some("already-set-hash"),
                 scopes = organizerScopes,
                 claimByScopes = true
               ),
@@ -554,7 +552,7 @@ class AuthHandlersSpec extends CatsEffectSuite:
       assertEquals(
         credential.get("hashedPassword").flatMap(_.asString),
         Some("already-set-hash"),
-        s"grant must keep the existing password, not the bootstrap request's: $credential"
+        s"grant must keep the existing password: $credential"
       )
       val scopes = inst
         .get("scopes")
@@ -564,6 +562,73 @@ class AuthHandlersSpec extends CatsEffectSuite:
         scopes.hasAll(organizerScope),
         s"grant must add the declared scopes onto the existing row, got: $scopes"
       )
+
+  test("BootstrapFirstAdmin claim mode refuses a password-only account the hash does not match"):
+    val email = Email.unsafe("owner@x.com")
+    def claim(runtime: Runtime[IO, Unit, Unit, Unit], hashedPassword: Option[String], id: String) =
+      runtime
+        .invoke(
+          bootstrapHandler,
+          BootstrapFirstAdminCommand(email, hashedPassword, organizerScopes, claimByScopes = true),
+          clientReqId = ClientReqId(id)
+        )
+        .attempt
+    for
+      opts <- freshOpts
+      (refusals, finalState) <- Runtime
+        .create(opts)
+        .use { rt =>
+          for
+            _ <- rt.invoke(
+              RegisterUserHandler,
+              RegisterUserCommand(email, hashedPassword = "stranger-hash"),
+              clientReqId = ClientReqId("rid-1")
+            )
+            withoutHash <- claim(rt, None, "rid-2")
+            withOtherHash <- claim(rt, Some("builder-hash"), "rid-3")
+            db <- rt.state
+          yield (List(withoutHash, withOtherHash), db)
+        }
+    yield
+      refusals.foreach {
+        case Left(err: CommandRejectedError) =>
+          assertEquals(
+            err.errors.map(OperationError.code),
+            List("ACCOUNT_OWNERSHIP_UNPROVEN")
+          )
+          FrameworkCatalog.assertRenders(
+            OperationError.message(err.errors.head),
+            "That email already has an account, and nothing proves it is yours — send that account's current password or use a different email.",
+            "Esse e-mail já tem uma conta, e nada prova que ela é sua — envie a senha atual dessa conta ou use outro e-mail."
+          )
+        case other => fail(s"expected ACCOUNT_OWNERSHIP_UNPROVEN, got: $other")
+      }
+      assertEquals(
+        onlyRow(finalState, userEntity).get("scopes").flatMap(_.as[PermissionScopes].toOption),
+        Some(PermissionScopes.empty)
+      )
+
+  test("BootstrapFirstAdmin claim mode grants a provider-linked account without a password"):
+    val email = Email.unsafe("owner@x.com")
+    for
+      opts <- freshOpts
+      finalState <- Runtime
+        .create(opts)
+        .use { rt =>
+          rt.invoke(
+            oauthHandler,
+            LinkOrCreateOAuthUserCommand(email, provider = "google", subjectId = "g-1"),
+            clientReqId = ClientReqId("rid-1")
+          ) *> rt.invoke(
+            bootstrapHandler,
+            BootstrapFirstAdminCommand(email, None, organizerScopes, claimByScopes = true),
+            clientReqId = ClientReqId("rid-2")
+          ) *> rt.state
+        }
+    yield assertEquals(
+      onlyRow(finalState, userEntity).get("scopes").flatMap(_.as[PermissionScopes].toOption),
+      Some(organizerScopes)
+    )
 
   test("BootstrapFirstAdmin claim mode refuses once a user holds all declared scopes"):
     for

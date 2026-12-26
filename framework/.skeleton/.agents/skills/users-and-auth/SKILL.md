@@ -267,11 +267,11 @@ A platform that hosts the app may make this call for the builder; its
 instructions say so. Otherwise the user makes it once, from their own
 terminal, before sharing the app's address.
 
-⚠️ On an `open-sign-up` app anyone can register the builder's email without
-proving it is theirs, and the call then makes that account administrator, with
-the password it already has. If the address is already shared, the builder
-first signs in or signs up with that email. When an account they cannot enter
-holds it, do not make the call.
+On an `open-sign-up` app anyone can register the builder's email without
+proving it is theirs. When a password-only account already holds that email,
+the call grants nothing until it carries that account's current password, and
+answers `PASSWORD_REQUIRED` otherwise. If the builder cannot enter that
+account, someone else may have created it: use a different email.
 
 Give them the steps:
 
@@ -293,7 +293,9 @@ GitHub, whose first sign-in adopts the pre-authorized account, or when the app
 can send email: an email/password app then emails a link to set the password.
 Otherwise send a password: without one the call still succeeds, but nobody can
 sign in and a second call is refused.
-On an account that already exists the password is ignored.
+An account that already exists keeps its credentials: the password only proves
+the builder owns a password-only account, and is ignored for one linked to
+Google or GitHub.
 
 The grant runs once: the app answers `ALREADY_BOOTSTRAPPED` after that, even
 if the builder later removes themselves. An app with no command that requires
@@ -317,7 +319,7 @@ grants it even after participants have already registered.
 
 This is find-or-create: if the builder's email already registered as an
 ordinary participant, it gets the builder roles granted onto its existing
-account (password kept as-is, hence the warning above); if it's new, the
+account (credentials kept as-is, after the ownership check above); if it's new, the
 framework creates it.
 
 ### Headless / CI: a seed migration

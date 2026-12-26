@@ -163,12 +163,14 @@ object ChangePasswordHandler
   *     creates. `scopes` is the full registry (superuser) — the closed-registration- only flow.
   *   - `true` (claim): `validate` also refuses once some existing user already holds ALL of
   *     `scopes` (`ALREADY_BOOTSTRAPPED` — "the owner already exists"). `handle` does
-  *     find-or-create: an email that already matches a `User` gets `scopes` GRANTED onto it (any
-  *     `hashedPassword` in the args is ignored — the user keeps whatever credential it already
-  *     has); a new email gets a freshly created row carrying `scopes`, same as legacy. This is what
-  *     lets an open- registration app (participants can register before the operator claims
-  *     ownership) still name a privileged owner, and lets a closed app grant a non-superuser scope
-  *     set.
+  *     find-or-create: an email that already matches a `User` gets `scopes` GRANTED onto it, and
+  *     the user keeps whatever credential it already has. An account with only a password never
+  *     proved its email, so `validate` refuses it (`ACCOUNT_OWNERSHIP_UNPROVEN`) unless
+  *     `hashedPassword` is that account's stored hash, which the route sends once the request's
+  *     password verifies against it. A new email gets a freshly created row carrying `scopes`, same
+  *     as legacy. This is what lets an open- registration app (participants can register before the
+  *     operator claims ownership) still name a privileged owner, and lets a closed app grant a
+  *     non-superuser scope set.
   *
   * `scopes` is computed by the route from the app's `ScopeRegistry`/`firstAdminScopes` (never from
   * client input), so a caller cannot smuggle in scopes outside the registry — and the writer would
@@ -228,7 +230,28 @@ object BootstrapFirstAdminCommand extends CommandSpec[Any, Any, BootstrapFirstAd
           message = Message(FrameworkCopy.accountDisabled)
         )
       )
+    else if args.claimByScopes && !provesOwnershipOfExistingAccount(args)(using db) then
+      List(
+        OperationError.Conflict(
+          field = None,
+          code = FrameworkErrors.AccountOwnershipUnproven,
+          message = Message(FrameworkCopy.accountOwnershipUnproven)
+        )
+      )
     else Nil
+
+  // Password sign-up never proves the email, so a stranger may hold it.
+  private def provesOwnershipOfExistingAccount(args: BootstrapFirstAdminCommand)(using
+      TypedDb[Any]
+  ): Boolean =
+    val credential = Users.findByEmail(args.email).flatMap(user => UserCredentials.find(user.id))
+    OAuthLinkPolicy.emailMatchOf(credential) match
+      case OAuthLinkPolicy.EmailMatch.PasswordOnly =>
+        args.hashedPassword == credential.flatMap(_.hashedPassword)
+      case OAuthLinkPolicy.EmailMatch.NoUser | OAuthLinkPolicy.EmailMatch.HasIdentity |
+          OAuthLinkPolicy.EmailMatch.Shell =>
+        true
+
   def optimisticHint(args: BootstrapFirstAdminCommand, db: TypedDb[Any]): List[EventDraft] = Nil
 
 final class BootstrapFirstAdminHandler(

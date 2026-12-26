@@ -1641,7 +1641,7 @@ class AuthRoutesSpec extends CatsEffectSuite:
 
   test(
     "POST /__marcel/auth/bootstrap in claim mode is allowed on an open-registration app and grants an " +
-      "already-registered email, keeping its password"
+      "already-registered email whose password it carries, keeping that password"
   ):
     for
       (app, _) <- stand(
@@ -1654,7 +1654,7 @@ class AuthRoutesSpec extends CatsEffectSuite:
       // Registers as an ordinary participant first (open registration) — the operator claims
       // ownership of that SAME account afterwards, through the banner.
       _ <- app.run(registerRequest("owner@x.com", "original-pw12"))
-      resp <- app.run(bootstrapRequest("tok-secret", "owner@x.com", "ignored-entirely"))
+      resp <- app.run(bootstrapRequest("tok-secret", "owner@x.com", "original-pw12"))
       json <- resp.as[Json]
       // The original password must still work — the grant path never touches hashedPassword.
       loginResp <- app.run(loginRequest("owner@x.com", "original-pw12"))
@@ -1669,6 +1669,63 @@ class AuthRoutesSpec extends CatsEffectSuite:
         .getOrElse(Set.empty)
       assert(scopes.contains("Organizador"), s"expected Organizador granted, got: $scopes")
       assertEquals(loginResp.status, Status.Ok, "the pre-existing password must still work")
+
+  test("bootstrap grants nothing to a stranger who registered the builder's email first"):
+    def scopesOf(response: Response[IO]): IO[Set[String]] =
+      response
+        .as[Json]
+        .map(
+          _.hcursor
+            .downField("user")
+            .downField("scopes")
+            .get[Set[String]]("values")
+            .getOrElse(fail("the response carries no user scopes"))
+        )
+    for
+      (app, _) <- stand(
+        allowPublicRegistration = true,
+        bootstrapToken = Some("tok-secret"),
+        scopeRegistry = organizerRegistry,
+        handlers = List(pingHandler),
+        firstAdminScopes = firstAdminOrganizer
+      )
+      _ <- app.run(registerRequest("owner@x.com", "stranger-pw12"))
+      withoutPassword <- app.run(bootstrapShellRequest("tok-secret", "owner@x.com"))
+      withOtherPassword <- app.run(
+        bootstrapRequest("tok-secret", "owner@x.com", "builder-pw12")
+      )
+      refusals <- List(withoutPassword, withOtherPassword).traverse(_.as[Json])
+      strangerScopes <- app.run(loginRequest("owner@x.com", "stranger-pw12")).flatMap(scopesOf)
+      otherEmail <- app.run(bootstrapRequest("tok-secret", "builder@x.com", "builder-pw12"))
+      builderScopes <- scopesOf(otherEmail)
+    yield
+      assertEquals(
+        List(withoutPassword, withOtherPassword).map(_.status),
+        List.fill(2)(Status.UnprocessableContent)
+      )
+      assertEquals(
+        refusals.map(_.hcursor.get[String]("error").toOption),
+        List.fill(2)(Some("PASSWORD_REQUIRED"))
+      )
+      assertEquals(strangerScopes, Set.empty[String])
+      assertEquals(builderScopes, Set("Organizador"))
+
+  test("a repeated bootstrap without the owner's password still answers ALREADY_BOOTSTRAPPED"):
+    for
+      (app, _) <- stand(
+        allowPublicRegistration = true,
+        bootstrapToken = Some("tok-secret"),
+        scopeRegistry = organizerRegistry,
+        handlers = List(pingHandler),
+        firstAdminScopes = firstAdminOrganizer
+      )
+      _ <- app.run(bootstrapRequest("tok-secret", "owner@x.com", "hunter2hunter2"))
+      repeated <- app.run(bootstrapShellRequest("tok-secret", "owner@x.com"))
+      json <- repeated.as[Json]
+    yield assertEquals(
+      json.hcursor.downField("errors").downN(0).get[String]("code").toOption,
+      Some("ALREADY_BOOTSTRAPPED")
+    )
 
   test(
     "POST /__marcel/auth/bootstrap claim mode returns 422 ALREADY_BOOTSTRAPPED once an owner exists, " +
@@ -1711,7 +1768,7 @@ class AuthRoutesSpec extends CatsEffectSuite:
         firstAdminScopes = firstAdminOrganizer
       )
       _ <- app.run(registerRequest("owner@x.com", "original-pw12"))
-      resp <- app.run(bootstrapRequest("tok-secret", "owner@x.com", "ignored-entirely"))
+      resp <- app.run(bootstrapRequest("tok-secret", "owner@x.com", "original-pw12"))
       json <- resp.as[Json]
     yield
       assertEquals(resp.status, Status.Ok)
