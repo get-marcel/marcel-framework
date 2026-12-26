@@ -345,7 +345,7 @@ sandbox. **Never** call a global Live singleton, retain a raw port/SDK client in
 HTTP/disk/network IO directly. Arbitrary Scala can bypass registry wrapping, so those paths are
 unsupported and outside the guarantee. The app's `Ports` type must be a concrete case class with
 one field per port (`Unit` only for effect-less apps); other registry shapes fail compilation.
-The publish gate follows workspace helpers with statically known implementations. Pass the supplied
+`marcel app verify` follows workspace helpers with statically known implementations. Pass the supplied
 `ports` or an immutable alias to each helper that needs a port. See the `external-effect` skill
 for the calls the gate checks and the forms that can escape inspection.
 Marcel counts one guarded public port API call as one logical provider operation; it cannot count

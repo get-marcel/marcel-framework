@@ -37,8 +37,8 @@ compiles.
      handlers, jobs) or `.drainEffects()` (tracked effects).
 
    Where a write cannot move this way, make the closest change that works and
-   say so. Leave `.studio/app-contract.json` unchanged: Studio fails an
-   upgrade that changes it, and nothing compares a command's `effects` with
+   say so. Leave `.studio/app-contract.json` unchanged: the
+   upgrade changes no product intent, and nothing compares a command's `effects` with
    what it emits.
 
 The upgrade is done when the app compiles, its tests pass, and no command,

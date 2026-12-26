@@ -192,8 +192,8 @@ NOT go in `shared/`):
 
 Declare them **from the framework constants** so the canonical env-var
 names (`RESEND_API_KEY`, `MAIL_FROM`) are pinned by the framework, not
-hand-typed — those names are the join key Marcel's managed-integration
-catalog matches on (a typo silently disables the Marcel-provided path):
+hand-typed — a platform that provides the two values matches on those names
+(a typo silently disables that):
 
 <!-- compile-check-skip: the fixture declares the app's one AppSecrets -->
 ```scala
@@ -204,27 +204,26 @@ object AppSecrets extends AppSecretsBase:
 
 Declare them on `AppMain` with
 `override def declaredSecrets: List[Secret] = AppSecrets.all` (the
-`secrets` skill) so both show up in the Secrets tab + `/__marcel/schema`. Nothing crashes boot if they're unset
-— instead they surface in the missing-secret banner, and `send_!`
-short-circuits to `Known(EmailError.NotConfigured(setting, problem))`
+`secrets` skill) so both show up in `/__marcel/schema`. Nothing crashes boot if they're unset
+— instead `send_!` short-circuits to `Known(EmailError.NotConfigured(setting, problem))`
 (no network), which names the unset secret and what is wrong with it.
 
-**Marcel provides Resend by default (managed mode).** Resend is a managed
-integration: in deployed environments Marcel injects its own Resend
-credential, so a brand-new app sends email out of the box — **do NOT tell
-the user to set up a Resend account or bind `RESEND_API_KEY`/`MAIL_FROM`**.
-The Secrets tab shows a Resend card where they can switch to their own
-key. (Local dev has no platform key, so managed isn't available there —
-bind `MAIL_FROM = onboarding@resend.dev` + a dev key in the Secrets tab,
-Resend test mode, zero DNS.)
+The user creates a Resend account, verifies the sender's domain there, and
+binds `RESEND_API_KEY` and `MAIL_FROM` (`secrets` skill, "Binding the
+values"). A platform that hosts the app may provide both; its instructions say
+so.
+
+The framework's own emails (invitations, password links) do not use these
+secrets. They need `MARCEL_PLATFORM_RESEND_API_KEY` and
+`MARCEL_PLATFORM_EMAIL_FROM` in the environment of the running app.
 
 ## Without a verified domain (dev)
 
 Resend accepts `onboarding@resend.dev` as the sender out of the box —
 no DNS setup. Deliveries are restricted to the email registered on
 your Resend account (so it's safe for development without leaking
-test sends to real users). Bind `MAIL_FROM = onboarding@resend.dev` in
-the Secrets tab; when you verify a domain in the Resend dashboard, swap
+test sends to real users). Bind `MAIL_FROM` to `onboarding@resend.dev`;
+when you verify a domain in the Resend dashboard, swap
 that binding to your domain's address. There is no hardcoded sender —
 the value is always an explicit, visible binding.
 
@@ -444,7 +443,7 @@ response and exception classification itself.
 - **Don't ship the API key in source.** Always `AppSecrets.resendApiKey`.
 - **Don't hardcode the sender address.** It's the `MAIL_FROM` secret
   (`masked = false`) — never `Email.unsafe("...")` a literal `from` in
-  `Ports`. For dev, bind `onboarding@resend.dev` in the Secrets tab.
+  `Ports`. For dev, bind it to `onboarding@resend.dev`.
 - **Don't use the production domain `from` address before verifying it
   in Resend.** Resend rejects unverified senders with 403; deliveries
   silently fail. `onboarding@resend.dev` is the only address that

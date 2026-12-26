@@ -1,6 +1,6 @@
 ---
 name: "bootstrap-app"
-description: "Use when the user describes a new app for the first time (e.g. 'I want a checklist app for a restaurant', 'I need to manage orders'), or when the workspace files come with empty entity/command lists. Covers the full flow from first user message through discovery (3 rounds of ask blocks), proposal + approval, detailed plan, implementation across shared/jvm/js, tests, and verification."
+description: "Use when the user describes a new app for the first time (e.g. 'I want a checklist app for a restaurant', 'I need to manage orders'), or when the workspace files come with empty entity/command lists. Covers the full flow from first user message through discovery, proposal + approval, implementation across shared/jvm/js, tests, and verification."
 ---
 
 # bootstrap-app
@@ -12,7 +12,7 @@ manage orders"), or when the workspace files come with empty lists.
 To add parts to an existing app, use the `create-entity`, `add-field`,
 or `http-request` skills.
 
-This skill is the **workflow guide** — discovery, plan, implementation
+This skill is the **workflow guide** — discovery, proposal, implementation
 order, verification ritual. It does NOT re-explain how each file is
 structured: the skeleton files in the workspace already do that, with
 TODO comments pointing at exactly what to fill in. Read them as you go.
@@ -83,105 +83,29 @@ duplication between back and front.
 in a `given MarcelValidator[CommandArgs]`; `CommandSpec.validate(args,
 db, clock)` is for checks that need current state.
 
-## 1. Discovery (in PT, friendly conversation)
+## 1. Discovery
 
-⚠️ **INVIOLABLE: ask AT LEAST 5 questions before the first
-implementation step.** Even if the user says "it's already obvious, go"
-or "you're taking too long, just do it", keep asking until you cover
-the minimum. Poorly-scoped apps lead to rework.
+Poorly scoped apps lead to rework, so settle these with the user, in their
+language, before writing the spec. Ask only what the request leaves open:
 
-Structure the discovery in **3 rounds of ```ask blocks** (format and
-kinds documented in the STRUCTURED QUESTIONS section of the system
-prompt). Adapt the `id`/questions to the specific app.
-
-### Round 1 — overall scope
-
-Find out what the app DOES before what it stores:
-
-```ask
-{
-  "intro": "Vamos começar entendendo o app no geral. Pode marcar mais de uma onde fizer sentido.",
-  "questions": [
-    { "id": "app_purpose", "question": "Em uma frase, o que esse app vai fazer?", "kind": "text", "placeholder": "ex: gerenciar checklists do restaurante" },
-    { "id": "user_kind", "question": "Quem vai usar?", "kind": "multi_choice", "options": ["Eu (admin)", "Funcionários internos", "Clientes externos", "Outro"] },
-    { "id": "user_count", "question": "Mais ou menos quantas pessoas vão usar?", "kind": "single_choice", "options": ["Só eu", "2 a 5", "6 a 20", "Mais de 20"] },
-    { "id": "where_used", "question": "Onde vai ser usado mais?", "kind": "single_choice", "options": ["Computador", "Celular", "Os dois"] }
-  ]
-}
-```
-
-Include a **tone/visual question** in this round when the app is new —
-the answer drives the tailwind theme later (see `ui-design` skill).
-
-### Round 2 — entities and fields
-
-After round 1 you have a hypothesis of the entities. Confirm + collect
-fields:
-
-```ask
-{
-  "intro": "Agora vamos detalhar cada coisa que o sistema guarda.",
-  "questions": [
-    { "id": "entities_confirm", "question": "Pelas suas respostas eu identifiquei estas coisas pra guardar: X, Y, Z. Faz sentido?", "kind": "yes_no" },
-    { "id": "entities_extra", "question": "Tem outra coisa que esqueci? (deixe em branco se não)", "kind": "text" },
-    { "id": "x_fields", "question": "Pra X, quais informações guardar? (separe por vírgula)", "kind": "text", "placeholder": "ex: nome, telefone, cargo" }
-  ]
-}
-```
-
-### Round 3 — actions and integrations
-
-```ask
-{
-  "intro": "Quase lá — faltam as ações e integrações.",
-  "questions": [
-    { "id": "actions", "question": "Quais ações o usuário precisa fazer?", "kind": "multi_choice", "options": ["..."] },
-    { "id": "integrations", "question": "Manda alguma notificação ou integra com algo externo?", "kind": "multi_choice", "options": ["Não", "Email", "WhatsApp", "Console/log", "Outro (descreve depois)"] }
-  ]
-}
-```
+- **What the app does**, in one sentence, before what it stores.
+- **Who uses it**: which kinds of people, about how many, and whether mostly
+  on a phone or a computer.
+- **What it stores**: propose the entities and fields you identified and let
+  the user correct them.
+- **What people do with it**, and what it integrates with (email, payments,
+  other services).
+- **Tone and visual style**: the answer drives the theme (`ui-design` skill).
 
 ## 2. Proposal (Phase 1)
 
-BEFORE touching a file, write a PT summary as **bullet points** (NEVER
-flowing paragraphs — the user scans lists fast). The same response then
-writes the spec (below) and ends with `[SPEC_READY]`.
+Before writing app code, describe the app in short bullets, in the user's
+language: what it stores, what people can do, integrations, and visual style
+(tone, palette, typography). Omit an empty group. Write the spec (below), so
+the user approves both together.
 
-Required structure — always in this order, always as short bullets:
-
-```
-Entendi assim:
-
-**O que o app guarda**
-- Funcionário (nome, telefone)
-- Tarefa (descrição, ordem)
-
-**Ações disponíveis**
-- Cadastrar funcionário
-- Marcar tarefa como feita
-- Apagar tarefa
-
-**Integrações**
-- Notificação no console quando lista é concluída
-
-**Visual**
-- Tom calmo, paleta neutra com um acento azul
-- Tipografia: Inter no corpo, Bricolage Grotesque nos títulos
-```
-
-Studio renders the MUDANÇA PROPOSTA card with APROVAR / AJUSTAR buttons
-from the validated spec, so never ask for proposal approval with a yes_no
-`ask` block.
-
-Rules:
-- Each bullet: 1 short sentence (5-15 words). No nested sub-bullets.
-- Headings in **bold** (no emoji headings).
-- Omit empty groups (don't write "Integrações: nenhuma").
-- Always include "Visual" describing tone/palette/typography — the user
-  needs to see it to confirm.
-
-If the user asks for adjustments instead of approving, answer, then
-propose the revised summary and spec the same way.
+If the user asks for adjustments instead of approving, revise the summary and
+the spec the same way.
 
 ## 2.5 Write the spec
 
@@ -197,8 +121,7 @@ ownership/lifecycle, and for every entity a `recordKind` of `current-state`,
 reads that need the server; `app-contract` places each read), pages/routes, access, structured effects, rules/enforcement, and diagrams.
 Choose `public-only` only when the app has no login journey. It cannot use authenticated, scoped,
 or owner access, authenticated or owner visibility, or account roles. Prefer public declarations;
-use custom access or visibility only for a predicate that is safe for anonymous actors. Studio uses
-`logged-in` or `mixed` to ask the operator to confirm login providers after the proposal.
+use custom access or visibility only for a predicate that is safe for anonymous actors.
 Always declare the top-level `temporalRules` array (empty when the app has
 none); every temporal rule states `whenAlreadyPast` (`fire-now` is what the runtime
 does with an instant that has already passed, `skip` arms nothing).
@@ -217,23 +140,18 @@ before choosing other mechanisms.
 Use stable IDs for every cross-reference and exact Scala names in `ref`.
 See the `app-contract` skill for the closed primitive catalog and examples.
 
-When the spec is complete, end your response with `[SPEC_READY]` on
-its own line. The system runs `marcel contract validate`; if errors come back
-as a `[VALIDATOR]` payload, fix them and emit `[SPEC_READY]` again.
+When the spec is complete, validate it and get the user's approval as the
+`app-contract` skill's "Workflow" says.
 
 ⚠️ **No app code in Phase 1.** Only `.studio/app-contract.json`. Tests,
-entities, commands, handlers, pages all wait until Phase 2 — which
-starts after the user approves the validated spec, with that spec
-inlined as the contract.
+entities, commands, handlers, pages all wait until Phase 2, which
+starts after the user approves the validated spec.
 
 ## 3. Implementation (Phase 2, after approval)
 
-Phase 2 starts once the user approves the validated spec.
-The system follows up in this same session with an implementation
-prompt that inlines `app-contract.json` + the user's original request —
-everything you learned in the earlier phases (framework recon, file
-reads) is still in context, so don't redo it. Translate the spec into
-code, file by file, following the order below.
+Phase 2 starts with the scaffold (`app-contract` skill, "Workflow";
+`create-entity`, Step 0). Then translate the spec into code, file by file,
+following the order below.
 
 Edit each skeleton file in order, replacing its TODO comments. **Each
 file has a docstring at the top spelling out exactly what to fill in
@@ -331,12 +249,12 @@ Order:
     themselves with type roles and utilities in their views.
     Swap the Google Fonts `<link>` or the `<html>` theme attribute in
     `web/index.html` when needed. Never edit `tailwind.config.js` or
-    generated `web/app.css`; App Supervision overwrites them. See the
+    generated `web/app.css`; the build overwrites them. See the
     `ui-design` skill for the full ownership contract.
 
 `.studio/app-contract.json` was already written in Phase 1 and is the
-spec contract — do NOT touch it in Phase 2 except under the Phase 2
-exception rule in your instructions.
+spec contract — do NOT touch it in Phase 2, except as the `app-contract`
+skill's "Amending the approved contract" allows.
 
 ⚠️ **NEVER edit `project.scala` files** (root, jvm/, js/). Every build
 regenerates them from the framework's templates. App-specific deps go in
@@ -364,7 +282,8 @@ For each new use case:
 
 ## 5. Verification (DO NOT SHIP WITHOUT RUNNING)
 
-⚠️ **INVIOLABLE**: from the app workspace, before declaring done, run:
+⚠️ **INVIOLABLE**: before declaring done, finish the `app-contract` skill's
+"Workflow": verify, tests, translation. The tests, from the app workspace:
 
 ```bash
 scala-cli test . --platform jvm
@@ -376,15 +295,6 @@ before `test`.)
 
 Both MUST PASS. If any fails, read the error, fix, run again until it
 passes. If you "forgot to run", the delivery is incomplete.
-
-⚠️ **NEVER mention these commands to the user.** Don't list what you
-ran, don't say "compilei com scala-cli", don't paste output. The user
-is a non-programmer; they don't know what a compiler is. Just move to
-the Closing.
-
-⚠️ **You do NOT run the app.** No `scala-cli run`, `node`, `npm start`,
-`scala-cli package`. App Supervision bundles and serves automatically
-after your turn. Build errors come back to you in the next prompt.
 
 Common failure causes:
 - JVM-only import (`java.nio`, `cats.effect`, `http4s`) in a `shared/`
@@ -407,18 +317,16 @@ Common failure causes:
 
 DO NOT ship without both passing.
 
-## 6. Closing (in PT, without naming files)
+## 6. Closing
 
-> "Pronto. Construí seu sistema com [N coisas, M ações, J integrações].
-> Você pode ver o app na aba 'APP' e o contrato do app na aba
-> 'O QUE FAZ'. O servidor recarrega automaticamente em alguns
-> segundos."
+Tell the user what was built in terms of what the app does, which secrets it
+still needs (`secrets` skill), and how its first administrator gets in
+(`users-and-auth` skill, "Bootstrapping the first user").
 
 ## Reminders specific to bootstrap
 
-- **English in all code and in `app-contract.json`.** Even when the
-  user describes things in PT, translate (funcionário → employee,
-  checklist → checklist).
+- **English in all code and in `app-contract.json`.** When the user
+  describes things in another language, translate (funcionário → employee).
 - **PascalCase entities, `<Verb><Subject>Command` + `<Verb><Subject>Handler`
   pair.** Drop `Command` before appending `Handler` (so the pair reads
   `XxxCommand` + `XxxHandler`, NOT `XxxCommandHandler`).

@@ -1,31 +1,46 @@
 ---
 name: app-contract
-description: Edit or validate `.studio/app-contract.json`, Marcel's strict AppContract v13. Use for behavior changes involving identity, entity record kinds, fields, enums, roles, commands, external queries, live queries, pages/routes, access, scheduling, temporal rules, effects, business rules, diagrams, or the `[SPEC_READY]`/`[SPEC_UNCHANGED]` workflow.
+description: Edit or validate `.studio/app-contract.json`, Marcel's strict AppContract v13. Use for behavior changes involving identity, entity record kinds, fields, enums, roles, commands, external queries, live queries, pages/routes, access, scheduling, temporal rules, effects, business rules, or diagrams.
 ---
 
 # AppContract v13
 
 Treat `.studio/app-contract.json` as product intent and public-interface contract. Everything here
-is **English** — ContractText as much as IDs, field names, scopes and Scala `ref`s. The Studio
-user reads it in Portuguese through the ContractTranslation `.studio/app-contract.pt-BR.json`, which
+is **English** — ContractText as much as IDs, field names, scopes and Scala `ref`s. Its Portuguese
+lives in the ContractTranslation `.studio/app-contract.pt-BR.json`, which
 `marcel i18n translate` fills; never translate the contract by hand (see the `i18n`
 skill).
 
 ## Workflow
 
-1. During Phase 1, edit only `.studio/app-contract.json` for behavior changes.
-2. Run `marcel contract validate --json`.
-3. Fix every error by JSON path; warnings may remain when intentional.
-4. Emit `[SPEC_READY]` and stop. Studio runs initial synchronization before Phase 2.
-5. During Phase 2, never edit managed `marcel-contract:start/end` comments; amend the contract
-   itself only under the Phase 2 exception rule in your instructions.
-6. Resolve `[CONTRACT]` differences in favor of the validated contract.
-7. Run `marcel app scaffold` after interface edits and `marcel app verify` before
-   tests/final response. Register handlers, queries, entities, and routes deliberately; scaffolding never
-   activates them automatically.
+Every change to what the app does follows these steps. Your own instructions may add to them or
+say who runs one, such as how approval arrives; follow them.
 
-For bug fixes, refactors, and layout-only changes, leave the file untouched, implement directly,
-and emit `[SPEC_UNCHANGED]`.
+**Phase 1, the contract.** Write no app code yet.
+
+1. Settle open questions with the user, then edit only `.studio/app-contract.json`.
+2. Run `marcel contract validate --json` and fix every error by JSON path; warnings may remain when
+   intentional.
+3. Describe the change to the user in plain words and wait for their approval.
+
+**Phase 2, the code.**
+
+4. Run `marcel app scaffold` first, unless its report is already in your prompt, and again after
+   interface edits. Register handlers, queries, entities, and routes deliberately; scaffolding never
+   activates them automatically.
+5. Resolve differences between code and contract in favor of the validated contract. Never edit
+   managed `marcel-contract:start/end` comments.
+6. Run `marcel app verify`, then the JVM and Scala.js tests (`tests` skill), and fix what fails.
+7. Run `marcel i18n translate` (`i18n` skill), unless your platform does it: a new text without a
+   catalog entry fails the app's build.
+
+A change that leaves the contract identical (bug fix, refactor, layout) needs no approval: leave the
+file untouched, implement directly, and finish with steps 6 and 7.
+
+**Amending the approved contract.** In Phase 2, amend it only when it is wrong, contradictory or
+infeasible on the framework. Keep the amendment minimal, preserve the user's original intent, and
+report what changed and why. Never amend to drop a requirement, weaken a rule or shrink behavior
+just to compile or finish: implement what you can and report the gap.
 
 ## Top level
 
@@ -45,8 +60,8 @@ required. Identity is one of:
 - `logged-in`: app users sign in before using the app.
 - `mixed`: the app has both public and signed-in journeys.
 
-Studio asks the operator to confirm login providers for `logged-in` and `mixed`. It never asks for
-providers for `public-only`.
+Which login methods a `logged-in` or `mixed` app offers is configuration of the running app, not
+the contract (`users-and-auth` skill).
 
 `accessPolicy` is the framework's app access, naming roles by `model.roles` id:
 
@@ -69,7 +84,8 @@ providers for `public-only`.
   (an invitation may carry none of them), and whom they manage: `nobody`,
   `within-assignable-roles` (people whose roles are all assignable), or `everyone`. Declare a
   role's authority once, and only when it invites or manages people.
-- `builderRoles` are the app roles the builder starts with. The builder always holds
+- `builderRoles` are the app roles the builder, the person who runs the app, starts with. The
+  builder always holds
   `marcel:admin`, which is never a contract role.
 - Admission is the framework's. Do not declare an entity (members, invitations, access
   requests) or a custom rule that decides who may use the app at all; `accessPolicy` holds that.
@@ -90,14 +106,14 @@ providers for `public-only`.
 - required `visibility`, no default: `public`, `authenticated` (every logged-in user reads every
   row: a decision, not a fallback), `owner` (only the `ownership` owner), `hidden` (no client), or
   `{"kind":"custom","rule":"<id>"}`; the named rule in `domains[].rules[]` must carry an `access`
-  enforcement and a `description` saying who reads which rows, which the coder implements as the
-  read rule and the reviewer checks the predicate against;
+  enforcement and a `description` saying who reads which rows, which the read rule implements and
+  a review checks the predicate against;
 - optional `unique`, `ownership`, `boundedness`, and `lifecycle`.
 
 Give each lifecycle transition an English `title` describing the business action,
 especially internal transitions without a command use case. For example, use
 `"title": "Confirm payment"`; `ref` remains the Scala command identifier.
-`marcel i18n translate` translates these labels for Studio's lifecycle view.
+`marcel i18n translate` translates these labels.
 
 The logged-in account is the system entity `user`. It is never declared in `model.entities`, and a
 field or argument typed `{"kind": "reference", "entity": "user"}` is the ONLY way to identify an
@@ -147,27 +163,24 @@ the same transaction, for example a cancellation transition requiring
 
 ## Structured requirements
 
-`.studio/structured-requirements.json` is extracted before you touch the contract, from the prompt,
-the Phase-1 answers and the approved proposal and **nothing else** — no contract, no code. Each entry
-carries a verbatim `quote`, what it is about, and a typed `value` whose kind is the name of the
+A workspace may carry `.studio/structured-requirements.json`: what the user asked for, extracted
+from the request, their answers and the approved proposal and **nothing else** — no contract, no
+code. No file means no extraction: skip this section and leave `satisfies` out. Each entry carries a verbatim `quote`, what it is about, and a typed `value` whose kind is the name of the
 contract facet that answers it: `allowed-values`, `min-time-before`, `min-time-after`,
 `exact-count`, `text-format`, `audience`, `numeric-bound`, `allowed-labels`, or `qualitative` for a
 clause with no measurable content.
 
-You do not have to open it: the Studio inlines the entries in your prompt, under
-`<extracted-requirements>`. **Use them**: a clause that says
+Read the entries, unless your prompt already carries them, and **use them**: a clause that says
 `{"kind":"allowed-values","values":[15,30,45,60,90],"unit":"minutes"}` is telling you to declare
 `allowedValues`, not a `min`/`max` range that also accepts 75. Nothing checks that you did — this
 is an input, not a gate — so the fidelity is yours to keep.
 
-An entry with an `open question` is one the Studio user has not settled. Put that question to them,
-in their words, in this turn's ```ask block, rather than picking a reading for them.
+An entry with an `open question` is one the user has not settled. Put that question to them, in
+their words, rather than picking a reading for them.
 
 **The file is READ-ONLY for you.** Never create, edit, reword or delete an entry, and never delete
-the file: it is the record of what the Studio user asked for. Editing it to match the contract is
-editing the question to match the answer. This is now enforced, not merely asked: the Studio
-fingerprints the file when it writes it and restores its own copy before the checkpoint if anything
-changed it. If an entry looks wrong, say so in your reply and leave it alone.
+the file: it is the record of what the user asked for. Editing it to match the contract is
+editing the question to match the answer. If an entry looks wrong, say so in your reply and leave it alone.
 
 Any element that owns a clause may carry `"satisfies": ["R-3"]` — entities, fields, use cases,
 command and query arguments, effects, rules and temporal rules all accept it. It is traceability: it
@@ -177,7 +190,7 @@ side by side later.
 ## Decisions
 
 `decisions` is a root array, and every entry records a choice the app's behaviour rests on that the
-Studio user's request did not make by itself. `kind` says which of the two lifecycles it has: a
+user's request did not make by itself. `kind` says which of the two lifecycles it has: a
 **deviation** is a disclosure you owe the user, a **resolution** is the record of a choice the
 approved proposal already showed them.
 
@@ -197,11 +210,12 @@ something else — record it, and say so in your reply, before the proposal is a
 `chosen` is either the value the app really delivers, or `{"kind": "dropped"}` when it simply does
 not do it. `qualitative` is not spellable there: it names a kind of clause, not something an app
 can deliver instead of a number. `satisfies` is non-empty — a deviation deviates from at least one
-clause.
+clause. Without the requirements file there is no clause to name: say in the proposal what the app
+will not deliver, and record the approved choice as a resolution. Never invent an `R-n`.
 
-A **resolution**: the request left a question open and the approved proposal answered it. The proposal ends
-in a **Decisões** section, one sentence per question it settled; **each of those sentences becomes
-exactly one resolution entry**, so the choice the app depends on is one the user approved rather
+A **resolution**: the request left a question open and the approved proposal answered it. State each
+settled question in the proposal in one sentence; **each of those sentences becomes exactly one
+resolution entry**, so the choice the app depends on is one the user approved rather
 than one made silently while the app is written.
 
 ```json
@@ -223,7 +237,7 @@ Give every decision a stable, unique kebab-case `id`, unique across both kinds: 
 identity, and it stays the same when the array or the `satisfies` list is reordered. `satisfies` is
 traceability to the user's clauses, never the decision's identity.
 
-The two reach the Studio user at different moments. A deviation is news to them, so it belongs in
+The two reach the user at different moments. A deviation is news to them, so it belongs in
 your reply before the proposal is approved. A resolution is not news — the proposal they approved already
 carried it — so writing the entry is all it needs.
 
@@ -340,7 +354,7 @@ requires a real authenticated identity and an owner, scoped, or custom rule.
 
 ## Mechanism checklist
 
-Before `[SPEC_READY]`, decide:
+Before proposing the contract, decide:
 
 - whether the app has no login, only signed-in journeys, or both in top-level `identity`; read
   `permissions-read-policy`;
@@ -375,8 +389,7 @@ steps, each with its own title, offset, and event refs. Never encode effects as 
 Effects are `create`, `update`, `delete`, `transition`, `emit-event`, or `request-effect`. Use
 structured `{min,max}` cardinality; omit `max` for unbounded many. Effects describe an allowed
 footprint, not arbitrary calculations in the handler. Give each `request-effect` an English
-`title` naming the concrete operation, such as "Create Stripe checkout". Studio translates this
-label for Integrations; the containing command's title describes a different action. Repeated
+`title` naming the concrete operation, such as "Create Stripe checkout"; the containing command's title describes a different action. Repeated
 request-effect refs across the contract share the same title. Translation keys are per command.
 
 ## Rules and diagrams

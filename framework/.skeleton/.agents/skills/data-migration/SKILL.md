@@ -177,9 +177,8 @@ override, not from `CommandPorts`.
    construction. Slugs should be lowercase snake_case identifiers (any
    string is accepted technically; convention matches the rest of the
    codebase).
-3. **Don't iterate millions of rows.** Migrations block boot, and the
-   App Supervision router fails an app that does not become healthy in
-   time. Keep the work proportional to the change.
+3. **Don't iterate millions of rows.** Migrations block boot, and a
+   host fails an app that does not become healthy in time. Keep the work proportional to the change.
 4. **Write `run` to be re-runnable.** Crash mid-write strands
    half-applied state with no marker (the next boot will retry).
    Defensive `run`: filter `db` for rows that still need the change,
@@ -251,15 +250,15 @@ val collapseEmployeeName: SchemaEvolution =
 
 A start field and an end field become one interval field (`startAt` and
 `endAt` into `period: DateTimeInterval`) through a `custom` step. Fold an
-existing pair only when the Studio user agrees to it, never on your own:
+existing pair only when the user agrees to it, never on your own:
 
 - **Ask first.** The fold runs on every stored event, and an update event
   carries only the fields whose value changed. A past edit that moved only
   the start or only the end reaches the fold with one endpoint, so after
   the release that row shows its span from before the edit. Older handlers
   are not in the code, so you cannot rule this out. Before writing the
-  fold, say this in plain words in an `ask` block and write it only when
-  the user accepts.
+  fold, say this to the user in plain words and write it only when
+  they accept.
 - **An optional end does not fold.** A row created without an end has
   nothing to fold, keeps no `period`, and stops decoding. A span that could
   be open is a start plus a lifecycle mark recorded later (`checkedOutAt`),
@@ -505,10 +504,9 @@ scala-cli test . --platform jvm     # spec passes
 scala-cli test . --platform scala-js
 ```
 
-End-to-end smoke (after App Supervision rebuilds the app):
+End-to-end smoke (after the app is rebuilt):
 1. With legacy rows in the log, boot once: the server log shows
-   `migration done name=… events=N duration=Mms`. Studio
-   "Casos" / "Entidades" reflects the new shape.
+   `migration done name=… events=N duration=Mms`.
 2. Restart: the log shows `migration skip name=… already-applied`. No
    new events.
 3. Any command that emits an event on `MigrationRecord` is rejected with

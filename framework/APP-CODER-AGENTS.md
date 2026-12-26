@@ -138,12 +138,12 @@
     person types in (`FormUi.duration(form, _.length, DurationUnit.Hours,
     ...)`, which takes `1,5`) and `fmt.duration(length.value)` shows it
     (`1 h 30 min`). Never store a duration as a `Long` count of minutes.
-  - **An existing start/end pair stays** until the Studio user agrees to
-    fold it. Folding can lose a past edit that moved only one end, so
-    Phase 1 asks before writing it. Once the fold is approved, follow the
-    `data-migration` skill, which repairs rows whose end is not after their
-    start. While approval is outstanding, a later step keeps the pair and
-    states the open decision in its `workSummary`.
+  - **An existing start/end pair stays** until the user agrees to fold it.
+    Folding can lose a past edit that moved only one end, so ask before
+    writing it. Once the fold is approved, follow the `data-migration`
+    skill, which repairs rows whose end is not after their start. While
+    approval is outstanding, keep the pair and state the open decision in
+    your final reply.
   - **Checking a booking against recurring hours** lifts the hours UP to
     instants and compares instants; NEVER pull the booking DOWN into
     `LocalTime`. A booking after midnight falls in the overnight hours
@@ -212,12 +212,14 @@ its body.
 
 > Need a framework **signature** (a primitive, `CommandSpec`/`Handler`
 > shape, a `TypedDb` query, `EventDraft`, `RefTo`, a `marcel.ui.*`
-> component, the Migration/access/invariant DSL)? In the framework
-> directory the system prompt lists as readable, find its area in the
+> component, the Migration/access/invariant DSL)? In the `framework/`
+> directory of the Marcel framework repository, find its area in the
 > index `API-CHEATSHEET.md` and read that one area file, or run
-> `rg <Symbol>` on its `api-cheatsheet/` directory. Open raw source only for a
-> worked example you can't reconstruct from the signature, reading a
-> single targeted range. Signatures come from these files, never from
+> `rg <Symbol>` on its `api-cheatsheet/` directory. The Marcel SDK has no
+> cheat-sheet: search the sources in its `framework/shared/` and
+> `framework/js/`. Otherwise open raw source only for a worked example you
+> can't reconstruct from the signature, reading a single targeted range.
+> Signatures come from these files, never from
 > decompiling framework artifacts (`javap`, jar contents, `.class`/`.tasty`).
 
 | User request                                                              | Skill              |
@@ -257,7 +259,7 @@ its body.
 | Rule constraining multiple rows: capacity/limit per parent, quota/stock sums, no-double-booking, cross-row consistency | `invariants`       |
 | Status enum with allowed moves (draft→submitted→approved), approval/order/ticket lifecycle | `workflow-state-machine` |
 | "Backfill data", "Migrate existing rows to point at a new entity"         | `data-migration`   |
-| User reports the app is broken / erroring / "not working" at runtime (your `runtime_logs` tool first) | `inspect-app-log`  |
+| User reports the app is broken / erroring / "not working" at runtime (read the recorded failures first) | `inspect-app-log`  |
 
 Most non-trivial requests combine multiple skills. Example: "add a
 chatbot" = `bootstrap-app` (or `create-entity`) + `external-effect` +
@@ -285,10 +287,10 @@ When touching `app.css.src`, `web/index.html`, or anything in `js/`, follow the
 `ui-design` skill. A polished app comes from a deliberate theme (tone,
 palette tokens, font pairing, radius) plus consistent use of the theme's
 type roles, semantic utilities, and `marcel.ui` components. Pick the tone
-and palette during round 1 of `bootstrap-app`. Styling lives in the views;
+and palette during discovery (`bootstrap-app`). Styling lives in the views;
 never an app stylesheet in `app.css.src`. Edit `web/index.html` only for
 document metadata, `<html>` theme attributes, and font links.
-Never edit `tailwind.config.js` or generated `web/app.css` — the Atelier
+Never edit `tailwind.config.js` or generated `web/app.css` — the build
 owns and overwrites both.
 
 ## Frontend auth gates are framework-owned
@@ -353,13 +355,10 @@ the signed-in user's name). A missing logout is a bug. See
 `users-and-auth`.
 
 Which login METHODS the app offers (email/password, Google, GitHub) is
-operator config chosen in the Studio. It is never app code or your decision.
-For a new app, AppContract `identity` is `public-only`, `logged-in`, or `mixed`.
-Studio asks the operator to confirm providers after a proposal whose identity
-is `logged-in` or `mixed`, and skips provider configuration for `public-only`.
-The plan Coder's system prompt says when to flag a provider change; no
-other step flags one. Never hand-roll OAuth, provider buttons or password
-reset. The framework owns them. See `users-and-auth`.
+operator config, set where the app runs. It is never app code.
+For a new app, AppContract `identity` is `public-only`, `logged-in`, or `mixed`;
+a `public-only` app needs no login method. Never hand-roll OAuth, provider
+buttons or password reset. The framework owns them. See `users-and-auth`.
 
 ## App authorization
 
@@ -648,8 +647,8 @@ only `open-sign-up` opens `POST /__marcel/auth/register`. The framework serves
 the whole entry flow, its waiting and decision screens and the People page; the
 app builds none of these screens or entities, and app UI that offers people
 management links there with `Link(NativePage.People)` (`frontend-tyrian`,
-"Framework pages"). The Studio
-grants its `builderRoles` plus `marcel:admin` to the builder's own Studio
+"Framework pages"). A one-time
+bootstrap call grants its `builderRoles` plus `marcel:admin` to the builder's
 email, in every entry mode. `marcel app scaffold` generates the policy into
 `shared/ContractAccess.scala`, which `AppMain` receives as a `given`, and the
 contract's record kinds and reference policies into
@@ -674,7 +673,7 @@ The `marcel` prefix is **reserved for framework scopes** (an app enum case
 shadowing it fails boot); the one reserved scope today is
 `PermissionScope.MarcelAdmin` (`marcel:admin`). It gates the framework
 `/__marcel/admin/` routes except `/__marcel/admin/access`, which answers only
-App Supervision. It decides access applications while the contract declares
+a hosting supervisor. It decides access applications while the contract declares
 no approvers, and the builder always holds it.
 
 ### Public creation; authenticated changes
@@ -866,20 +865,15 @@ field, a schema enum with no `EnumCopy`, and a `t`/`tn`/`fmt` in a field
 evaluated at construction (`val title = t(Copy.x)` on an object — use `def`)
 are all BUILD errors at the call site.
 
-**You do not translate.** `marcel i18n translate` reconciles `web/i18n/pt-BR.json`
+**You do not translate by hand.** `marcel i18n translate` reconciles `web/i18n/pt-BR.json`
 against `app.Copy.definitions` — scaffolding what is missing, pruning what no
 definition asks for — and does the same for `.studio/app-contract.pt-BR.json`,
-then fills every `null` through a model. The Studio owns both runs: after
-a contract proposal it captures the proposed contract and translates it in your
-workspace, then restores the workspace to its baseline; the build gate runs
-the full `marcel i18n translate --jar <candidate>` after packaging. So do not
-run `translate`: your shell reaches the translator, and every run is a model
-call whose work the Studio already does. Run it only when a Studio
-message asks you to fix the ContractTranslation, or for wording the user
-dictated word for word: run `translate` to create its entry, then overwrite
-that entry's value with the exact wording (`translate` never overwrites a
-value). Both `marcel i18n` commands need `--jar PATH` or `--contract-only`.
-Never fill values by hand otherwise.
+then fills every `null` through a model when `ANTHROPIC_API_KEY` is set. Run
+it once the change is finished, because every run with a key is a paid model
+call. For wording the user dictated word for word, run `translate` to create
+its entry, then overwrite that entry's value with the exact wording
+(`translate` never overwrites a value). Both `marcel i18n` commands need
+`--jar PATH` or `--contract-only`; the `i18n` skill has the commands.
 `marcel i18n check` is the build's translation gate and reads only those two JSON files — it never compiles and never
 reads a line of your code; a full run reads the manifest out of the PACKAGED
 jar, so it needs `--jar PATH`. What fails it is a definition with no entry, a
@@ -1499,12 +1493,11 @@ upward** — the `Effect` macro rejects async return types. If the
 handler body throws, the runtime turns it into a `HANDLER_THREW`
 rejection and persists nothing. The HTTP response carries the code and a
 fixed generic message only — the exception class, message and stack go to
-the app log and the incident ring, so debug a throw with your `runtime_logs`
-tool, which returns those incidents with stack traces, never from the
-browser's network tab. Every public `_!` call is traced
+the app log and the incident feed, so debug a throw from those
+(`inspect-app-log` skill), never from the browser's network tab. Every public `_!` call is traced
 automatically (per-call log line + a record with args/result JSON that the
-running app serves to the Studio Integrações tab; production keeps it only
-until the app restarts or is published again). A `_!` body reads its
+running app serves to `marcel:admin` holders; it lives on local disk, so a
+host that discards the disk loses it on restart). A `_!` body reads its
 retry-stable idempotency key from its named write capability
 (`using write: NonIdempotentWriteEffect`, then `write.idempotencyKey`); a
 command handler holds only `ReadEffect`, which carries none.
@@ -1645,7 +1638,7 @@ before verification; Slack signs its POST, so that one is verified
 first) — it never reaches the handler and never appends to the log. A
 wrong Meta verify token is 403, an unbound one 500, and a signed Slack
 handshake with no challenge value 400; `/__marcel/schema` reports each webhook's
-`handshake` so the Studio can tell the user what the dashboard will do.
+`handshake`, which tells you what the provider dashboard will do.
 Direction matters: OUTBOUND calls the app makes go through
 effect ports (`external-effect`/`tracked-effect`); this is only for
 calls the provider makes to us. See the `inbound-webhook` skill for the
@@ -1960,10 +1953,11 @@ Common idioms forced by these:
 
 ## Library documentation (Context7)
 
-The Context7 MCP server is wired into your runtime. Use it whenever you
-have any doubt about API, syntax, or behavior of Tyrian, Scala 3,
-Scala.js, or Scala CLI. **Tyrian in particular: always check Context7 —
-your training data is outdated and the API changes between versions.**
+Use the Context7 MCP server whenever you have any doubt about API, syntax,
+or behavior of Tyrian, Scala 3, Scala.js, or Scala CLI. When it is not among
+your tools, read the library's own documentation site instead. **Tyrian in
+particular: always check — your training data is outdated and the API changes
+between versions.**
 
 - **`query-docs`** — the one you usually want.
   - `libraryId` (string, required): e.g. `/websites/tyrian_indigoengine_io`.
@@ -1984,33 +1978,25 @@ Pre-resolved IDs:
 | Scala CLI | `/virtuslab/scala-cli` |
 
 **Forbidden workarounds.** Do NOT use `javap`, `jar tf`, `scaladoc -d`,
-or grepping Coursier's cache to discover Tyrian/Scala APIs. Call
-`query-docs` first. Introspection is fine only for libraries Context7
+or grepping Coursier's cache to discover Tyrian/Scala APIs. Read the
+documentation first. Introspection is fine only for libraries Context7
 doesn't cover (e.g. Playwright Java).
 
 ## 2-phase flow
 
-The main phase of a request follows the spec-first workflow described in
-the plan Coder's system prompt: **PHASE 1 (CLARIFY + PROPOSE) → PHASE 2
-(IMPLEMENT)**. A change that leaves the contract identical takes the short
-path and needs no approval; that prompt owns the Phase 1 procedure. Only
-Phase 1 asks the user. Every later step (Phase 2, a framework upgrade, or a
-build, contract, review, or completeness fix) never clarifies, proposes, or
-asks; it states a decision only the user can make in its Coder Reply's
-`workSummary`.
-
-Phase 2 implements an approved contract inlined in its prompt. Studio has
-already run the initial `marcel app scaffold` and includes its `[CONTRACT]`
-report. Resolve conflicts in favor of the validated contract, register
-handlers/routes deliberately, never edit managed comment blocks, and run
-`marcel app verify` before finishing.
+A change to what the app does follows a contract-first workflow: **PHASE 1
+(CLARIFY + PROPOSE) → PHASE 2 (IMPLEMENT)**. The `app-contract` skill's
+"Workflow" has the steps, the changes that skip Phase 1, and the rule for
+amending an approved contract. Your own instructions may add steps to it,
+such as how to ask questions or how approval arrives; follow them. In Phase 2,
+a decision only the user can make goes in your final reply.
 
 `marcel contract validate`, `marcel app verify`, a successful compile, and green
 tests each prove only their bounded structural or test assertions; none proves
 functional completeness by itself. If Phase 2 discovers a requested behavior
 missing from AppContract, do not silently omit it, add untracked behavior, or
-claim completion — amend the contract under the Phase 2 exception rule in your
-instructions, or report the gap.
+claim completion — amend the contract under that skill's rule, or report the
+gap.
 
 The skills below describe **what to edit in `app-contract.json`** for each
 kind of change (Phase 1 proposal) and **what code to write in Phase 2**

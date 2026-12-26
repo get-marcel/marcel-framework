@@ -1,14 +1,13 @@
 ---
 name: "app-assets"
-description: "Use when the user attaches/uploads a file in chat (an `[UPLOAD]` note lists paths under `.studio/uploads/`), or asks to use a logo, image, icon, font, screenshot, or design mockup. Covers the two kinds of uploads — reference-only mockups (HTML/JSX → translate to Tyrian, never bundle) vs real assets (image/font/icon → promote into `web/assets/`, reference as `/assets/<name>`) — and how the framework serves promoted assets."
+description: "Use when the user gives you a file for the app, or asks to use a logo, image, icon, font, screenshot, or design mockup. Covers the two kinds of files — reference-only mockups (HTML/JSX → translate to Tyrian, never bundle) vs real assets (image/font/icon → promote into `web/assets/`, reference as `/assets/<name>`) — and how the framework serves promoted assets."
 ---
 
-# app-assets — uploads, mockups, and promoting assets
+# app-assets — mockups, promoting assets, and runtime uploads
 
-A file the user drops in the chat lands in the app workspace at
-`.studio/uploads/<name>`. You'll see it announced in an `[UPLOAD]` note
-at the top of the user turn. **Read the file before acting.** What you
-do next depends on which of two kinds it is.
+The user gives you a file: attached to the conversation, or already in the
+workspace (`.studio/uploads/` when a tool put it there). **Read the file
+before acting.** What you do next depends on which of two kinds it is.
 
 ## 1. Reference-only: design mockups
 
@@ -20,14 +19,13 @@ frontend is Scala.js + Tyrian — you cannot drop React/HTML into it.
 - **Translate** it into Tyrian pages/views following the
   `frontend-tyrian` and `ui-design` skills.
 - **Do NOT** copy the mockup file into `web/` or anywhere in the app
-  source. It stays in `.studio/uploads/` as a reference and is never
-  served or bundled.
+  source. It is a reference, never served or bundled.
 
 ## 2. Real assets: images, fonts, icons
 
 A logo, hero image, icon, or font is part of the app. To make it live:
 
-1. **Copy** it from `.studio/uploads/<name>` into `web/assets/<name>`
+1. **Copy** it into `web/assets/<name>`
    (create `web/assets/` if missing). Keep a clean, lowercase filename.
 2. **Reference** it by URL `/assets/<name>` — the framework serves
    everything under `web/assets/` at that path. Examples:
@@ -38,7 +36,7 @@ A logo, hero image, icon, or font is part of the app. To make it live:
 
 Nested paths work: `web/assets/img/hero.svg` → `/assets/img/hero.svg`.
 
-A third-party JavaScript library is not an upload: its UMD build goes to
+A third-party JavaScript library is not such a file: its UMD build goes to
 `web/assets/vendor/<lib>@<version>.min.js` behind a typed facade — the
 `js-integration` skill.
 

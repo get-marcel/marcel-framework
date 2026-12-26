@@ -13,7 +13,7 @@ Two questions, two kinds of test:
 - **"does the use case work?"** — a **scenario test** (Layer 0). It runs the
   whole app: the real command pipeline, the real writer, the real projection,
   the real jobs and effects, on a clock the test moves. This is what proves a
-  use case, and it is the test the publish gate cares most about.
+  use case, and it is the test that matters most.
 - **"is this piece right?"** — a **unit test** (Layers 1-5). Validation rules,
   optimistic hints, page updates, the pure helpers around a port's `_!`, and
   the specific reasons a rule rejects an operation.
@@ -33,24 +33,32 @@ scala-cli test . --platform jvm
 scala-cli test . --platform scala-js
 ```
 
-The Atelier supplies the framework UI runtime to Node automatically. In a
-standalone developer shell, preload it before running Scala.js tests that
-render UI components:
+`scala-cli` needs its power mode (`scala-cli config power true`) and the
+framework's libraries. With the Marcel SDK, point it at the ones the SDK
+carries:
 
 ```bash
-NODE_OPTIONS="--require=\"$PWD/.framework-sources/jvm/resources/marcel-ui/runtime.js\"" \
+export COURSIER_REPOSITORIES="ivy2Local|central|file:///path/to/marcel-sdk/sdk/maven"
+```
+
+Page tests that render UI components need the framework's UI runtime
+preloaded in Node. A platform may supply it. Otherwise unpack it from the
+framework jar once and set it for the Scala.js run:
+
+```bash
+unzip -o /path/to/marcel-sdk/sdk/maven/dev/marcel/marcel-framework_3/*/marcel-framework_3-*.jar \
+  marcel-ui/runtime.js -d data
+NODE_OPTIONS="--require=\"$PWD/data/marcel-ui/runtime.js\"" \
   scala-cli test . --platform scala-js
 ```
 
 (`test` compiles first internally — don't run standalone `compile`
 before `test`, you'll wait through the same compile twice.)
 
-⚠️ **Never end a turn with a red test.** Both commands must pass before
-the work is done. The publish gate re-runs the full suite — scenario tests
-included — after your turn and blocks the app update on any failure, feeding
-the failing test names and their failure text back to you. Treat it as a
-backstop: run the commands yourself and fix
-failures before finishing. If a test still fails after your best
+⚠️ **Never finish with a red test.** Both commands must pass before
+the work is done. The app's build runs the JVM suite again — scenario tests
+included — and stops on any failure. Treat it as a backstop: run both
+commands yourself and fix failures before finishing. If a test still fails after your best
 effort, say so explicitly instead of implying success.
 
 ## Layer 0 — Scenario tests (`test/ScenarioSpec.scala`)
@@ -1105,5 +1113,4 @@ as done:
    deny-side tests for the rules it declares (see the mapping above).
 
 Then run `scala-cli test . --platform jvm` and
-`scala-cli test . --platform scala-js`. Both must pass — the publish
-gate re-runs both and blocks the app update on any failure.
+`scala-cli test . --platform scala-js`. Both must pass.
