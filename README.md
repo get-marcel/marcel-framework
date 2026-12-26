@@ -13,8 +13,8 @@ Marcel is in early development, and its interfaces change without notice.
 ## Make an app
 
 You need macOS or Linux, Java 21 or newer,
-[scala-cli](https://scala-cli.virtuslab.org/install), `curl`, `unzip` and
-Docker. Download the SDK from the
+[scala-cli](https://scala-cli.virtuslab.org/install), `curl`, `unzip`, `openssl`
+and Docker. Download the SDK from the
 [latest release](https://github.com/get-marcel/marcel-framework/releases/latest)
 and create an app:
 
@@ -30,8 +30,11 @@ docker run --rm -p 8080:8080 -v my-app:/data \
 ```
 
 Open <http://localhost:8080/>. The first build takes a few minutes, because it
-downloads libraries. To make the app yours, open its folder in a coding agent and
-say what it should do.
+downloads libraries. For a real app, keep one secret: the command makes a new one
+each time, which signs everyone out.
+
+To make the app yours, open its folder in a coding agent and say what it should
+do.
 
 [`infra/app-sdk/README.md`](infra/app-sdk/README.md) says more about the SDK, and
 [`infra/app-image/README.md`](infra/app-image/README.md) covers hosting. The guide
@@ -41,7 +44,7 @@ is in `docs/`: clone the repository and open `docs/index.html` in a browser.
 
 [`AGENTS.md`](AGENTS.md) holds the rules for people and agents, and
 [`CONTRIBUTING.md`](CONTRIBUTING.md) says how to take part. Building needs Java 21
-or newer, sbt and scala-cli.
+or newer, sbt, scala-cli and Python 3.
 
 | Path          | Contents                                                      |
 | ------------- | ------------------------------------------------------------- |

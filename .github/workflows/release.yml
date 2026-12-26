@@ -1,8 +1,11 @@
 name: release
 
-# Builds and tries the SDK, then leaves a draft release for a person to publish.
+# A person publishes the draft; this workflow never does.
 on:
   workflow_dispatch:
+
+concurrency:
+  group: release-${{ github.ref }}
 
 permissions:
   contents: read
@@ -34,7 +37,7 @@ jobs:
           retention-days: 7
 
   try:
-    name: follow the README without the repository
+    name: create and open an app without the repository
     needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -81,6 +84,16 @@ jobs:
       - name: create the draft
         run: |
           version="$(tar -xzOf marcel-sdk.tar.gz marcel-sdk/framework/version.txt)"
-          gh release create "v$version" marcel-sdk.tar.gz --draft \
+          tag="v$version"
+          same_tag="$(gh api --paginate "repos/$GH_REPO/releases" --jq \
+            ".[] | select(.tag_name == \"$tag\") | if .draft then .id else \"published\" end")"
+          if grep -qx published <<< "$same_tag"; then
+            echo "::error::$tag is already published. Bump framework/version.txt."
+            exit 1
+          fi
+          for draft_id in $same_tag; do
+            gh api -X DELETE "repos/$GH_REPO/releases/$draft_id"
+          done
+          gh release create "$tag" marcel-sdk.tar.gz --draft \
             --target "$GITHUB_SHA" --title "Marcel $version" \
-            --notes "To install it and create an app, follow the [README](https://github.com/$GH_REPO/blob/v$version/README.md)."
+            --notes "To install it and create an app, follow the [README](https://github.com/$GH_REPO/blob/$tag/README.md)."
