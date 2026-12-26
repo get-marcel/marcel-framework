@@ -1,4 +1,4 @@
-/** `.framework-sources/` is a symlink managed by App Supervision that points at the repo's
+/** `.framework-sources/` is a symlink the app build creates to the framework's
  *  `framework/` directory. Tailwind follows the symlink so utility classes used inside framework
  *  components (`bg-destructive` in the error banner, marcel.ui.* variants, ...) make it into
  *  this app's `web/app.css`. Without the framework scan, those classes appear in the rendered

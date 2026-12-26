@@ -530,7 +530,7 @@ class S3EventLogSpec extends CatsEffectSuite:
         )
       )
       wiped <- refusing
-        .fencedWipePrefix(uuid, "app-supervision", ttlMs = 100)
+        .fencedWipePrefix(uuid, "supervisor", ttlMs = 100)
         .timeout(5.seconds)
         .attempt
       segments <- ops.list(uuid).map(_.filter(_.contains("/seg-")))
@@ -551,7 +551,7 @@ class S3EventLogSpec extends CatsEffectSuite:
       before <- ops.list(uuid)
       // reset/delete fence + wipe (the setup lease is long expired vs the wall clock fencedWipePrefix
       // reads, so it CAS-acquires the next epoch immediately, then wipes everything).
-      _ <- log.fencedWipePrefix(uuid, "app-supervision", ttlMs = 100)
+      _ <- log.fencedWipePrefix(uuid, "supervisor", ttlMs = 100)
       after <- ops.list(uuid)
       // A's ship fiber, still holding the epoch-1 HEAD etag, finds HEAD wiped: S3 answers 404.
       zombie <- log.advanceHead(uuid, h0, lastSeq = 2)

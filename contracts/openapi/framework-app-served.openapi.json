@@ -2607,7 +2607,7 @@
       },
       "SupervisorOnlyResponse" : {
         "title" : "SupervisorOnlyResponse",
-        "description" : "Only App Supervision's token may call the route; no signed-in user may.",
+        "description" : "Only the supervisor's token may call the route; no signed-in user may.",
         "type" : "object",
         "required" : [
           "error"

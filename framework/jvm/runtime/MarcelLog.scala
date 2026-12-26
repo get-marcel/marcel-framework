@@ -2,9 +2,9 @@ package marcel.runtime
 
 import cats.effect.IO
 
-/** Single sink for runtime/server log lines. Plain `IO.println` to keep it visible in the Code
-  * Runner stdout (which is what the user tails during dev). The `name` is the app name; when
-  * present (App Supervision mode) lines are tagged `[marcel:<name>]`, otherwise just `[marcel]`.
+/** Single sink for runtime/server log lines. Plain `IO.println`, so the lines reach the process
+  * output. The `name` is the app name; when present lines are tagged `[marcel:<name>]`, otherwise
+  * just `[marcel]`.
   */
 object MarcelLog:
   def line(name: Option[String], msg: String): IO[Unit] =

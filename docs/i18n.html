@@ -38,7 +38,7 @@ gettext there is no <code>.po</code> toolchain — the catalog is plain JSON the
 <tr>
   <td><code>.studio/app-contract.&lt;locale&gt;.json</code></td>
   <td>the AppContract's translatable text, keyed by stable contract id</td>
-  <td>the Studio only — the runtime never opens it</td>
+  <td>a platform that shows the contract in the user's language — the runtime never opens it</td>
 </tr>
 </table>
 
@@ -351,8 +351,8 @@ marcel i18n translate --contract-only [--json]</code></pre>
 
 <p>
 Exactly one of <code>--jar PATH</code> and <code>--contract-only</code> is required. Which artifact
-was just built is the caller's knowledge — guessing between <code>data/app.jar</code> and an
-atelier's build output is how a stale jar gets reported as the truth.
+was just built is the caller's knowledge — guessing between <code>data/app.jar</code> and another
+build's output is how a stale jar gets reported as the truth.
 </p>
 
 <p>

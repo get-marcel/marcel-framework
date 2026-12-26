@@ -879,7 +879,7 @@ class EffectReconciliationSpec extends CatsEffectSuite:
         soleEffect(state).id,
         resolution,
         "checked the provider dashboard",
-        FrameworkPrincipal.StudioAdmin
+        FrameworkPrincipal.SupervisorAdmin
       )
     )
 

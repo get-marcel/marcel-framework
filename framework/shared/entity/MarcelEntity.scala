@@ -156,10 +156,10 @@ final class ownedBy(field: String) extends scala.annotation.StaticAnnotation
 
 /** Class-level annotation declaring this entity as framework-owned (a "system entity").
   *
-  * System entities are hidden from admin UIs (Studio "Entidades" tab) and command handlers cannot
-  * emit events touching them — only internal framework paths can (e.g. boot-time
-  * `runPendingMigrations` writing `MigrationRecord` markers). Apps should never declare a system
-  * entity in their own Schema; the framework owns the contract.
+  * System entities are hidden from admin UIs and command handlers cannot emit events touching them
+  * — only internal framework paths can (e.g. boot-time `runPendingMigrations` writing
+  * `MigrationRecord` markers). Apps should never declare a system entity in their own Schema; the
+  * framework owns the contract.
   *
   * The macro reads this annotation at compile time and sets `EntityDef.system = true`.
   */

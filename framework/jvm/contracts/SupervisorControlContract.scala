@@ -81,7 +81,7 @@ object PromotionFailedResponse:
       case _: PromotionFailure.OutcomeUnknown => PromotionFailureCode.OutcomeUnknown
       case _: PromotionFailure.WriterFailed => PromotionFailureCode.WriterFailed)
 
-// Supervisor endpoints; they need marcel:admin or App Supervision's token.
+// Supervisor endpoints; they need marcel:admin or the supervisor's token.
 object SupervisorControlContract:
 
   private val adminEndpoint

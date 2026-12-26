@@ -42,9 +42,9 @@ final case class Locales private (default: Locale, supported: NonEmptyList[Local
     locale == Locale.En || supported.exists(_ == locale)
 
   /** The same app shown in `locale` instead of its declared default, when it can render it at all.
-    * One caller: `MARCEL_LOCALE`, which the Studio test gate sets to `en` so Playwright asserts the
-    * English copy the coder actually wrote instead of translations it has never seen. An
-    * unrenderable locale leaves the declaration untouched.
+    * One caller: `MARCEL_LOCALE`, which the app build's test step sets to `en` so Playwright
+    * asserts the English copy the coder actually wrote instead of translations it has never seen.
+    * An unrenderable locale leaves the declaration untouched.
     */
   def shownIn(locale: Locale): Locales =
     if !canRender(locale) then this

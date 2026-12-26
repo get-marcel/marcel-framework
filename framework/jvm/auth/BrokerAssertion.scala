@@ -15,10 +15,10 @@ import java.security.interfaces.RSAPublicKey
 import java.security.spec.X509EncodedKeySpec
 import java.util.Base64
 
-/** The verified identity carried by a Marcel-Cloud broker assertion. The broker (studio) runs the
-  * upstream OAuth (Google/GitHub), then mints a short-lived RS256 JWT — the "assertion" — asserting
-  * "this person owns `email` at `provider` with stable id `subjectId`". The app verifies the
-  * assertion against the broker's public key and turns it into a local `User`.
+/** The verified identity carried by a broker assertion. The broker runs the upstream OAuth
+  * (Google/GitHub), then mints a short-lived RS256 JWT — the "assertion" — asserting "this person
+  * owns `email` at `provider` with stable id `subjectId`". The app verifies the assertion against
+  * the broker's public key and turns it into a local `User`.
   */
 final case class BrokerIdentity(provider: String, subjectId: String, email: String)
 
@@ -86,10 +86,10 @@ object BrokerAssertion:
         else if msg.contains("audience") then Left(Error.WrongAudience)
         else Left(Error.BadSignature)
 
-/** Parses the broker's RSA public key from the PEM/Base64 form App Supervision injects via
-  * `MARCEL_BROKER_PUBLIC_KEY`. Accepts either a full PEM block (`-----BEGIN PUBLIC KEY-----` ...)
-  * or the bare Base64 of the X.509 SubjectPublicKeyInfo DER. Throws on a malformed key — a
-  * misconfigured broker key should fail app boot loudly, not silently disable social login.
+/** Parses the broker's RSA public key from the PEM/Base64 form in `MARCEL_BROKER_PUBLIC_KEY`.
+  * Accepts either a full PEM block (`-----BEGIN PUBLIC KEY-----` ...) or the bare Base64 of the
+  * X.509 SubjectPublicKeyInfo DER. Throws on a malformed key — a misconfigured broker key should
+  * fail app boot loudly, not silently disable social login.
   */
 object BrokerKeys:
   def parsePublicKey(pemOrBase64: String): RSAPublicKey =

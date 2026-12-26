@@ -3,15 +3,13 @@
 Loaded when you work inside `framework/`. Repo-wide principles and
 conventions live in the root `AGENTS.md` and still apply.
 
-**Not to be confused with `framework/APP-CODER-AGENTS.md`.** That one is not for
-you: it is the reference + skill router inlined into the Studio's coder
-system prompt, addressed to the agent that writes *apps on top of* Marcel. This file is
-for whoever changes the framework itself.
+**Not to be confused with `framework/APP-CODER-AGENTS.md`.** That one is not for you: it is the
+reference + skill router for the agent that writes *apps on top of* Marcel. This file is for
+whoever changes the framework itself.
 
 ## Scala conventions
 
-These conventions apply to all repository Scala in `framework/`,
-`app-supervision/`, and `marcel-cli/`.
+These conventions apply to all repository Scala.
 
 - **Use Scala 3 syntax.** Use indentation, `if then else`, and
   `for ... yield`, without braces around control structures.
@@ -114,28 +112,22 @@ imports.
   `ProductSchemas`. Tapir is a dependency of
   `frameworkJvmSettings` in `project/FrameworkBuild.scala` only: code under `shared/` and `js/` never
   imports `sttp.tapir`, so it stays out of every Scala.js bundle.
-- **App server paths:** routes that only Marcel calls live under
-  `/__marcel/`. Only the `/auth/<page>` HTML pages, `/webhooks/<name>` and
-  `/assets/**` live outside it, because people and providers open those URLs.
+- **App server paths:** routes that only the framework's own clients and a supervisor call live
+  under `/__marcel/`. Only the `/auth/<page>` HTML pages, `/webhooks/<name>` and `/assets/**` live
+  outside it, because people and providers open those URLs.
   `framework/test/ReservedNamespacesSpec.scala` enforces both rules.
-- **App-served contract endpoints** (endpoints the platform calls on an app):
-  each is a Tapir endpoint beside its route (`auth/BootstrapContract.scala`,
-  `SchemaContract.scala`, `SupervisorControlContract.scala`,
-  `AccessOverviewContract.scala`), served
-  through `AppServedContract.routes`, or `actorRoutes` when the endpoint
-  reads the signed-in actor, and listed in
-  `AppServedContract.documentedEndpoints`, which `./generate-contracts.sh`
-  renders as `contracts/openapi/framework-app-served.openapi.json`. Its DTOs
-  describe the wire apps send, and the controller and router decode app
-  responses with them; the router reads `/__marcel/schema` into its narrower
-  `CachedSchema`. Every route that requires `marcel:admin`, DSL or Tapir,
-  takes its error responses from `AdminAccessContract`. A JSON request body
-  uses `JsonRequestBody`, whose 400 messages match the floor apps, which
-  decode with http4s. Apps stay pinned, so load
-  `.agents/skills/cross-service-breaking-changes/SKILL.md` before changing
-  one: the floor payloads in `contracts/floor/` must keep decoding. Give each
-  new status or variant an example in
-  `framework/test/AppServedContractConformanceSpec.scala`.
+- **App-served contract endpoints** (endpoints a supervisor calls on an app): each is a Tapir
+  endpoint beside its route (`auth/BootstrapContract.scala`, `SchemaContract.scala`,
+  `SupervisorControlContract.scala`, `AccessOverviewContract.scala`), served through
+  `AppServedContract.routes`, or `actorRoutes` when the endpoint reads the signed-in actor, and
+  listed in `AppServedContract.documentedEndpoints`, which `./generate-contracts.sh` renders as
+  `contracts/openapi/framework-app-served.openapi.json`. Its DTOs describe the wire apps send, and
+  a supervisor decodes app responses with them. Every route that requires `marcel:admin`, DSL or
+  Tapir, takes its error responses from `AdminAccessContract`. A JSON request body uses
+  `JsonRequestBody`, whose 400 messages match the floor apps, which decode with http4s. Apps stay
+  pinned, so load `.agents/skills/cross-service-breaking-changes/SKILL.md` before changing one:
+  the floor payloads in `contracts/floor/` must keep decoding. Give each new status or variant an
+  example in `framework/test/AppServedContractConformanceSpec.scala`.
 - **`framework/shared/extras/`** (`marcel.extras.<area>`, cross jvm+scala-js):
   `marcel-extras` — domain-flavored helpers that recur across apps but are not
   a boundary every app crosses. **Two rules**, enforced by
@@ -250,49 +242,42 @@ corruption failure before the strongest durability claim is justified.
 
 ## Versioning (`version.txt`) + publishing + app upgrades
 
-`framework/version.txt` is the **framework's semver**. An app's framework version is
-that of its live checkpoint (`checkpoints.framework_version`), recorded from the
-framework the Atelier linked for the build. The controller never builds an app.
-A deployment starts its own checkpoint as a candidate; every other start runs the
-latest live deployment. The version therefore moves only through a deployment of a
-new checkpoint, such as a framework-upgrade Turn's. A breaking framework deploy therefore
-doesn't touch an app that's already running.
+`framework/version.txt` is the **framework's semver**. An app is pinned to the version it was
+built with, so a framework release never touches an app that is already running; the version moves
+only when the app is rebuilt.
 
 - **When to bump:** every change to the paths `framework-version.sh inputs`
   lists, comments and internal refactors included: CI fails such a PR when
   `version.txt` is unchanged (`check-version-bump.sh`). Choose the part by the
   effect on generated apps: **major** = breaking, **minor** =
   backward-compatible feature, **patch** = fix or no app-visible change.
-- **Why:** a published version is immutable. `infra/publish-framework.sh`
-  records `framework-version.sh fingerprint` per version and fails a deploy
-  whose version is already published with other content.
+- **Why:** a published version is immutable. A publisher compares
+  `framework-version.sh fingerprint` with the one it recorded for that version and refuses other
+  content.
 - **The jar carries its version.** Every framework artifact (Maven, the prebuilt
   `marcel-framework-{jvm,js}.jar`, local builds) contains the resource
-  `marcel/framework-version.txt`: `X.Y.Z` for CI, Maven, Atelier image and deploy builds
-  (`--release`), `X.Y.Z+dev.<hash>` for local ones (`--dev`). `framework/scripts/framework-version.sh`
-  owns it; its usage lists the subcommands. Build scripts call its `package` and `publish`
-  instead of sbt's `packageBin` and `publish`, which would leave the resource out,
-  and its `print` for the version a tree derives. The dev hash covers the content of `inputs`,
-  ordered by path, so equal sources hash equally on any machine. `inputs` lists the framework
-  sources and the build definition. App assemblies include the resource,
-  and `marcel app verify` rejects an app that ships its own. `marcel.server.FrameworkVersion`
-  (`Release | Dev`) parses it; the runtime stamps state snapshots with
-  `FrameworkVersion.embedded` and ignores one written by another version.
-- **The app project template.** `app-project/` holds the `project.scala`, `jvm/project.scala`
-  and `js/project.scala` of an app workspace; each platform template has one
-  `@FRAMEWORK_VERSION@` placeholder in `using dep "dev.marcel::marcel-framework::..."`. The
-  published POM supplies the dependencies, so the framework version alone fixes the build
-  environment, and the template is one of `inputs`. The files end in `.template` so that no
-  build reads them as sources. `framework-version.sh render --release|--dev <absolute workspace>`
-  renders it for the version it derives from the tree, and `render-pinned <version> <workspace>`
-  for a given release or dev version. `scripts/check-app-project-resolution.sh --release|--dev`
-  compiles a rendered probe app on both platforms. The builders that render it are
-  `infra/build-app.sh`, `test-skeleton.sh`, `marcel-cli/smoke-assembly.sh`,
-  `scripts/check-skill-snippets.sh` and the Atelier (`studio/atelier-server/framework-link.ts`
-  and `infra/atelier/warm-skeleton.sh`).
-  `framework-version.sh publish --dev --local` publishes both platforms to ivy-local
-  (`MARCEL_IVY2_HOME` moves its root), and `publish --release|--dev <dir>` to a Maven directory;
-  both skip a complete publication and end with the published version on the last line.
+  `marcel/framework-version.txt`: `X.Y.Z` for release builds (`--release`), `X.Y.Z+dev.<hash>` for
+  local ones (`--dev`). `framework/scripts/framework-version.sh` owns it; its usage lists the
+  subcommands. Build scripts call its `package` and `publish` instead of sbt's `packageBin` and
+  `publish`, which would leave the resource out, and its `print` for the version a tree derives.
+  The dev hash covers the content of `inputs`, ordered by path, so equal sources hash equally on
+  any machine. `inputs` lists the framework sources and the build definition. App assemblies
+  include the resource, and `marcel app verify` rejects an app that ships its own.
+  `marcel.server.FrameworkVersion` (`Release | Dev`) parses it; the runtime stamps state snapshots
+  with `FrameworkVersion.embedded` and ignores one written by another version.
+- **The app project template.** `app-project/` holds the `project.scala`, `jvm/project.scala` and
+  `js/project.scala` of an app workspace; each platform template has one `@FRAMEWORK_VERSION@`
+  placeholder in `using dep "dev.marcel::marcel-framework::..."`. The published POM supplies the
+  dependencies, so the framework version alone fixes the build environment, and the template is
+  one of `inputs`. The files end in `.template` so that no build reads them as sources.
+  `framework-version.sh render --release|--dev <absolute workspace>` renders it for the version it
+  derives from the tree, and `render-pinned <version> <workspace>` for a given release or dev
+  version. `scripts/check-app-project-resolution.sh --release|--dev` compiles a rendered probe app
+  on both platforms. The builders that render it are `infra/build-app.sh`, `test-skeleton.sh`,
+  `marcel-cli/smoke-assembly.sh` and `scripts/check-skill-snippets.sh`. `framework-version.sh
+  publish --dev --local` publishes both platforms to ivy-local (`MARCEL_IVY2_HOME` moves its
+  root), and `publish --release|--dev <dir>` to a Maven directory; both skip a complete
+  publication and end with the published version on the last line.
 - **Vendored dependencies.** `vendor/` holds the dependencies no public repository serves, such
   as the snabbdom fork Tyrian renders through (`vendor/README.md`). `project/FrameworkBuild.scala`
   resolves them from `vendor/maven`, and every `publish` first copies them into its destination,
@@ -307,9 +292,8 @@ doesn't touch an app that's already running.
   `ivy2Local|central|file://<repository>`. `MARCEL_FRAMEWORK_VERSION_KIND` picks `--release` or
   `--dev` (the default).
 - **Repositories are configured per environment.** `COURSIER_REPOSITORIES` keeps
-  `ivy2Local|central` and adds one: the Atelier image sets a file repository filled at image
-  build and checked offline. A local stack adds none: the local Atelier publishes its dev build to
-  ivy-local before it links it (`studio/atelier-server/framework-link.ts`).
+  `ivy2Local|central` and adds the file repository that holds the framework, such as the SDK's
+  `sdk/maven`. A `--dev` build adds none, since it resolves from ivy-local.
 
 ## Touching User / auth
 
@@ -346,12 +330,11 @@ missing or not an absolute http(s) URL. Platform email is
 `MARCEL_PLATFORM_RESEND_API_KEY` and `MARCEL_PLATFORM_EMAIL_FROM` together or
 neither: one alone, or a sender that is not a mailbox, also stops boot.
 
-Authentication is parsed at the HTTP boundary. Authorization rules produce the
-typed proof a handler receives; handlers never inspect raw JWTs or optional
-actors. Browser WebSockets use the httpOnly auth cookie plus the origin guard,
-while non-browser clients use bearer auth; credentials never travel in query
-parameters. The JWT secret is generated and owned per app by App Supervision.
-Read `docs/authorization.html` before changing this flow.
+Authentication is parsed at the HTTP boundary. Authorization rules produce the typed proof a
+handler receives; handlers never inspect raw JWTs or optional actors. Browser WebSockets use the
+httpOnly auth cookie plus the origin guard, while non-browser clients use bearer auth; credentials
+never travel in query parameters. Each app has its own JWT secret, which its host provides. Read
+`docs/authorization.html` before changing this flow.
 
 ## App access
 
@@ -398,8 +381,8 @@ invariants:
   reconciliation persists as events. A User row alone confers no membership.
 - **The builder bootstrap happens once per app:** a later attempt gets
   `ALREADY_BOOTSTRAPPED`, so it never undoes a people decision.
-- `GET /__marcel/admin/access` answers only App Supervision's token; everyone
-  else, `marcel:admin` holders included, gets 403 `SUPERVISOR_ONLY`.
+- `GET /__marcel/admin/access` answers only the supervisor's token; everyone else, `marcel:admin`
+  holders included, gets 403 `SUPERVISOR_ONLY`.
 - `AppAccessLifecycleSpec` proves the lifecycle through the real auth routes,
   across restarts; a new transition extends it.
 

@@ -715,7 +715,7 @@ class EffectSettlementSpec extends CatsEffectSuite:
             parkedId,
             EffectReconciliationResolution.ConfirmedSucceeded,
             "checked",
-            FrameworkPrincipal.StudioAdmin,
+            FrameworkPrincipal.SupervisorAdmin,
             at
           ),
           Some(1)

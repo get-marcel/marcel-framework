@@ -67,18 +67,18 @@ scaffold writes nothing, keeps `ContractAccess.scala` compilable and reports
 skeleton test file (`SkeletonTestSources`) whose required declarations the app declares.
 
 The comment lines the scaffolder writes and later reads back (`marcel-pending:`,
-`marcel-contract-test:`, `marcel-contract-lifecycle:`, `contract-ref:`) are
-`ObligationMarker`s; nothing spells them by hand. `marcel-cli/test/fixtures/obligation-markers.json`
-lists the labels, `ObligationMarkerSpec` holds it equal to `ObligationMarker.Kind` and Studio's
-`shared/obligation-markers.ts` is tested against it. Marker lookups, the pending list and the
-checklist read one `WorkspaceSourceSnapshot` (every Scala file under `shared`, `jvm`, `js`,
-`test`, `test-js`), taken once before a scaffold writes and once for the report after it.
+`marcel-contract-test:`, `marcel-contract-lifecycle:`, `contract-ref:`) are `ObligationMarker`s;
+nothing spells them by hand. `marcel-cli/test/fixtures/obligation-markers.json` lists the labels,
+`ObligationMarkerSpec` holds it equal to `ObligationMarker.Kind`, and a platform that reads
+markers can test against it. Marker lookups, the pending list and the checklist read one
+`WorkspaceSourceSnapshot` (every Scala file under `shared`, `jvm`, `js`, `test`, `test-js`), taken
+once before a scaffold writes and once for the report after it.
 
 Three workspace files are wholly scaffolder-owned and rewritten on every scaffold, all through
 `ScaffolderOwnedFile`: `shared/ContractPolicies.scala` (`ManagedContractPolicies`),
-`shared/RuleErrors.scala` (`ManagedRuleErrors`) — one `inline val` per error code a blocking
-rule declares, named after the code in PascalCase, so app code and the tests written before it
-reject with the same value instead of retyping the literal — and `shared/ContractAccess.scala`
+`shared/RuleErrors.scala` (`ManagedRuleErrors`) — one `inline val` per error code a blocking rule
+declares, named after the code in PascalCase, so app code and the tests written before it reject
+with the same value instead of retyping the literal — and `shared/ContractAccess.scala`
 (`ManagedContractAccess`), the contract's `accessPolicy` as the framework's `DeclaredAccess` and a
 `given` of it. The first two refresh BEFORE the workspace compiles, because the app source
 references them. `ContractAccess` names each role as its `AppAccess.AppScope` case, which the
@@ -88,20 +88,18 @@ compiles whatever `AppScope` holds: a role renamed or removed in both the contra
 cannot block the first inspection. A scaffold that fails inspection leaves that form in place and
 the next one converges. Each file's `RefreshTiming` says which. Two codes that render one
 identifier are a contract error (`RULE_ERROR_NAME_COLLISION`), since the app cannot fix a
-generated file.
-`ScaffolderOwnedFile` renders all three and writes their shared header, including `// format: off`:
-`app verify` compares them byte for byte, and Atelier builds run `scala-cli fmt` over the
-workspace between `app verify` runs. `ScaffolderOwnedFiles` is the one list both commands
-iterate. Verify accepts a file that differs only by an older header (without that line, or
-naming the legacy `.studio/use-cases.json`), and scaffold rewrites it. Any other difference is
-stale, including an older file the formatter already rewrote and a body generated before
-`.withPending(...)` existed; only a scaffold fixes those.
-`ContractPolicies` covers every contract entity and marks the ones the active scaffolder never
-puts in `Schema` with `.withPending(...)` (`ActiveSourceScaffolder.pendingEntities`, a function of
-the contract alone, so `app verify` stays stable). The framework's `EntityPolicyRegistry` sets
-aside a pending entity's policy, and any reference or transition fact naming it, while the
-entity is outside `Schema`; registering it needs no re-scaffold. A policy for any other entity
-outside `Schema` still fails boot.
+generated file. `ScaffolderOwnedFile` renders all three and writes their shared header, including
+`// format: off`: `app verify` compares them byte for byte, and a platform may run `scala-cli fmt`
+over the workspace between `app verify` runs. `ScaffolderOwnedFiles` is the one list both commands
+iterate. Verify accepts a file that differs only by an older header (without that line, or naming
+the legacy `.studio/use-cases.json`), and scaffold rewrites it. Any other difference is stale,
+including an older file the formatter already rewrote and a body generated before
+`.withPending(...)` existed; only a scaffold fixes those. `ContractPolicies` covers every contract
+entity and marks the ones the active scaffolder never puts in `Schema` with `.withPending(...)`
+(`ActiveSourceScaffolder.pendingEntities`, a function of the contract alone, so `app verify` stays
+stable). The framework's `EntityPolicyRegistry` sets aside a pending entity's policy, and any
+reference or transition fact naming it, while the entity is outside `Schema`; registering it needs
+no re-scaffold. A policy for any other entity outside `Schema` still fails boot.
 
 References resolve against the app's entities plus the framework's system entities
 (`contract/model/ContractModel.scala`, `SystemEntity`): `entity: "user"` renders as `RefTo[User]`,
@@ -152,16 +150,15 @@ names, read only when the canonical file is absent.
 ### Loading the contract
 
 `ContractLoader.load(workspace)` is the only way a command reads the contract. It reads the
-contract, reads a document saved in an older schema version as the current one
-(`ContractUpgrade`; Studio's `studio/src/contract/app-contract-upgrade.ts` converts the same
-way and rewrites the file in the current version before an agent edits it), checks it against the
-JSON Schema, decodes it, resolves its references (`ContractReferences`) and runs the semantic
-rules (`ContractValidator`), answering either `LoadedContract(contract, hash, warnings)` or a
-`ContractRejected`: `Unreadable` (missing, off-schema or undecodable, so no hash) or `Invalid` (at
-least one unresolved reference or semantic error, with the hash and every issue). No command acts
-on a rejected contract. For an `Invalid` one, `contract validate` still adds the two findings that
-never read it (the domain-write rule and structured requirements) and skips the contract-test
-checklist and translation coverage; an `Unreadable` one reports alone.
+contract, reads a document saved in an older schema version as the current one (`ContractUpgrade`;
+the file itself keeps its version), checks it against the JSON Schema, decodes it, resolves its
+references (`ContractReferences`) and runs the semantic rules (`ContractValidator`), answering
+either `LoadedContract(contract, hash, warnings)` or a `ContractRejected`: `Unreadable` (missing,
+off-schema or undecodable, so no hash) or `Invalid` (at least one unresolved reference or semantic
+error, with the hash and every issue). No command acts on a rejected contract. For an `Invalid`
+one, `contract validate` still adds the two findings that never read it (the domain-write rule and
+structured requirements) and skips the contract-test checklist and translation coverage; an
+`Unreadable` one reports alone.
 
 `ContractValidator.validate` owns the ordered list of pure validation facets; do not duplicate
 that implementation inventory here. Findings group by facet in source order and
@@ -250,24 +247,19 @@ operations, so the finding is a warning to review, not an error.
 Contract prose is blank when every code point is a Unicode separator (`Z`), control (`Cc`) or
 format (`Cf`) character, so a title of em spaces, no-break spaces or zero-width spaces is blank;
 `NonBlankText` fields (the header, decision prose, and a requirement's `quote` and `subject`)
-reject it. `NonBlankText.isBlank` checks those categories, and contract translation coverage
-and `i18n translate` use it to treat a blank contract translation as pending. App catalog sync
-follows the framework's catalog rule instead (`Catalog.isPendingEntry`, Java `String.isBlank`),
-which `i18n check` and the runtime also use. Each `NonBlankText` field, and a navigation's
-`route`, refers to its schema's `$defs/nonBlankText`, whose one `pattern` is
-`[^\p{Z}\p{Cc}\p{Cf}]`, which the CLI (networknt, JDK regex) and Studio (Ajv2020, `u`-flag
-`RegExp`) read alike; `\s` or `\S` would
-not, since they are ASCII-only on the JDK and Unicode in JavaScript. Blank is a category rule, not
-a rendering one: an invisible letter, symbol or mark (U+3164, U+2800, U+FE0F, U+034F) is not
-blank. The blank and non-blank samples live in `marcel-cli/test/fixtures/blank-prose.json`, each
-non-ASCII character written as a `\uXXXX` escape: `ContractSchemaSpec` pins the schema to the
-decoder on them, and Studio's `app-contract-schema.test.ts` pins its Ajv validator to the same line.
-Studio's contract translation merge falls back to English for a blank translation by
-`isBlankProse` (`studio/shared/blank-prose.ts`), the same pattern, and its requirements
-extraction parses `quote` and `subject` with `NonBlankProseSchema` from the same module, so it
-never writes a requirement the CLI refuses to read; `blank-prose.test.ts` pins both to the same
-samples. The structured-output JSON schema the extractor sends to a harness carries no `pattern`,
-since OpenAI refuses `\p` escapes; the extractor enforces it on the decoded answer.
+reject it. `NonBlankText.isBlank` checks those categories, and contract translation coverage and
+`i18n translate` use it to treat a blank contract translation as pending. App catalog sync follows
+the framework's catalog rule instead (`Catalog.isPendingEntry`, Java `String.isBlank`), which
+`i18n check` and the runtime also use. Each `NonBlankText` field, and a navigation's `route`,
+refers to its schema's `$defs/nonBlankText`, whose one `pattern` is `[^\p{Z}\p{Cc}\p{Cf}]`, which
+the CLI (networknt, JDK regex) and a JavaScript validator (Ajv2020, `u`-flag `RegExp`) read alike;
+`\s` or `\S` would not, since they are ASCII-only on the JDK and Unicode in JavaScript. Blank is a
+category rule, not a rendering one: an invisible letter, symbol or mark (U+3164, U+2800, U+FE0F,
+U+034F) is not blank. The blank and non-blank samples live in
+`marcel-cli/test/fixtures/blank-prose.json`, each non-ASCII character written as a `\uXXXX`
+escape: `ContractSchemaSpec` pins the schema to the decoder on them, and a reader in another
+language can pin its validator to the same file. The schema an extractor sends to a model carries
+no `pattern`, since OpenAI refuses `\p` escapes; the extractor enforces it on the decoded answer.
 
 Every closed value set the contract and structured-requirements schemas enumerate decodes to an
 enum whose wire spelling is its case name in kebab-case (`KebabWireName`, its companion extending
@@ -358,14 +350,12 @@ DTO name is fine. Two positions deriving one name is a contract error
 
 ## Structured requirements
 
-`.studio/structured-requirements.json`
-(`framework/contract/structured-requirements.schema.json`, located by `CliEnv`; without a
-schema file only decoding checks it)
-is one entry per quantitative, enumerable or decision-bearing
-clause of what the Studio user asked for — extracted from the prompt, the Phase-1 answers and the
-approved proposal and nothing else, before the contract exists. Its value kinds are named after the
-contract facets that answer them (`allowed-values`, `min-time-before`, `audience`, …), so the spec
-phase reads a clause and knows which facet to declare.
+`.studio/structured-requirements.json` (`framework/contract/structured-requirements.schema.json`,
+located by `CliEnv`; without a schema file only decoding checks it) is one entry per quantitative,
+enumerable or decision-bearing clause of what the user asked for — extracted from the prompt, the
+Phase-1 answers and the approved proposal and nothing else, before the contract exists. Its value
+kinds are named after the contract facets that answer them (`allowed-values`, `min-time-before`,
+`audience`, …), so the spec phase reads a clause and knows which facet to declare.
 
 It is an **input**, not a gate. `contract validate` checks only that the file is well formed when
 it exists (`StructuredRequirementsSource`: it parses, its `schemaVersion` is one this toolchain
@@ -381,17 +371,17 @@ request left open and the answer the approved proposal settled on (`question`, `
 ## The frozen adversarial suite
 
 `test/adversarial/**`, `test-js/adversarial/**` and `.studio/breaker-manifest.json` are written by
-the breaker and are the one oracle in the pipeline the coder did not write. `app verify`
-re-hashes every manifest entry (`workspace/AdversarialSuiteCheck.scala`) and reports
-`ADVERSARIAL_SUITE_MODIFIED` — a blocking error, one per path — for a file that is gone, whose
-content moved, or that sits under those directories without being in the manifest, and for a
-directory or manifest the check cannot read as what it should be. No manifest means no breaker met
-its completion bar: no check and no warning. The check never restores or rewrites anything,
-and it runs whatever the contract inspection concluded, because a workspace that does not compile
-is exactly where a rewritten test would otherwise hide. The manifest's format is the studio's
-(`studio/atelier-server/breaker-manifest.ts`): workspace-relative POSIX path to lowercase hex
-sha256, with `marcel-cli/test/fixtures/breaker-manifest/` the one fixture both sides are tested
-against.
+the breaker, a separate agent a platform may run before the coder, and are the one oracle the
+coder did not write. `app verify` re-hashes every manifest entry
+(`workspace/AdversarialSuiteCheck.scala`) and reports `ADVERSARIAL_SUITE_MODIFIED` — a blocking
+error, one per path — for a file that is gone, whose content moved, or that sits under those
+directories without being in the manifest, and for a directory or manifest the check cannot read
+as what it should be. No manifest means no breaker met its completion bar: no check and no
+warning. The check never restores or rewrites anything, and it runs whatever the contract
+inspection concluded, because a workspace that does not compile is exactly where a rewritten test
+would otherwise hide. The manifest maps each workspace-relative POSIX path to its lowercase hex
+sha256; `marcel-cli/test/fixtures/breaker-manifest/` is the fixture for its writers and this
+reader.
 
 ## The reserved framework resource
 
@@ -465,23 +455,22 @@ or a blocking change, 3 a compile error, 4 a tool or argument error. With `--jso
 arguments, an argument error prints a `CONTRACT_TOOL_ERROR` report instead of the usage text.
 
 The report is the CLI's output interface, and `report/diagnostics.scala` and
-`report/diagnosticCodes.scala` own its vocabulary. Every diagnostic code is a case of one
-enum per owning concern (`ContractCode`, `DriftCode`, `InspectionCode`, `CompletenessCode`,
-`I18nCode`, `RequirementsCode`, `ToolCode`), and its wire name is the case name in
-UPPER_SNAKE_CASE (`I18nFileInvalid` is `I18N_FILE_INVALID`), so a code cannot be misspelled
-at an emission site. Severity belongs to the code: a case is an error unless it declares itself
-a warning (`case PageUntested extends CompletenessCode(Severity.Warning)`), and a `Diagnostic`
-answers its code's severity, so no emission site states one. A finding that is an error in one
-situation and a warning in another is two codes (`UNOWNED_EXPOSED_OPERATION` for a registered
-operation, `UNOWNED_OPERATION_DECLARATION` otherwise).
-`marcel-cli/test/fixtures/diagnostic-codes.json` maps every wire name to its severity;
-`DiagnosticCodeSpec` holds it equal to the enums and Studio's test holds the codes it
-branches on (`studio/shared/contract-diagnostic-codes.ts`) to it, so adding, renaming or
-removing a code, or changing its severity, updates the fixture in the same change.
-`ContractReport.from` is the only derivation of a scaffold, verify or i18n verdict (changed,
-conflict or clean) from findings, changes and pending scaffolds, and `ContractReport.amend`
-routes every later addition through it while a failure verdict (invalid contract, compile or
-tool error) stands; `ContractReport.validated` decides whether the contract itself is invalid.
+`report/diagnosticCodes.scala` own its vocabulary. Every diagnostic code is a case of one enum per
+owning concern (`ContractCode`, `DriftCode`, `InspectionCode`, `CompletenessCode`, `I18nCode`,
+`RequirementsCode`, `ToolCode`), and its wire name is the case name in UPPER_SNAKE_CASE
+(`I18nFileInvalid` is `I18N_FILE_INVALID`), so a code cannot be misspelled at an emission site.
+Severity belongs to the code: a case is an error unless it declares itself a warning (`case
+PageUntested extends CompletenessCode(Severity.Warning)`), and a `Diagnostic` answers its code's
+severity, so no emission site states one. A finding that is an error in one situation and a
+warning in another is two codes (`UNOWNED_EXPOSED_OPERATION` for a registered operation,
+`UNOWNED_OPERATION_DECLARATION` otherwise). `marcel-cli/test/fixtures/diagnostic-codes.json` maps
+every wire name to its severity; `DiagnosticCodeSpec` holds it equal to the enums and other
+readers of the reports can test against it, so adding, renaming or removing a code, or changing
+its severity, updates the fixture in the same change. `ContractReport.from` is the only derivation
+of a scaffold, verify or i18n verdict (changed, conflict or clean) from findings, changes and
+pending scaffolds, and `ContractReport.amend` routes every later addition through it while a
+failure verdict (invalid contract, compile or tool error) stands; `ContractReport.validated`
+decides whether the contract itself is invalid.
 
 The report is a verdict and never carries the app's inventory. `marcel app snapshot`
 answers the `AppContractSnapshot` itself, always as JSON; its failures go through
@@ -503,10 +492,9 @@ own the build:
 - `package-assembly.sh <framework jar> <out>` runs `marcelCli/assembly`, always.
 - `build-assembly.sh <out>` runs both and owns freshness: `<out>.fingerprint` digests the
   framework fingerprint and the CLI's `.scala` sources outside `test/`, and an unchanged
-  fingerprint skips the build. It packages to `<out without .jar>.tmp.jar` (removed on any
-  exit), then moves the jar and writes the fingerprint. marcel-local, the bench launcher and
-  `smoke-assembly.sh` call it; the deploy calls `package-assembly.sh` with its prebuilt
-  framework jar.
+  fingerprint skips the build. It packages to `<out without .jar>.tmp.jar` (removed on any exit),
+  then moves the jar and writes the fingerprint. `smoke-assembly.sh` calls it; a release build
+  calls `package-assembly.sh` with its prebuilt framework jar.
 
 The specs that compile fixture apps and `FrameworkTypesConformanceSuite` need
 `.lib/marcel-framework-jvm.jar` and the framework's dependency classpath in
@@ -669,8 +657,8 @@ Failures are `InspectionFailure`: `AppDoesNotCompile` is exit 3 (including a wor
 names its stage — `project.scala` could not be read, scala-cli could not be launched or its
 destination created, the TASTy inspector failed, or a pass the command surfaces threw.
 `UndecodableCalls` carries the `InspectorFault`s of the framework calls the contract inventory
-cannot decode, put in words only by `report`. Studio treats every exit-4 report as unrecoverable
-by the coder. A pass maps positions to workspace files only through `WorkspaceSources`.
+cannot decode, put in words only by `report`. The agent writing the app cannot recover from an
+exit-4 report. A pass maps positions to workspace files only through `WorkspaceSources`.
 
 A pass is a `TastyPass[A]`: it reads one `WorkspaceTasty` (the platform's trees and
 `WorkspaceSources`) into its result, which the pass keeps because `Inspector.inspect` returns

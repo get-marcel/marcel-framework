@@ -10,8 +10,8 @@ import io.circe.syntax.*
 
 final case class SchemaCommandDoc(name: String) derives MarcelCodec
 
-/** One declared read-only query, surfaced over `/__marcel/schema` so App Supervision / Studio can
-  * list the query surface alongside commands and entities.
+/** One declared read-only query, surfaced over `/__marcel/schema` so a platform can list the query
+  * surface alongside commands and entities.
   */
 final case class SchemaQueryDoc(name: String) derives MarcelCodec
 
@@ -56,7 +56,7 @@ object SchemaWebhookHandshake:
         )
     )
 
-/** One declared inbound webhook, surfaced over `/__marcel/schema` so the Studio can show the public
+/** One declared inbound webhook, surfaced over `/__marcel/schema` so a platform can show the public
   * URL to paste into the provider's dashboard. `path` is app-relative (`/webhooks/<name>`); the
   * full public URL is `https://<slug>.<domain><path>`. `handshake` says whether pasting that URL is
   * enough or the provider will first call it with a challenge the app already answers.

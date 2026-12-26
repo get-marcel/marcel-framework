@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build the skeleton the way the Atelier does: render the project, then compile,
+# Build the skeleton the way an app build does: render the project, then compile,
 # bundle, test and package it.
 #
 #   ./test-skeleton.sh         # run, then delete the throwaway workdir

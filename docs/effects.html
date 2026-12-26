@@ -93,7 +93,7 @@ declared or inferred from the body: declare <code>Either[PortFailure[Err], A]</c
 </aside>
 
 <p class="footnote">
-Every public <code>_!</code> call is traced (log line + a record the running app serves to Studio).
+Every public <code>_!</code> call is traced (log line + a record at <code>GET /__marcel/admin/effect-traces</code>).
 The publish-time <code>marcel app verify</code> inspects the compiled TASTy and rejects
 recognizable bypasses — global singletons, captured raw clients, direct network/disk/clock calls in
 handler callbacks. Not a sandbox; a fence that catches mistakes.

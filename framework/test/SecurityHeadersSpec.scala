@@ -9,9 +9,9 @@ import org.http4s.implicits.*
 
 /** Covers `MarcelServer.secureApp` — the outermost HTTP layers every app response passes through:
   * security headers on every response, CORS off by default (the sanctioned architecture has no
-  * cross-origin requests; the Studio iframe and its fetches share App Supervision proxy origin),
-  * env-driven overrides for the CSP and the allow-all CORS escape hatch (parsed by
-  * `HttpSecurityEnv`, threaded in by `AppRunner`).
+  * cross-origin requests; a preview iframe and its fetches share the proxy's origin), env-driven
+  * overrides for the CSP and the allow-all CORS escape hatch (parsed by `HttpSecurityEnv`, threaded
+  * in by `AppRunner`).
   */
 class SecurityHeadersSpec extends CatsEffectSuite:
 
@@ -54,11 +54,11 @@ class SecurityHeadersSpec extends CatsEffectSuite:
   test("MARCEL_CSP_FRAME_ANCESTORS overrides only the frame-ancestors directive"):
     val app = MarcelServer.secureApp(
       inner,
-      HttpSecurityEnv.parse(Map("MARCEL_CSP_FRAME_ANCESTORS" -> "'self' https://studio.example"))
+      HttpSecurityEnv.parse(Map("MARCEL_CSP_FRAME_ANCESTORS" -> "'self' https://platform.example"))
     )
     get(app).map { res =>
       val csp = header(res, "Content-Security-Policy").getOrElse("")
-      assert(csp.contains("frame-ancestors 'self' https://studio.example"), csp)
+      assert(csp.contains("frame-ancestors 'self' https://platform.example"), csp)
       assert(csp.contains("script-src 'self'"), csp)
     }
 

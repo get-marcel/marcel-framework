@@ -1602,10 +1602,11 @@ object MarcelServer:
 
       // Control-plane op for the zero-downtime reload handoff.
       // Quiesces this writer: pauses writes (commands then 503) + gracefully releases the S3 lease,
-      // while it KEEPS serving reads. App Supervision calls this on the OLD VM right before it boots
-      // the replacement, so the new VM CAS-acquires epoch+1 immediately and Caddy flips with no
-      // dropped reads. Like /next-wake: supervisor infra, NOT behind adminJobsEnabled; marcel:admin-
-      // gated (only App Supervision's minted internal-admin token — or a real admin — reaches it).
+      // while it KEEPS serving reads. The supervisor calls this on the OLD process right before it
+      // boots the replacement, so the new one CAS-acquires epoch+1 immediately and traffic flips
+      // with no dropped reads. Like /next-wake: supervisor infra, NOT behind adminJobsEnabled;
+      // marcel:admin-gated (only the supervisor's minted internal-admin token — or a real admin —
+      // reaches it).
       case req @ POST -> Root / "__marcel" / "admin" / "quiesce" =>
         requireAdminScope(runtime, req).flatMap {
           case Left(resp) => IO.pure(resp)
@@ -1643,8 +1644,7 @@ object MarcelServer:
             }
         }
 
-      // Runtime incident feed for the coder agent's [RUNTIME] channel
-      // includes handler/query throws, terminal job failures and
+      // Runtime incident feed: includes handler/query throws, terminal job failures and
       // client-reported errors, from the runtime's bounded in-memory ring (never the event log).
       // `since=<cursor>` returns only what the caller hasn't seen; `bootId` lets it detect a
       // process restart (fresh ring, stale cursor). Like /next-wake: supervisor infrastructure,

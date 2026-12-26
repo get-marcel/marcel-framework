@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Keep gate stages aligned with App Supervision and Studio.
+# Builds one app: verify, compile, test, bundle and package.
 set -euo pipefail
 cd "$(dirname "$0")/.."  # repo root
 REPO="$(pwd)"

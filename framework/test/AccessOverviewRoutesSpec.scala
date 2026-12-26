@@ -108,7 +108,7 @@ class AccessOverviewRoutesSpec extends CatsEffectSuite:
   private def errorOf(response: Response[IO]): IO[Option[String]] =
     response.as[Json].map(_.hcursor.downField("error").as[String].toOption)
 
-  test("App Supervision's token reads the people, the registry and the declared policy"):
+  test("the supervisor's token reads the people, the registry and the declared policy"):
     seededStand { stand =>
       serve(stand, Request[IO](Method.GET, accessUri).putHeaders(bearer(supervisorToken)))
         .flatMap { response =>

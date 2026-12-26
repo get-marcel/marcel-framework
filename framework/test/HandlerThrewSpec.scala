@@ -124,7 +124,7 @@ class HandlerThrewSpec extends CatsEffectSuite:
     yield ()
   }
 
-  test("handler throw lands on the runtime's incident ring (the [RUNTIME] channel's feed)") {
+  test("handler throw lands on the runtime's incident ring (the incident feed)") {
     for
       opts <- freshOpts
       _ <- Runtime.create(opts).use { runtime =>

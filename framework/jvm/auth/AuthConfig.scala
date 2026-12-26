@@ -52,8 +52,8 @@ object LoginMethod:
   extension (methods: NonEmptySet[LoginMethod])
     def toWireCsv: String = methods.toNonEmptyList.toList.map(_.wire).mkString(",")
 
-/** Configuration for the Marcel-Cloud OAuth broker, when wired (the Studio hosts the broker).
-  * All-or-nothing: present only when the deployment runs a broker and the app is allowed to use it.
+/** Configuration for the OAuth broker, when a platform hosts one. All-or-nothing: present only when
+  * the deployment runs a broker and the app is allowed to use it.
   *
   *   - `startUrl`: the broker's per-provider start endpoint base (e.g.
   *     `https://auth.marcel.app/oauth`). The login page links to `<startUrl>/<provider>/start`.
@@ -74,23 +74,20 @@ final case class BrokerConfig(
 
 /** Per-app auth configuration assembled by `AppRunner` at boot.
   *
-  *   - `secret`: HMAC-SHA256 signing key (64 random bytes). Persisted per-app by App Supervision
-  *     (`~/.marcel/marcel-apps/<uuid>/data/auth-secret`) and injected via env. App authors NEVER
-  *     touch this.
+  *   - `secret`: HMAC-SHA256 signing key (64 random bytes). Persisted per app by whoever hosts it
+  *     and injected via env. App authors NEVER touch this.
   *   - `tokenTtl`: how long an issued JWT stays valid. Default 7 days. No refresh tokens — clients
   *     re-login when expired.
   *   - `allowPublicRegistration`: if `false`, `POST /__marcel/auth/register` returns 403.
   *     `MarcelApp` opens it only for an open sign-up entry policy.
   *   - `bootstrapToken`: one-time-ish secret guarding `POST /__marcel/auth/bootstrap` (first-admin
-  *     creation). Persisted per-app by App Supervision (`<appDir>/data/bootstrap-token`) and
-  *     injected via env, exactly like `secret`. `None` in tests / single-app dev mode — the
-  *     bootstrap endpoint then refuses every call (no token configured). The token only ever lives
-  *     server-side (App Supervision reads it to mediate the call); it never reaches the browser.
-  *   - `enabledLoginMethods`: which sign-in methods the app offers — an OPERATOR decision, chosen
-  *     in the Studio and persisted per-app by App Supervision (`apps.login_methods`), which injects
-  *     it via `MARCEL_ENABLED_LOGIN_METHODS` (per-app value shadows the deployment default).
-  *     `EmailPassword` is NOT implied: a social-only app omits it and the password routes refuse
-  *     with `METHOD_NOT_ENABLED`. Social methods count only when [[broker]] is set.
+  *     creation). Injected via env, exactly like `secret`. `None` in tests / single-app dev mode —
+  *     the bootstrap endpoint then refuses every call (no token configured). The token only ever
+  *     lives server-side; it never reaches the browser.
+  *   - `enabledLoginMethods`: which sign-in methods the app offers — an OPERATOR decision, injected
+  *     via `MARCEL_ENABLED_LOGIN_METHODS`. `EmailPassword` is NOT implied: a social-only app omits
+  *     it and the password routes refuse with `METHOD_NOT_ENABLED`. Social methods count only when
+  *     [[broker]] is set.
   *   - `broker`: the OAuth broker wiring, present only when a broker is deployed. `None` ⇒ social
   *     buttons never render and `POST /__marcel/auth/oauth/complete` refuses.
   */
@@ -134,9 +131,9 @@ object AuthConfig:
       )
       .getOrElse(LoginMethod.Default)
 
-  /** Convenience for tests / single-app dev mode (no App Supervision): random ephemeral secret,
-    * defaults elsewhere. JWTs signed in this run will not validate after restart. Uses the
-    * non-blocking `SecureRandom()` so tests constructing many `RuntimeOptions` aren't slow.
+  /** Convenience for tests / single-app dev mode (no supervisor): random ephemeral secret, defaults
+    * elsewhere. JWTs signed in this run will not validate after restart. Uses the non-blocking
+    * `SecureRandom()` so tests constructing many `RuntimeOptions` aren't slow.
     */
   def randomEphemeral(): AuthConfig =
     val bytes = new Array[Byte](64)

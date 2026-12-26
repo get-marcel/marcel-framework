@@ -6,7 +6,7 @@ import munit.FunSuite
 import java.nio.charset.StandardCharsets
 import java.nio.file.{Files, Path}
 
-/** Shares the marker label fixture with Studio. */
+/** Shares the marker label fixture with other readers of the markers. */
 class ObligationMarkerSpec extends FunSuite:
   private val labelsFixture: Path =
     Path

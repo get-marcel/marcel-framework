@@ -159,9 +159,6 @@ class MarcelErrorSpec extends FunSuite:
     }
   }
 
-  // App Supervision error tests (AppNotFoundError, etc.) live in
-  // app-supervision's own test suite — those types are not on the framework test classpath.
-
   // MarcelError is a proper Throwable
 
   test("MarcelError subtypes are throwable with getMessage = message") {

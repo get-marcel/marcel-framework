@@ -6,7 +6,7 @@ usage() {
   cat >&2 <<'EOF'
 usage: scripts/sbt.sh <command>...
 Each argument is one sbt command; quote a command together with its arguments:
-  scripts/sbt.sh "supervision/testOnly marcel.test.FooSpec"
+  scripts/sbt.sh "frameworkTests/testOnly marcel.test.FooSpec"
 MARCEL_SBT_BATCH=1 runs a fresh JVM. scripts/sbt.sh shutdown stops the server.
 EOF
 }

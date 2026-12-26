@@ -222,7 +222,7 @@ class EffectAwaitProgressSpec extends FunSuite:
       attemptNumber = 1,
       start = AutoReconciliationStart.OperatorConfirmedSuccess(
         "checked the dashboard",
-        FrameworkPrincipal.StudioAdmin
+        FrameworkPrincipal.SupervisorAdmin
       ),
       reason = "a person confirmed success",
       startedAt = Instant.ofEpochMilli(3L)

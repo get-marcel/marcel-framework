@@ -276,10 +276,10 @@ trait Runtime[F[_], AuthContext, CPorts, EPorts]:
       db: TypedDb[Any]
   ): Either[LiveQueryFault, Json]
 
-  /** Records a query that threw as an `[RUNTIME]` incident and a log line. */
+  /** Records a query that threw as a runtime incident and a log line. */
   private[marcel] def recordQueryThrow(name: QueryName, error: Throwable): F[Unit]
 
-  /** Records a history the server could not answer as a `[RUNTIME]` incident and a log line. */
+  /** Records a history the server could not answer as a runtime incident and a log line. */
   private[marcel] def recordHistoryFailure(
       key: CoveringKey.History,
       failure: HistoryAnswerFailure
@@ -1397,12 +1397,12 @@ object Runtime:
     )(declared => opts.hasAuthenticatedCommands && !Users.existsHoldingAll(declared))
     val warning = opts.firstAdminScopes.fold(
       "boot: WARNING this app has authenticated commands, public registration is CLOSED, " +
-        "and there are zero users — nobody can log in yet. Create the first admin in the " +
-        "Studio (it grants the builder), or create a User, an Active ID-linked AppMembership, and the " +
+        "and there are zero users — nobody can log in yet. Create the first admin with the " +
+        "bootstrap call (it grants the builder), or create a User, an Active ID-linked AppMembership, and the " +
         "credentials appropriate for the login method in one headless migration (see the users-and-auth skill)."
     )(_ =>
       "boot: WARNING no active user holds the builder's roles and marcel:admin yet — the " +
-        "builder is unclaimed. The Studio grants it when its owner opens the app, or seed the " +
+        "builder is unclaimed. The bootstrap call grants it, or seed the " +
         "User and Active ID-linked AppMembership with explicit scopes and " +
         "credentials appropriate for the login method in a headless migration (see the users-and-auth skill)."
     )

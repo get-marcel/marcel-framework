@@ -68,7 +68,7 @@ object Arg:
     case date: java.time.LocalDate => Arg.Date(date)
 
   /** Hand-written, tagged by `kind`: the shape is persisted (an `OperationError`'s message rides
-    * the event log) and read by the Studio, so it must stay explicit rather than follow whatever
+    * the event log) and read by admin UIs, so it must stay explicit rather than follow whatever
     * circe's sum derivation happens to emit.
     */
   given Codec[Arg] = Codec.from(

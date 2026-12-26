@@ -280,7 +280,7 @@ object AuthRoutes:
             })
     }
 
-  // Only App Supervision holds the bootstrap token and makes this call.
+  // The operator or its supervisor calls this with the bootstrap token.
   private def contractRoutes(
       runtime: Runtime[IO, ?, ?, ?],
       messages: Messages,

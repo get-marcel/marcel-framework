@@ -19,7 +19,7 @@ while it writes an app — prompt, skills, contract, compiler, and the feedback 
 
 <figure class="diagram">
 <div class="diag-scroll">
-<svg viewBox="0 0 940 400" role="img" aria-label="The agent loop: the system prompt is assembled from a header, APP-CODER-AGENTS.md, PLANNING-DECISIONS.md, and the API cheatsheet; per-app skills load on demand; the agent edits the app workspace; the marcel CLI validates the contract; the app build (inside an Atelier) compiles under -Werror with macro checks; build errors, validator errors, contract reports, and the Reviewer's findings are injected back into the agent's next prompt." style="color:var(--ink)">
+<svg viewBox="0 0 940 400" role="img" aria-label="The agent loop: the agent starts from APP-CODER-AGENTS.md and the API cheatsheet; per-app skills load on demand; the agent edits the app workspace; the marcel CLI validates the contract; the app build compiles under -Werror with macro checks; build errors, validator errors, and contract reports go back to the agent." style="color:var(--ink)">
   <defs>
     <marker id="arr6" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
       <path d="M0 0 L10 5 L0 10 z" fill="currentColor"/>
@@ -46,7 +46,7 @@ while it writes an app — prompt, skills, contract, compiler, and the feedback 
   <!-- agent -->
   <rect x="330" y="90" width="180" height="90" rx="6" fill="none" stroke="var(--accent)" stroke-width="1.8"/>
   <text x="420" y="122" text-anchor="middle" font-size="13.5" font-weight="700" fill="var(--accent)">the agent</text>
-  <text x="420" y="141" text-anchor="middle" font-size="10.5" fill="currentColor">Claude / Codex in Studio</text>
+  <text x="420" y="141" text-anchor="middle" font-size="10.5" fill="currentColor">Claude, Codex or another</text>
   <text x="420" y="158" text-anchor="middle" font-size="10.5" fill="currentColor">edits one app workspace</text>
 
   <!-- contract -->
@@ -58,16 +58,16 @@ while it writes an app — prompt, skills, contract, compiler, and the feedback 
 
   <!-- compiler -->
   <rect x="590" y="170" width="330" height="88" rx="6" fill="none" stroke="currentColor" stroke-width="1.3"/>
-  <text x="755" y="192" text-anchor="middle" font-size="12.5" font-weight="700" fill="currentColor">App build (in an Atelier)</text>
+  <text x="755" y="192" text-anchor="middle" font-size="12.5" font-weight="700" fill="currentColor">App build</text>
   <text x="755" y="211" text-anchor="middle" font-size="10.5" fill="currentColor">-Werror · exhaustiveness macros · lints with</text>
   <text x="755" y="227" text-anchor="middle" font-size="10.5" fill="currentColor">copy-pasteable fixes · effect-boundary TASTy check</text>
   <text x="755" y="243" text-anchor="middle" font-size="10.5" fill="currentColor">→ publish immutable artifact (framework version pinned)</text>
 
   <!-- feedback -->
   <rect x="330" y="300" width="590" height="66" rx="6" fill="none" stroke="var(--danger)" stroke-width="1.3"/>
-  <text x="625" y="324" text-anchor="middle" font-size="12" font-weight="700" fill="var(--danger)">runtime prompt injections — feedback the agent cannot ignore</text>
-  <text x="625" y="344" text-anchor="middle" font-size="10.5" fill="currentColor">[SYSTEM] build error, Reviewer findings · [VALIDATOR] blocking spec error</text>
-  <text x="625" y="358" text-anchor="middle" font-size="10.5" fill="currentColor">[CONTRACT] sync report · [SYNC HANDOFF] · [REVIEWER] open review items</text>
+  <text x="625" y="324" text-anchor="middle" font-size="12" font-weight="700" fill="var(--danger)">typed feedback — the agent fixes each one before it finishes</text>
+  <text x="625" y="344" text-anchor="middle" font-size="10.5" fill="currentColor">compiler errors · failing tests · contract validation errors</text>
+  <text x="625" y="358" text-anchor="middle" font-size="10.5" fill="currentColor">scaffold report · app verify diagnostics by JSON path or Scala location</text>
 
   <!-- arrows -->
   <line x1="250" y1="110" x2="323" y2="120" stroke="currentColor" stroke-width="1.2" marker-end="url(#arr6)"/>
@@ -79,11 +79,11 @@ while it writes an app — prompt, skills, contract, compiler, and the feedback 
   <line x1="755" y1="128" x2="755" y2="163" stroke="currentColor" stroke-width="1.1" marker-end="url(#arr6)"/>
   <line x1="755" y1="258" x2="755" y2="293" stroke="var(--danger)" stroke-width="1.1" marker-end="url(#arr6d)"/>
   <path d="M 330 333 C 260 333, 230 260, 350 182" fill="none" stroke="var(--danger)" stroke-width="1.2" marker-end="url(#arr6d)"/>
-  <text x="255" y="290" text-anchor="middle" font-size="10" fill="var(--danger)">next user turn</text>
+  <text x="255" y="290" text-anchor="middle" font-size="10" fill="var(--danger)">fix and rerun</text>
 </svg>
 </div>
 <figcaption><strong>Figure 6.</strong> The loop that shapes every generated line. Nothing relies on the
-agent "remembering" — the environment re-asserts itself through injections and gates.</figcaption>
+agent "remembering" — the environment re-asserts itself through checks and gates.</figcaption>
 </figure>
 
 <h3 id="twophase">11.1 The 2-phase flow</h3>
@@ -91,22 +91,18 @@ agent "remembering" — the environment re-asserts itself through injections and
 Every behavior change follows <strong>propose → implement</strong>. Phase 1 clarifies the request,
 edits <em>only</em> <code>.studio/app-contract.json</code> — the <strong>AppContract</strong> (next
 section) — runs <code>marcel contract validate --json</code>, fixes every error by JSON path, and
-emits <code>[SPEC_READY]</code>, which ends with a proposal card the user approves. A change with no
-behavior change (bug fix, refactor, layout) leaves the contract untouched, implements in the same
-Turn, and emits <code>[SPEC_UNCHANGED]</code>. Phase 2 runs after approval and translates the
+ends with a description the user approves. A change with no
+behavior change (bug fix, refactor, layout) leaves the contract untouched and is
+implemented directly. Phase 2 runs after approval and translates the
 validated contract into code — never touching its managed comments, and amending the contract
-only under the exception rule in the prompt — and finishes only when <code>marcel app verify</code> is clean (§11.3).
+only as the <code>app-contract</code> skill allows — and finishes only when <code>marcel app verify</code> is clean (§11.3).
 </p>
 
 <p>
-Two more executors surround the Coder when it implements an approved contract, each with its own prompt under
-<code>framework/</code>. Before implementation, the <strong>Breaker</strong>
-(<code>BREAKER.md</code>) writes an adversarial test suite from the approved contract without
-seeing the code; the suite is frozen, and <code>marcel app verify</code> fails on any change to it.
-After implementation, the <strong>Reviewer</strong>
-(<code>REVIEWER.md</code>) reviews the diff; a blocking verdict prevents publication. Their findings
-return to the Coder as <code>[SYSTEM]</code> sections, so it fixes each gap or answers it with a
-technical reason.
+A platform can run two more agents around the coder. Before implementation, a <strong>Breaker</strong>
+writes an adversarial test suite from the approved contract without seeing the code; the suite is
+frozen, and <code>marcel app verify</code> fails on any change to it. After implementation, a
+<strong>Reviewer</strong> reviews the diff. The framework ships neither.
 </p>
 
 <h3 id="contract">11.2 Inside <code>app-contract.json</code>: the AppContract</h3>
@@ -144,7 +140,7 @@ its entire public interface. Here is BookIt's, abridged, with teaching comments:
   "model": {
     "entities": [
       { "id": "booking",                       // stable kebab-case machine id — all cross-refs use ids
-        "title": "Booking",                    // English ContractText; the ContractTranslation carries the PT the Studio shows
+        "title": "Booking",                    // English ContractText; a ContractTranslation can carry other languages
         "description": "A slot reserved with a professional.",
         "ref": "Booking",                      // the EXACT Scala type app scaffold will look for
         "recordKind": "lifecycle-record",      // current-state | immutable-record | lifecycle-record
@@ -209,9 +205,9 @@ its entire public interface. Here is BookIt's, abridged, with teaching comments:
 </figure>
 
 <p>The contract is <strong>English throughout</strong> — ContractText and machine fields alike — like
-every other file the agent writes. The Studio user still reads Portuguese: a ContractTranslation,
-<code>.studio/app-contract.&lt;locale&gt;.json</code>, mirrors the ContractText fields by stable id, and the
-Studio merges it on read. Nothing at runtime opens the ContractTranslation. See
+every other file the agent writes. A user can still read it in another language: a ContractTranslation,
+<code>.studio/app-contract.&lt;locale&gt;.json</code>, mirrors the ContractText fields by stable id, and a
+platform that shows the contract merges it on read. Nothing at runtime opens the ContractTranslation. See
 <a href="i18n.html">0010, Language and formatting</a>.</p>
 
 <p>The split that <em>is</em> strict is ContractText vs. identity. Titles, labels, descriptions,
@@ -328,7 +324,7 @@ not ship.
 
 <aside class="box does"><span class="tag">Why it matters</span>
 <p>The contract is what makes the 2-phase flow real instead of aspirational: Phase 1 produces a
-machine-checkable spec, Studio runs the initial <code>marcel app scaffold</code> before Phase 2 (so the agent starts
+machine-checkable spec, <code>marcel app scaffold</code> opens Phase 2 (so the agent starts
 from wired scaffolds + a conflict report, not a blank file), and the publish gate guarantees the
 shipped app implements the spec the user approved — while everything genuinely behavioral stays in
 Scala, where <code>-Werror</code> and the macros own it.</p>
@@ -340,9 +336,8 @@ Specific workflows (bootstrap-app, create-entity, add-field, external-effect, in
 frontend-tyrian, …) do <em>not</em> live in the system prompt. Each app carries auto-discovered
 skills under <code>.agents/skills/</code>; the agent reads a skill's body when the request matches
 its trigger. APP-CODER-AGENTS.md's router table maps request shapes to skills ("capacity/limit per
-parent → <code>invariants</code>"). Skills are framework-owned: checkpoints omit them, and every
-Atelier workspace seed refreshes them from the framework skeleton it carries, so a changed skill
-reaches an app the next time its workspace is seeded from a skeleton containing the change.
+parent → <code>invariants</code>"). Skills are framework-owned: they come from the framework
+skeleton, so a changed skill reaches an app when its copy is refreshed from a newer one.
 </p>
 
 <h3>11.5 The compiler as reviewer</h3>
@@ -364,12 +359,10 @@ copy-pasteable fixes. A partial inventory of what's caught before the app ever r
 <h3>11.6 Versioning and publish</h3>
 <p>
 <code>framework/version.txt</code> is the framework's semver; every framework change that touches
-generated apps must bump it (CI-enforced). An app's framework version is its live checkpoint's,
-recorded from the framework the atelier linked for that build — so a breaking framework deploy never
-touches an app that's already running. Publishing an app is atomic (build + bundle staged, marker
-written last); a published version is immutable. The build itself happens inside an atelier (the
-atelier server builds it, in production and in dev) and the app-controller only validates and commits
-the artifacts.
+generated apps must bump it (CI-enforced). An app is pinned to the framework version it was
+built with — so a breaking framework release never touches an app that's already running. A published
+framework version is immutable. <code>marcel build</code> runs the gates and packages the app; its
+output is what a host runs.
 </p>
 </section>
 </main>

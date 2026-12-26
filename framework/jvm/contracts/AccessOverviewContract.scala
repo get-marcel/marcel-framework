@@ -19,7 +19,7 @@ object SupervisorOnlyCode extends WireNames[SupervisorOnlyCode]:
   def wireName(code: SupervisorOnlyCode): String = code match
     case SupervisorOnly => "SUPERVISOR_ONLY"
 
-@description("Only App Supervision's token may call the route; no signed-in user may.")
+@description("Only the supervisor's token may call the route; no signed-in user may.")
 final case class SupervisorOnlyResponse(error: SupervisorOnlyCode) derives MarcelCodec, Schema
 
 object SupervisorOnlyResponse:

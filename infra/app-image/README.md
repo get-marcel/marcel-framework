@@ -1,7 +1,7 @@
 # Standalone app image
 
-Runs one Marcel app as one container, without Studio, the router or the
-controller. The image is provider-neutral: any host that keeps a container
+Runs one Marcel app as one container, without a hosting
+platform. The image is provider-neutral: any host that keeps a container
 running and terminates TLS in front of it can serve the app.
 
 ## Build

@@ -36,15 +36,15 @@ object JwtCodec:
   final case class Claims(userId: RefTo[User], iat: Option[Instant], exp: Option[Instant])
 
   /** @param withIssuedAt
-    *   emit the `iat` claim. Session tokens keep it. App Supervision's internal-admin token does
-    *   NOT, because it is the one token that crosses a CLOCK BOUNDARY: the router mints it from the
-    *   host clock and a microVM guest verifies it against its own, which a snapshot restore leaves
-    *   frozen at snapshot time. java-jwt validates `iat` by default with zero leeway, so that guest
-    *   rejects a perfectly valid token purely for having been minted "in its future" — which is
-    *   what made every wake a cold boot for a month. Omitting the claim removes the dependency
-    *   entirely (java-jwt only validates claims that are present) and costs nothing: `exp` is the
-    *   replay control, and `iat` has no readers. A frozen guest clock can only run BEHIND, and
-    *   `exp` is later than `iat`, so `exp` never fails spuriously in its place.
+    *   emit the `iat` claim. Session tokens keep it. The supervisor's internal-admin token does
+    *   NOT, because it is the one token that crosses a CLOCK BOUNDARY: the supervisor mints it from
+    *   the host clock and a microVM guest verifies it against its own, which a snapshot restore
+    *   leaves frozen at snapshot time. java-jwt validates `iat` by default with zero leeway, so
+    *   that guest rejects a perfectly valid token purely for having been minted "in its future" —
+    *   which is what made every wake a cold boot for a month. Omitting the claim removes the
+    *   dependency entirely (java-jwt only validates claims that are present) and costs nothing:
+    *   `exp` is the replay control, and `iat` has no readers. A frozen guest clock can only run
+    *   BEHIND, and `exp` is later than `iat`, so `exp` never fails spuriously in its place.
     *
     * Deliberately not solved by `ignoreIssuedAt()` inside [[verify]]: that would loosen every user
     * session token to fix a control-plane problem.

@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://marcel.dev/schema/structured-requirements-v1.json",
   "title": "Marcel structured requirements v1",
-  "description": "One entry per quantitative, enumerable or decision-bearing clause of what the Studio user asked for. Extracted from the prompt, the Phase-1 questions and answers, and the approved proposal — and from nothing else: whoever writes this file has not seen the contract, the workspace or the framework, so a value here cannot have been reverse-engineered from what the code happens to do. It is an INPUT the spec phase is fed and a record of what was asked for; it is not a gate the contract has to pass. Contract elements may name entries through `satisfies` for traceability; this file never names a contract element.",
+  "description": "One entry per quantitative, enumerable or decision-bearing clause of what the user asked for. Extracted from the prompt, the Phase-1 questions and answers, and the approved proposal — and from nothing else: whoever writes this file has not seen the contract, the workspace or the framework, so a value here cannot have been reverse-engineered from what the code happens to do. It is an INPUT the spec phase is fed and a record of what was asked for; it is not a gate the contract has to pass. Contract elements may name entries through `satisfies` for traceability; this file never names a contract element.",
   "type": "object",
   "additionalProperties": false,
   "required": ["schemaVersion", "requirements"],
@@ -36,7 +36,7 @@
         },
         "value": { "$ref": "#/$defs/requirementValue" },
         "ambiguity": {
-          "description": "A question for the Studio user, in the user's language, when the clause admits more than one reading. It is meant to be rendered to them; that rendering is not built yet.",
+          "description": "A question for the user, in the user's language, when the clause admits more than one reading. It is meant to be rendered to them; that rendering is not built yet.",
           "type": ["string", "null"]
         }
       }

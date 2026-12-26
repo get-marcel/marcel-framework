@@ -188,7 +188,7 @@ class OriginPolicySpec extends FunSuite:
       OriginDecision.Deny(OriginDenial.CrossOrigin("https://victim.getmarcel.app"))
     )
 
-  test("local dev: the Studio iframe's loopback origin is the app's own origin"):
+  test("local dev: a preview iframe's loopback origin is the app's own origin"):
     val devTarget = WebOrigin.parse("http://127.0.0.1:8081")
     assertEquals(
       OriginPolicy.decide(

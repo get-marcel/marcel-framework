@@ -52,7 +52,7 @@ import scala.annotation.implicitNotFound
   * through a global Live singleton or a captured SDK client bypass the boundary and are
   * unsupported.
   *
-  * `TestOnlyEffectCapabilities` exists only for app tests; App Supervision rejects it under
+  * `TestOnlyEffectCapabilities` exists only for app tests; `marcel app verify` rejects it under
   * `shared/`, `jvm/` or `js/`. Capabilities steer at compile time; they are not a security boundary
   * against reflection.
   */
@@ -146,7 +146,7 @@ private object KeyedWrite:
     case keyed: KeyedWrite => keyed.key
 
 /** Test-only grants. Import in specs under `test/` that call port methods directly (fakes
-  * included). App Supervision rejects this symbol in production app roots; it is not a security
+  * included). `marcel app verify` rejects this symbol in production app roots; it is not a security
   * primitive.
   *
   * {{{
