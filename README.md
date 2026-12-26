@@ -8,18 +8,21 @@ industry has accumulated over the past 30 years: the compiler and runtime
 enforce them. Apps are written in Scala 3 on both sides. An append-only event
 log is the source of truth.
 
-Marcel is in early development, and its interfaces change without notice.
+> [!WARNING]
+> **Marcel is pre-alpha.** Any release can break apps made with an earlier one,
+> and there may be no upgrade path. Do not use it in production or for data you
+> cannot lose. The current release is **118.2.8**.
 
 ## Make an app
 
 You need macOS or Linux, Java 21 or newer,
 [scala-cli](https://scala-cli.virtuslab.org/install), `curl`, `unzip`, `openssl`
-and Docker. Download the SDK from the
-[latest release](https://github.com/get-marcel/marcel-framework/releases/latest)
-and create an app:
+and Docker. Download the SDK from
+[the releases](https://github.com/get-marcel/marcel-framework/releases) and create
+an app:
 
 ```bash
-curl -fL https://github.com/get-marcel/marcel-framework/releases/latest/download/marcel-sdk.tar.gz | tar -xz
+curl -fL https://github.com/get-marcel/marcel-framework/releases/download/v118.2.8/marcel-sdk.tar.gz | tar -xz
 export PATH="$PWD/marcel-sdk:$PATH"
 marcel new my-app
 cd my-app
