@@ -30,3 +30,39 @@ jobs:
         run: |
           docker run --rm --network host -v /var/run/docker.sock:/var/run/docker.sock \
             -v "$PWD/in:/in:ro" ubuntu:24.04 bash /in/outsider.sh
+      - name: a visitor's browser
+        run: |
+          mkdir -p visitor shots && cp in/visit.js visitor/ && cd visitor
+          npm init -y >/dev/null && npm i playwright >/dev/null && npx playwright install --with-deps chromium >/dev/null
+      - name: hosted with a disk
+        run: |
+          up() { curl -fsS --retry 60 --retry-delay 1 --retry-all-errors -o /dev/null http://localhost:8080/ 2>/dev/null || { docker logs "$1" | tail -40; exit 1; }; }
+          docker run -d --name disk -p 8080:8080 -v my-app:/data \
+            -e MARCEL_APP_NAME=my-app -e MARCEL_APP_PUBLIC_URL=http://localhost:8080/ \
+            -e MARCEL_AUTH_SECRET="$(openssl rand -base64 32)" my-app
+          up disk; (cd visitor && node visit.js first ../shots)
+          docker restart disk; up disk; (cd visitor && node visit.js again ../shots)
+          docker stop disk
+      - name: hosted with a bucket and no disk
+        run: |
+          up() { curl -fsS --retry 60 --retry-delay 1 --retry-all-errors -o /dev/null http://localhost:8080/ 2>/dev/null || { docker logs "$1" | tail -40; exit 1; }; }
+          docker network create net
+          docker run -d --name s3 --network net -e MINIO_ROOT_USER=tester -e MINIO_ROOT_PASSWORD=tester-secret minio/minio server /data
+          sleep 5; docker exec s3 sh -c 'mc alias set me http://localhost:9000 tester tester-secret && mc mb me/my-app-data'
+          export SECRET="$(openssl rand -base64 32)"
+          app() { docker run -d --name "$1" --network net -p 8080:8080 \
+            -e MARCEL_APP_NAME=my-app -e MARCEL_APP_ID=my-app -e MARCEL_APP_PUBLIC_URL=http://localhost:8080/ \
+            -e MARCEL_AUTH_SECRET="$SECRET" -e MARCEL_S3_EVENT_LOG_BUCKET=my-app-data \
+            -e MARCEL_S3_FILE_STORAGE_BUCKET=my-app-data -e MARCEL_S3_FILE_STORAGE_KEY_PREFIX=files/ \
+            -e AWS_ENDPOINT_URL_S3=http://s3:9000 -e AWS_ACCESS_KEY_ID=tester -e AWS_SECRET_ACCESS_KEY=tester-secret \
+            -e AWS_REGION=us-east-1 my-app; }
+          mkdir -p shots/s3
+          app one; up one; (cd visitor && node visit.js first ../shots/s3)
+          docker stop one; docker rm -v one
+          app two; up two; (cd visitor && node visit.js again ../shots/s3)
+          docker kill two; docker rm -v two; start=$(date +%s)
+          app three; up three; echo "back after a crash in $(( $(date +%s) - start )) s"
+          (cd visitor && node visit.js again ../shots/s3)
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: shots, path: shots }

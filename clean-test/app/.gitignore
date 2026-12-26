@@ -1,0 +1,20 @@
+# Build artifacts (regenerated on each build)
+web/app.js
+web/app.js.map
+web/app.css
+
+# Docker build context written by `marcel build`
+dist/
+
+# Per-app data
+data/
+
+# Compile caches
+.scala-build/
+.bsp/
+
+# Raw build-tool output that a coding tool may keep
+.studio/tool-output/
+
+# Per-machine symlink to the framework repo dir (managed by the build)
+.framework-sources

@@ -1,0 +1,607 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://marcel.dev/schema/app-contract-v13.json",
+  "title": "Marcel AppContract v13",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "app", "description", "model", "domains", "temporalRules"],
+  "allOf": [
+    {
+      "oneOf": [
+        {
+          "properties": {
+            "app": { "const": null },
+            "description": { "const": null }
+          },
+          "required": ["app", "description"],
+          "not": { "required": ["identity"] }
+        },
+        {
+          "properties": {
+            "app": { "type": "string" },
+            "description": { "type": "string" }
+          },
+          "required": ["app", "description", "identity"]
+        }
+      ]
+    }
+  ],
+  "properties": {
+    "$schema": { "type": "string" },
+    "schemaVersion": { "const": 13 },
+    "app": {
+      "description": "The app's title: text with a character outside Unicode separators, controls and formats, or null while the header is unwritten.",
+      "type": ["string", "null"],
+      "$ref": "#/$defs/nonBlankText"
+    },
+    "description": {
+      "description": "What the app does: text with a character outside Unicode separators, controls and formats, or null while the header is unwritten.",
+      "type": ["string", "null"],
+      "$ref": "#/$defs/nonBlankText"
+    },
+    "identity": {
+      "description": "Whether app users are all anonymous, all signed in, or a mix. A public-only app has no login journey.",
+      "enum": ["public-only", "logged-in", "mixed"]
+    },
+    "accessPolicy": { "$ref": "#/$defs/accessPolicy" },
+    "model": { "$ref": "#/$defs/model" },
+    "domains": { "type": "array", "items": { "$ref": "#/$defs/domain" } },
+    "temporalRules": { "type": "array", "items": { "$ref": "#/$defs/temporalRule" } },
+    "decisions": { "type": "array", "items": { "$ref": "#/$defs/decision" }, "default": [] }
+  },
+  "$defs": {
+    "nonBlankText": { "pattern": "[^\\p{Z}\\p{Cc}\\p{Cf}]" },
+    "id": { "type": "string", "pattern": "^[a-z][a-z0-9-]*$" },
+    "ref": { "type": "string", "pattern": "^[A-Z][A-Za-z0-9]*$" },
+    "fieldName": { "type": "string", "pattern": "^[a-z][A-Za-z0-9]*$" },
+    "requirementId": { "type": "string", "pattern": "^R-[1-9][0-9]*$" },
+    "satisfies": {
+      "description": "Structured requirements (.studio/structured-requirements.json) this element owns. Traceability, one-directional: the requirements are extracted before the contract exists and never name a contract element.",
+      "type": "array",
+      "items": { "$ref": "#/$defs/requirementId" },
+      "uniqueItems": true,
+      "default": []
+    },
+    "decision": {
+      "description": "A choice the app's behaviour rests on that the Studio user's request did not make by itself. `kind` says which lifecycle it has: a `deviation` is a disclosure — the app cannot deliver what the user asked for, so the contract says so instead of quietly delivering something else, and it is meant to reach the user before the proposal is approved — while a `resolution` is the record, written afterwards, of a question the request left open that the approved proposal already answered in front of the user. `id` is the entry's stable identity — keep it unchanged when the array or the `satisfies` list is reordered; `satisfies` remains traceability to the user's clauses, never the identity. Neither is rendered to the Studio user yet.",
+      "oneOf": [{ "$ref": "#/$defs/decisionDeviation" }, { "$ref": "#/$defs/decisionResolution" }]
+    },
+    "decisionDeviation": {
+      "description": "The app delivers something other than what a structured requirement asks for. `satisfies` is non-empty: a deviation deviates from at least one clause. `chosen` is either a requirement value the app really delivers — its payload is defined once, in structured-requirements.schema.json, and parsed by the contract decoder — or `{\"kind\": \"dropped\"}`, which claims nothing. `qualitative` is not spellable here: it names a kind of clause, not something an app can deliver instead of a number.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "id", "satisfies", "chosen", "reason"],
+      "properties": {
+        "kind": { "const": "deviation" },
+        "id": { "$ref": "#/$defs/id" },
+        "satisfies": { "allOf": [{ "$ref": "#/$defs/satisfies" }, { "minItems": 1 }] },
+        "chosen": { "$ref": "#/$defs/decisionOutcome" },
+        "reason": { "type": "string", "$ref": "#/$defs/nonBlankText" }
+      }
+    },
+    "decisionResolution": {
+      "description": "A question the request left open and the answer the approved proposal settled on — one entry per sentence of the proposal's decisions, so a choice the app depends on is approved rather than made silently while the app is written. `satisfies` may be empty: the request can be entirely silent on the point. `question` and `answer` are English prose, each one plain sentence.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "id", "question", "answer"],
+      "properties": {
+        "kind": { "const": "resolution" },
+        "id": { "$ref": "#/$defs/id" },
+        "satisfies": { "$ref": "#/$defs/satisfies" },
+        "question": { "type": "string", "$ref": "#/$defs/nonBlankText" },
+        "answer": { "type": "string", "$ref": "#/$defs/nonBlankText" }
+      }
+    },
+    "decisionOutcome": {
+      "oneOf": [
+        { "type": "object", "additionalProperties": false, "required": ["kind", "values", "unit"], "properties": { "kind": { "const": "allowed-values" }, "values": { "type": "array", "minItems": 2, "uniqueItems": true, "items": { "type": "integer" } }, "unit": { "enum": ["characters", "items", "minutes", "hours", "days", "cents", "none"] } } },
+        { "type": "object", "additionalProperties": false, "required": ["kind", "labels"], "properties": { "kind": { "const": "allowed-labels" }, "labels": { "type": "array", "minItems": 2, "uniqueItems": true, "items": { "type": "string", "minLength": 1 } } } },
+        { "type": "object", "additionalProperties": false, "required": ["kind", "direction", "amount", "unit", "inclusive"], "properties": { "kind": { "const": "numeric-bound" }, "direction": { "enum": ["minimum", "maximum"] }, "amount": { "type": "integer" }, "unit": { "enum": ["characters", "items", "minutes", "hours", "days", "cents", "none"] }, "inclusive": { "type": "boolean" } } },
+        { "type": "object", "additionalProperties": false, "required": ["kind", "amount", "unit"], "properties": { "kind": { "const": "exact-count" }, "amount": { "type": "integer", "minimum": 0 }, "unit": { "enum": ["characters", "items", "minutes", "hours", "days", "cents", "none"] } } },
+        { "type": "object", "additionalProperties": false, "required": ["kind", "amount", "unit", "inclusive"], "properties": { "kind": { "const": "min-time-before" }, "amount": { "type": "integer", "minimum": 1 }, "unit": { "enum": ["minutes", "hours", "days"] }, "inclusive": { "type": "boolean" } } },
+        { "type": "object", "additionalProperties": false, "required": ["kind", "amount", "unit", "inclusive"], "properties": { "kind": { "const": "min-time-after" }, "amount": { "type": "integer", "minimum": 1 }, "unit": { "enum": ["minutes", "hours", "days"] }, "inclusive": { "type": "boolean" } } },
+        { "type": "object", "additionalProperties": false, "required": ["kind", "format"], "properties": { "kind": { "const": "text-format" }, "format": { "enum": ["plain", "email", "url", "slug", "phone", "hex-color"] } } },
+        { "type": "object", "additionalProperties": false, "required": ["kind", "audience"], "properties": { "kind": { "const": "audience" }, "audience": { "enum": ["public", "signed-in", "owner", "hidden"] } } },
+        { "type": "object", "additionalProperties": false, "required": ["kind"], "properties": { "kind": { "const": "dropped" } } }
+      ]
+    },
+    "model": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["entities", "enums", "roles"],
+      "properties": {
+        "entities": { "type": "array", "items": { "$ref": "#/$defs/entity" } },
+        "enums": { "type": "array", "items": { "$ref": "#/$defs/enum" } },
+        "roles": { "type": "array", "items": { "$ref": "#/$defs/role" } }
+      }
+    },
+    "entity": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "title", "ref", "description", "recordKind", "durability", "fields", "visibility"],
+      "allOf": [
+        {
+          "if": {
+            "properties": { "recordKind": { "const": "lifecycle-record" } },
+            "required": ["recordKind"]
+          },
+          "then": {
+            "required": ["lifecycle"],
+            "properties": { "lifecycle": { "$ref": "#/$defs/lifecycle" } }
+          },
+          "else": {
+            "properties": { "lifecycle": { "type": "null" } }
+          }
+        }
+      ],
+      "properties": {
+        "id": { "$ref": "#/$defs/id" },
+        "title": { "type": "string", "minLength": 1 },
+        "ref": { "$ref": "#/$defs/ref" },
+        "description": { "type": "string", "minLength": 1 },
+        "recordKind": { "enum": ["current-state", "immutable-record", "lifecycle-record"] },
+        "durability": { "enum": ["durable", "ephemeral"] },
+        "fields": { "type": "array", "items": { "$ref": "#/$defs/field" } },
+        "unique": { "type": "array", "items": { "$ref": "#/$defs/unique" }, "default": [] },
+        "ownership": {
+          "oneOf": [
+            { "type": "null" },
+            { "type": "object", "additionalProperties": false, "required": ["ownerField"], "properties": { "ownerField": { "$ref": "#/$defs/fieldName" } } }
+          ]
+        },
+        "visibility": { "$ref": "#/$defs/visibility" },
+        "boundedness": { "enum": ["bounded", "unbounded"], "default": "bounded" },
+        "lifecycle": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/lifecycle" }] },
+        "satisfies": { "$ref": "#/$defs/satisfies" }
+      }
+    },
+    "field": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "label", "type"],
+      "properties": {
+        "name": { "$ref": "#/$defs/fieldName" },
+        "label": { "type": "string", "minLength": 1 },
+        "type": { "$ref": "#/$defs/valueShape" },
+        "required": { "type": "boolean", "default": true },
+        "description": { "type": ["string", "null"] },
+        "default": {},
+        "referenceSemantics": {
+          "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/referenceSemantics" }]
+        },
+        "satisfies": { "$ref": "#/$defs/satisfies" }
+      }
+    },
+    "argument": {
+      "description": "An operation argument: a field, or a command's patch of one entity row.",
+      "if": { "required": ["type"], "properties": { "type": { "required": ["kind"], "properties": { "kind": { "const": "patch" } } } } },
+      "then": { "$ref": "#/$defs/patchArgument" },
+      "else": { "$ref": "#/$defs/field" }
+    },
+    "patchArgument": {
+      "description": "A patch argument is always required and has no default or referenceSemantics.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "label", "type"],
+      "properties": {
+        "name": { "$ref": "#/$defs/fieldName" },
+        "label": { "type": "string", "minLength": 1 },
+        "type": { "$ref": "#/$defs/patch" },
+        "required": { "const": true, "default": true },
+        "description": { "type": ["string", "null"] },
+        "default": { "type": "null" },
+        "referenceSemantics": { "type": "null" },
+        "satisfies": { "$ref": "#/$defs/satisfies" }
+      }
+    },
+    "patch": {
+      "description": "An edit of one entity row: Patch[shape] in Scala, where shape is a case class of the listed entity fields that extends PatchShape[<Entity>]. Submitting it changes only the fields the person edited. Name the shape for what the person edits, such as TaskDetails. Only a command argument takes one.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "entity", "shape", "fields"],
+      "properties": {
+        "kind": { "const": "patch" },
+        "entity": { "$ref": "#/$defs/id" },
+        "shape": { "$ref": "#/$defs/ref" },
+        "fields": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "$ref": "#/$defs/fieldName" } }
+      }
+    },
+    "referenceSemantics": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "onDelete", "capturedFields"],
+          "properties": {
+            "kind": { "const": "identity" },
+            "onDelete": { "enum": ["restrict", "cascade", "nullify"] },
+            "capturedFields": { "type": "array", "maxItems": 0 }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "onDelete", "capturedFields"],
+          "properties": {
+            "kind": { "const": "capture" },
+            "onDelete": { "enum": ["restrict", "cascade", "nullify"] },
+            "capturedFields": {
+              "type": "array",
+              "minItems": 1,
+              "items": { "$ref": "#/$defs/capturedField" }
+            }
+          }
+        }
+      ]
+    },
+    "capturedField": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["source", "target"],
+      "properties": {
+        "source": { "$ref": "#/$defs/fieldName" },
+        "target": { "$ref": "#/$defs/fieldName" }
+      }
+    },
+    "enum": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "title", "ref", "description", "values"],
+      "properties": {
+        "id": { "$ref": "#/$defs/id" },
+        "title": { "type": "string", "minLength": 1 },
+        "ref": { "$ref": "#/$defs/ref" },
+        "description": { "type": "string", "minLength": 1 },
+        "values": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/enumValue" } }
+      }
+    },
+    "enumValue": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "title", "ref", "description"],
+      "properties": {
+        "id": { "$ref": "#/$defs/id" },
+        "title": { "type": "string" },
+        "ref": { "$ref": "#/$defs/ref" },
+        "description": { "type": "string" }
+      }
+    },
+    "role": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "title", "scope", "description"],
+      "properties": {
+        "id": { "$ref": "#/$defs/id" },
+        "title": { "type": "string" },
+        "scope": { "description": "The role's permission in kebab-case, naming its AppScope case (manage-orders is ManageOrders). marcel:admin is never a contract role: the builder always holds it.", "type": "string", "pattern": "^[a-z][a-z0-9]*(-[a-z0-9]+)*$" },
+        "description": { "type": "string" }
+      }
+    },
+    "accessPolicy": {
+      "description": "Who may enter the app and who manages its people; roles are model.roles ids. Required once the contract is initialized.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["entry", "authorities", "builderRoles"],
+      "properties": {
+        "entry": { "$ref": "#/$defs/entryPolicy" },
+        "authorities": { "type": "array", "items": { "$ref": "#/$defs/peopleAuthority" } },
+        "builderRoles": { "description": "The app roles the builder starts with besides marcel:admin, which the builder always holds. Empty grants no app role.", "$ref": "#/$defs/roleIds" }
+      }
+    },
+    "roleIds": { "type": "array", "uniqueItems": true, "items": { "$ref": "#/$defs/id" } },
+    "entryPolicy": {
+      "description": "invite-only admits invited people only. open-sign-up admits anyone who signs up, with initialRoles. approval-required admits an applicant with initialRoles once a holder of an approvers role, or of marcel:admin when approvers is empty, approves.",
+      "oneOf": [
+        { "type": "object", "additionalProperties": false, "required": ["kind"], "properties": { "kind": { "const": "invite-only" } } },
+        { "type": "object", "additionalProperties": false, "required": ["kind", "initialRoles"], "properties": { "kind": { "const": "open-sign-up" }, "initialRoles": { "$ref": "#/$defs/roleIds" } } },
+        { "type": "object", "additionalProperties": false, "required": ["kind", "initialRoles", "approvers"], "properties": { "kind": { "const": "approval-required" }, "initialRoles": { "$ref": "#/$defs/roleIds" }, "approvers": { "$ref": "#/$defs/roleIds" } } }
+      ]
+    },
+    "peopleAuthority": {
+      "description": "What holders of role may do to people: invite (with any subset of assignableRoles, none included), and manage nobody, people whose roles are all within assignableRoles, or everyone.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["role", "canInvite", "assignableRoles", "management"],
+      "properties": { "role": { "$ref": "#/$defs/id" }, "canInvite": { "type": "boolean" }, "assignableRoles": { "$ref": "#/$defs/roleIds" }, "management": { "enum": ["nobody", "within-assignable-roles", "everyone"] } }
+    },
+    "unique": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["fields"],
+      "properties": {
+        "fields": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/fieldName" } },
+        "normalized": { "type": "boolean", "default": false }
+      }
+    },
+    "visibility": {
+      "oneOf": [
+        { "type": "object", "additionalProperties": false, "required": ["kind"], "properties": { "kind": { "const": "public" } } },
+        { "type": "object", "additionalProperties": false, "required": ["kind"], "properties": { "kind": { "const": "authenticated" } } },
+        { "type": "object", "additionalProperties": false, "required": ["kind"], "properties": { "kind": { "const": "owner" } } },
+        { "type": "object", "additionalProperties": false, "required": ["kind"], "properties": { "kind": { "const": "hidden" } } },
+        { "type": "object", "additionalProperties": false, "required": ["kind", "rule"], "properties": { "kind": { "const": "custom" }, "rule": { "$ref": "#/$defs/id" } } }
+      ]
+    },
+    "lifecycle": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["field", "enum", "initial", "transitions"],
+      "properties": {
+        "field": { "$ref": "#/$defs/fieldName" },
+        "enum": { "$ref": "#/$defs/id" },
+        "initial": { "$ref": "#/$defs/id" },
+        "transitions": { "type": "array", "items": { "$ref": "#/$defs/transition" } },
+        "deletableFrom": {
+          "oneOf": [
+            { "type": "null" },
+            { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/id" } }
+          ]
+        }
+      }
+    },
+    "transition": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "from", "to", "ref"],
+      "properties": {
+        "id": { "$ref": "#/$defs/id" },
+        "title": { "type": ["string", "null"], "$ref": "#/$defs/nonBlankText", "description": "English action label to translate, especially for an internal transition without a command use case." },
+        "from": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/id" } },
+        "to": { "$ref": "#/$defs/id" },
+        "ref": { "$ref": "#/$defs/ref" },
+        "access": { "$ref": "#/$defs/access" },
+        "rules": { "type": "array", "items": { "$ref": "#/$defs/id" }, "default": [] },
+        "facts": { "type": "array", "items": { "$ref": "#/$defs/transitionFact" }, "default": [] }
+      }
+    },
+    "transitionFact": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["entity", "subjectField"],
+      "properties": {
+        "entity": { "$ref": "#/$defs/id" },
+        "subjectField": { "$ref": "#/$defs/fieldName" },
+        "fromField": { "$ref": "#/$defs/fieldName" },
+        "toField": { "$ref": "#/$defs/fieldName" }
+      },
+      "allOf": [
+        {
+          "if": { "required": ["fromField"] },
+          "then": { "required": ["toField"] }
+        },
+        {
+          "if": { "required": ["toField"] },
+          "then": { "required": ["fromField"] }
+        }
+      ]
+    },
+    "valueShape": {
+      "oneOf": [
+        { "type": "object", "additionalProperties": false, "required": ["kind"], "properties": { "kind": { "const": "text" }, "format": { "enum": ["plain", "email", "url", "slug", "phone", "hex-color"], "default": "plain" }, "minLength": { "type": ["integer", "null"], "minimum": 0 }, "maxLength": { "type": ["integer", "null"], "minimum": 0 }, "multiline": { "type": "boolean", "default": false } } },
+        {
+          "oneOf": [
+            { "type": "object", "additionalProperties": false, "required": ["kind"], "properties": { "kind": { "const": "integer" }, "min": { "type": ["integer", "null"] }, "max": { "type": ["integer", "null"] }, "allowedValues": { "type": "null" } } },
+            { "type": "object", "additionalProperties": false, "required": ["kind", "allowedValues"], "properties": { "kind": { "const": "integer" }, "min": { "type": "null" }, "max": { "type": "null" }, "allowedValues": { "description": "The closed set of values the field accepts. Mutually exclusive with min/max: a closed set is not a range with holes.", "type": "array", "minItems": 2, "uniqueItems": true, "items": { "type": "integer" } } } }
+          ]
+        },
+        { "type": "object", "additionalProperties": false, "required": ["kind"], "properties": { "kind": { "const": "decimal" }, "min": { "type": ["number", "null"] }, "max": { "type": ["number", "null"] }, "scale": { "type": ["integer", "null"], "minimum": 0 } } },
+        { "type": "object", "additionalProperties": false, "required": ["kind", "currency"], "properties": { "kind": { "const": "money" }, "currency": { "type": "string", "pattern": "^[A-Z]{3}$" }, "minCents": { "type": ["integer", "null"] }, "maxCents": { "type": ["integer", "null"] } } },
+        {
+          "oneOf": [
+            { "type": "object", "additionalProperties": false, "required": ["kind"], "properties": { "kind": { "const": "duration" }, "unit": { "description": "What min, max and allowedValues count, and the unit the Coder shows the field in. The value itself is whole milliseconds; a page may show it in any unit.", "enum": ["minutes", "hours", "days"], "default": "minutes" }, "min": { "type": ["integer", "null"], "minimum": 0 }, "max": { "type": ["integer", "null"], "minimum": 0 }, "allowedValues": { "type": "null" } } },
+            { "type": "object", "additionalProperties": false, "required": ["kind", "allowedValues"], "properties": { "kind": { "const": "duration" }, "unit": { "description": "What min, max and allowedValues count, and the unit the Coder shows the field in. The value itself is whole milliseconds; a page may show it in any unit.", "enum": ["minutes", "hours", "days"], "default": "minutes" }, "min": { "type": "null" }, "max": { "type": "null" }, "allowedValues": { "description": "The closed set of durations the field accepts, counted in unit. Mutually exclusive with min/max.", "type": "array", "minItems": 2, "uniqueItems": true, "items": { "type": "integer", "minimum": 0 } } } }
+          ]
+        },
+        { "type": "object", "additionalProperties": false, "required": ["kind"], "properties": { "kind": { "enum": ["boolean", "date", "month", "week", "timeofday", "datetime"] } } },
+        { "description": "A file in the app's file storage, held as a marcel.entity.StoredFileRef. Allowed as a top-level entity field and anywhere in a query result; never inside an entity field's list or object, and never in operation args, where file-content carries an upload.", "type": "object", "additionalProperties": false, "required": ["kind"], "properties": { "kind": { "const": "file" } } },
+        { "description": "A file a person sends with a command, held as a marcel.forms.FileContent. Only the direct type of a command argument; the handler stores it and keeps the resulting file on an entity field of kind file.", "type": "object", "additionalProperties": false, "required": ["kind"], "properties": { "kind": { "const": "file-content" } } },
+        { "description": "A half-open interval [start, end) written {\"start\": ..., \"end\": ...} with an exclusive end, never empty. datetime-interval holds two instants; timeofday-interval holds recurring wall-clock hours whose end before start means the next day; equal endpoints are rejected.", "type": "object", "additionalProperties": false, "required": ["kind"], "properties": { "kind": { "enum": ["datetime-interval", "timeofday-interval"] } } },
+        { "description": "A half-open interval of ISO dates or yyyy-MM months, written {\"start\": ..., \"end\": ...} with an exclusive end, so its last included day or month is the one before end. end says which end a person names: inclusive for the last day or month, exclusive for the day or month the interval ends.", "type": "object", "additionalProperties": false, "required": ["kind", "end"], "properties": { "kind": { "enum": ["date-interval", "month-interval"] }, "end": { "enum": ["inclusive", "exclusive"] } } },
+        { "type": "object", "additionalProperties": false, "required": ["kind", "entity"], "properties": { "kind": { "const": "reference" }, "entity": { "$ref": "#/$defs/id" } } },
+        { "type": "object", "additionalProperties": false, "required": ["kind", "enum"], "properties": { "kind": { "const": "enum" }, "enum": { "$ref": "#/$defs/id" } } },
+        { "type": "object", "additionalProperties": false, "required": ["kind", "items"], "properties": { "kind": { "const": "list" }, "items": { "$ref": "#/$defs/valueShape" }, "minItems": { "type": ["integer", "null"], "minimum": 0 }, "maxItems": { "type": ["integer", "null"], "minimum": 0 } } },
+        { "type": "object", "additionalProperties": false, "required": ["kind", "fields"], "properties": { "kind": { "const": "object" }, "fields": { "type": "array", "items": { "$ref": "#/$defs/field" } } } },
+        { "type": "object", "additionalProperties": false, "required": ["kind"], "properties": { "kind": { "const": "json" }, "description": { "type": ["string", "null"] } } }
+      ]
+    },
+    "access": {
+      "oneOf": [
+        { "type": "object", "additionalProperties": false, "required": ["kind"], "properties": { "kind": { "const": "public" } } },
+        { "type": "object", "additionalProperties": false, "required": ["kind"], "properties": { "kind": { "const": "authenticated" } } },
+        { "type": "object", "additionalProperties": false, "required": ["kind", "roles"], "properties": { "kind": { "const": "scoped" }, "roles": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/id" } }, "mode": { "enum": ["all", "any"], "default": "all" } } },
+        { "type": "object", "additionalProperties": false, "required": ["kind", "argument", "entity"], "properties": { "kind": { "const": "owner" }, "argument": { "$ref": "#/$defs/fieldName" }, "entity": { "$ref": "#/$defs/id" } } },
+        { "type": "object", "additionalProperties": false, "required": ["kind", "rule"], "properties": { "kind": { "const": "custom" }, "rule": { "$ref": "#/$defs/id" } } }
+      ],
+      "default": { "kind": "authenticated" }
+    },
+    "cardinality": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["min"],
+      "properties": { "min": { "type": "integer", "minimum": 0 }, "max": { "type": ["integer", "null"], "minimum": 0 } },
+      "default": { "min": 1, "max": 1 }
+    },
+    "effect": {
+      "oneOf": [
+        { "type": "object", "additionalProperties": false, "required": ["kind", "entity"], "properties": { "kind": { "const": "create" }, "entity": { "$ref": "#/$defs/id" }, "state": { "type": ["string", "null"] }, "cardinality": { "$ref": "#/$defs/cardinality" }, "satisfies": { "$ref": "#/$defs/satisfies" } } },
+        { "type": "object", "additionalProperties": false, "required": ["kind", "entity"], "properties": { "kind": { "const": "update" }, "entity": { "$ref": "#/$defs/id" }, "fields": { "type": "array", "items": { "$ref": "#/$defs/fieldName" } }, "state": { "type": ["string", "null"] }, "cardinality": { "$ref": "#/$defs/cardinality" }, "satisfies": { "$ref": "#/$defs/satisfies" } } },
+        { "type": "object", "additionalProperties": false, "required": ["kind", "entity"], "properties": { "kind": { "const": "delete" }, "entity": { "$ref": "#/$defs/id" }, "derivedCascade": { "type": "boolean", "default": false }, "cardinality": { "$ref": "#/$defs/cardinality" }, "satisfies": { "$ref": "#/$defs/satisfies" } } },
+        { "type": "object", "additionalProperties": false, "required": ["kind", "entity", "transition"], "properties": { "kind": { "const": "transition" }, "entity": { "$ref": "#/$defs/id" }, "transition": { "$ref": "#/$defs/id" }, "cardinality": { "$ref": "#/$defs/cardinality" }, "satisfies": { "$ref": "#/$defs/satisfies" } } },
+        { "type": "object", "additionalProperties": false, "required": ["kind", "ref"], "properties": { "kind": { "const": "emit-event" }, "ref": { "$ref": "#/$defs/ref" }, "cardinality": { "$ref": "#/$defs/cardinality" }, "satisfies": { "$ref": "#/$defs/satisfies" } } },
+        { "type": "object", "additionalProperties": false, "required": ["kind", "ref"], "properties": { "kind": { "const": "request-effect" }, "ref": { "$ref": "#/$defs/ref" }, "title": { "type": "string", "$ref": "#/$defs/nonBlankText" }, "cardinality": { "$ref": "#/$defs/cardinality" }, "satisfies": { "$ref": "#/$defs/satisfies" } } }
+      ]
+    },
+    "useCase": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "title", "type", "ref"],
+      "allOf": [
+        {
+          "if": { "required": ["type"], "properties": { "type": { "const": "command" } } },
+          "then": {
+            "description": "A command changes data: its ref ends in Command, it declares at least one effect, and it has no result, route, shows, triggers or uses (leave result and route null or absent; leave shows, triggers and uses empty or absent). A read the server computes is an external-query or a live-query; a page is a navigation.",
+            "required": ["effects"],
+            "properties": {
+              "ref": { "pattern": "Command$" },
+              "effects": { "minItems": 1 },
+              "result": { "type": "null" },
+              "route": { "type": "null" },
+              "shows": { "maxItems": 0 },
+              "triggers": { "maxItems": 0 },
+              "uses": { "maxItems": 0 }
+            }
+          }
+        },
+        {
+          "if": { "required": ["type"], "properties": { "type": { "const": "external-query" } } },
+          "then": {
+            "description": "An external-query is a read that needs the server for an external service, a secret or a port. A read of app data its reader does not fully hold, such as an aggregate over rows the reader cannot see, is a live-query. A computation over data the reader already holds is no use case: the page that shows it reads it from the client database. An external-query declares a non-null result and has no effects, schedule, route, shows, triggers or uses (omit schedule; leave route null or absent; leave effects, shows, triggers and uses empty or absent). Work that changes data or runs on a schedule is a command; a page is a navigation. It takes no patch argument: an edit is a command.",
+            "required": ["result"],
+            "properties": {
+              "result": { "not": { "type": "null" } },
+              "args": { "items": { "properties": { "type": { "not": { "required": ["kind"], "properties": { "kind": { "const": "patch" } } } } } } },
+              "effects": { "maxItems": 0 },
+              "schedule": false,
+              "route": { "type": "null" },
+              "shows": { "maxItems": 0 },
+              "triggers": { "maxItems": 0 },
+              "uses": { "maxItems": 0 }
+            }
+          }
+        },
+        {
+          "if": { "required": ["type"], "properties": { "type": { "const": "live-query" } } },
+          "then": {
+            "description": "A live-query is a read of app data its reader does not fully hold, such as an aggregate over rows the reader cannot see: the server computes it from the database alone and keeps the page that uses it current. It takes no external service, secret, port or clock; a date it depends on is an argument. A live-query declares a non-null result, is named in the uses of each navigation that shows it, and has no effects, schedule, route, shows, triggers or uses (omit schedule; leave route null or absent; leave effects, shows, triggers and uses empty or absent). A read that needs an external service, a secret or a port is an external-query; a computation over data the reader already holds is no use case. It takes no patch argument: an edit is a command.",
+            "required": ["result"],
+            "properties": {
+              "result": { "not": { "type": "null" } },
+              "args": { "items": { "properties": { "type": { "not": { "required": ["kind"], "properties": { "kind": { "const": "patch" } } } } } } },
+              "effects": { "maxItems": 0 },
+              "schedule": false,
+              "route": { "type": "null" },
+              "shows": { "maxItems": 0 },
+              "triggers": { "maxItems": 0 },
+              "uses": { "maxItems": 0 }
+            }
+          }
+        },
+        {
+          "if": { "required": ["type"], "properties": { "type": { "const": "navigation" } } },
+          "then": {
+            "description": "A navigation is a page: it declares an exact, non-blank route and has no args, result, effects, schedule or owner access (omit schedule; leave result null or absent; leave args and effects empty or absent; owner access names an argument, and a page has none). A page reads the entities it shows, and anything computed from them, from the client database; it reads server-computed data through the external-queries and live-queries it uses and acts through the commands it triggers.",
+            "required": ["route"],
+            "properties": {
+              "route": { "type": "string", "$ref": "#/$defs/nonBlankText" },
+              "access": { "not": { "required": ["kind"], "properties": { "kind": { "const": "owner" } } } },
+              "args": { "maxItems": 0 },
+              "result": { "type": "null" },
+              "effects": { "maxItems": 0 },
+              "schedule": false
+            }
+          }
+        }
+      ],
+      "properties": {
+        "id": { "$ref": "#/$defs/id" }, "title": { "type": "string", "minLength": 1 },
+        "type": { "enum": ["command", "external-query", "live-query", "navigation"] }, "ref": { "$ref": "#/$defs/ref" },
+        "description": { "type": ["string", "null"] }, "precondition": { "type": ["string", "null"] }, "postcondition": { "type": ["string", "null"] },
+        "args": { "type": "array", "items": { "$ref": "#/$defs/argument" }, "default": [] },
+        "result": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/valueShape" }] },
+        "access": { "$ref": "#/$defs/access" }, "effects": { "type": "array", "items": { "$ref": "#/$defs/effect" }, "default": [] },
+        "schedule": { "enum": ["delayed", "cron", "temporal-rule", "none"] },
+        "shows": { "type": "array", "items": { "$ref": "#/$defs/id" }, "default": [] }, "triggers": { "type": "array", "items": { "$ref": "#/$defs/id" }, "default": [] },
+        "uses": { "type": "array", "items": { "$ref": "#/$defs/id" }, "default": [] },
+        "route": { "type": ["string", "null"] }, "rules": { "type": "array", "items": { "$ref": "#/$defs/id" }, "default": [] },
+        "subcases": { "type": "array", "items": { "$ref": "#/$defs/useCase" }, "default": [] },
+        "satisfies": { "$ref": "#/$defs/satisfies" }
+      }
+    },
+    "enforcement": {
+      "oneOf": [
+        { "type": "object", "additionalProperties": false, "required": ["kind", "code"], "properties": { "kind": { "const": "validation" }, "code": { "type": "string" } } },
+        { "type": "object", "additionalProperties": false, "required": ["kind", "code", "entities"], "properties": { "kind": { "const": "invariant" }, "code": { "type": "string" }, "entities": { "type": "array", "items": { "$ref": "#/$defs/id" } } } },
+        { "type": "object", "additionalProperties": false, "required": ["kind", "code", "entity", "verbs"], "properties": { "kind": { "const": "write-constraint" }, "code": { "type": "string" }, "entity": { "$ref": "#/$defs/id" }, "verbs": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "enum": ["create", "update", "delete"] } }, "fields": { "type": "array", "uniqueItems": true, "items": { "$ref": "#/$defs/fieldName" }, "default": [] } } },
+        { "type": "object", "additionalProperties": false, "required": ["kind", "transition", "code"], "properties": { "kind": { "const": "workflow" }, "transition": { "$ref": "#/$defs/id" }, "code": { "type": "string" } } },
+        { "type": "object", "additionalProperties": false, "required": ["kind", "rule", "code"], "properties": { "kind": { "const": "access" }, "rule": { "$ref": "#/$defs/id" }, "code": { "type": "string" } } },
+        { "type": "object", "additionalProperties": false, "required": ["kind", "code", "entity", "anchor", "atLeast"], "properties": { "kind": { "const": "min-time-before" }, "code": { "type": "string" }, "entity": { "$ref": "#/$defs/id" }, "anchor": { "$ref": "#/$defs/temporalAnchor" }, "atLeast": { "$ref": "#/$defs/timeAmount" } } },
+        { "type": "object", "additionalProperties": false, "required": ["kind"], "properties": { "kind": { "const": "advisory" } } }
+      ]
+    },
+    "rule": {
+      "type": "object", "additionalProperties": false, "required": ["id", "title", "appliesTo", "severity", "enforcement"],
+      "properties": { "id": { "$ref": "#/$defs/id" }, "title": { "type": "string" }, "description": { "type": ["string", "null"] }, "appliesTo": { "type": "array", "items": { "$ref": "#/$defs/id" } }, "severity": { "enum": ["blocking", "warning"] }, "enforcement": { "oneOf": [{ "$ref": "#/$defs/enforcement" }, { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "$ref": "#/$defs/enforcement" } }] }, "satisfies": { "$ref": "#/$defs/satisfies" } }
+    },
+    "timeAmount": {
+      "description": "How much time the action needs, ahead of the anchor instant. The window is INCLUSIVE by construction and there is no boundary facet: `until three hours before` includes the instant exactly three hours before. That is the reading every brief has meant, and an exclusive spelling is where 'more than three hours away' keeps coming back.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["amount", "unit"],
+      "properties": {
+        "amount": { "type": "integer", "minimum": 1 },
+        "unit": { "enum": ["minutes", "hours", "days"] }
+      }
+    },
+    "temporalAnchor": {
+      "description": "The instant a temporal rule or notice window counts from: a datetime field as {\"field\": \"startAt\"}, or one endpoint of a datetime-interval field as {\"field\": \"period\", \"endpoint\": \"start\"}. endpoint is required for a datetime-interval field and forbidden for a datetime field.",
+      "type": "object", "additionalProperties": false, "required": ["field"],
+      "properties": { "field": { "$ref": "#/$defs/fieldName" }, "endpoint": { "enum": ["start", "end"] } }
+    },
+    "temporalOffset": {
+      "oneOf": [
+        { "type": "object", "additionalProperties": false, "required": ["kind"], "properties": { "kind": { "const": "at" } } },
+        { "type": "object", "additionalProperties": false, "required": ["kind", "amount", "unit"], "properties": { "kind": { "enum": ["before", "after"] }, "amount": { "type": "integer", "minimum": 1, "maximum": 9223372036854 }, "unit": { "const": "milliseconds" } } },
+        { "type": "object", "additionalProperties": false, "required": ["kind", "amount", "unit"], "properties": { "kind": { "enum": ["before", "after"] }, "amount": { "type": "integer", "minimum": 1, "maximum": 9223372036 }, "unit": { "const": "seconds" } } },
+        { "type": "object", "additionalProperties": false, "required": ["kind", "amount", "unit"], "properties": { "kind": { "enum": ["before", "after"] }, "amount": { "type": "integer", "minimum": 1, "maximum": 153722867 }, "unit": { "const": "minutes" } } },
+        { "type": "object", "additionalProperties": false, "required": ["kind", "amount", "unit"], "properties": { "kind": { "enum": ["before", "after"] }, "amount": { "type": "integer", "minimum": 1, "maximum": 2562047 }, "unit": { "const": "hours" } } },
+        { "type": "object", "additionalProperties": false, "required": ["kind", "amount", "unit"], "properties": { "kind": { "enum": ["before", "after"] }, "amount": { "type": "integer", "minimum": 1, "maximum": 106751 }, "unit": { "const": "days" } } }
+      ]
+    },
+    "temporalCondition": {
+      "type": "object", "additionalProperties": false, "required": ["field", "operator", "state"],
+      "properties": { "field": { "$ref": "#/$defs/fieldName" }, "operator": { "enum": ["equals", "not-equals"] }, "state": { "$ref": "#/$defs/id" } }
+    },
+    "temporalEmission": {
+      "type": "object", "additionalProperties": false, "required": ["ref"],
+      "properties": { "ref": { "$ref": "#/$defs/ref" }, "description": { "type": ["string", "null"] } }
+    },
+    "temporalStep": {
+      "type": "object", "additionalProperties": false, "required": ["key", "title", "offset", "emits"],
+      "properties": {
+        "key": { "$ref": "#/$defs/id" }, "title": { "type": "string", "minLength": 1 },
+        "description": { "type": ["string", "null"] }, "offset": { "$ref": "#/$defs/temporalOffset" },
+        "emits": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/temporalEmission" } }
+      }
+    },
+    "temporalAction": {
+      "oneOf": [
+        { "type": "object", "additionalProperties": false, "required": ["kind", "emits"], "properties": { "kind": { "const": "emit" }, "emits": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/temporalEmission" } } } },
+        { "type": "object", "additionalProperties": false, "required": ["kind", "steps"], "properties": { "kind": { "const": "escalate" }, "steps": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/temporalStep" } } } }
+      ]
+    },
+    "temporalRule": {
+      "type": "object", "additionalProperties": false,
+      "required": ["id", "title", "description", "appliesTo", "entity", "key", "anchor", "action", "whenAlreadyPast"],
+      "properties": {
+        "id": { "$ref": "#/$defs/id" }, "title": { "type": "string", "minLength": 1 }, "description": { "type": "string", "minLength": 1 },
+        "appliesTo": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/id" } }, "entity": { "$ref": "#/$defs/id" },
+        "key": { "type": "string", "pattern": "^[a-z][a-z0-9-]*(/[a-z][a-z0-9-]*)*$" }, "anchor": { "$ref": "#/$defs/temporalAnchor" },
+        "offset": { "$ref": "#/$defs/temporalOffset" }, "conditions": { "type": "array", "items": { "$ref": "#/$defs/temporalCondition" }, "default": [] },
+        "whenAlreadyPast": {
+          "description": "What the runtime does with a desired instant that is already in the past when the timer is armed. `fire-now` is what the framework does today; `skip` arms nothing. There is no default: leaving it out is how a contract came to promise a behaviour the runtime does not have.",
+          "enum": ["skip", "fire-now"]
+        },
+        "action": { "$ref": "#/$defs/temporalAction" },
+        "satisfies": { "$ref": "#/$defs/satisfies" }
+      }
+    },
+    "diagram": {
+      "type": "object", "additionalProperties": false, "required": ["id", "type", "title", "mermaid"],
+      "properties": { "id": { "$ref": "#/$defs/id" }, "type": { "enum": ["state-machine", "sequence", "flow"] }, "title": { "type": "string" }, "description": { "type": ["string", "null"] }, "refs": { "type": "array", "items": { "$ref": "#/$defs/id" }, "default": [] }, "mermaid": { "type": "string", "minLength": 1 } }
+    },
+    "domain": {
+      "type": "object", "additionalProperties": false, "required": ["id", "cases", "rules", "diagrams"],
+      "properties": { "id": { "$ref": "#/$defs/id" }, "title": { "type": ["string", "null"] }, "description": { "type": ["string", "null"] }, "cases": { "type": "array", "items": { "$ref": "#/$defs/useCase" } }, "rules": { "type": "array", "items": { "$ref": "#/$defs/rule" } }, "diagrams": { "type": "array", "items": { "$ref": "#/$defs/diagram" } } }
+    }
+  }
+}

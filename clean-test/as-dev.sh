@@ -7,11 +7,19 @@ export PATH="$PATH:$HOME/marcel-sdk"
 step new
 marcel new ~/my-app
 cd ~/my-app
+ls -A; cat AGENTS.md CLAUDE.md
+step "write the shopping list app over the blank one"
+cp -R /in/app/. .
+cp ~/marcel-sdk/framework/.skeleton/web/i18n/pt-BR.json web/i18n/
+step "translate, as the i18n skill says"
+export COURSIER_REPOSITORIES="ivy2Local|central|file://$HOME/marcel-sdk/sdk/maven"
+mkdir -p data
+scala-cli --power package project.scala shared jvm --platform jvm \
+  --main-class marcel.server.AppRunner --assembly --preamble=false -o data/app.jar -f
+marcel i18n translate --jar data/app.jar
+ls -l web/i18n
+step "tests, as the tests skill says"
+scala-cli --power test . --platform jvm
+unset COURSIER_REPOSITORIES
 step build
 time marcel build --image my-app
-step run
-docker run -d --name my-app -p 8080:8080 -v my-app:/data \
-  -e MARCEL_APP_NAME=my-app -e MARCEL_APP_PUBLIC_URL=http://localhost:8080/ \
-  -e MARCEL_AUTH_SECRET="$(openssl rand -base64 32)" my-app
-curl -fsS --retry 30 --retry-delay 1 --retry-all-errors -o /dev/null -w 'home %{http_code}\n' http://localhost:8080/
-docker logs my-app 2>&1 | tail -20

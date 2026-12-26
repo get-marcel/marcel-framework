@@ -1,0 +1,94 @@
+{
+  "app" : null,
+  "description" : null,
+  "entities" : {
+    "shopping-item" : {
+      "title" : null,
+      "description" : null,
+      "fields" : {
+        "ownerId" : {
+          "label" : null
+        },
+        "name" : {
+          "label" : null
+        },
+        "isBought" : {
+          "label" : null
+        }
+      }
+    }
+  },
+  "useCases" : {
+    "view-home" : {
+      "title" : null,
+      "description" : null
+    },
+    "add-shopping-item" : {
+      "title" : null,
+      "description" : null,
+      "args" : {
+        "name" : {
+          "label" : null
+        }
+      }
+    },
+    "mark-shopping-item" : {
+      "title" : null,
+      "description" : null,
+      "args" : {
+        "itemId" : {
+          "label" : null
+        },
+        "isBought" : {
+          "label" : null
+        }
+      }
+    },
+    "remove-shopping-item" : {
+      "title" : null,
+      "description" : null,
+      "args" : {
+        "itemId" : {
+          "label" : null
+        }
+      }
+    },
+    "view-shopping-list" : {
+      "title" : null,
+      "description" : null
+    }
+  },
+  "domains" : {
+    "shopping" : {
+      "title" : null,
+      "description" : null
+    }
+  },
+  "schemaVersion" : 1,
+  "locale" : "pt-BR",
+  "sourceTexts" : {
+    "app" : "Shopping list",
+    "description" : "Each person keeps their own shopping list and checks off what they bought.",
+    "domains.shopping.description" : "Keep a shopping list.",
+    "domains.shopping.title" : "Shopping",
+    "entities.shopping-item.description" : "One thing a person wants to buy.",
+    "entities.shopping-item.fields.isBought.label" : "Bought",
+    "entities.shopping-item.fields.name.label" : "Name",
+    "entities.shopping-item.fields.ownerId.label" : "Owner",
+    "entities.shopping-item.title" : "Shopping item",
+    "useCases.add-shopping-item.args.name.label" : "Name",
+    "useCases.add-shopping-item.description" : "Puts one item on the person's own list.",
+    "useCases.add-shopping-item.title" : "Add an item",
+    "useCases.mark-shopping-item.args.isBought.label" : "Bought",
+    "useCases.mark-shopping-item.args.itemId.label" : "Item",
+    "useCases.mark-shopping-item.description" : "Records that an item was bought, or puts it back.",
+    "useCases.mark-shopping-item.title" : "Mark an item as bought or not",
+    "useCases.remove-shopping-item.args.itemId.label" : "Item",
+    "useCases.remove-shopping-item.description" : "Takes an item off the list.",
+    "useCases.remove-shopping-item.title" : "Remove an item",
+    "useCases.view-home.description" : "Says what the app does and links to the list or the sign-in page.",
+    "useCases.view-home.title" : "See the home page",
+    "useCases.view-shopping-list.description" : "The person's own items, to add, check off and remove.",
+    "useCases.view-shopping-list.title" : "See my shopping list"
+  }
+}

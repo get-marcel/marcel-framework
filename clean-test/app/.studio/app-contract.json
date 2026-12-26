@@ -1,0 +1,219 @@
+{
+  "$schema": "./app-contract.schema.json",
+  "schemaVersion": 13,
+  "app": "Shopping list",
+  "description": "Each person keeps their own shopping list and checks off what they bought.",
+  "identity": "mixed",
+  "accessPolicy": {
+    "entry": {
+      "kind": "open-sign-up",
+      "initialRoles": []
+    },
+    "authorities": [],
+    "builderRoles": []
+  },
+  "model": {
+    "entities": [
+      {
+        "id": "shopping-item",
+        "ref": "ShoppingItem",
+        "title": "Shopping item",
+        "description": "One thing a person wants to buy.",
+        "recordKind": "current-state",
+        "durability": "durable",
+        "visibility": {
+          "kind": "owner"
+        },
+        "ownership": {
+          "ownerField": "ownerId"
+        },
+        "fields": [
+          {
+            "name": "ownerId",
+            "label": "Owner",
+            "type": {
+              "kind": "reference",
+              "entity": "user"
+            },
+            "required": true
+          },
+          {
+            "name": "name",
+            "label": "Name",
+            "type": {
+              "kind": "text",
+              "format": "plain",
+              "minLength": 1
+            },
+            "required": true
+          },
+          {
+            "name": "isBought",
+            "label": "Bought",
+            "type": {
+              "kind": "boolean"
+            },
+            "required": true
+          }
+        ]
+      }
+    ],
+    "enums": [],
+    "roles": []
+  },
+  "domains": [
+    {
+      "id": "shopping",
+      "title": "Shopping",
+      "description": "Keep a shopping list.",
+      "rules": [],
+      "diagrams": [],
+      "cases": [
+        {
+          "id": "view-home",
+          "type": "navigation",
+          "ref": "HomePage",
+          "title": "See the home page",
+          "description": "Says what the app does and links to the list or the sign-in page.",
+          "route": "/",
+          "access": {
+            "kind": "public"
+          },
+          "shows": [],
+          "triggers": [],
+          "uses": []
+        },
+        {
+          "id": "add-shopping-item",
+          "type": "command",
+          "ref": "AddShoppingItemCommand",
+          "title": "Add an item",
+          "args": [
+            {
+              "name": "name",
+              "label": "Name",
+              "type": {
+                "kind": "text",
+                "format": "plain",
+                "minLength": 1
+              },
+              "required": true
+            }
+          ],
+          "access": {
+            "kind": "authenticated"
+          },
+          "effects": [
+            {
+              "kind": "create",
+              "entity": "shopping-item",
+              "cardinality": {
+                "min": 1,
+                "max": 1
+              }
+            }
+          ],
+          "description": "Puts one item on the person's own list."
+        },
+        {
+          "id": "mark-shopping-item",
+          "type": "command",
+          "ref": "MarkShoppingItemCommand",
+          "title": "Mark an item as bought or not",
+          "args": [
+            {
+              "name": "itemId",
+              "label": "Item",
+              "type": {
+                "kind": "reference",
+                "entity": "shopping-item"
+              },
+              "required": true
+            },
+            {
+              "name": "isBought",
+              "label": "Bought",
+              "type": {
+                "kind": "boolean"
+              },
+              "required": true
+            }
+          ],
+          "access": {
+            "kind": "owner",
+            "argument": "itemId",
+            "entity": "shopping-item"
+          },
+          "effects": [
+            {
+              "kind": "update",
+              "entity": "shopping-item",
+              "fields": [
+                "isBought"
+              ],
+              "cardinality": {
+                "min": 1,
+                "max": 1
+              }
+            }
+          ],
+          "description": "Records that an item was bought, or puts it back."
+        },
+        {
+          "id": "remove-shopping-item",
+          "type": "command",
+          "ref": "RemoveShoppingItemCommand",
+          "title": "Remove an item",
+          "args": [
+            {
+              "name": "itemId",
+              "label": "Item",
+              "type": {
+                "kind": "reference",
+                "entity": "shopping-item"
+              },
+              "required": true
+            }
+          ],
+          "access": {
+            "kind": "owner",
+            "argument": "itemId",
+            "entity": "shopping-item"
+          },
+          "effects": [
+            {
+              "kind": "delete",
+              "entity": "shopping-item",
+              "cardinality": {
+                "min": 1,
+                "max": 1
+              }
+            }
+          ],
+          "description": "Takes an item off the list."
+        },
+        {
+          "id": "view-shopping-list",
+          "type": "navigation",
+          "ref": "ShoppingListPage",
+          "title": "See my shopping list",
+          "route": "/list",
+          "access": {
+            "kind": "authenticated"
+          },
+          "shows": [
+            "shopping-item"
+          ],
+          "triggers": [
+            "add-shopping-item",
+            "mark-shopping-item",
+            "remove-shopping-item"
+          ],
+          "uses": [],
+          "description": "The person's own items, to add, check off and remove."
+        }
+      ]
+    }
+  ],
+  "temporalRules": []
+}
