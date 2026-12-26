@@ -164,7 +164,7 @@ class TrackedEffectEventsSpec extends FunSuite:
     assertEquals(decode[Event](wire), Right(original))
 
   test("a park repair supersession round-trips and is written only when it holds"):
-    val resolvedBy = FrameworkPrincipal.StudioAdmin
+    val resolvedBy = FrameworkPrincipal.SupervisorAdmin
     val succeeded: Event.EffectAttemptSucceeded = Event.EffectAttemptSucceeded(
       env,
       teId,
@@ -660,7 +660,7 @@ class TrackedEffectEventsSpec extends FunSuite:
         teId,
         EffectReconciliationResolution.Refire,
         "provider lookup proved the first attempt was not sent",
-        FrameworkPrincipal.StudioAdmin,
+        FrameworkPrincipal.SupervisorAdmin,
         Instant.ofEpochMilli(300L)
       ),
       carrierRequested(300L, refiredCarrier),
@@ -1347,7 +1347,7 @@ class TrackedEffectEventsSpec extends FunSuite:
             teId,
             EffectReconciliationResolution.Refire,
             "operator proved the first attempt was not sent",
-            FrameworkPrincipal.StudioAdmin,
+            FrameworkPrincipal.SupervisorAdmin,
             Instant.ofEpochMilli(300L)
           )
         )
@@ -1944,7 +1944,7 @@ class TrackedEffectEventsSpec extends FunSuite:
     )
     assertEquals(events.count(_.isInstanceOf[Event.EffectLocalCompletionRejected]), 2)
 
-  test("reconciliation resolution requires a real User or the framework Studio principal"):
+  test("reconciliation resolution requires a real User or the framework supervisor principal"):
     val req: Event =
       requested(env.copy(t = Instant.ofEpochMilli(100L)), mode = EffectDeliveryMode.AtMostOnce)
     val att: Event = attempted(env.copy(t = Instant.ofEpochMilli(200L)), 1, 200L)
@@ -1996,7 +1996,7 @@ class TrackedEffectEventsSpec extends FunSuite:
       Writer.validateBatch(
         defs,
         TypedDb.detached(base),
-        List(resolved(FrameworkPrincipal.StudioAdmin)),
+        List(resolved(FrameworkPrincipal.SupervisorAdmin)),
         allowSystemEntities = true
       ),
       Right(())
@@ -2439,7 +2439,7 @@ class TrackedEffectEventsSpec extends FunSuite:
     val operator = rejected(
       autoReconciliationStarted(
         start = AutoReconciliationStart
-          .OperatorConfirmedSuccess("checked", FrameworkPrincipal.StudioAdmin),
+          .OperatorConfirmedSuccess("checked", FrameworkPrincipal.SupervisorAdmin),
         carrierClose = None
       )
     )
@@ -2463,7 +2463,10 @@ class TrackedEffectEventsSpec extends FunSuite:
       )
     )
     val start =
-      AutoReconciliationStart.OperatorConfirmedSuccess("checked", FrameworkPrincipal.StudioAdmin)
+      AutoReconciliationStart.OperatorConfirmedSuccess(
+        "checked",
+        FrameworkPrincipal.SupervisorAdmin
+      )
     assertEquals(
       validateAfter(
         parked,
@@ -2476,8 +2479,8 @@ class TrackedEffectEventsSpec extends FunSuite:
         parked,
         List(
           autoReconciliationStarted(
-            start =
-              AutoReconciliationStart.OperatorConfirmedSuccess(" ", FrameworkPrincipal.StudioAdmin),
+            start = AutoReconciliationStart
+              .OperatorConfirmedSuccess(" ", FrameworkPrincipal.SupervisorAdmin),
             carrierClose = None
           )
         )
@@ -2568,7 +2571,10 @@ class TrackedEffectEventsSpec extends FunSuite:
       )
     )
     val start =
-      AutoReconciliationStart.OperatorConfirmedSuccess("checked", FrameworkPrincipal.StudioAdmin)
+      AutoReconciliationStart.OperatorConfirmedSuccess(
+        "checked",
+        FrameworkPrincipal.SupervisorAdmin
+      )
     assertEquals(
       rejectionOf(
         validateAfter(
@@ -2760,7 +2766,8 @@ class TrackedEffectEventsSpec extends FunSuite:
       env.copy(id = EventId("parked-started"), t = Instant.ofEpochMilli(400L)),
       parkedId,
       1,
-      AutoReconciliationStart.OperatorConfirmedSuccess("checked", FrameworkPrincipal.StudioAdmin),
+      AutoReconciliationStart
+        .OperatorConfirmedSuccess("checked", FrameworkPrincipal.SupervisorAdmin),
       "a person confirmed success: checked",
       Instant.ofEpochMilli(400L)
     )

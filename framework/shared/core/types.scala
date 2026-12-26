@@ -1011,10 +1011,10 @@ final class EntityDef[A](
     val frameworkFields: Option[FrameworkFieldNames] = None,
     val uniqueness: List[UniqueKey] = Nil,
     val fieldConstraints: Map[String, List[FieldConstraint]] = Map.empty,
-    /** System entities are framework-owned. They're hidden from admin UIs (Studio "Entidades" tab)
-      * and command handlers cannot emit events touching them — only internal framework paths can
-      * (e.g. boot-time migration runner). Default `false`; set via the `@systemEntity` annotation
-      * on a `derives MarcelEntity` case class.
+    /** System entities are framework-owned. They're hidden from admin UIs and command handlers
+      * cannot emit events touching them — only internal framework paths can (e.g. boot-time
+      * migration runner). Default `false`; set via the `@systemEntity` annotation on a
+      * `derives MarcelEntity` case class.
       */
     val system: Boolean = false,
     val validator: MarcelValidator[A] = MarcelValidator.none[A],

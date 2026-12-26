@@ -75,22 +75,15 @@ class JwtCodecSpec extends FunSuite:
       case Left(JwtCodec.Error.Malformed) => () // some payload edits decode to invalid JSON
       case other => fail(s"expected BadSignature or Malformed for tampered token, got: $other")
 
-  //
-  // The supervisor's internal-admin token is minted on the HOST and verified inside a microVM
-  // guest, whose CLOCK_REALTIME a snapshot restore leaves frozen at snapshot time. These pin the
-  // behaviour that made every wake a cold boot for a month, and the fix.
+  // A restored microVM's clock can run behind the host that signs the token.
 
   test("a future iat is ClockRejected, not BadSignature"):
-    // The distinction matters operationally: for a month this was reported as an auth-secret
-    // mismatch, sending the investigation after a stolen secret instead of a stale clock.
     val fromTheFuture = JwtCodec.sign(secret, userId, now.plusMillis(12.minutes.toMillis), 1.hour)
     JwtCodec.verify(secret, fromTheFuture) match
       case Left(JwtCodec.Error.ClockRejected) => ()
       case other => fail(s"expected ClockRejected for a future iat, got: $other")
 
   test("omitting iat makes a token minted in the verifier's future verify cleanly"):
-    // Exactly the supervisor token's situation: minted from host time, verified by a guest whose
-    // clock sits 12 minutes in the past. With no `iat` there is nothing to compare.
     val token =
       JwtCodec.sign(
         secret,

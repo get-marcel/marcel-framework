@@ -10,7 +10,7 @@ import munit.FunSuite
 import java.nio.charset.StandardCharsets
 import java.nio.file.{Files, Path}
 
-/** Shares the diagnostic code catalog fixture with Studio. */
+/** Shares the diagnostic code catalog fixture with other readers of the CLI's reports. */
 class DiagnosticCodeSpec extends FunSuite:
 
   private val catalogFixture: Path =

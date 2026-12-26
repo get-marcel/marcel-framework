@@ -21,7 +21,7 @@ gone (use `edits.keySet`), a `FormHandle`'s `initialValues` is now
 
 ## Migrating an edit command
 
-Migrate an edit command in the Turn that next changes it or its page. Find
+Migrate an edit command in the next change to it or its page. Find
 edit commands by reading handlers: an edit command takes a reference to a row
 and writes its arguments back onto that row (`_.copy(title = args.newTitle)`).
 

@@ -36,10 +36,6 @@ import java.nio.file.Files as JFiles
 import java.nio.file.Path
 import scala.concurrent.duration.*
 
-/** Covers Stage C: `Projection.projectFrom` (fold-from-base), `SnapshotStore` (write/load + the
-  * version-pin validation predicate, ephemeral exclusion), and the `Runtime` boot path
-  * (snapshot+tail equals full replay; restart loads the snapshot + replays only the tail).
-  */
 class SnapshotSpec extends CatsEffectSuite:
 
   override val munitIOTimeout: Duration = 30.seconds

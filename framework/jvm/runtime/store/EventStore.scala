@@ -37,7 +37,7 @@ trait EventStore:
   /** Append a batch atomically. Durable (fsynced) when the IO completes. Returns the contiguous
     * `seq` range assigned to the batch — `Some((firstSeq, lastSeq))` — or `None` for an empty
     * batch. The range is gap-free because the table is INSERT-only and a single writer holds the
-    * write lock; Stage B's ship fiber keys each S3 segment on it.
+    * write lock; the ship fiber keys each S3 segment on it.
     */
   def append(events: List[Event]): IO[Option[(Long, Long)]]
 
@@ -75,14 +75,13 @@ trait EventStore:
       query: Runtime.OperatorEventLogQuery
   ): IO[List[(Long, Event)]]
 
-  /** Replace the ENTIRE store with `events` in one transaction — the Stage B step-4 materialize.
-    * The local SQLite is a disposable cache rebuilt from the S3 canonical tail at boot, so on a
-    * fresh box (empty) OR a same-machine restart (stale local-only tail) the local rows are
-    * discarded and re-seeded from S3 (CD-11). `seq` restarts at 1 (the table's `INTEGER PRIMARY
-    * KEY` rowid is reused from 1 once the table is empty — no AUTOINCREMENT), gap-free, so
-    * afterward local `maxSeq == events.size == the S3 tail's lastSeq`, and the next live append
-    * continues the global seq. Local-only; these events are ALREADY durable in S3 — never
-    * re-shipped.
+  /** Replace the ENTIRE store with `events`, the S3 canonical tail, in one transaction. The local
+    * SQLite is a disposable cache rebuilt from the S3 canonical tail at boot, so on a fresh box
+    * (empty) OR a same-machine restart (stale local-only tail) the local rows are discarded and
+    * re-seeded from S3. `seq` restarts at 1 (the table's `INTEGER PRIMARY KEY` rowid is reused from
+    * 1 once the table is empty — no AUTOINCREMENT), gap-free, so afterward local
+    * `maxSeq == events.size == the S3 tail's lastSeq`, and the next live append continues the
+    * global seq. Local-only; these events are ALREADY durable in S3 — never re-shipped.
     */
   def replaceAllWith(events: List[Event]): IO[Unit]
 

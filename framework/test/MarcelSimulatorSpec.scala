@@ -739,7 +739,7 @@ class SimulatorStorageIsolationSpec extends SalonScenarioSuite:
 
   private val liveAppId = "0198a0a0-0000-7000-8000-0000000000ff"
 
-  /** The salon app as App Supervision would hand it over in production. */
+  /** The salon app as a supervisor would hand it over in production. */
   private val productionEnriched: marcel.boot.RuntimeOptions[Unit, SalonCommandPorts, SalonPorts] =
     SalonApp.options
       .copy(

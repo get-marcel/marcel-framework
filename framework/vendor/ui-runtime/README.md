@@ -7,13 +7,12 @@ other animation utilities.
 
 Run `npm ci && npm run build` here to regenerate the committed classic bundle at
 `../../jvm/resources/marcel-ui/runtime.js`. Installed `node_modules` are excluded
-from framework identity and the Atelier image context. Application builds need no
+from framework identity. Application builds need no
 npm installation. CI runs `npm run check` against the pinned source.
 
 The bundle exposes `MarcelTailwindMerge` because Scala.js apps link without
 modules and browser CSP excludes eval. The framework JVM jar carries the asset;
 publication and local source-index serving load it before app scripts. Its URL
 includes a content revision so upgrades and rollbacks use distinct cache keys.
-Node hosts preload the same bundle: sbt configures framework tests, and Atelier
-configures app tests and agents from its trusted framework root. Standalone shells
+Node hosts preload the same bundle: sbt configures framework tests, and app tests
 use the [tests skill](../../.skeleton/.agents/skills/tests/SKILL.md#how-to-run).

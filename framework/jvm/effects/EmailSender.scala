@@ -70,7 +70,7 @@ class ResendEmailSender(
       )
     yield messageId
 
-// Names key the integration catalog; no apply: it hides the constructor proxy.
+// Platforms may match these names. No apply: it hides the constructor proxy.
 object ResendEmailSender:
   private def senderProblem(parseError: MailboxParseError): String =
     parseError match

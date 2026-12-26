@@ -181,8 +181,7 @@ object CreateBookingCommand extends CommandSpec[Schema, Any, CreateBookingComman
   def validate(args: CreateBookingCommand): List[OperationError] =
     List(OperationError.Field("startAt", "SLOT_IN_PAST", "in the past"))
 
-// THE shape the hand-built M19 card got wrong: the args type is `LookupAppointmentArgs` and the
-// spec object is `LookupAppointmentQuery`. Only the OBJECT's name is the wire name.
+// The object's name is the wire name, never the args type's.
 case class LookupAppointmentArgs(bookingId: RefTo[Booking])
 case class LookupAppointmentResult(found: Boolean, startAt: Option[Instant])
 object LookupAppointmentQuery

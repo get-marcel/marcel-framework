@@ -1600,12 +1600,7 @@ object MarcelServer:
             }
         }
 
-      // Control-plane op for the zero-downtime reload handoff.
-      // Quiesces this writer: pauses writes (commands then 503) + gracefully releases the S3 lease,
-      // while it KEEPS serving reads. App Supervision calls this on the OLD VM right before it boots
-      // the replacement, so the new VM CAS-acquires epoch+1 immediately and Caddy flips with no
-      // dropped reads. Like /next-wake: supervisor infra, NOT behind adminJobsEnabled; marcel:admin-
-      // gated (only App Supervision's minted internal-admin token — or a real admin — reaches it).
+      // Not behind adminJobsEnabled: the supervisor needs it for every reload.
       case req @ POST -> Root / "__marcel" / "admin" / "quiesce" =>
         requireAdminScope(runtime, req).flatMap {
           case Left(resp) => IO.pure(resp)
@@ -1616,12 +1611,7 @@ object MarcelServer:
             ) *> runtime.quiesce *> Ok(Json.obj("quiesced" -> Json.fromBoolean(true)))
         }
 
-      // The inverse control-plane op: when the reload's replacement VM FAILED to boot, the Code
-      // Runner calls this on the spared old VM to bring it back to full read/write service —
-      // re-acquire the S3 lease (bounded; may wait out the dead replacement's unreleased lease TTL,
-      // so the caller uses a longer read timeout than the default 10s) + resume writes. 503 when
-      // the lease could not be re-taken within the bound (the app stays read-only; the caller logs
-      // and a future reload remains the way out). Same gating rationale as /quiesce.
+      // Gated like /quiesce. It may wait out the dead replacement's lease TTL.
       case req @ POST -> Root / "__marcel" / "admin" / "unquiesce" =>
         requireAdminScope(runtime, req).flatMap {
           case Left(resp) => IO.pure(resp)
@@ -1643,12 +1633,7 @@ object MarcelServer:
             }
         }
 
-      // Runtime incident feed for the coder agent's [RUNTIME] channel
-      // includes handler/query throws, terminal job failures and
-      // client-reported errors, from the runtime's bounded in-memory ring (never the event log).
-      // `since=<cursor>` returns only what the caller hasn't seen; `bootId` lets it detect a
-      // process restart (fresh ring, stale cursor). Like /next-wake: supervisor infrastructure,
-      // NOT behind adminJobsEnabled; still marcel:admin-gated.
+      // Not behind adminJobsEnabled: the supervisor polls it for failures.
       case req @ GET -> Root / "__marcel" / "admin" / "incidents" :? IncidentsSinceParam(since) =>
         requireAdminScope(runtime, req).flatMap {
           case Left(resp) => IO.pure(resp)

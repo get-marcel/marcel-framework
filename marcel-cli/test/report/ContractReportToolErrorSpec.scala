@@ -46,7 +46,7 @@ class ContractReportToolErrorSpec extends FunSuite:
     )
   }
 
-  test("toolError serializes to the wire shape studio reads") {
+  test("toolError serializes its status, issue code and issue message") {
     val json = report.asJson
     assertEquals(json.hcursor.get[String]("status"), Right("tool-error"))
     assertEquals(

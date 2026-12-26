@@ -393,7 +393,7 @@ object ContractFixtures:
   def currency(raw: String)(using Location): CurrencyCode =
     CurrencyCode.parse(raw).fold(message => fail(s"'$raw' is no currency: $message"), identity)
 
-  /** The file Studio writes: nested nulls dropped, the header as encoded. */
+  /** The file as a TypeScript writer leaves it: nested nulls dropped, the header as encoded. */
   def json(document: ContractDocument): String =
     document.asJson.mapObject(_.mapValues(_.deepDropNullValues)).spaces2
 

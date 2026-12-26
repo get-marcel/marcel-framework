@@ -33,9 +33,9 @@ import scala.concurrent.duration.*
   *     naming rule alone enforces handler uniqueness — two distinct handlers for the same spec
   *     would have the same conventional name, which Scala disallows.
   *
-  * App Supervision spawns each app as a separate JVM process via `AppRunner`. `AppRunner` loads the
-  * app's `AppMain` singleton via reflection (typed as `MarcelApp[?, ?, ?, ?]`) and overrides db
-  * path / secrets / port via `opts.copy(...)`.
+  * Each app runs as its own JVM process via `AppRunner`, which loads the app's `AppMain` singleton
+  * via reflection (typed as `MarcelApp[?, ?, ?, ?]`) and overrides db path / secrets / port via
+  * `opts.copy(...)`.
   */
 trait MarcelApp[S, AuthContext, CPorts, EPorts, H <: Tuple](using
     schemaEntities: SchemaEntities[S],
@@ -60,8 +60,8 @@ trait MarcelApp[S, AuthContext, CPorts, EPorts, H <: Tuple](using
 
   def dbPath: Path
 
-  /** Optional local file-storage root for standalone app runs. App Supervision overrides this with
-    * a per-app directory under `<appDir>/data/files`.
+  /** Optional local file-storage root for standalone app runs. `AppRunner` overrides this from the
+    * environment.
     */
   def fileStorageRoot: Option[Path] = None
 
@@ -202,9 +202,9 @@ trait MarcelApp[S, AuthContext, CPorts, EPorts, H <: Tuple](using
   def scopeRegistry: ScopeRegistry[?] = ScopeRegistry.empty
 
   /** Enables the debug/admin job-inspection endpoints (`GET /__marcel/admin/jobs`, `POST
-    * /__marcel/admin/jobs/<id>/{retry,cancel}`) that back the Studio's Jobs tab. The endpoints stay
-    * protected regardless: each request must present either an app `User` holding the
-    * framework-reserved `marcel:admin` scope, or an App-Supervision-minted internal-admin token
+    * /__marcel/admin/jobs/<id>/{retry,cancel}`) that back a platform's job views. The endpoints
+    * stay protected regardless: each request must present either an app `User` holding the
+    * framework-reserved `marcel:admin` scope, or a supervisor-minted internal-admin token
     * (`AuthMiddleware.InternalAdminSubject`, signed with the per-app auth secret). Override to
     * `false` to remove the surface entirely.
     */
@@ -216,9 +216,9 @@ trait MarcelApp[S, AuthContext, CPorts, EPorts, H <: Tuple](using
     * `connections.isOnline`). A graceful tab close is detected instantly regardless of this value.
     * Clamped to [15s, 5min]; the 30s default suits live apps (e.g. a quiz). Only matters for apps
     * that use the presence primitive — the framework derives the per-connection Ping interval as
-    * `presenceTimeout / 3`. NOTE: on the proxied path (browser → router → app) the effective
-    * abrupt-death latency is the router bridge's own watchdog threshold, so a value shorter than
-    * that only takes full effect on direct connections.
+    * `presenceTimeout / 3`. NOTE: behind a proxy that bridges WebSockets the effective abrupt-death
+    * latency is that proxy's own watchdog threshold, so a value shorter than that only takes full
+    * effect on direct connections.
     */
   def presenceTimeout: FiniteDuration = 30.seconds
 
@@ -243,8 +243,8 @@ trait MarcelApp[S, AuthContext, CPorts, EPorts, H <: Tuple](using
     * because `HandlersConvention` proves at compile time that every tuple element is a
     * CommandHandler bound to a supertype of `S` and `CPorts`.
     *
-    * `authConfig.secret` here is an ephemeral random; App Supervision overrides via `AppRunner`
-    * with a per-app persisted secret loaded from `MARCEL_AUTH_SECRET_PATH`.
+    * `authConfig.secret` here is an ephemeral random; `AppRunner` overrides it with the persisted
+    * secret from the environment.
     */
   final lazy val opts: RuntimeOptions[AuthContext, CPorts, EPorts] =
     val ephemeralAuth = marcel.auth.AuthConfig
@@ -292,8 +292,6 @@ trait MarcelApp[S, AuthContext, CPorts, EPorts, H <: Tuple](using
       presenceTimeout = presenceTimeout.max(15.seconds).min(5.minutes),
       locales = locales,
       sourceCopy = copy,
-      // Standalone default: a local-disk backend when the app declares a root. App Supervision path
-      // (`AppRunner`) selects the real backend (S3 or local) from env and `.copy(fileStorage = ...)`
-      // over this, so this only matters for direct standalone runs.
+      // For direct runs only: `AppRunner` replaces it with the env's backend.
       fileStorage = fileStorageRoot.map(root => marcel.effects.LocalFileStorage(root))
     )

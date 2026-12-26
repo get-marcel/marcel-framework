@@ -63,8 +63,7 @@ class ReloadQuiesceSpec extends CatsEffectSuite:
           quiescedAfter <- rt.isQuiesced
           writeAfter <- rt.append(member("B")).attempt
           now <- IO.realTime.map(_.toMillis)
-          // The lease must already be released: a fresh acquire CAS-bumps to the next epoch instead
-          // of returning Held (which would mean the replacement VM waits out the TTL).
+          // The lease is already free, so a fresh acquire is not refused as Held.
           fresh <- s3log.acquireOrFail(uuid, "next-holder", now, 30000L)
         yield
           assert(!quiescedAtBoot, "runtime must not be quiesced at boot")
@@ -137,8 +136,7 @@ class ReloadQuiesceSpec extends CatsEffectSuite:
         for
           _ <- rt.append(member("A")) // seq 1, shipped under epoch 1
           _ <- rt.quiesce
-          // Simulate the replacement VM's short life: acquire epoch 2 (the quiesce released epoch
-          // 1) — and die before claiming HEAD or shipping, without releasing the lease.
+          // The replacement takes epoch 2 and dies without releasing the lease.
           now <- IO.realTime.map(_.toMillis)
           deadLease <- s3log.acquireOrFail(uuid, "dead-replacement", now, 700L).flatMap {
             case AcquireOutcome.Acquired(l) => IO.pure(l)

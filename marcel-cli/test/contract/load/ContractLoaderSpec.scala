@@ -122,7 +122,7 @@ final class ContractLoaderSpec extends FunSuite:
   private def queryKinds(document: ContractDocument): List[(String, OperationKind)] =
     document.operations.collect { case query: UseCase.Query => query.id -> query.kind }
 
-  test("a v10 contract reads exactly as Studio reads it, a field default left as written") {
+  test("a v10 contract reads as the current version, a field default left as written") {
     assertEquals(
       parsed(ContractUpgrade.current(fixture("app-contract-v10"))),
       parsed(fixture("app-contract-v10-read-as-v13"))
@@ -144,7 +144,7 @@ final class ContractLoaderSpec extends FunSuite:
     )
   }
 
-  test("a v11 contract reads exactly as Studio reads it") {
+  test("a v11 contract reads as the current version") {
     assertEquals(
       parsed(ContractUpgrade.current(fixture("app-contract-v11"))),
       parsed(fixture("app-contract-v11-read-as-v13"))
@@ -166,7 +166,7 @@ final class ContractLoaderSpec extends FunSuite:
     )
   }
 
-  test("a v11 read renames only a use case's query type, as Studio reads it") {
+  test("a v11 read renames only a use case's query type") {
     val previous =
       """{"schemaVersion": 11, "type": "query", "domains": [{"cases": [{"type": "query",
         |"subcases": [{"type": "query"}], "args": [{"default": {"type": "query"}}]}]}]}""".stripMargin
@@ -179,7 +179,7 @@ final class ContractLoaderSpec extends FunSuite:
     )
   }
 
-  test("a v10 contract's queries read as external queries, as Studio reads it") {
+  test("a v10 contract's queries read as external queries") {
     val previous =
       """{"schemaVersion": 10, "domains": [{"cases": [{"type": "query",
         |"subcases": [{"type": "query"}], "args": [{"type": {"kind": "time"}}]}]}]}""".stripMargin
@@ -248,7 +248,7 @@ final class ContractLoaderSpec extends FunSuite:
     )
   }
 
-  test("a quoted schema version is no v10 contract, as Studio reads it") {
+  test("a quoted schema version is no v10 contract") {
     val quoted = fixture("app-contract-v10-quoted-version")
     assertEquals(ContractUpgrade.current(quoted), quoted)
   }

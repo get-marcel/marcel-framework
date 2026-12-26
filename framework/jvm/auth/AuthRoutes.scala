@@ -281,7 +281,7 @@ object AuthRoutes:
             })
     }
 
-  // Only App Supervision holds the bootstrap token and makes this call.
+  // Bootstrap checks the bootstrap token; its status is public.
   private def contractRoutes(
       runtime: Runtime[IO, ?, ?, ?],
       messages: Messages,

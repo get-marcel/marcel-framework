@@ -87,11 +87,11 @@ Apply it before scheduling anything:
 | A **recurring sweep or maintenance task** with no target instant (nightly report, stale-row reaper, health check) | `Cron`/`AppCron` (see below) |
 
 A cron with an interval under ~1h that exists to repeatedly ask "is it
-time yet?" for a target you already know is **wrong design** — it wakes
-the scale-to-zero microVM dozens of times a day for nothing, adds up to
-one full interval of latency, and floods the event log with no-op sweep
-events. Schedule the one-shot emission instead, at the moment the target
-instant is set — and when that instant derives from a row field that can
+time yet?" for a target you already know is **wrong design** — it adds
+up to one full interval of latency, floods the event log with no-op sweep
+events, and, on a platform that scales idle apps to zero, wakes the app
+dozens of times a day for nothing. Schedule the one-shot emission instead,
+at the moment the target instant is set — and when that instant derives from a row field that can
 move, or the obligation holds only while a status does, declare a
 temporal rule (`temporal-rules` skill), not an `emitAt`. See the
 `scheduling` skill for the full decision table and the `AppCron` vs

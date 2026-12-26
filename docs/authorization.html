@@ -127,7 +127,7 @@ object Copy:
 
 // AppMain:
 override def scopeRegistry = summon[ScopeRegistry[AppAccess.AppScope]]
-// the contract's builderRoles go to the email the Studio user names in the Studio UI</code></pre>
+// the contract's builderRoles go to the email sent in the first-admin bootstrap call</code></pre>
 </figure>
 
 <p>
@@ -144,7 +144,7 @@ append.
 <aside class="box refuses"><span class="tag">Refused at compile / boot</span>
 <ul>
 <li><code>user.update(_.copy(scopes = …))</code> → <code>SYSTEM_ENTITY_NOT_WRITABLE</code>. Grants are native events, never field updates.</li>
-<li><code>Password.hash("hunter2")</code> with a literal → <strong>compile error</strong> (inline macro). There is no way to hardcode a first admin; the Studio grants the builder through its builder bootstrap.</li>
+<li><code>Password.hash("hunter2")</code> with a literal → <strong>compile error</strong> (inline macro). There is no way to hardcode a first admin; the bootstrap call grants the builder.</li>
 <li>An app scope named <code>marcel:*</code> → boot failure (reserved prefix).</li>
 <li>Event/job handlers and scheduled drafts can never grant scopes — no grantor to judge.</li>
 </ul>
@@ -186,7 +186,7 @@ cookie. The framework closes that with an <strong>origin check</strong>, applied
   and pass untouched.</li>
   <li>The allowed origin is the app's <strong>own</strong> origin, reconstructed per request from
   <code>X-Forwarded-Host</code>/<code>X-Forwarded-Proto</code> — so
-  <code>&lt;slug&gt;.&lt;domain&gt;</code>, the Studio preview iframe and local dev all work with no
+  <code>&lt;slug&gt;.&lt;domain&gt;</code>, a platform's preview iframe and local dev all work with no
   configuration. The match is <em>exact</em>, down to the loopback spelling: to a browser
   <code>http://localhost:8081</code> and <code>http://127.0.0.1:8081</code> are two different
   origins, so a mismatch between the address in the URL bar and the host the proxy forwards is a
@@ -210,7 +210,7 @@ login handler, and unknown accounts receive the same answer as wrong passwords.
 
 <p>
 The caller address comes from <code>X-Forwarded-For</code>, read <strong>from the right</strong>
-against a configured trusted-hop depth (<code>MARCEL_TRUSTED_PROXY_HOPS</code>; the supervisor sets
+against a configured trusted-hop depth (<code>MARCEL_TRUSTED_PROXY_HOPS</code>; whoever deploys the app sets
 it). The leftmost entry is whatever the caller typed, so keying on it is the classic way to build a
 limiter that a single header defeats. Counting from the right is also what makes a forged header
 harmless: a CDN that appends rather than replaces simply pushes the forgery further left, and a
@@ -280,7 +280,7 @@ there is no actor, so commands, queries, database reads, subscriptions, uploads 
 administration all refuse it exactly as they refuse a
 caller with no token. Declared public operations still answer, and they never create a membership.
 Roles in <code>User.scopes</code> count only while the membership is Active, and
-<code>marcel:admin</code> is no exception. App Supervision's internal-admin token names no person
+<code>marcel:admin</code> is no exception. The supervisor's internal-admin token names no person
 and is checked on its own.
 </p>
 

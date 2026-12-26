@@ -24,8 +24,6 @@ import munit.FunSuite
   */
 class EntitySchemaCheckSpec extends FunSuite:
 
-  // Reproduction of the chat-frances7 bug: enum field with the wrong Codec.
-
   enum BadRole derives Codec.AsObject:
     case User, Assistant
 
@@ -37,7 +35,7 @@ class EntitySchemaCheckSpec extends FunSuite:
       content: String
   ) extends Entity[BadMessage] derives MarcelCodec, MarcelEntity
 
-  test("flags an enum field that derives Codec.AsObject (the chat-frances7 bug)") {
+  test("flags an enum field that derives Codec.AsObject") {
     val ed = MarcelEntity.of[BadMessage]
     val errors = EntitySchemaCheck.check(List(ed))
     assertEquals(errors.size, 1, s"expected 1 error, got: $errors")

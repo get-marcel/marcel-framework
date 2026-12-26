@@ -55,6 +55,16 @@ class WorkspaceLayoutSpec extends FunSuite:
     )
   }
 
+  test("a written file has the permissions of any new file") {
+    val workspace = freshWorkspace()
+    workspace.write("web/i18n/pt-BR.json", "{}")
+    val ordinary = Files.createFile(workspace.resolve("web/i18n/ordinary.json"))
+    assertEquals(
+      Files.getPosixFilePermissions(workspace.resolve("web/i18n/pt-BR.json")),
+      Files.getPosixFilePermissions(ordinary)
+    )
+  }
+
   test("a file's relative path joins its segments with a slash") {
     val workspace = WorkspaceLayout(Path.of("/work/app"))
     assertEquals(

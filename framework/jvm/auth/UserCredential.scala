@@ -7,7 +7,8 @@ import marcel.read.*
 
 import java.time.Instant
 
-/** A linked external (social) identity — one upstream provider account, brokered by Marcel Cloud.
+/** A linked external (social) identity — one upstream provider account, vouched for by the OAuth
+  * broker.
   *
   * `provider` is the upstream IdP key (`"google"`, `"github"`). `subjectId` is that provider's
   * stable user id (`sub` for OIDC; the numeric account id for GitHub). The pair `(provider,

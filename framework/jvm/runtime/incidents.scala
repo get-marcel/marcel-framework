@@ -23,7 +23,7 @@ final case class Incident(
 ) derives MarcelCodec
 
 object IncidentRing:
-  /** Ring capacity: enough to cover everything between two agent turns, small enough that a
+  /** Ring capacity: enough to cover everything between two reads of the feed, small enough that a
     * hot-looping handler can't grow memory (dedupe collapses it to one entry anyway).
     */
   val DefaultCapacity: Int = 100
@@ -38,9 +38,9 @@ object IncidentRing:
   *   - **Deduped by `(kind, name, message)`**: a repeat collapses into the existing entry — `count`
   *     increments, `lastAt` advances, and the entry is re-minted under a fresh cursor so `since(c)`
   *     surfaces it again.
-  *   - **Per-process**: lost on restart by design (boot crashes are covered by the router's
-  *     separate boot-output capture). `bootId` lets a poller detect the restart and reset its
-  *     cursor — cursors from a previous process are meaningless in this one.
+  *   - **Per-process**: lost on restart by design (a boot crash shows only in the process output).
+  *     `bootId` lets a poller detect the restart and reset its cursor — cursors from a previous
+  *     process are meaningless in this one.
   *
   * Thread-safe via `synchronized` — recording is a rare, tiny critical section (failures, not the
   * hot path).

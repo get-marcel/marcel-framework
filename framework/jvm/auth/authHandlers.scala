@@ -146,8 +146,7 @@ object ChangePasswordHandler
       )
     )
 
-/** Built-in command that bootstraps the app's first privileged user. Drives the Studio "create your
-  * first admin" flow in claim mode.
+/** Built-in command that bootstraps the app's first privileged user.
   *
   * Two gates, both server-side: the route (`AuthRoutes`) checks the bootstrap token before invoking
   * (the token never reaches the browser), and this command's `validate` is the authoritative,

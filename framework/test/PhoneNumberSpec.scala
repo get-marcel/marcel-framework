@@ -11,10 +11,6 @@ import munit.FunSuite
 
 /** The phone primitive: one canonical spelling, and a field declared as a phone that cannot hold
   * something which is not one.
-  *
-  * The defect this closes is NEW-4 of the M19 audit: the contract said `format: phone`, the CLI
-  * turned that into `LengthString[8,20]`, and `"abcdefgh"` was a perfectly good telephone number
-  * all the way to the handler.
   */
 class PhoneNumberSpec extends FunSuite:
 

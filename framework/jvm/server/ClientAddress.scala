@@ -59,5 +59,5 @@ object ClientAddress:
       .filter(_.nonEmpty)
 
   private def fromPeer(req: Request[IO]): ClientAddress =
-    // Behind the router, its peer address is shared by all app clients.
+    // Behind a proxy, its peer address is shared by all app clients.
     req.remote.map(socket => Shared(bucketOf(socket.host).toString)).getOrElse(Shared("unknown"))

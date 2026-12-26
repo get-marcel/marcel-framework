@@ -27,7 +27,7 @@ enum Session:
     case Unadmitted(verifiedSubject) => Some(verifiedSubject)
     case Anonymous => None
 
-/** Only `AuthMiddleware.supervisorProof` mints one, for App Supervision's own token. */
+/** Only `AuthMiddleware.supervisorProof` mints one, for the supervisor's own token. */
 final class SupervisorProof private[auth] ()
 
 /** Never rejects a request: routes gate on the session. */
@@ -35,16 +35,13 @@ object AuthMiddleware:
 
   /** Name of the httpOnly session cookie the browser carries. Set by `AuthRoutes` on
     * login/register/bootstrap; read here on every request (including the WS upgrade, which is an
-    * HTTP GET and so carries cookies automatically). Distinct from the admin's
-    * `__Host-marcel-admin-refresh` so the two never collide on a shared host in dev.
+    * HTTP GET and so carries cookies automatically).
     */
   val SessionCookieName: String = "marcel-jwt"
 
   /** Reserved JWT subject for the supervisor's internal-admin token, signed with the app's auth
     * secret. It passes every `marcel:admin` check under `/__marcel/admin/` without a real app
-    * `User`: `requireAdminScope` grants on this subject directly. The bench's
-    * `bench/templates/marcel-full/ready.sh` signs this subject and [[JwtCodec]]'s token format by
-    * hand; change it with them.
+    * `User`: `requireAdminScope` grants on this subject directly.
     */
   val InternalAdminSubject: String = "__marcel_admin__"
 
@@ -54,7 +51,7 @@ object AuthMiddleware:
     * stay readable and rename-proof even if the internal subject constant is ever changed. Never
     * resolves to a real `User` row (no UUIDv7 collision).
     */
-  val InternalAdminActor: RefTo[User] = FrameworkPrincipal.StudioAdmin
+  val InternalAdminActor: RefTo[User] = FrameworkPrincipal.SupervisorAdmin
 
   private val SessionKey: Key[Session] = Key
     .newKey[IO, Session]

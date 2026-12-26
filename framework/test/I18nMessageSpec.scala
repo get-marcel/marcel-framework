@@ -285,8 +285,7 @@ class I18nMessageSpec extends FunSuite:
     )
 
   test("an instant rides the wire as epoch millis and money as cents plus currency"):
-    // The persisted shape: an OperationError's message lands in the event log, and the Studio
-    // reads it, so these field names are the contract.
+    // The event log persists this shape, so its field names are the contract.
     assertEquals(
       (Arg.Instant(Instant.ofEpochMilli(1_755_000_000_000L)): Arg).asJson,
       io.circe.Json.obj(

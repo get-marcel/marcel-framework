@@ -10,8 +10,8 @@ import java.security.interfaces.{RSAPrivateKey, RSAPublicKey}
 import java.util.Date
 
 /** Covers the framework half of the OAuth broker contract: verifying a broker-minted RS256 identity
-  * assertion. The broker (studio) holds the private key and signs; the app holds the public half
-  * and verifies. The security-critical checks are signature, issuer, and audience — the audience
+  * assertion. The broker holds the private key and signs; the app holds the public half and
+  * verifies. The security-critical checks are signature, issuer, and audience — the audience
   * binding is what stops app A's assertion being replayed into app B.
   */
 class BrokerAssertionSpec extends FunSuite:

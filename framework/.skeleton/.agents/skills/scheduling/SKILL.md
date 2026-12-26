@@ -205,11 +205,10 @@ AppCron.every(5.minutes, key = "check-kickoffs")(CheckKickoffsRequested().produc
 // ...then in the handler: scan all Open games, lock the ones whose kickoff <= now.
 ```
 
-This is wrong even though it "works", for three concrete reasons specific
-to this platform:
+This is wrong even though it "works", for three concrete reasons:
 
-- **Wakes the scale-to-zero microVM for nothing.** Every tick, even when
-  nothing is due, spins the app process back up.
+- **Wakes an idle app for nothing.** On a platform that scales idle apps to
+  zero, every tick starts the app process again, even when nothing is due.
 - **Latency.** A kickoff at `12:00:03` doesn't lock until the next sweep
   — up to a full interval late.
 - **Log noise.** Every tick appends a sweep event, drowning the log in

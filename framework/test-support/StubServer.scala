@@ -7,15 +7,11 @@ import org.http4s.ember.server.EmberServerBuilder
 
 import scala.concurrent.duration.Duration
 
-/** Loopback Ember servers for tests that need a real socket rather than a direct `HttpRoutes` call
-  * — standing in for a guest app that the router probes over HTTP.
+/** Loopback Ember servers for tests that need a real socket rather than a direct `HttpRoutes` call.
   *
-  * Shutdown here is deliberately NOT graceful. `AppBootstrap.sendJson` speaks HttpURLConnection,
-  * whose keep-alive cache parks the TCP socket for 5-10s after `disconnect()`, and Ember's default
-  * graceful shutdown waits that socket out — turning every stub server into a ~10s sleep AFTER its
-  * assertions already finished (~56s across the JVM suite before this moved here). A test server
-  * owes nobody a drain: `f` always completes before the Resource is released, so cutting the wait
-  * can only remove dead time, never truncate work under test.
+  * Shutdown is deliberately NOT graceful: an HTTP client can keep its socket alive for seconds
+  * after it disconnects, and Ember's graceful shutdown waits for it. `f` always completes before
+  * the release, so nothing under test is cut short.
   */
 object StubServer:
 
@@ -30,8 +26,8 @@ object StubServer:
       .build
       .use(server => f("127.0.0.1", server.baseUri.authority.flatMap(_.port).get))
 
-  /** A stub answering EVERY request with `status` — a guest app that either carries the endpoint
-    * under test (204), predates it (404), or is simply broken (500).
+  /** A stub answering EVERY request with `status` — an app that either carries the endpoint under
+    * test (204), predates it (404), or is simply broken (500).
     */
   def withStatus[A](status: Status)(f: (String, Int) => IO[A]): IO[A] =
     withApp(HttpApp[IO](_ => IO.pure(Response[IO](status))))(f)

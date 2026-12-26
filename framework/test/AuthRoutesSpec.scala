@@ -1393,7 +1393,7 @@ class AuthRoutesSpec extends CatsEffectSuite:
     yield
       assertEquals(resp.status, Status.Ok)
       assert(json.hcursor.downField("token").as[String].toOption.isDefined)
-      // The shell user counts: setup is done, the banner goes away.
+      // The shell user counts, so the app no longer needs a first admin.
       assertEquals(after.hcursor.downField("needsFirstAdmin").as[Boolean].toOption, Some(false))
 
   test("legacy passwordless bootstrap WITHOUT a social method returns 422 PASSWORD_REQUIRED"):
@@ -1492,7 +1492,7 @@ class AuthRoutesSpec extends CatsEffectSuite:
       resp <- app.run(registerRequest("alice@x.com", "hunter2hunter2"))
     yield assertEquals(resp.status, Status.Ok)
 
-  test("bootstrap-status reports socialMethods and emailEnabled for the banner's mode choice"):
+  test("bootstrap-status reports socialMethods and emailEnabled"):
     for
       (app, _) <- stand(
         allowPublicRegistration = false,
@@ -1600,8 +1600,7 @@ class AuthRoutesSpec extends CatsEffectSuite:
         handlers = List(pingHandler),
         firstAdminScopes = firstAdminOrganizer
       )
-      // A participant registers first — under legacy semantics this would strand the banner
-      // forever (Users.isEmpty flips false); claim mode must not key off that.
+      // Claim mode must not key off Users.isEmpty, which this makes false.
       _ <- app.run(registerRequest("participant@x.com", "hunter2hunter2"))
       json <- app
         .run(Request[IO](Method.GET, uri"/__marcel/auth/bootstrap-status"))
@@ -1768,9 +1767,7 @@ class AuthRoutesSpec extends CatsEffectSuite:
     "POST /__marcel/auth/bootstrap claim mode refuses an account that cannot sign in under the enabled " +
       "login methods (NO_LOGIN_METHOD)"
   ):
-    // A shell row (no password, no identities) on an email-only app is unreachable: nothing can
-    // adopt it. Granting owner scopes onto it would flip the app to "claimed" with no usable
-    // owner — the exact stranding the banner exists to prevent — so the claim is refused.
+    // Nobody can sign in to this row, so a grant would leave no usable owner.
     object SeedUnreachableShell extends Migration[Any]:
       val date = java.time.LocalDate.of(2026, 7, 7)
       val slug = "seed_unreachable_shell"

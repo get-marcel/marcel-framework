@@ -141,10 +141,7 @@ class PresenceRegistrySpec extends FunSuite:
   }
 
   test("zombie finalizer: an unbind from before the wake-reset cannot touch a fresh binding") {
-    // The restore revives the CONNECTION OBJECTS too, not just the counts: a zombie connection's
-    // finalizer (dead-socket I/O error / watchdog) fires seconds AFTER the router's wake-reset,
-    // carrying the pre-reset generation. Without the generation check it would decrement the
-    // re-connected client's fresh count → spurious 1→0 offline until the next reconnect.
+    // The restore also revives connections, whose finalizers fire after the reset.
     val zombie = PresenceRegistry.bind("ana") // gen G, captured in the snapshot
     PresenceRegistry.resetCountsOnWake() // wake: counts cleared, gen G+1
 

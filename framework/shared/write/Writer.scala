@@ -761,7 +761,7 @@ object Writer:
       state: RawDb,
       resolvedBy: RefTo[User]
   ): List[WriterError] =
-    if resolvedBy == FrameworkPrincipal.StudioAdmin then Nil
+    if resolvedBy == FrameworkPrincipal.SupervisorAdmin then Nil
     else
       state.get(EntityName("user")).flatMap(_.get(resolvedBy.toRef)) match
         case Some(_) => Nil

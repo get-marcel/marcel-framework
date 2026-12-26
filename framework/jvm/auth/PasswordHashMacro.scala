@@ -19,7 +19,7 @@ object PasswordHashMacro:
       case Some(_) =>
         report.errorAndAbort(
           "never hardcode a password: a literal in Password.hash is almost always a mistake. " +
-            "Use the Studio first-admin flow, which grants the contract's builderRoles, or " +
+            "Use the first-admin bootstrap call, which grants the contract's builderRoles, or " +
             "read the value from a secret via AppSecrets."
         )
       case None =>

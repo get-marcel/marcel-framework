@@ -31,9 +31,9 @@ private[marcel] enum EffectTraceOutcome:
     */
   case Aborted(evaluation: Int)
 
-/** One line of an app's effect-trace file: a settled evaluation and its port calls. App Supervision
+/** One line of an app's effect-trace file: a settled evaluation and its port calls. A supervisor
   * reads every framework version's lines with this type, so a change must keep decoding older lines
-  * and keep writing lines an older App Supervision reads.
+  * and keep writing lines an older supervisor reads.
   */
 private[marcel] enum EffectTraceRecord:
   case Invoked(
