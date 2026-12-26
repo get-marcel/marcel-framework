@@ -23,8 +23,9 @@ TOOLS=(java scala-cli curl unzip)
 for tool in "${TOOLS[@]}"; do
   command -v "$tool" >/dev/null || die "$tool is not installed"
 done
-JAVA_VERSION="$(java -XshowSettings:properties -version 2>&1 \
-  | sed -n 's/^ *java\.specification\.version = //p')"
+JAVA_SETTINGS="$(java -XshowSettings:properties -version 2>&1)" \
+  || die "java does not run: $JAVA_SETTINGS"
+JAVA_VERSION="$(sed -n 's/^ *java\.specification\.version = //p' <<<"$JAVA_SETTINGS")"
 [ "${JAVA_VERSION%%.*}" -ge 25 ] || die "needs Java 25 or newer; java is $JAVA_VERSION"
 
 DIST="$WORKSPACE/dist"
