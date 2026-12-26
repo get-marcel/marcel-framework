@@ -20,9 +20,13 @@ process.stdout.write(JSON.stringify({
 }));
 ')"
 
+NOTICE="/*! tailwind-merge 2.6.0
+$(cat tailwind-merge-LICENSE.md)
+*/"
 node_modules/.bin/esbuild index.ts --define:frameworkTheme="$THEME" --bundle --minify --format=iife \
   --global-name=MarcelTailwindMerge \
   --footer:js='globalThis.MarcelTailwindMerge = MarcelTailwindMerge;' \
+  --banner:js="$NOTICE" \
   --outfile="$OUTPUT"
 if [[ "$OUTPUT" != "$BUNDLE" ]]; then
   cmp "$BUNDLE" "$OUTPUT" || {

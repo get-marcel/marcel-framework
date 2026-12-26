@@ -3,4 +3,5 @@
 // The JVM Scala.js CLI exists only as 1.22.0.1, so keep jsVersion >= 1.22.
 //> using jsVersion 1.22.0
 //> using jsEsVersionStr es2018
+//> using jsHeader "/* Includes Marcel. Copyright 2026 Felipe Hummel. License: https://spdx.org/licenses/FSL-1.1-ALv2.html Third-party notices: https://github.com/get-marcel/marcel-framework/blob/main/THIRD-PARTY-NOTICES.md */\n"
 //> using dep "dev.marcel::marcel-framework::@FRAMEWORK_VERSION@,exclude=io.github.buntec%scala-js-snabbdom_sjs1_3"

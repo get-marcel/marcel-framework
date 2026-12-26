@@ -41,6 +41,14 @@ The three `project.scala` files at the root and in `jvm/` and `js/` belong to
 the framework. An app builds with the framework version of the SDK that builds
 it, whatever version those files name.
 
+## License
+
+Marcel is under the [Functional Source License 1.1](LICENSE), which becomes
+Apache 2.0 two years after each release. The files `marcel new` copies into your
+app are under [MIT-0](LICENSES/MIT-0.txt), so the app's code is yours. The app
+`marcel build` makes contains Marcel; keep the notices in `app.jar` and
+`web/app.js` when you distribute it.
+
 ## Pack it, from the Marcel repository
 
 ```bash
