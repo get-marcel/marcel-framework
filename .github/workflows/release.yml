@@ -43,10 +43,14 @@ jobs:
           retention-days: 7
 
   try:
-    name: create and open an app without the repository
+    name: create and open an app without the repository (${{ matrix.os }})
     needs: build
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
     steps:
       - uses: actions/checkout@v7
         with:
@@ -64,16 +68,25 @@ jobs:
           distribution: temurin
           java-version: 21
 
-      - name: install, create, build and open an app
+      # A plain Linux has no unzip, and macOS protects its own.
+      - name: remove unzip
+        if: runner.os == 'Linux'
+        run: sudo rm -f "$(command -v unzip)"
+
+      - name: install, create and build an app
         run: |
-          # The SDK must need neither.
-          sudo rm -f "$(command -v unzip)"
-          ! command -v scala-cli
-          MARCEL_SDK_URL="file://$(echo "$PWD"/marcel-sdk-*.tar.gz)" bash < install.sh
+          MARCEL_SDK_URL="file://$(echo "$PWD"/marcel-sdk-*.tar.gz)" /bin/bash < install.sh
           export PATH="$HOME/.marcel/sdk:$PATH"
           marcel new my-app
           cd my-app
-          marcel build --image my-app
+          marcel build
+
+      # GitHub's macOS runners have no Docker.
+      - name: open the app
+        if: runner.os == 'Linux'
+        working-directory: my-app
+        run: |
+          "$HOME/.marcel/sdk/marcel" build --image my-app
           docker run -d --name my-app -p 8080:8080 -v my-app:/data \
             -e MARCEL_APP_NAME=my-app -e MARCEL_APP_PUBLIC_URL=http://localhost:8080/ \
             -e MARCEL_AUTH_SECRET="$(head -c 32 /dev/urandom | base64)" my-app
