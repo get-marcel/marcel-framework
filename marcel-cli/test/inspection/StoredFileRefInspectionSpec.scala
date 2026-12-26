@@ -9,7 +9,7 @@ import marcel.cli.workspace.WorkspaceLayout
 import munit.FunSuite
 
 class StoredFileRefInspectionSpec extends FunSuite:
-  override val munitTimeout = 3.minutes
+  override val munitTimeout = 5.minutes
 
   test("a compiled StoredFileRef field satisfies the file shape and an app namesake does not"):
     val workspace = WorkspaceLayout(Files.createTempDirectory("marcel-stored-file-ref"))

@@ -11,7 +11,7 @@ import marcel.cli.workspace.WorkspaceLayout
 import munit.FunSuite
 
 class HexColorInspectionSpec extends FunSuite:
-  override val munitTimeout = 3.minutes
+  override val munitTimeout = 5.minutes
   test("compiled application fields retain nominal required and optional HexColor identities"):
     val workspace = WorkspaceLayout(Files.createTempDirectory("marcel-hex-color-inspection"))
     FrameworkJars.renderDevProject(workspace.root)

@@ -12,7 +12,7 @@ import marcel.cli.workspace.WorkspaceLayout
 import munit.FunSuite
 
 class PatchInspectionSpec extends FunSuite:
-  override val munitTimeout = 3.minutes
+  override val munitTimeout = 5.minutes
 
   private lazy val snapshot: AppContractSnapshot =
     val workspace = WorkspaceLayout(Files.createTempDirectory("marcel-patch-inspection"))

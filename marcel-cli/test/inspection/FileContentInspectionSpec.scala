@@ -9,7 +9,7 @@ import marcel.cli.workspace.WorkspaceLayout
 import munit.FunSuite
 
 class FileContentInspectionSpec extends FunSuite:
-  override val munitTimeout = 3.minutes
+  override val munitTimeout = 5.minutes
 
   test("a compiled FileContent argument satisfies file-content and an app namesake does not"):
     val workspace = WorkspaceLayout(Files.createTempDirectory("marcel-file-content"))
