@@ -18,6 +18,10 @@ if [ -f "$SDK/marcel-cli.jar" ]; then
   COURSIER_REPOSITORIES="$(coursier_repositories "$SDK/maven")"
   export COURSIER_REPOSITORIES
   export SCALA_CLI_POWER=true
+  export MARCEL_FRAMEWORK_REPOSITORY_IS_PACKED=true
+  export PATH="$ROOT/infra/app-sdk/bin:$PATH"
+  # The CLI would report a failed download as code that does not compile.
+  [ "${1:-}" != app ] || scala-cli version --offline >/dev/null
 fi
 
 APP_SDK="$ROOT/infra/app-sdk"
@@ -26,10 +30,12 @@ if [ -d "$APP_SDK" ]; then
     new) shift; exec bash "$APP_SDK/new-app.sh" "$@" ;;
     dev) shift; exec bash "$APP_SDK/dev.sh" "$@" ;;
     build) shift; exec bash "$APP_SDK/build-image.sh" "$@" ;;
+    scala-cli) shift; exec scala-cli "$@" ;;
     "" | help | -h | --help)
       echo "Create an app:  marcel new PATH" >&2
       echo "Run an app:     marcel dev [--workspace PATH] [--port PORT]" >&2
-      echo "Build an app:   marcel build [--workspace PATH] [--image TAG]" >&2 ;;
+      echo "Build an app:   marcel build [--workspace PATH] [--image TAG]" >&2
+      echo "Test an app:    marcel scala-cli test . --platform jvm" >&2 ;;
   esac
 fi
 

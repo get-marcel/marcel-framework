@@ -39,8 +39,10 @@ private[marcel] object AuthorizedViewer:
       db: TypedDb[Any],
       context: A
   ): AuthorizedViewer[A] =
-    val user = subject.flatMap(AdmittedUsers.find(_)(using db))
-    user.fold[AuthorizedViewer[A]](Anonymous(context))(Admitted(_, context))
+    of(subject.flatMap(AdmittedUsers.find(_)(using db)), context)
+
+  def of[A](admitted: Option[User], context: A): AuthorizedViewer[A] =
+    admitted.fold[AuthorizedViewer[A]](Anonymous(context))(Admitted(_, context))
 
 /** What a client holds and caches of one position, and what a command response replaces it with. */
 private[marcel] final case class HeldSnapshot[+A](

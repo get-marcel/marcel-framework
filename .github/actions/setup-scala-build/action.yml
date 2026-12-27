@@ -10,18 +10,23 @@ runs:
         path: |
           ~/.cache/coursier
           ~/.sbt/boot
-        key: scala-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('project/*.scala', 'project/*.sbt', 'project/build.properties', 'framework/app-project/**') }}
+          ~/.marcel/bin
+        key: scala-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('project/*.scala', 'project/*.sbt', 'project/build.properties', 'framework/app-project/**', 'infra/app-sdk/bin/scala-cli') }}
         restore-keys: scala-${{ runner.os }}-${{ runner.arch }}-
 
     - uses: coursier/setup-action@v3
       with:
         jvm: temurin:25
-        apps: sbt scala-cli:1.18.0
+        apps: sbt
 
     # Scala.js specs need Node 22: 24 accepts hosts UrlStringJsSpec refuses.
     - uses: actions/setup-node@v7
       with:
         node-version: 22
+
+    - name: use the SDK's scala-cli
+      shell: bash
+      run: echo "$GITHUB_WORKSPACE/infra/app-sdk/bin" >> "$GITHUB_PATH"
 
     # App builds and specs run scala-cli.
     - name: enable scala-cli power mode

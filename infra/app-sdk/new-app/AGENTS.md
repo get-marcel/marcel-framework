@@ -11,6 +11,8 @@ This app is written with Marcel, a fullstack Scala 3 framework.
 - Where a guide names a path under `framework/`, look in the SDK's folder. The
   SDK has no `framework/api-cheatsheet/`: search `framework/shared/` and
   `framework/js/` instead.
+- Where a guide runs `scala-cli`, run `marcel scala-cli`: it is the SDK's own copy,
+  set up for the app. Only the page tests need something else installed: Node.
 - `marcel dev` runs the app and updates it on every save. It never returns, so
   start it in the background, unless `marcel dev status` says it already runs.
 - After each group of edits, run `marcel dev status`. It waits for the start and

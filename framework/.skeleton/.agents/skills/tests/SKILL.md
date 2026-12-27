@@ -33,23 +33,15 @@ scala-cli test . --platform jvm
 scala-cli test . --platform scala-js
 ```
 
-`scala-cli` needs its power mode (`scala-cli config power true`) and the
-framework's libraries. With the Marcel SDK, point it at the ones the SDK
-carries:
-
-```bash
-export COURSIER_REPOSITORIES="ivy2Local|central|file:///path/to/marcel-sdk/sdk/maven"
-```
+With the Marcel SDK, `marcel scala-cli` runs the SDK's own scala-cli, with the
+framework's libraries.
 
 Page tests that render UI components need the framework's UI runtime
-preloaded in Node. A platform may supply it. Otherwise unpack it from the
-framework jar once and set it for the Scala.js run:
+preloaded in Node. A platform may supply it. Otherwise preload the SDK's:
 
 ```bash
-unzip -o /path/to/marcel-sdk/sdk/maven/dev/marcel/marcel-framework_3/*/marcel-framework_3-*.jar \
-  marcel-ui/runtime.js -d data
-NODE_OPTIONS="--require=\"$PWD/data/marcel-ui/runtime.js\"" \
-  scala-cli test . --platform scala-js
+NODE_OPTIONS="--require=\"$(dirname "$(command -v marcel)")/framework/jvm/resources/marcel-ui/runtime.js\"" \
+  marcel scala-cli test . --platform scala-js
 ```
 
 (`test` compiles first internally — don't run standalone `compile`

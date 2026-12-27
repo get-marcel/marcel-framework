@@ -6,13 +6,17 @@ Creates and builds Marcel apps in any folder, without the Marcel repository.
 there may be no upgrade path. Do not use it in production or for data you cannot
 lose. `framework/version.txt` holds this SDK's version.
 
-Needs Java 25 or newer, [scala-cli](https://scala-cli.virtuslab.org/install),
-`curl` and `unzip`, and Docker and `openssl` for the image. The first build downloads
-libraries from Maven Central, and Java 25 and Tailwind from GitHub.
+Needs Java 25 or newer, `curl`, and Docker for the image. Linux needs glibc 2.34
+or newer, as in Debian 12, Ubuntu 22.04 and RHEL 9. The first build downloads
+libraries from Maven Central, and scala-cli, Java 25 and Tailwind from GitHub.
+scala-cli and Tailwind go to `~/.marcel/bin`, or `$MARCEL_HOME/bin`; a scala-cli
+you installed is not used.
 
 ## Use
 
-Unpack `marcel-sdk-<version>.tar.gz` anywhere and add `marcel-sdk/` to `PATH`.
+[`install.sh`](https://github.com/get-marcel/marcel-framework/blob/main/install.sh)
+puts the SDK in `~/.marcel/sdk` and adds it to `PATH`. To place it yourself,
+unpack `marcel-sdk-<version>.tar.gz` anywhere and add `marcel-sdk/` to `PATH`.
 
 ```bash
 marcel new ~/my-app
@@ -53,10 +57,13 @@ the shell, except the `MARCEL_S3_*` ones: `marcel dev` never uses a bucket.
 marcel build --image my-app
 docker run --rm -p 8080:8080 -v my-app:/data \
   -e MARCEL_APP_NAME=my-app -e MARCEL_APP_PUBLIC_URL=http://localhost:8080/ \
-  -e MARCEL_AUTH_SECRET="$(openssl rand -base64 32)" my-app
+  -e MARCEL_AUTH_SECRET="$(head -c 32 /dev/urandom | base64)" my-app
 ```
 
 Keep one secret for a real app: a new one signs everyone out.
+
+`marcel scala-cli` runs the SDK's scala-cli with the framework's libraries, as in
+`marcel scala-cli test . --platform jvm`.
 
 `marcel build` checks the app against its contract, runs its JVM tests and
 writes `dist/`, a Docker build context. Set
@@ -75,8 +82,9 @@ The build fails when a text in `shared/Copy.scala` has no entry in
 has the commands.
 
 The three `project.scala` files at the root and in `jvm/` and `js/` belong to
-the framework. An app builds with the framework version of the SDK that builds
-it, whatever version those files name.
+the framework. `marcel build` writes them again with the SDK's framework version,
+so run it in each app after an update: until then, `marcel app verify` and
+`marcel scala-cli` look for the earlier version.
 
 ## License
 

@@ -164,13 +164,9 @@ class ReadPolicySpec extends FunSuite:
       )
 
     val unfiltered = ReadPolicy.unsafeUnfiltered
-    val (authContext, visible) =
-      unfiltered.visibleState(Some(userA), TypedDb.detached(before), defs)
-    val (incrementalPatch, _, _) =
+    val incrementalPatch =
       unfiltered.patchForCommit(
         actor = Some(userA),
-        previousAuthContext = authContext,
-        previous = visible,
         commit =
           Commit(List(created), before, after, EventId("base-system"), EventId("cursor-system")),
         defs = defs
@@ -233,14 +229,12 @@ class ReadPolicySpec extends FunSuite:
   test("patchForCommit deletes child rows whose relationship-dependent policy turned false"):
     val before = withActorUser(db(project1Org = orgA, project2Org = orgA))
     val after = withActorUser(db(project1Org = orgB, project2Org = orgA))
-    val (authContext, visible) =
-      AppReadPolicy.visibleState(Some(userA), TypedDb.detached(before), defs)
+    val visible =
+      AppReadPolicy.visibleDb(Some(userA), TypedDb.detached(before), defs)
 
-    val (patch, _, nextVisible) =
+    val patch =
       AppReadPolicy.patchForCommit(
         actor = Some(userA),
-        previousAuthContext = authContext,
-        previous = visible,
         commit = Commit(
           List(projectOrgChanged(orgB)),
           before,
@@ -250,26 +244,25 @@ class ReadPolicySpec extends FunSuite:
         ),
         defs = defs
       )
+    val nextVisible = DbPatch.applyTo(visible, patch)
 
     assertEquals(patch.deletes.getOrElse(projectEntity, Set.empty), Set(project1))
     assertEquals(patch.deletes.getOrElse(taskEntity, Set.empty), Set(task1))
     assert(!patch.deletes.getOrElse(taskEntity, Set.empty).contains(task2))
-    assert(!nextVisible.rows.contains(RowKey(projectEntity, project1)))
-    assert(!nextVisible.rows.contains(RowKey(taskEntity, task1)))
-    assert(nextVisible.rows.contains(RowKey(projectEntity, project2)))
-    assert(nextVisible.rows.contains(RowKey(taskEntity, task2)))
+    assert(!nextVisible.get(projectEntity).exists(_.contains(project1)))
+    assert(!nextVisible.get(taskEntity).exists(_.contains(task1)))
+    assert(nextVisible.get(projectEntity).exists(_.contains(project2)))
+    assert(nextVisible.get(taskEntity).exists(_.contains(task2)))
 
   test("patchForCommit upserts child rows whose relationship-dependent policy turned true"):
     val before = withActorUser(db(project1Org = orgB, project2Org = orgA))
     val after = withActorUser(db(project1Org = orgA, project2Org = orgA))
-    val (authContext, visible) =
-      AppReadPolicy.visibleState(Some(userA), TypedDb.detached(before), defs)
+    val visible =
+      AppReadPolicy.visibleDb(Some(userA), TypedDb.detached(before), defs)
 
-    val (patch, _, nextVisible) =
+    val patch =
       AppReadPolicy.patchForCommit(
         actor = Some(userA),
-        previousAuthContext = authContext,
-        previous = visible,
         commit = Commit(
           List(projectOrgChanged(orgA)),
           before,
@@ -279,11 +272,12 @@ class ReadPolicySpec extends FunSuite:
         ),
         defs = defs
       )
+    val nextVisible = DbPatch.applyTo(visible, patch)
 
     assert(patch.upserts.getOrElse(projectEntity, Map.empty).contains(project1))
     assert(patch.upserts.getOrElse(taskEntity, Map.empty).contains(task1))
-    assert(nextVisible.rows.contains(RowKey(projectEntity, project1)))
-    assert(nextVisible.rows.contains(RowKey(taskEntity, task1)))
+    assert(nextVisible.get(projectEntity).exists(_.contains(project1)))
+    assert(nextVisible.get(taskEntity).exists(_.contains(task1)))
 
   test("patchForCommit does not rescan untouched rows when authContext is unchanged"):
     object CountingReadPolicy extends ReadPolicy[Schema]:
@@ -315,15 +309,9 @@ class ReadPolicySpec extends FunSuite:
         before(projectEntity)(project1).updated("name", "Renamed".asJson)
       )
     )
-    val (authContext, visible) =
-      CountingReadPolicy.visibleState(Some(userA), TypedDb.detached(before), defs)
-    CountingReadPolicy.checks = 0
-
-    val (patch, _, _) =
+    val patch =
       CountingReadPolicy.patchForCommit(
         actor = Some(userA),
-        previousAuthContext = authContext,
-        previous = visible,
         commit = Commit(
           List(projectNameChanged),
           before,
@@ -334,7 +322,8 @@ class ReadPolicySpec extends FunSuite:
         defs = defs
       )
 
-    assertEquals(CountingReadPolicy.checks, 1)
+    // One check for the row before the commit and one after it.
+    assertEquals(CountingReadPolicy.checks, 2)
     assertEquals(patch.upserts.getOrElse(projectEntity, Map.empty).keySet, Set(project1))
     assert(!patch.upserts.getOrElse(projectEntity, Map.empty).contains(project2))
 
@@ -364,14 +353,12 @@ class ReadPolicySpec extends FunSuite:
       orgEntity,
       Map(orgA.toRef -> row(orgA.toRef, "name" -> "Org A".asJson))
     )
-    val (authContext, visible) =
-      OrgPresencePolicy.visibleState(Some(userA), TypedDb.detached(before), defs)
+    val visible =
+      OrgPresencePolicy.visibleDb(Some(userA), TypedDb.detached(before), defs)
 
-    val (patch, _, nextVisible) =
+    val patch =
       OrgPresencePolicy.patchForCommit(
         actor = Some(userA),
-        previousAuthContext = authContext,
-        previous = visible,
         commit = Commit(
           List(orgCreated),
           before,
@@ -381,11 +368,11 @@ class ReadPolicySpec extends FunSuite:
         ),
         defs = defs
       )
+    val nextVisible = DbPatch.applyTo(visible, patch)
 
-    assertEquals(authContext, false)
     assert(patch.upserts.getOrElse(projectEntity, Map.empty).contains(project1))
     assert(!patch.upserts.getOrElse(projectEntity, Map.empty).contains(project2))
-    assert(nextVisible.rows.contains(RowKey(projectEntity, project1)))
+    assert(nextVisible.get(projectEntity).exists(_.contains(project1)))
 
   private object SignedInSeesProjects extends ReadPolicy[Schema]:
     type AuthContext = Unit
@@ -399,6 +386,9 @@ class ReadPolicySpec extends FunSuite:
 
   private val projectRows = Set(RowKey(projectEntity, project1), RowKey(projectEntity, project2))
 
+  private def rowKeys(rows: RawDb): Set[RowKey] =
+    rows.toSet.flatMap((entity, byRef) => byRef.keySet.map(RowKey(entity, _)))
+
   test("an actor whose membership is not Active sees what an anonymous caller sees"):
     val rawDb = db(project1Org = orgA, project2Org = orgA)
     val statuses = List(
@@ -407,13 +397,13 @@ class ReadPolicySpec extends FunSuite:
       MembershipStatus.Removed(marcel.appaccess.RemovedFrom.Active) -> Set.empty
     )
     statuses.foreach { case (status, expected) =>
-      val (_, visible) =
-        SignedInSeesProjects.visibleState(
+      val visible =
+        SignedInSeesProjects.visibleDb(
           Some(userA),
           TypedDb.detached(withActorUser(rawDb, status)),
           defs
         )
-      assertEquals(visible.rows.keySet, expected, status.toString)
+      assertEquals(rowKeys(visible), expected, status.toString)
     }
 
   test("patchForCommit drops every protected row when the actor stops being Active"):
@@ -422,42 +412,40 @@ class ReadPolicySpec extends FunSuite:
       db(project1Org = orgA, project2Org = orgA),
       MembershipStatus.Removed(marcel.appaccess.RemovedFrom.Active)
     )
-    val (authContext, visible) =
-      SignedInSeesProjects.visibleState(Some(userA), TypedDb.detached(before), defs)
+    val visible =
+      SignedInSeesProjects.visibleDb(Some(userA), TypedDb.detached(before), defs)
 
-    val (patch, _, nextVisible) =
+    val patch =
       SignedInSeesProjects.patchForCommit(
         actor = Some(userA),
-        previousAuthContext = authContext,
-        previous = visible,
         commit = Commit(Nil, before, after, EventId("base-removed"), EventId("cursor-removed")),
         defs = defs
       )
+    val nextVisible = DbPatch.applyTo(visible, patch)
 
-    assertEquals(visible.rows.keySet, projectRows)
+    assertEquals(rowKeys(visible), projectRows)
     assertEquals(patch.deletes.getOrElse(projectEntity, Set.empty), Set(project1, project2))
     assertEquals(patch.upserts, Map.empty)
-    assertEquals(nextVisible.rows, Map.empty)
+    assertEquals(nextVisible, Map.empty)
 
   test("patchForCommit delivers the rows once the actor becomes Active"):
     val waiting = MembershipStatus.AwaitingApproval(java.time.Instant.EPOCH)
     val before = withActorUser(db(project1Org = orgA, project2Org = orgA), waiting)
     val after = withActorUser(db(project1Org = orgA, project2Org = orgA))
-    val (authContext, visible) =
-      SignedInSeesProjects.visibleState(Some(userA), TypedDb.detached(before), defs)
+    val visible =
+      SignedInSeesProjects.visibleDb(Some(userA), TypedDb.detached(before), defs)
 
-    val (patch, _, nextVisible) =
+    val patch =
       SignedInSeesProjects.patchForCommit(
         actor = Some(userA),
-        previousAuthContext = authContext,
-        previous = visible,
         commit = Commit(Nil, before, after, EventId("base-admitted"), EventId("cursor-admitted")),
         defs = defs
       )
+    val nextVisible = DbPatch.applyTo(visible, patch)
 
-    assertEquals(visible.rows, Map.empty)
+    assertEquals(visible, Map.empty)
     assertEquals(patch.upserts.getOrElse(projectEntity, Map.empty).keySet, Set(project1, project2))
-    assertEquals(nextVisible.rows.keySet, projectRows)
+    assertEquals(rowKeys(nextVisible), projectRows)
 
   private def db(project1Org: RefTo[Org], project2Org: RefTo[Org]): RawDb =
     Map(
@@ -579,20 +567,19 @@ class ReadPolicySpec extends FunSuite:
     val withRun = withActorUser(Map(runEntity.name -> Map(run -> row(run, "jobId" -> job.asJson))))
     val before = Projection.projectFrom(withRun, List(requested), runDefs)
     val after = Projection.projectFrom(before, List(attempted), runDefs)
-    val (authContext, visible) =
-      policy.visibleState(Some(userA), TypedDb.detached(before), runDefs)
-    val (patch, _, nextVisible) = policy.patchForCommit(
+    val visible =
+      policy.visibleDb(Some(userA), TypedDb.detached(before), runDefs)
+    val patch = policy.patchForCommit(
       actor = Some(userA),
-      previousAuthContext = authContext,
-      previous = visible,
       commit =
         Commit(List(attempted), before, after, requested.envelope.id, EventId("event-attempt")),
       defs = runDefs
     )
+    val nextVisible = DbPatch.applyTo(visible, patch)
 
-    assert(visible.rows.contains(RowKey(runEntity.name, run)))
+    assert(visible.get(runEntity.name).exists(_.contains(run)))
     assertEquals(patch.deletes.getOrElse(runEntity.name, Set.empty), Set(run))
-    assert(!nextVisible.rows.contains(RowKey(runEntity.name, run)))
+    assert(!nextVisible.get(runEntity.name).exists(_.contains(run)))
 
   private def projectOrgChanged(orgId: RefTo[Org]): Event =
     Event.FieldUpdated(

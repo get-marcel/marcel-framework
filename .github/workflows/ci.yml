@@ -60,8 +60,9 @@ jobs:
           ./generate-third-party-libraries.sh
           git diff --exit-code -- framework/shared/resources
 
-      - name: sbt wrapper and skill block tooling
+      - name: installer, sbt wrapper and skill block tooling
         run: |
+          bash scripts/test-install.sh
           bash scripts/test-sbt.sh
           scripts/sbt.sh skillBlocks/test
           bash framework/scripts/test-check-unmarked-skill-blocks.sh
