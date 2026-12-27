@@ -5,7 +5,7 @@ import marcel.core.*
 import marcel.entity.*
 import marcel.read.{RowFilter, StoredScalar, TypedDb}
 import marcel.runtime.store.RowQuery
-import marcel.values.{Email, MoneyCents, PositiveInt}
+import marcel.values.{Email, MoneyCents, PositiveDuration, PositiveInt}
 
 import io.circe.Json
 import io.circe.syntax.*
@@ -13,9 +13,10 @@ import munit.FunSuite
 
 import java.sql.{Connection, DriverManager}
 import java.time.{Instant, LocalDate, LocalTime}
+import scala.collection.immutable.TreeSet
+import scala.compiletime.testing.typeCheckErrors
 import scala.util.{Random, Using}
 
-/** Every filter answers the same rows in memory and in SQLite. */
 class RowQuerySpec extends FunSuite:
   import RowQuerySpec.*
 
@@ -48,7 +49,9 @@ class RowQuerySpec extends FunSuite:
         email = maybe(Email.unsafe(s"person${random.nextInt(3)}@example.com")),
         estimate = maybe(random.nextInt(4)),
         isPinned = maybe(random.nextBoolean()),
-        score = maybe(random.nextInt(3) / 2.0)
+        score = maybe(random.nextInt(3) / 2.0),
+        length = minutes(1 + random.nextInt(3)),
+        pause = maybe(minutes(1 + random.nextInt(3)))
       )
     }
     val looselyStored = Json.obj(
@@ -88,7 +91,9 @@ class RowQuerySpec extends FunSuite:
 
   private def affinity(field: FieldDef): String = field match
     case FieldDef.Num(_, NumberKind.Decimal, _) => "REAL"
-    case _: (FieldDef.Num | FieldDef.Bool | FieldDef.DateTime | FieldDef.Money) => "INTEGER"
+    case _: (FieldDef.Num | FieldDef.Bool | FieldDef.DateTime | FieldDef.Money |
+          FieldDef.Duration) =>
+      "INTEGER"
     case _ => "TEXT"
 
   private def sqliteValue(value: Json): Any =
@@ -102,14 +107,13 @@ class RowQuerySpec extends FunSuite:
     )
 
   private def selected(connection: Connection, filter: RowFilter[Task]): List[String] =
-    val query = RowQuery.select(task, filter.condition)
+    val query = RowQuery.select(task, filter)
     Using.resource(connection.prepareStatement(query.sql)) { statement =>
       query.parameters.zipWithIndex.foreach { (parameter, index) =>
         parameter match
           case StoredScalar.Text(value) => statement.setString(index + 1, value)
           case StoredScalar.Integer(value) => statement.setLong(index + 1, value)
           case StoredScalar.Real(value) => statement.setDouble(index + 1, value)
-          case StoredScalar.Bool(value) => statement.setLong(index + 1, if value then 1 else 0)
       }
       Using.resource(statement.executeQuery()) { found =>
         Iterator.continually(found).takeWhile(_.next()).map(_.getString("id")).toList
@@ -121,6 +125,7 @@ class RowQuerySpec extends FunSuite:
   private val noOwner: Option[RefTo[User]] = None
   private val limit = 1
   private val includesAll = false
+  private val ignoringCase = TreeSet("a")(using Ordering.by((text: String) => text.toLowerCase))
   private val noLimit: Option[Int] = None
   private val insideMillisecond = noon.plusNanos(500_000)
   private val people = Set(owner, RefTo[User]("user-2"))
@@ -150,6 +155,11 @@ class RowQuerySpec extends FunSuite:
     "primitive equality" -> RowFilter.of(_.quantity == PositiveInt.unsafe(2)),
     "primitive value order" -> RowFilter.of(_.quantity.value > 1),
     "money value order" -> RowFilter.of(_.price.value >= 100L),
+    "duration equality" -> RowFilter.of(_.length == minutes(2)),
+    "duration order" -> RowFilter.of(_.length.millis > minutes(1).millis),
+    "optional duration order" -> RowFilter.of(_.pause.exists(_.millis <= 120_000)),
+    "sorted set as a list" -> RowFilter.of(task => ignoringCase.toList.contains(task.title)),
+    "sorted set as a set" -> RowFilter.of(task => ignoringCase.toSet[String].contains(task.title)),
     "own id" -> RowFilter.of(_.id == RefTo[Task]("task-7")),
     "absent" -> RowFilter.of(_.ownerId.isEmpty),
     "present" -> RowFilter.of(_.ownerId.isDefined),
@@ -254,12 +264,17 @@ class RowQuerySpec extends FunSuite:
   }
 
   test("values reach SQLite as parameters, never as SQL text"):
-    val query = RowQuery.select(task, RowFilter.of[Task](_.title == "x' OR 1=1 --").condition)
+    val query = RowQuery.select(task, RowFilter.of[Task](_.title == "x' OR 1=1 --"))
     assert(!query.sql.contains("OR 1=1"), query.sql)
     assertEquals(query.parameters, List(StoredScalar.Text("x' OR 1=1 --")))
 
+  test("a filter of another entity does not compile"):
+    val errors = typeCheckErrors("RowQuery.select(task, RowFilter.of[User](_.isActive))")
+    assertEquals(errors.size, 1, errors.map(_.message))
+    assert(errors.head.message.contains("RowFilter[marcel.entity.User]"), errors.head.message)
+
   database.test("an equality test uses the index of its field"): connection =>
-    val query = RowQuery.select(task, RowFilter.of[Task](_.ownerId.contains(owner)).condition)
+    val query = RowQuery.select(task, RowFilter.of[Task](_.ownerId.contains(owner)))
     Using.resource(connection.createStatement()): statement =>
       statement.execute("""CREATE INDEX "taskOwner" ON "task" ("ownerId")"""): Unit
     val plan = Using.resource(connection.prepareStatement(s"EXPLAIN QUERY PLAN ${query.sql}")):
@@ -272,6 +287,9 @@ object RowQuerySpec:
   private val noon = Instant.parse("2026-12-26T12:00:00Z")
   private val firstDate = LocalDate.of(0, 1, 1)
   private val lastDate = LocalDate.of(9999, 12, 31)
+
+  private def minutes(count: Int): PositiveDuration =
+    PositiveDuration.ofMinutes(count).fold(failure => sys.error(failure.code), identity)
 
   // As decimal text it reads back as a Long 96 above the Double.
   private val largeRatio = 4611686018427387904.0
@@ -298,6 +316,8 @@ object RowQuerySpec:
       email: Option[Email],
       estimate: Option[Int],
       isPinned: Option[Boolean],
-      score: Option[Double]
+      score: Option[Double],
+      length: PositiveDuration,
+      pause: Option[PositiveDuration]
   ) extends Entity[Task] derives MarcelCodec, MarcelEntity:
     def owner(using db: TypedDb[Any]): Option[User] = ownerId.flatMap(_.resolve)

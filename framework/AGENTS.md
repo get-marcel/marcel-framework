@@ -290,9 +290,9 @@ only when the app is rebuilt.
 - **Vendored dependencies.** `vendor/` holds the dependencies no public repository serves, such
   as the snabbdom fork Tyrian renders through (`vendor/README.md`). `project/FrameworkBuild.scala`
   resolves them from `vendor/maven`, and every `publish` first copies them into its destination,
-  so each consumer of a publication resolves them with no repository of its own. Tyrian's own
-  snabbdom is excluded there and again in `app-project/js`, because published POMs carry no
-  exclusions; `check-app-project-resolution.sh` fails unless an app links the fork alone.
+  so each consumer of a publication resolves them with no repository of its own. Published POMs
+  carry the exclusions that file declares; `app-project/js` repeats the one of Tyrian's own
+  snabbdom, and `check-app-project-resolution.sh` fails unless an app links the fork alone.
 - **Build scripts resolve the framework from one place.** `infra/build-app.sh`,
   `test-skeleton.sh` and `check-skill-snippets.sh` source `scripts/use-framework-repository.sh`:
   a `--dev` build uses ivy-local; otherwise (a `--release` build, or `MARCEL_FRAMEWORK_REPOSITORY`

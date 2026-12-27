@@ -1,17 +1,21 @@
 package marcel.test
 
 import marcel.codec.EnumCodec
-import marcel.core.RefTo
+import marcel.core.{FieldDef, RefTo}
+import marcel.forms.{FieldConstraint, MarcelPrimitive}
 import marcel.read.{Comparison, RowFilter}
 import marcel.read.RowCondition.*
-import marcel.read.StoredScalar.{Bool, Integer, Text}
-import marcel.values.Email
+import marcel.read.StoredScalar.{Integer, Text}
+import marcel.values.{Email, PositiveDuration}
 
 import cats.data.NonEmptyList
+import io.circe.Encoder
 import munit.FunSuite
 
 import java.time.{Instant, LocalDate, LocalTime}
+import scala.collection.immutable.TreeSet
 import scala.compiletime.testing.{typeCheckErrors, Error}
+import scala.concurrent.duration.{DurationInt, FiniteDuration}
 
 class RowFilterSpec extends FunSuite:
   import RowFilterSpec.*
@@ -44,7 +48,7 @@ class RowFilterSpec extends FunSuite:
       RowFilter.of[Visit](_.priority == Priority.High).condition,
       Equals("priority", Text("High"))
     )
-    assertEquals(RowFilter.of[Visit](_.isConfirmed).condition, Equals("isConfirmed", Bool(true)))
+    assertEquals(RowFilter.of[Visit](_.isConfirmed).condition, Equals("isConfirmed", Integer(1)))
 
   test("optional fields translate through absence"):
     val hasHost = Equals("hostId", Text("host-1"))
@@ -147,6 +151,54 @@ class RowFilterSpec extends FunSuite:
       "Write `.toList.contains(...)`"
     )
 
+  private def refusedWhenBuilt(filter: RowFilter[Visit], reason: String): Unit =
+    val error = intercept[IllegalArgumentException](filter.condition)
+    assert(error.getMessage.contains(reason), error.getMessage)
+
+  test("a range that its static type hides is refused when the condition is built"):
+    val sizes: Seq[Int] = 1 to 1000000
+    val durations: Seq[Long] = 0L to 9L
+    val reason = "Compare the field with the ends of the range"
+    refusedWhenBuilt(RowFilter.of(visit => sizes.contains(visit.guests)), reason)
+    refusedWhenBuilt(RowFilter.of(visit => durations.contains(visit.durationMillis)), reason)
+
+  test("a sorted set that its static type hides is refused when the condition is built"):
+    val names: Set[String] = TreeSet("a")(using Ordering.by((text: String) => text.toLowerCase))
+    val mutable: collection.Set[String] = collection.mutable.TreeSet("a")
+    val hosts: Set[Option[RefTo[Host]]] =
+      TreeSet(Option(host))(using Ordering.by((ref: Option[RefTo[Host]]) => ref.map(_.value)))
+    val reason = "Write `.toList.contains(...)`"
+    refusedWhenBuilt(RowFilter.of(visit => names.contains(visit.name)), reason)
+    refusedWhenBuilt(RowFilter.of(visit => mutable.contains(visit.name)), reason)
+    refusedWhenBuilt(RowFilter.of(visit => hosts.contains(visit.hostId)), reason)
+
+  test("a comparison with null is refused with what to write"):
+    List(
+      typeCheckErrors("RowFilter.of[RowFilterSpec.Visit](_.name == null)"),
+      typeCheckErrors("RowFilter.of[RowFilterSpec.Visit](_.name != null)"),
+      typeCheckErrors("RowFilter.of[RowFilterSpec.Visit](null == _.name)"),
+      typeCheckErrors("RowFilter.of[RowFilterSpec.Visit](_.hostId == null)"),
+      typeCheckErrors("RowFilter.of[RowFilterSpec.Visit](_.hostId.contains(null))")
+    ).foreach(refused(_, "is never null. Write `isEmpty`"))
+
+  test("a duration compares through millis, not through value"):
+    assertEquals(
+      RowFilter.of[Visit](_.break.exists(_.millis > 5L)).condition,
+      And(Not(Absent("break")), Compares("break", Comparison.Greater, Integer(5)))
+    )
+    refused(
+      typeCheckErrors(
+        "RowFilter.of[RowFilterSpec.Visit](_.break.exists(_.value > RowFilterSpec.pause))"
+      ),
+      "cannot run in the database"
+    )
+
+  test("a primitive of the app that is stored as nested JSON is a programmer error"):
+    val error = intercept[IllegalArgumentException](
+      RowFilter.of[Place](_.position == Position(1, 2)).condition
+    )
+    assert(error.getMessage.contains("JSON of type Array"), error.getMessage)
+
   test("a filter the database cannot run does not compile, and says what to write"):
     refused(
       typeCheckErrors("RowFilter.of[RowFilterSpec.Visit](_.name.startsWith(\"A\"))"),
@@ -178,6 +230,7 @@ object RowFilterSpec:
     priority = Priority.Low,
     hostId = None,
     email = None,
+    break = None,
     tags = Nil
   )
 
@@ -200,8 +253,22 @@ object RowFilterSpec:
       priority: Priority,
       hostId: Option[RefTo[Host]],
       email: Option[Email],
+      break: Option[PositiveDuration],
       tags: List[String]
   ):
     def label: String = s"$name ($guests)"
+
+  final case class Position(x: Int, y: Int)
+
+  object Position:
+    given Encoder[Position] =
+      Encoder.encodeTuple2[Int, Int].contramap(position => (position.x, position.y))
+    given MarcelPrimitive[Position] with
+      def fieldDef(required: Boolean): FieldDef = FieldDef.Json(required)
+      def constraints: List[FieldConstraint] = Nil
+
+  final case class Place(position: Position)
+
+  val pause: FiniteDuration = 5.minutes
 
   val isLarge: Visit => Boolean = _.guests > 10

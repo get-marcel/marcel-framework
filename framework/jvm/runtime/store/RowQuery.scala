@@ -1,26 +1,24 @@
 package marcel.runtime.store
 
 import marcel.core.EntityDef
-import marcel.read.{Comparison, RowCondition, StoredScalar}
+import marcel.read.{Comparison, RowCondition, RowFilter, StoredScalar}
 
 import kyo.internal.sqlite.SqliteDialect
 import kyo.{Chunk, Maybe, Record, Sql, SqlSchema}
 
-/** A SQLite statement and the values of its `?` parameters, in order. A Boolean binds as the
-  * integer 1 or 0.
-  */
+/** A SQLite statement and the values of its `?` parameters, in order. */
 final case class RowQuery(sql: String, parameters: List[StoredScalar])
 
 object RowQuery:
   private val alias = "row"
   private val dialect = SqliteDialect()
 
-  /** The rows of `entity` that satisfy `condition`, read from the table named for the entity, which
+  /** The rows of `entity` that satisfy `filter`, read from the table named for the entity, which
     * has one column per field. Each column holds the encoded form of the decoded value, so a stored
     * `"09:00"` that reads as a `LocalTime` is `"09:00:00"` there; an absent field is NULL and a
     * Boolean is 1 or 0. The columns come in field-name order.
     */
-  def select(entity: EntityDef[?], condition: RowCondition): RowQuery =
+  def select[A](entity: EntityDef[A], filter: RowFilter[A]): RowQuery =
     val table = Sql.Table[Any, Any](
       columns = Record.empty.asInstanceOf[Record[Any]],
       alias = alias,
@@ -28,7 +26,7 @@ object RowQuery:
       tableName = entity.name.value,
       columnNames = Chunk.from(entity.fields.keys.toList.sorted)
     )
-    val rendered = table.where(_ => term(condition)).render(dialect)
+    val rendered = table.where(_ => term(filter.condition)).render(dialect)
     RowQuery(
       rendered.onlySql.getOrElse(sys.error("kyo-sql rendered no SQLite statement")),
       rendered.params.toList.map(bound =>
@@ -41,7 +39,7 @@ object RowQuery:
   // No term is ever NULL, so NOT keeps its Scala meaning.
   private def term(condition: RowCondition): Sql.Term[Boolean] = condition match
     case RowCondition.Constant(isTrue) =>
-      equal(literal(StoredScalar.Bool(isTrue)), literal(StoredScalar.Bool(true)))
+      equal(literal(StoredScalar.of(isTrue)), literal(StoredScalar.of(true)))
     case RowCondition.Absent(field) => Sql.IsAbsent(column(field))
     case RowCondition.Equals(field, value) => whenPresent(field)(equal(_, literal(value)))
     case RowCondition.OneOf(field, values) =>
@@ -79,12 +77,6 @@ object RowQuery:
 
   private val scalarColumn: SqlSchema.Column[StoredScalar] =
     SqlSchema.of[StoredScalar](
-      (scalar, writer) =>
-        scalar match
-          case StoredScalar.Text(value) => writer.string(value)
-          case StoredScalar.Integer(value) => writer.long(value)
-          case StoredScalar.Real(value) => writer.double(value)
-          case StoredScalar.Bool(value) => writer.long(if value then 1 else 0)
-      ,
+      (_, _) => sys.error("RowQuery binds no parameters through kyo-sql"),
       _ => sys.error("RowQuery reads no rows through kyo-sql")
     )

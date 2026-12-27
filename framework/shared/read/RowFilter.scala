@@ -27,7 +27,9 @@ object RowFilter:
     *     set;
     *   - `&&`, `||` and `!` over these, and any Boolean that does not read the row.
     *
-    * A framework primitive also compares through `.value`. Anything else is a compile error.
+    * A framework primitive also compares through `.value`, and a duration through `.millis`.
+    * Anything else is a compile error. A range or a sorted set that its static type hides fails
+    * when [[RowFilter.condition]] is built.
     */
   inline def of[A](inline test: A => Boolean): RowFilter[A] =
     ${ RowFilterMacro.filterImpl[A]('test) }

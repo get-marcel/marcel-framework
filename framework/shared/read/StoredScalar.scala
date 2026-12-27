@@ -5,30 +5,42 @@ import marcel.codec.EpochMillis
 import io.circe.Encoder
 
 import java.time.Instant
+import scala.annotation.publicInBinary
 
-/** A present value of a stored field that is not nested JSON. */
+/** A present value of a stored field that is not nested JSON, as a table column holds it: a Boolean
+  * is the integer 1 or 0.
+  */
 enum StoredScalar:
   case Text(value: String)
   case Integer(value: Long)
   case Real(value: Double)
-  case Bool(value: Boolean)
 
-/** Each conversion answers `None` for a value that no stored field can equal. */
+// None means that no stored field can equal the value.
 object StoredScalar:
 
-  def ofDouble(value: Double): Option[StoredScalar] =
+  @publicInBinary private[marcel] def of(flag: Boolean): StoredScalar =
+    Integer(if flag then 1 else 0)
+
+  @publicInBinary private[marcel] def ofDouble(value: Double): Option[StoredScalar] =
     Option.when(value.isFinite)(Real(value))
 
-  def ofInstant(value: Instant): Option[StoredScalar] =
+  @publicInBinary private[marcel] def ofInstant(value: Instant): Option[StoredScalar] =
     Option.when(EpochMillis.isStorable(value))(Integer(value.toEpochMilli))
 
-  /** The JSON scalar that `encoder` writes; a `Double` needs the exact [[ofDouble]]. */
-  def encoded[V](encoder: Encoder[V])(value: V): Option[StoredScalar] =
-    encoder(value).fold(
-      None,
-      flag => Some(Bool(flag)),
+  // A Double loses precision here; convert it with ofDouble.
+  @publicInBinary private[marcel] def encoded[V](encoder: Encoder[V])(
+      value: V
+  ): Option[StoredScalar] =
+    val json = encoder(value)
+    def notScalar = throw IllegalArgumentException(
+      s"A database filter compares text, numbers and Booleans, but a primitive's encoder wrote " +
+        s"JSON of type ${json.name}. Filter in memory with `.all.filter(...)`."
+    )
+    json.fold(
+      notScalar,
+      flag => Some(of(flag)),
       number => number.toLong.map(Integer(_)).orElse(ofDouble(number.toDouble)),
       text => Some(Text(text)),
-      _ => None,
-      _ => None
+      _ => notScalar,
+      _ => notScalar
     )

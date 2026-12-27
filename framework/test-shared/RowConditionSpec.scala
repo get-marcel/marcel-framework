@@ -128,5 +128,12 @@ class RowConditionSpec extends FunSuite:
     assertEquals(encoded(Json.fromString("x")), Some(Text("x")))
     assertEquals(encoded(Json.fromLong(Long.MaxValue)), Some(Integer(Long.MaxValue)))
     assertEquals(encoded(Json.fromDoubleOrNull(0.5)), Some(Real(0.5)))
-    assertEquals(encoded(Json.True), Some(StoredScalar.Bool(true)))
-    assertEquals(List(Json.Null, Json.arr(), Json.obj()).map(encoded), List(None, None, None))
+    assertEquals(encoded(Json.True), Some(Integer(1)))
+    assertEquals(encoded(Json.False), Some(Integer(0)))
+
+  test("an encoder that writes no JSON scalar is a programmer error"):
+    List(Json.Null -> "Null", Json.arr() -> "Array", Json.obj() -> "Object").foreach:
+      (json, name) =>
+        val error =
+          intercept[IllegalArgumentException](StoredScalar.encoded(Encoder.encodeJson)(json))
+        assert(error.getMessage.contains(s"JSON of type $name"), error.getMessage)

@@ -11,7 +11,6 @@ import scala.collection.SortedSet
 import scala.collection.immutable.NumericRange
 import scala.quoted.*
 
-/** Translates the lambda of `RowFilter.of` into a [[RowCondition]]. */
 object RowFilterMacro:
 
   def filterImpl[A: Type](test: Expr[A => Boolean])(using Quotes): Expr[RowFilter[A]] =
@@ -38,10 +37,10 @@ object RowFilterMacro:
   private final class Translation[A: Type](using val quotes: Quotes):
     import quotes.reflect.*
 
-    // tpe narrows the declared type inside exists and after .value.
+    // tpe narrows the declared type inside exists and after .value or .millis.
     private final case class Field(name: String, tpe: TypeRepr)
 
-    private type Fields = Map[Symbol, Field]
+    private type ElementFields = Map[Symbol, Field]
 
     private val rowType = TypeRepr.of[A]
 
@@ -60,18 +59,18 @@ object RowFilterMacro:
       case Typed(inner, _) => bare(inner)
       case other => other
 
-    private def translate(term: Term, row: Symbol, bound: Fields): Expr[RowCondition] =
-      def condition(inner: Term) = translate(inner, row, bound)
+    private def translate(term: Term, row: Symbol, elements: ElementFields): Expr[RowCondition] =
+      def condition(inner: Term) = translate(inner, row, elements)
 
       def isRowFree(tree: Tree): Boolean =
         new TreeAccumulator[Boolean]:
           def foldTree(isFree: Boolean, tree: Tree)(owner: Symbol): Boolean =
-            isFree && tree.symbol != row && !bound.contains(tree.symbol) &&
+            isFree && tree.symbol != row && !elements.contains(tree.symbol) &&
               foldOverTree(isFree, tree)(owner)
         .foldTree(true, tree)(Symbol.spliceOwner)
 
       def isPrimitiveValue(method: Symbol): Boolean =
-        method.name == "value" &&
+        (method.name == "value" || method.name == "millis") &&
           (method.owner.fullName.startsWith("marcel.values.") ||
             method.owner == TypeRepr.of[RefTo.type].typeSymbol)
 
@@ -81,7 +80,7 @@ object RowFilterMacro:
             rowType.typeSymbol.caseFields
               .find(_.name == name)
               .map(field => Field(name, rowType.memberType(field).widen))
-          case ident: Ident => bound.get(ident.symbol)
+          case ident: Ident => elements.get(ident.symbol)
           case Apply(method, List(Stored(field)))
               if isPrimitiveValue(method.symbol) && isPlainValue(term.tpe.widen) =>
             Some(field.copy(tpe = term.tpe.widen))
@@ -124,21 +123,21 @@ object RowFilterMacro:
           '{ RowCondition.present(${ Expr(field.name) }) }
         case Apply(
               TypeApply(Select(OptionalField(field, element), "contains"), _),
-              List(Value(v))
+              List(Value(value))
             ) =>
-          equality(field.copy(tpe = element), v)
+          equality(field.copy(tpe = element), value)
         case Apply(Select(OptionalField(field, element), "exists"), List(Lambda(List(it), body))) =>
-          val inner = translate(body, row, bound + (it.symbol -> field.copy(tpe = element)))
+          val inner = translate(body, row, elements + (it.symbol -> field.copy(tpe = element)))
           '{ RowCondition.and(RowCondition.present(${ Expr(field.name) }), $inner) }
         case Apply(Select(OptionalField(field, element), "forall"), List(Lambda(List(it), body))) =>
-          val inner = translate(body, row, bound + (it.symbol -> field.copy(tpe = element)))
+          val inner = translate(body, row, elements + (it.symbol -> field.copy(tpe = element)))
           '{ RowCondition.or(RowCondition.Absent(${ Expr(field.name) }), $inner) }
         case Apply(TypeApply(Select(Value(values), "contains"), _), List(Stored(field))) =>
           membership(field, values, term)
         case Apply(Select(Value(values), "contains"), List(Stored(field))) =>
           membership(field, values, term)
         case Stored(field) if field.tpe =:= TypeRepr.of[Boolean] =>
-          '{ RowCondition.Equals(${ Expr(field.name) }, StoredScalar.Bool(true)) }
+          '{ RowCondition.Equals(${ Expr(field.name) }, StoredScalar.of(true)) }
         case other => refuse(other)
 
     private def optionElement(tpe: TypeRepr): Option[TypeRepr] = tpe.dealias match
@@ -189,6 +188,11 @@ object RowFilterMacro:
 
     private def equality(field: Field, value: Term): Expr[RowCondition] =
       val name = Expr(field.name)
+      if value.tpe.widen =:= TypeRepr.of[Null] then
+        report.errorAndAbort(
+          s"'${field.name}' is never null. Write `isEmpty` to find an absent optional field.",
+          value.pos
+        )
       optionElement(field.tpe) match
         case Some(element) if value.tpe <:< field.tpe =>
           element.asType match
@@ -217,7 +221,6 @@ object RowFilterMacro:
           '{ RowCondition.compares($name, $operator, ${ bound.asExprOf[Instant] }) }
         case _ => refuse(bound)
 
-    // The field's own type, or a number type that widens to it.
     private def comparedType(field: Field, value: Term): TypeRepr =
       val valueType = value.tpe.widen
       val isWidened = isInteger(valueType) &&
@@ -247,17 +250,9 @@ object RowFilterMacro:
 
     private def isSearchedByEquality[V: Type](values: Term): Boolean =
       if values.tpe <:< TypeRepr.of[Range] || values.tpe <:< TypeRepr.of[NumericRange[?]] then
-        report.errorAndAbort(
-          "A range would send every number in it to the database. Compare the field with the ends " +
-            "of the range: `row.size >= 1 && row.size <= 9`.",
-          values.pos
-        )
+        report.errorAndAbort(RowCondition.RangeRefusal, values.pos)
       else if values.tpe <:< TypeRepr.of[SortedSet[?]] then
-        report.errorAndAbort(
-          "A sorted set looks values up by its ordering, and the database by equality. Write " +
-            "`.toList.contains(...)`.",
-          values.pos
-        )
+        report.errorAndAbort(RowCondition.SortedSetRefusal, values.pos)
       else
         List(
           TypeRepr.of[collection.Set[V]],

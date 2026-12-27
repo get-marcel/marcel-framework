@@ -71,8 +71,11 @@ compiles. Write a lambda that compares stored fields with values:
   `Option` field;
 - `ids.contains(_.id)`, for a `Set`, `Seq` or `Option` read outside the row.
   For a range, compare with its ends (`>=` and `<=`); turn a sorted set into a
-  list with `.toList`;
-- `.value` of a framework primitive: `_.price.value > 0`;
+  list with `.toList`. One hidden behind a wider type, such as
+  `val ids: Set[String] = TreeSet(...)`, compiles and fails when the filter
+  becomes a database condition;
+- `.value` of a framework primitive, `_.price.value > 0`, and `.millis` of a
+  duration, `_.length.millis > 0`;
 - `&&`, `||`, `!`, and any Boolean that does not read the row.
 
 Anything else is a compile error: a method of the row class, a text operation
