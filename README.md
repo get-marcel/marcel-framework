@@ -26,23 +26,22 @@ command to your `PATH`. To update, run it again, then `marcel build` in each of
 your apps. To uninstall, delete `~/.marcel` and the line it added to your shell's
 profile.
 
-Open a new terminal and create an app. Running it this way needs Docker:
+Open a new terminal, then create an app and run it:
 
 ```bash
 marcel new my-app
 cd my-app
-marcel build --image my-app
-docker run --rm -p 8080:8080 -v my-app:/data \
-  -e MARCEL_APP_NAME=my-app -e MARCEL_APP_PUBLIC_URL=http://localhost:8080/ \
-  -e MARCEL_AUTH_SECRET="$(head -c 32 /dev/urandom | base64)" my-app
+marcel dev
 ```
 
 Open <http://localhost:8080/>. The first build takes a few minutes, because it
-downloads the compiler and libraries. For a real app, keep one secret: the command makes a new one
-each time, which signs everyone out.
+downloads the compiler and libraries. Then every save updates the open page, or
+shows on it what does not compile. The data stays in the app's `data/dev/`.
 
 To make the app yours, open its folder in a coding agent and say what it should
 do.
+
+`marcel build --image my-app` makes the Docker image you host.
 
 [`infra/app-sdk/README.md`](infra/app-sdk/README.md) says more about the SDK, and
 [`infra/app-image/README.md`](infra/app-image/README.md) covers hosting. The guide

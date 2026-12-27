@@ -6,6 +6,9 @@ import java.nio.charset.StandardCharsets
 import java.nio.file.{
   AtomicMoveNotSupportedException,
   Files,
+  LinkOption,
+  NoSuchFileException,
+  NotDirectoryException,
   Path,
   StandardCopyOption,
   StandardOpenOption
@@ -21,7 +24,9 @@ final case class WorkspaceLayout private (root: Path):
   def resolve(relativePath: String): Path = root.resolve(relativePath)
 
   /** A file under the root as the report names it, with `/` separators. */
-  def relativePath(file: Path): String = root.relativize(file).iterator.asScala.mkString("/")
+  def relativePath(file: Path): String = WorkspaceLayout.relativePath(root, file)
+
+  def hasProject: Boolean = Files.isRegularFile(resolve(ProjectFile))
 
   def appContract: Path = resolve(AppContractFile)
 
@@ -96,13 +101,26 @@ object WorkspaceLayout:
 
   def appCatalogFile(locale: Locale): String = webFile(s"i18n/${locale.tag}.json")
 
-  /** Every regular file under the directory, sorted by path; none if absent. */
+  /** `file` as seen from `directory`, with `/` separators. */
+  def relativePath(directory: Path, file: Path): String =
+    directory.relativize(file).iterator.asScala.mkString("/")
+
+  /** Every regular file under the directory, sorted by path; none if absent. A file removed during
+    * the call may be missing, and never makes it fail.
+    */
   def filesUnder(directory: Path): List[Path] =
-    if !Files.isDirectory(directory) then Nil
-    else
-      Using
-        .resource(Files.walk(directory))(_.iterator.asScala.toList)
-        .filter(Files.isRegularFile(_))
-        .sortBy(_.toString)
+    if !Files.isDirectory(directory, LinkOption.NOFOLLOW_LINKS) then Nil
+    else unsortedFilesUnder(directory).sortBy(_.toString)
+
+  private def unsortedFilesUnder(directory: Path): List[Path] =
+    entriesOf(directory).flatMap { entry =>
+      if Files.isDirectory(entry, LinkOption.NOFOLLOW_LINKS) then unsortedFilesUnder(entry)
+      else if Files.isRegularFile(entry) then List(entry)
+      else Nil
+    }
+
+  private def entriesOf(directory: Path): List[Path] =
+    try Using.resource(Files.newDirectoryStream(directory))(_.asScala.toList)
+    catch case _: NoSuchFileException | _: NotDirectoryException => Nil
 
   def isScalaSource(file: Path): Boolean = file.getFileName.toString.endsWith(".scala")

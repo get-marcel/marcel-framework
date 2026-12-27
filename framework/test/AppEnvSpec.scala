@@ -52,6 +52,17 @@ class AppEnvSpec extends FunSuite:
     assertEquals(appEnv.publicUrl.root.toString, "https://my-app.getmarcel.app/")
     assertEquals(appEnv.indexRequirement, IndexRequirement.PublishedOrSource)
 
+  test("the server listens everywhere unless MARCEL_HOST narrows it"):
+    def host(env: (String, String)*): Either[String, String] =
+      AppEnv.parse(serveEnv ++ env).map(_.host.toString)
+    assertEquals(host(), Right("0.0.0.0"))
+    assertEquals(host("MARCEL_HOST" -> " "), Right("0.0.0.0"))
+    assertEquals(host("MARCEL_HOST" -> "127.0.0.1"), Right("127.0.0.1"))
+    assertEquals(
+      host("MARCEL_HOST" -> "not a host"),
+      Left("MARCEL_HOST is not a host or IP address: 'not a host'")
+    )
+
   test("a spawned publication requires its prepared index; an explicit off is a dev run"):
     def requirement(value: String): Either[String, IndexRequirement] =
       AppEnv.parse(serveEnv + ("MARCEL_REQUIRE_PUBLISHED_INDEX" -> value)).map(_.indexRequirement)

@@ -109,5 +109,11 @@ object CliEnv:
     val legacy = directory.resolve(legacyName)
     if Files.notExists(canonical) && Files.isRegularFile(legacy) then legacy else canonical
 
+  /** The folder that holds the `marcel` command, which sets it. */
+  def sdkRoot(read: Read = fromProcess): Option[Path] =
+    value("MARCEL_SDK_ROOT", read).map(Path.of(_))
+
+  def names(): Set[String] = sys.env.keySet.toSet
+
   /** Bloop heap is shared per machine. */
   def bloopHeap(read: Read = fromProcess): String = value("MARCEL_BLOOP_HEAP", read).getOrElse("4g")

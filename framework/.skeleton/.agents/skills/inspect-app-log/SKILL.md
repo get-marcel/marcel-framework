@@ -20,8 +20,8 @@ You see the running app through two things:
   failures (repeats are counted) since that process last started. Read it
   with your runtime-log tool when you have one. Otherwise a person who holds
   `marcel:admin` opens `GET /__marcel/admin/incidents` while signed in to the
-  app. The process output (`docker logs`, `fly logs`) has the same stack
-  traces, and what happened before the last restart.
+  app. The process output (`data/dev/app.log` under `marcel dev`,
+  `docker logs`, `fly logs`) has the same stack traces, and what happened before the last restart.
 - **A MarcelSimulator scenario** that replays the user's steps in-process
   (`tests` skill). It shows every rejection with its typed
   `OperationError`, every committed event and the resulting state.

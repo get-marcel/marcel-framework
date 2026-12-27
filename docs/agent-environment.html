@@ -360,7 +360,8 @@ copy-pasteable fixes. A partial inventory of what's caught before the app ever r
 <code>framework/version.txt</code> is the framework's semver; every framework change that touches
 generated apps must bump it (CI-enforced). An app is pinned to the framework version it was
 built with — so a breaking framework release never touches an app that's already running. A published
-framework version is immutable. <code>marcel build</code> runs the gates and packages the app; its
+framework version is immutable. <code>marcel dev</code> runs the app locally
+and updates it on every save. <code>marcel build</code> runs the gates and packages the app; its
 output is what a host runs.
 </p>
 </section>

@@ -265,6 +265,9 @@ object FrameworkBuild:
       "org.scala-lang" %% "scala3-tasty-inspector" % scalaVersion.value,
       "com.networknt" % "json-schema-validator" % "2.0.4",
       "org.scalameta" %% "scalameta" % "4.17.3",
+      // Only a release link needs the Closure Compiler.
+      ("org.scala-js" % "scalajs-linker_2.13" % scalaJSVersion)
+        .exclude("com.google.javascript", "closure-compiler"),
       munit % Test
     ),
     frameworkClasspath := Def.uncached(

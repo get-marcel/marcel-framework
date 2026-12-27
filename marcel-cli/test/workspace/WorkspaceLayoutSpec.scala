@@ -5,6 +5,7 @@ import munit.FunSuite
 
 import java.nio.charset.StandardCharsets
 import java.nio.file.{Files, Path}
+import java.util.concurrent.atomic.AtomicBoolean
 
 class WorkspaceLayoutSpec extends FunSuite:
 
@@ -101,6 +102,47 @@ class WorkspaceLayoutSpec extends FunSuite:
     assertEquals(
       WorkspaceLayout.filesUnder(workspace.sourceRoot(SourceRoot.Jvm)).map(workspace.relativePath),
       List("jvm/One.scala", "jvm/a/notes.txt", "jvm/b/Two.scala")
+    )
+  }
+
+  test("files that come and go during the listing never make it fail") {
+    val workspace = freshWorkspace()
+    workspace.write("jvm/One.scala", "")
+    val directory = workspace.sourceRoot(SourceRoot.Jvm)
+    val isListing = AtomicBoolean(true)
+    val editor = Thread.ofPlatform().start { () =>
+      while isListing.get do
+        (1 to 20).foreach(number =>
+          val _ = Files.createDirectories(directory.resolve(s"temporary-$number/nested"))
+        )
+        (1 to 20).foreach { number =>
+          Files.deleteIfExists(directory.resolve(s"temporary-$number/nested"))
+          Files.deleteIfExists(directory.resolve(s"temporary-$number"))
+        }
+    }
+    try
+      (1 to 3000).foreach(_ =>
+        assertEquals(
+          WorkspaceLayout.filesUnder(directory).map(workspace.relativePath),
+          List("jvm/One.scala")
+        )
+      )
+    finally
+      isListing.set(false)
+      editor.join()
+  }
+
+  test("an app is a folder with a project file") {
+    val workspace = freshWorkspace()
+    assert(!workspace.hasProject)
+    workspace.write("project.scala", "")
+    assert(workspace.hasProject)
+  }
+
+  test("a relative path starts below its directory") {
+    assertEquals(
+      WorkspaceLayout.relativePath(Path.of("/app/web"), Path.of("/app/web/img/logo.svg")),
+      "img/logo.svg"
     )
   }
 

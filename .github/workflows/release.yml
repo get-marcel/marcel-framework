@@ -81,6 +81,24 @@ jobs:
           cd my-app
           marcel build
 
+      - name: run the app with marcel dev and update it on a save
+        working-directory: my-app
+        run: |
+          export PATH="$HOME/.marcel/sdk:$PATH"
+          marcel dev --port 8090 > "$RUNNER_TEMP/dev.log" 2>&1 &
+          trap 'cat "$RUNNER_TEMP/dev.log"' ERR
+          marcel dev status
+          curl -fsS -o /dev/null http://localhost:8090/
+          cp js/pages/HomePage.scala "$RUNNER_TEMP/HomePage.scala"
+          echo 'val broken: Int = "text"' >> js/pages/HomePage.scala
+          code=0
+          marcel dev status || code=$?
+          test "$code" = 3
+          cp "$RUNNER_TEMP/HomePage.scala" js/pages/HomePage.scala
+          marcel dev status
+          kill %1
+          wait %1 || true
+
       # GitHub's macOS runners have no Docker.
       - name: open the app
         if: runner.os == 'Linux'

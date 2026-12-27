@@ -28,10 +28,12 @@ APP_SDK="$ROOT/infra/app-sdk"
 if [ -d "$APP_SDK" ]; then
   case "${1:-}" in
     new) shift; exec bash "$APP_SDK/new-app.sh" "$@" ;;
+    dev) shift; exec bash "$APP_SDK/dev.sh" "$@" ;;
     build) shift; exec bash "$APP_SDK/build-image.sh" "$@" ;;
     scala-cli) shift; exec scala-cli "$@" ;;
     "" | help | -h | --help)
       echo "Create an app:  marcel new PATH" >&2
+      echo "Run an app:     marcel dev [--workspace PATH] [--port PORT]" >&2
       echo "Build an app:   marcel build [--workspace PATH] [--image TAG]" >&2
       echo "Test an app:    marcel scala-cli test . --platform jvm" >&2 ;;
   esac
@@ -39,7 +41,8 @@ fi
 
 if [ -n "${MARCEL_CLI_JAR:-}" ]; then
   if [ -f "$MARCEL_CLI_JAR" ] && [ -r "$MARCEL_CLI_JAR" ]; then
-    exec java -jar "$MARCEL_CLI_JAR" "$@"
+    exec java --sun-misc-unsafe-memory-access=allow \
+      ${MARCEL_CLI_HEAP:+"-Xmx$MARCEL_CLI_HEAP"} -jar "$MARCEL_CLI_JAR" "$@"
   fi
   echo "marcel: MARCEL_CLI_JAR=$MARCEL_CLI_JAR is missing or unreadable — falling back to the source build (slow)" >&2
 fi

@@ -189,6 +189,11 @@ object ThirdPartyLibraries:
       "org.scala-js:scalajs-dom:2.8.0"
     ),
     CopiedTexts(
+      "scala-parallel-collections",
+      "https://github.com/scala/scala-parallel-collections/tree/v1.2.0",
+      "org.scala-lang.modules:scala-parallel-collections:1.2.0"
+    ),
+    CopiedTexts(
       "scala3",
       "https://github.com/scala/scala3/tree/3.9.0",
       "org.scala-lang:*:3.9.0",
@@ -267,6 +272,10 @@ object ThirdPartyLibraries:
     ApacheWithoutNotice(
       "https://github.com/getkyo/kyo/tree/v1.0.0-RC7",
       "io.getkyo:*:1.0.0-RC7"
+    ),
+    ApacheWithoutNotice(
+      "https://github.com/scala-js/scala-js-logging/tree/v1.2.0",
+      "org.scala-js:scalajs-logging:1.2.0"
     ),
     ApacheWithoutNotice(
       "https://github.com/scala-js/scala-js-macrotask-executor/tree/v1.1.1",
