@@ -293,7 +293,7 @@ class ReadPredicateSpec extends FunSuite:
 
   test("auth(...) node infers dependsOnAuthContext = true; pure nodes infer false"):
     val pure = ReadRule.fromPredicate(
-      ReadPredicate.where[Schema, Unit, Task](_ => true)
+      ReadPredicate.where[Schema, Unit, Task](_.projectId == RefTo[Project]("project-1"))
     )
     val withAuth = ReadRule.fromPredicate(
       ReadPredicate.auth[Schema, Unit, Task]((_, _) => true)
@@ -305,7 +305,7 @@ class ReadPredicateSpec extends FunSuite:
     )
     val combined = ReadRule.fromPredicate(
       ReadPredicate
-        .where[Schema, Unit, Task](_ => true)
+        .where[Schema, Unit, Task](_.projectId == RefTo[Project]("project-1"))
         .or(ReadPredicate.auth((_, _) => true))
     )
     assertEquals(pure.dependsOnAuthContext, false)

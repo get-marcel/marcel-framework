@@ -83,7 +83,7 @@ object StripeWebhook extends AppWebhook("stripe"):
           val stripeInvoiceId =
             payload.hcursor.downField("data").downField("object").get[String]("id").toOption
           db.billingInvoices
-            .where(invoice => stripeInvoiceId.contains(invoice.stripeInvoiceId))
+            .where(_.stripeInvoiceId.in(stripeInvoiceId))
             .map(_.update(_.copy(isPaid = true)).draft)
         case _ =>
           Nil

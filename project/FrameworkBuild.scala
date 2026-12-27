@@ -118,6 +118,26 @@ object FrameworkBuild:
     Compile / packageSrc / publishArtifact := false
   )
 
+  private val kyoVersion = "1.0.0-RC7"
+
+  // The framework only writes queries with kyo-sql and renders them.
+  // kyo's pom lists a GPL benchmark tool by mistake.
+  private val kyoExclusions =
+    Seq(ExclusionRule("org.openjdk.jmh"), ExclusionRule("com.lihaoyi", "pprint_3"))
+
+  // The kyo client's libraries. The time zone and locale data alone would add two
+  // compressed megabytes to every app's bundle.
+  private val kyoBrowserExclusions = Seq(
+    ExclusionRule("io.getkyo", "kyo-net_sjs1_3"),
+    ExclusionRule("io.getkyo", "kyo-pod_sjs1_3"),
+    ExclusionRule("com.lihaoyi", "pprint_sjs1_3"),
+    ExclusionRule("org.scala-js", "scalajs-java-logging_sjs1_2.13"),
+    ExclusionRule("io.github.cquiroz", "scala-java-time_sjs1_3"),
+    ExclusionRule("io.github.cquiroz", "scala-java-time-tzdb_sjs1_3"),
+    ExclusionRule("io.github.cquiroz", "locales-full-currencies-db_sjs1_3"),
+    ExclusionRule("io.github.cquiroz", "locales-full-db_sjs1_3")
+  )
+
   val frameworkJvmSettings = Def.settings(
     commonFrameworkSettings,
     flatLayout(main = Seq("framework/shared", "framework/jvm"), test = Nil),
@@ -136,9 +156,7 @@ object FrameworkBuild:
       "software.amazon.awssdk" % "s3" % awsSdkVersion,
       "software.amazon.awssdk" % "url-connection-client" % awsSdkVersion,
       "org.xerial" % "sqlite-jdbc" % "3.53.2.0",
-      // Only renders SQL text. Its pom lists a GPL benchmark tool by mistake.
-      ("io.getkyo" %% "kyo-sql-sqlite-driver" % "1.0.0-RC7")
-        .excludeAll(ExclusionRule("org.openjdk.jmh"), ExclusionRule("com.lihaoyi", "pprint_3")),
+      ("io.getkyo" %% "kyo-sql-sqlite-driver" % kyoVersion).excludeAll(kyoExclusions*),
       // Email bodies only: keeps ScalaTags out of the browser bundle.
       "com.lihaoyi" %% "scalatags" % "0.13.1",
       "org.jsoup" % "jsoup" % "1.22.2",
@@ -179,6 +197,7 @@ object FrameworkBuild:
         .exclude("io.github.buntec", "scala-js-snabbdom_sjs1_3"),
       "io.github.felipehummel" %% "scala-js-snabbdom" % "0.4.1-marcel.1",
       "io.github.cquiroz" %% "scala-java-time" % "2.6.0",
+      ("io.getkyo" %% "kyo-sql" % kyoVersion).excludeAll((kyoExclusions ++ kyoBrowserExclusions)*),
       munit % Test,
       "org.typelevel" %% "cats-effect-testkit" % catsEffectVersion % Test
     )

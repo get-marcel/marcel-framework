@@ -34,9 +34,9 @@ Each Schema entity is exposed as a label-typed view: `db.employees`,
   lookup. Cross-entity ref mismatch is a compile error.
 - `db.employees.findByRef(ref: Ref): Option[Employee]` — for cases
   where the ref came in untyped (URL path, JSON arg).
-- `db.employees.where(p: Employee => Boolean): List[Employee]` — see
-  "What a filter can say" below.
-- `db.employees.count: Int` / `db.employees.count(p)`
+- `db.employees.where(filter): List[Employee]` — see "What a filter can say"
+  below.
+- `db.employees.count: Int` / `db.employees.count(filter)`
 - `db.employees.findOrReject(ref, code)` — `Either[OperationError, Employee]`,
   with the framework's own generated sentence.
 - `db.employees.findOrReject(ref, code, reason: Copy.x)` — same, with the
@@ -51,37 +51,44 @@ Each Schema entity is exposed as a label-typed view: `db.employees`,
   check that returns `Either[OperationError, Unit]`. Cleaner than
   `findOrReject(...).void` when the handler only needs to assert the
   ref points at something.
-- `db.employees.firstOrReject(code, reason: Copy.x)(p)` — first match or
+- `db.employees.firstOrReject(code, reason: Copy.x)(filter)` — first match or
   `Either[OperationError, Employee]`; `reason` is a definition too.
 - `db.employees.entityDef` — escape hatch for the underlying schema
   metadata.
 
 ## What a filter can say
 
-`where`, `count(p)`, `firstOrReject(code, reason)(p)` and
-`ReadPredicate.where(p)` turn the lambda into a database condition when the app
-compiles. Write a lambda that compares stored fields with values:
+Filters are written in a query DSL built on kyo-sql, a Scala library that turns
+typed queries into SQL. In `where`, `count(filter)`,
+`firstOrReject(code, reason)(filter)` and `ReadPredicate.where(filter)`, the
+`item` of `item => ...` is not a `ChecklistItem`: it is the entity's columns.
+You need no kyo-sql import. The filters below are all there is, and they read
+like Scala:
 
 - `==` and `!=` on a field stored as one value: text, number, Boolean, date,
   instant, ref, enum of plain cases or framework primitive such as `Email`;
 - a Boolean field by itself: `_.isActive`;
 - `<`, `<=`, `>`, `>=` on numbers; `isBefore` and `isAfter` on instants and
-  dates. No other type is ordered, not even an enum with its own `<`;
+  dates;
+- `startsWith`, `endsWith`, `contains`, `isEmpty` and `nonEmpty` on text, with
+  case and accents told apart;
 - `isEmpty`, `isDefined`, `nonEmpty`, `contains`, `exists` and `forall` on an
   `Option` field;
-- `ids.contains(_.id)`, for a `Set`, `Seq` or `Option` read outside the row.
-  For a range, compare with its ends (`>=` and `<=`); turn a sorted set into a
-  list with `.toList`. One hidden behind a wider type, such as
-  `val ids: Set[String] = TreeSet(...)`, compiles and fails when the filter
-  becomes a database condition;
+- `_.id.in(ids)`, for any collection or `Option` of values;
 - `.value` of a framework primitive, `_.price.value > 0`, and `.millis` of a
-  duration, `_.length.millis > 0`;
-- `&&`, `||`, `!`, and any Boolean that does not read the row.
+  duration;
+- `&&`, `||` and `!`.
 
-Anything else is a compile error: a method of the row class, a text operation
-such as `startsWith`, arithmetic on a field, a comparison of two fields of the
-row, a nested case class, or a list. Then filter in memory with
-`db.employees.all.filter(...)`, which decodes every row.
+Anything else is a compile error, never a failure at run time. What to write
+instead:
+
+| Does not compile | Write |
+| --- | --- |
+| `id == _.ownerId` | `_.ownerId == id`: the field comes first |
+| `ids.contains(_.id)` | `_.id.in(ids)` |
+| `_.ownerId == id`, for an `Option` field | `_.ownerId.contains(id)` |
+| `item => showAll \|\| item.isDone` | `if showAll then db.checklistItems.all else db.checklistItems.where(_.isDone)` |
+| a method of the entity, `toLowerCase`, arithmetic, two fields compared, a list or nested case class | `db.checklistItems.all.filter(...)`, which decodes every row; in a read rule, `ReadPredicate.auth((row, _) => ...)` |
 
 <!-- compile-check -->
 ```scala

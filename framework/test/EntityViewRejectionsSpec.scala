@@ -194,7 +194,7 @@ class EntityViewRejectionsSpec extends FunSuite:
 
   test("firstOrReject on an empty table rejects with the same Form error"):
     assertEquals(
-      view(empty).firstOrReject("NO_MEMBER", app.Copy.nobodyHere)(_ => true),
+      view(empty).firstOrReject("NO_MEMBER", app.Copy.nobodyHere)(_.active),
       Left(OperationError.Form("NO_MEMBER", TestMessages.text("nobody here")))
     )
 

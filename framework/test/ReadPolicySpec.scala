@@ -288,7 +288,7 @@ class ReadPolicySpec extends FunSuite:
 
       private val countedProjects: ReadRule[Schema, AuthContext, Project] =
         ReadRule.fromPredicate(
-          ReadPredicate.where[Schema, AuthContext, Project] { _ =>
+          ReadPredicate.auth[Schema, AuthContext, Project] { (_, _) =>
             checks += 1
             true
           }

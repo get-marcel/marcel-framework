@@ -230,7 +230,7 @@ object ReadPredicate:
   final case class Authenticated[S, AC, A]() extends ReadPredicate[S, AC, A]
   final case class SameUser[S, AC, A](field: String, userOf: A => RefTo[User])
       extends ReadPredicate[S, AC, A]
-  final case class Where[S, AC, A](filter: RowFilter[A]) extends ReadPredicate[S, AC, A]
+  final case class Where[S, AC, A](condition: RowTerm[A, Boolean]) extends ReadPredicate[S, AC, A]
   final case class Auth[S, AC, A](f: (A, AC) => Boolean) extends ReadPredicate[S, AC, A]
   final case class HasScope[S, AC, A](scope: PermissionScope) extends ReadPredicate[S, AC, A]
   final case class ViaRef[S, AC, A, B](
@@ -252,7 +252,7 @@ object ReadPredicate:
   def never[S, AC, A]: ReadPredicate[S, AC, A]
   def authenticated[S, AC, A]: ReadPredicate[S, AC, A]
   inline def sameUser[S, AC, A](inline userOf: A => RefTo[User]): ReadPredicate[S, AC, A]
-  inline def where[S, AC, A](inline f: A => Boolean): ReadPredicate[S, AC, A]
+  def where[S, AC, A](filter: RowFilter[A]): ReadPredicate[S, AC, A]
   def auth[S, AC, A](f: (A, AC) => Boolean): ReadPredicate[S, AC, A]
   def requireScope[S, AC, A](scope: PermissionScope): ReadPredicate[S, AC, A]
   def requireScope[S, AC, A](scope: MarcelScope): ReadPredicate[S, AC, A]
