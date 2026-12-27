@@ -166,8 +166,6 @@ private object WriteRefusal:
 
 object MarcelServer:
 
-  private case class AuthorizedStreamState(authContext: Any, visible: VisibleState)
-
   /** Per-app presence fan-out. `publish` offers a delta to an unbounded intake queue (never blocks
     * the WS handler); a single drainer fiber forwards each delta IN ORDER to every subscriber's own
     * bounded queue via `tryOffer`, so a `true`/`false` for one subject can't be reordered (which
@@ -2286,7 +2284,7 @@ object MarcelServer:
     result match
       case Right(commit) =>
         val txn = commit.events.headOption.map(_.envelope.txn.value).getOrElse("")
-        val patch = readPolicy.patchOfCommit(actor, commit, appDefs)
+        val patch = readPolicy.patchForCommit(actor, commit, appDefs)
         val base = List(
           "txn" -> Json.fromString(txn),
           "clientReqId" -> Json.fromString(clientReqId),
@@ -2569,43 +2567,9 @@ object MarcelServer:
         }
         .getOrElse(true)
 
-  private def initialAuthorizedState(
-      policy: ReadPolicy[?],
-      actor: Option[RefTo[User]],
-      db: TypedDb[Any],
-      defs: Map[EntityName, EntityDef[?]]
-  ): AuthorizedStreamState =
-    val p = policy.asInstanceOf[ReadPolicy[Any]]
-    val (authContext, visible) = p.visibleState(actor, db, defs)
-    AuthorizedStreamState(authContext, visible)
-
-  private def patchAuthorizedState(
-      policy: ReadPolicy[?],
-      actor: Option[RefTo[User]],
-      state: AuthorizedStreamState,
-      commit: Commit,
-      defs: Map[EntityName, EntityDef[?]]
-  ): (DbPatch, AuthorizedStreamState) =
-    val p = policy.asInstanceOf[ReadPolicy[Any]]
-    val (patch, nextAuthContext, nextVisible) =
-      p.patchForCommit(
-        actor,
-        state.authContext.asInstanceOf[p.AuthContext],
-        state.visible,
-        commit,
-        defs
-      )
-    (patch, AuthorizedStreamState(nextAuthContext, nextVisible))
-
-  /** Per-connection stream state: the authorized diff baseline, which slices of `@unbounded`
-    * entities this client has hydrated (drives the partial-row patch filter), and — per entity with
-    * a covered `Latest` window — the `createdAt` of the window's oldest hydrated row. Rows at or
-    * above the cutoff flow in commit patches (the live window shifts upward as rows are created);
-    * rows below it are stripped, so one `latest(n)` subscription can't turn a busy feed's entire
-    * history of updates/deletes back into unbounded traffic.
-    */
-  private final case class WsConnState(
-      auth: AuthorizedStreamState,
+  // A row older than its entity's cutoff needs another cover to reach a patch.
+  private final case class WsConnState[A](
+      view: SessionView[A],
       covered: CoverState,
       latestCutoffs: Map[EntityName, Instant]
   )
@@ -2615,26 +2579,13 @@ object MarcelServer:
     * reads the connection's current authorized state.
     */
   private enum WsInbound:
-    case FromCommit(commit: Commit)
+    case FromCommit(publication: PublishedCommit)
     case FromSub(key: CoveringKey)
     case FromPresence(delta: PresenceDelta)
 
-  /** Can this connection, in its current authorized state, see the row identified by `subjectId`?
-    * Ids are UUIDs, so a scan of the visible row keys by ref value is exact without knowing the
-    * subject's entity — that's how a presence delta stays scoped to "you see the subject" for free.
-    */
-  private def subjectVisible(st: WsConnState, subjectId: String): Boolean =
-    st.auth.visible.rows.keysIterator.exists(_.ref.value == subjectId)
-
-  /** The WS outbound stream: authorized commit patches merged with slice-subscription handling.
-    * Commits diff the authorized state exactly as before, then drop partial-entity rows the
-    * connection hasn't covered. Subscriptions answer with a hydration frame (`{"hydration":
-    * {covering, exhausted, upserts}}`) computed from the maintained visible state, then widen the
-    * covered set so subsequent commits flow for that slice.
-    */
-  private def authorizedFrames(
+  private def authorizedFrames[A](
       runtime: Runtime[IO, ?, ?, ?],
-      policy: ReadPolicy[?],
+      policy: ReadPolicy.Aux[?, A],
       defs: Map[EntityName, EntityDef[?]],
       subject: Option[RefTo[User]],
       subs: Queue[IO, CoveringKey],
@@ -2653,9 +2604,9 @@ object MarcelServer:
       authorizedFramesInner(runtime, policy, defs, subject, subs, presenceChan, presence)
     )
 
-  private def authorizedFramesInner(
+  private def authorizedFramesInner[A](
       runtime: Runtime[IO, ?, ?, ?],
-      policy: ReadPolicy[?],
+      policy: ReadPolicy.Aux[?, A],
       defs: Map[EntityName, EntityDef[?]],
       subject: Option[RefTo[User]],
       subs: Queue[IO, CoveringKey],
@@ -2669,25 +2620,22 @@ object MarcelServer:
     // SQLite, whose heavier boot/scheduling widens the window). Subscribing first closes it; a
     // commit that lands in the small overlap is in both the snapshot and the stream, but
     // re-applying its (self-contained, commit-local) patch is idempotent on the client.
-    Stream.resource(runtime.subscribe()).flatMap { commitStream =>
+    Stream.resource(runtime.subscribePublished()).flatMap { commitStream =>
       Stream.eval(runtime.publishedState).flatMap { published =>
         val initial =
           WsConnState(
-            initialAuthorizedState(policy, subject, published.db, defs),
+            SessionView.at(published, subject, policy, defs),
             CoverState.empty,
             Map.empty
           )
-        Stream.eval(CatsRef.of[IO, WsConnState](initial)).flatMap { stateRef =>
+        Stream.eval(CatsRef.of[IO, WsConnState[A]](initial)).flatMap { stateRef =>
           // Presence snapshot on (re)connect: the subjects this connection can see that are online
           // right now. The client RESETS its presence view from this (never applies deltas over
           // stale state), then applies in-order deltas from the same socket.
           val snapshotStream: Stream[IO, WebSocketFrame] =
             if presenceChan.isDefined then
-              // Build the visible-subject id set ONCE (O(V)) and intersect the online set against it
-              // (O(P)); filtering each online subject through `subjectVisible`'s row scan would be
-              // O(P×V) — a room-wide reconnect after a reload could stall this stream.
-              val visibleIds = initial.auth.visible.rows.keysIterator.map(_.ref.value).toSet
-              val onlineVisible = PresenceRegistry.online.filter(visibleIds.contains)
+              val onlineVisible =
+                PresenceRegistry.online.filter(id => initial.view.rows.containsId(Ref(id)))
               Stream.emit(
                 WebSocketFrame.Text(
                   ServerWebSocketFrame
@@ -2702,14 +2650,13 @@ object MarcelServer:
             .merge(Stream.fromQueueUnterminated(subs).map(WsInbound.FromSub(_)))
             .merge(presence)
             .evalMap {
-              case WsInbound.FromCommit(commit) =>
+              case WsInbound.FromCommit(publication) =>
                 stateRef.modify { st =>
-                  val (patch, nextAuth) =
-                    patchAuthorizedState(policy, subject, st.auth, commit, defs)
+                  val (view, change) = st.view.advance(publication, subject, policy, defs)
                   val filtered =
                     AuthorizedProjection.filterPartialPatch(
-                      patch,
-                      commit,
+                      change.patch,
+                      publication.commit,
                       st.covered,
                       st.latestCutoffs,
                       defs
@@ -2735,19 +2682,17 @@ object MarcelServer:
                     ServerWebSocketFrame
                       .PresenceDelta(PresenceDeltaFrame(id, connected))
                       .asJson
-                  val gained = nextAuth.visible.rows.keySet -- st.auth.visible.rows.keySet
-                  val lost = st.auth.visible.rows.keySet -- nextAuth.visible.rows.keySet
                   val presenceFrames =
-                    gained.iterator
+                    change.gained.iterator
                       .map(_.ref.value)
                       .filter(PresenceRegistry.isOnline)
                       .map(presenceJson(_, true))
                       .toList ++
-                      lost.iterator
+                      change.lost.iterator
                         .map(_.ref.value)
                         .map(presenceJson(_, false))
                         .toList
-                  (st.copy(auth = nextAuth), patchFrame ++ presenceFrames)
+                  (st.copy(view = view), patchFrame ++ presenceFrames)
                 }
               case WsInbound.FromSub(key) =>
                 stateRef.modify { st =>
@@ -2769,7 +2714,7 @@ object MarcelServer:
                       (st, Nil)
                     case Some(k) =>
                       val (upserts, exhausted, cutoff) =
-                        AuthorizedProjection.hydrationRows(st.auth.visible, k)
+                        AuthorizedProjection.hydrationRows(st.view.rows, k)
                       val payload = ServerWebSocketFrame
                         .Hydration(HydrationFrame(k, exhausted, upserts))
                         .asJson
@@ -2788,7 +2733,7 @@ object MarcelServer:
                 // Scope by the connection's CURRENT authorized state (read-only): it receives a
                 // subject's presence iff it can see that subject's row.
                 stateRef.get.map { st =>
-                  if subjectVisible(st, delta.subjectId) then
+                  if st.view.rows.containsId(Ref(delta.subjectId)) then
                     List(
                       ServerWebSocketFrame
                         .PresenceDelta(

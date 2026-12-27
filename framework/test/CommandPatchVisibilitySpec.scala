@@ -321,7 +321,7 @@ class CommandPatchVisibilitySpec extends ScalaCheckSuite:
   property("a commit's patch turns what the caller saw into exactly what they may see now"):
     forAll(history, actor) { (history, subject) =>
       val patch =
-        policy.patchOfCommit(subject, commitOf(history.before, history.after), defs)
+        policy.patchForCommit(subject, commitOf(history.before, history.after), defs)
       val seenBefore = visibleRows(subject, history.before)
       val seenAfter = visibleRows(subject, history.after)
       assertEquals(patched(seenBefore, patch), seenAfter)
@@ -334,14 +334,97 @@ class CommandPatchVisibilitySpec extends ScalaCheckSuite:
       )
     }
 
-  property("a commit's patch equals the one computed from the caller's whole visible state"):
-    forAll(history, actor) { (history, subject) =>
-      val commit = commitOf(history.before, history.after)
-      val (context, visible) = policy.visibleState(subject, commit.beforeDb, defs)
-      val (expected, _, _) =
-        policy.patchForCommit(subject, context, visible, commit, defs)
-      assertEquals(policy.patchOfCommit(subject, commit, defs), expected)
+  /** The states one to six commits pass through, the starting one first. */
+  private val timeline: Gen[List[PublishedState]] =
+    Gen
+      .choose(1, 6)
+      .flatMap(Gen.listOfN(_, Gen.choose(0, 3)))
+      .flatMap { sizes =>
+        Gen.sequence[List[List[Change]], List[Change]](sizes.map(Gen.listOfN(_, change)))
+      }
+      .map(
+        _.scanLeft(fullDb)(applied).zipWithIndex.map((rows, index) => published(rows, index + 1))
+      )
+
+  private def publicationOf(before: PublishedState, after: PublishedState): PublishedCommit =
+    PublishedCommit(before.position, after.position, commitOf(before, after))
+
+  property("a session that keeps no rows still turns every commit into exactly what changed"):
+    forAll(timeline, actor) { (states, subject) =>
+      val opened = SessionView.at(states.head, subject, policy, defs)
+      val _ = states.zip(states.tail).foldLeft((opened, visibleRows(subject, states.head))) {
+        case ((view, held), (before, after)) =>
+          val (next, change) =
+            view.advance(publicationOf(before, after), subject, policy, defs)
+          val readable = visibleRows(subject, after)
+          assertEquals(patched(held, change.patch), readable)
+          assertEquals(change.gained, readable.keySet -- held.keySet)
+          assertEquals(change.lost, held.keySet -- readable.keySet)
+          assertEquals(next.published, after)
+          assertEquals(next.viewer, policy.viewerRows(subject, after.db, defs).viewer)
+          (next, readable)
+      }
     }
+
+  property("commits queued before a session's snapshot keep their patches and never move it back"):
+    forAll(timeline, actor, Gen.choose(0, 6)) { (states, subject, opening) =>
+      val openedAt = opening.min(states.size - 1)
+      val snapshot = states(openedAt)
+      val opened = SessionView.at(snapshot, subject, policy, defs)
+      val publications = states.zip(states.tail).map(publicationOf)
+      val (_, held) = publications.zipWithIndex.foldLeft(
+        (opened, visibleRows(subject, snapshot))
+      ) { case ((view, held), (publication, index)) =>
+        val (next, change) = view.advance(publication, subject, policy, defs)
+        assertEquals(change.patch, policy.patchForCommit(subject, publication.commit, defs))
+        assertEquals(next.published, states((index + 1).max(openedAt)))
+        assertEquals(
+          rowsOf(next.rows.ofEntities(_ => true)),
+          visibleRows(subject, next.published)
+        )
+        (next, patched(held, change.patch))
+      }
+      assertEquals(held, visibleRows(subject, states.last))
+    }
+
+  property("a viewer's rows answer every read as their whole visible db would"):
+    forAll(history, actor, Gen.choose(1, 4)) { (history, subject, count) =>
+      val state = history.after
+      val readable = policy.viewerRows(subject, state.db, defs)
+      val whole = policy.visibleDb(subject, state.db, defs)
+      val wholeRows = rowsOf(whole)
+      rowsOf(state.rows).keys.foreach { key =>
+        assertEquals(readable.row(key), wholeRows.get(key))
+        assertEquals(readable.contains(key), wholeRows.contains(key))
+        assertEquals(readable.containsId(key.ref), wholeRows.keySet.exists(_.ref == key.ref))
+      }
+      val wanted = projects.head.asJson
+      def isWanted(row: EntityInstance): Boolean = row.get("projectId").contains(wanted)
+      defs.keys.foreach { entity =>
+        val rows = whole.getOrElse(entity, Map.empty)
+        assertEquals(readable.matching(entity, isWanted), rows.filter((_, row) => isWanted(row)))
+        assertEquals(
+          readable.first(entity, count)((ref, _) => ref.value)(using Ordering.String.reverse),
+          rows.toList.sortBy((ref, _) => ref.value)(using Ordering.String.reverse).take(count)
+        )
+      }
+      assertEquals(readable.ofEntities(_ == taskName), whole.filter((name, _) => name == taskName))
+    }
+
+  test("the first rows of an entity read one key per row and check none past the last one taken"):
+    val checked = scala.collection.mutable.ListBuffer.empty[Ref]
+    val counting = Rules(checked += _)
+    val db = published(fullDb, 1).db
+    val keyed = scala.collection.mutable.ListBuffer.empty[Ref]
+    val taken = counting
+      .viewerRows(Some(caller), db, defs)
+      .first(projectName, 2) { (ref, _) =>
+        keyed += ref
+        ref.value
+      }
+    assertEquals(taken.map(_._1), projects.take(2).map(_.toRef))
+    assertEquals(keyed.toList.sortBy(_.value), projects.map(_.toRef))
+    assertEquals(checked.toList, projects.take(2).map(_.toRef))
 
   property(
     "a command's answer carries nothing its caller may not read now and its receipt misses nothing"
@@ -451,7 +534,7 @@ class CommandPatchVisibilitySpec extends ScalaCheckSuite:
     val changed: Change = RowKey(projectName, renamed.toRef) ->
       Some(row(Project(renamed, epoch, epoch, orgs(1), isPrivate = true)))
     val after = published(applied(fullDb, List(changed)), 2)
-    val patch = counting.patchOfCommit(
+    val patch = counting.patchForCommit(
       Some(caller),
       commitOf(before, after),
       defs

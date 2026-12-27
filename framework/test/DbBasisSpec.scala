@@ -290,16 +290,10 @@ class DbBasisSpec extends CatsEffectSuite:
       Map("name" -> Json.fromString("first")),
       Version(1)
     )
-    val (previousAuthContext, previous) =
-      BasisReadPolicy.visibleState(None, CommittedState(Map.empty, baseCursor, None).db, defs)
+    val held =
+      BasisReadPolicy.viewerRows(None, CommittedState(Map.empty, baseCursor, None).db, defs)
     val after = Projection.applyEvent(Map.empty, created, defs)
     val commit = Commit(List(created), Map.empty, after, baseCursor, nextCursor)
-    val (_, nextAuthContext, _) =
-      BasisReadPolicy.patchForCommit(
-        None,
-        previousAuthContext,
-        previous,
-        commit,
-        defs
-      )
-    assertEquals(nextAuthContext, DbBasis.At(nextCursor))
+    assertEquals(held.viewer.authContext, DbBasis.At(baseCursor))
+    val change = BasisReadPolicy.viewerChange(None, held, commit, defs)
+    assertEquals(change.viewer.authContext, DbBasis.At(nextCursor))
