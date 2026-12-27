@@ -350,10 +350,7 @@ object MarcelSimulator:
       }
     yield ()
 
-  /** A fresh directory per run: `Runtime.create` opens the SQLite log's WAL/SHM companions and the
-    * `effect-traces.jsonl`/`snapshot.json` sidecars next to `dbPath`, and a shared temp directory
-    * would interleave unrelated runs. A failed deletion never fails a passing scenario.
-    */
+  // Runs must not share a directory: the runtime writes files beside dbPath.
   private[simulator] def throwawayRuntimeDirectory: Resource[IO, Path] =
     Resource.make(IO.blocking(Files.createTempDirectory("marcel-scenario-"))) { runDirectory =>
       IO.blocking {

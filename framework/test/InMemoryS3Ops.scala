@@ -51,6 +51,9 @@ extension (log: S3EventLog)
   private[test] def shipPath: IO[ShipCalls] =
     IO.monotonic.map(now => log.until(RetryDeadline(now + 1.minute)))
 
+  private[test] def readContiguousTail(uuid: String): IO[List[Event]] =
+    log.canonicalEvents(uuid).compile.toList
+
   private[test] def seedSegment(
       uuid: String,
       epoch: Long,

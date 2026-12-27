@@ -2,9 +2,11 @@ package marcel.runtime.store
 
 import marcel.runtime.*
 
+import cats.data.NonEmptyList
 import cats.effect.{IO, Resource}
 import cats.effect.syntax.all.*
 import cats.syntax.all.*
+import fs2.Stream
 import io.circe.{Codec, Decoder, Encoder}
 import io.circe.parser.decode
 import io.circe.syntax.*
@@ -24,8 +26,12 @@ import software.amazon.awssdk.http.urlconnection.UrlConnectionHttpClient
 import software.amazon.awssdk.regions.Region
 import software.amazon.awssdk.services.s3.S3Client
 
+import java.io.{BufferedReader, ByteArrayInputStream, InputStreamReader}
+import java.nio.charset.StandardCharsets.UTF_8
 import scala.annotation.tailrec
+import scala.collection.immutable.TreeSet
 import scala.concurrent.duration.*
+import scala.jdk.CollectionConverters.*
 import scala.jdk.DurationConverters.*
 
 // A segment is canonical once HEAD covers it; readers ignore the rest.
@@ -190,20 +196,38 @@ object S3EventLog:
       case SegRe(e, f, l) => Some(SegMeta(e.toLong, f.toLong, l.toLong, key))
       case _ => None
 
-  // Replay stops at gaps; overlaps prefer newer epochs, then longer spans.
-  private[marcel] def chooseChain(segs: List[SegMeta]): List[SegMeta] =
-    if segs.isEmpty then Nil
-    else
-      val byFirst: Map[Long, List[SegMeta]] = segs.groupBy(_.firstSeq)
-      val start = segs.map(_.firstSeq).min
-      @tailrec
-      def walk(expected: Long, acc: List[SegMeta]): List[SegMeta] =
-        byFirst.get(expected) match
-          case None => acc.reverse
-          case Some(cands) =>
-            val chosen = cands.maxBy(s => (s.epoch, s.lastSeq))
-            walk(chosen.lastSeq + 1, chosen :: acc)
-      walk(start, Nil)
+  /** `segment` as the chain reads it: from `readFrom` to its end. */
+  private[marcel] final case class ChainLink(segment: SegMeta, readFrom: Long):
+    def skippedEvents: Long = readFrom - segment.firstSeq
+    def isReadWhole: Boolean = skippedEvents == 0
+
+  // In one epoch, a later start can be a segment its writer never committed.
+  private val byAuthority: Ordering[SegMeta] =
+    Ordering.by(segment => (segment.epoch, -segment.firstSeq, segment.lastSeq))
+
+  // A late merge can delete the segment at a boundary, but never a seq's cover.
+  private[marcel] def chooseChain(segments: List[SegMeta]): List[ChainLink] =
+    @tailrec
+    def walk(
+        expected: Long,
+        upcoming: List[SegMeta],
+        started: TreeSet[SegMeta],
+        chain: List[ChainLink]
+    ): List[ChainLink] =
+      upcoming match
+        case next :: rest if next.firstSeq <= expected =>
+          walk(expected, rest, started + next, chain)
+        case _ =>
+          started.lastOption match
+            case None => chain.reverse
+            case Some(newest) if newest.lastSeq < expected =>
+              walk(expected, upcoming, started - newest, chain)
+            case Some(newest) =>
+              walk(newest.lastSeq + 1, upcoming, started, ChainLink(newest, expected) :: chain)
+    val ordered = segments.sortBy(_.firstSeq)
+    ordered.headOption.fold(Nil)(first =>
+      walk(first.firstSeq, ordered, TreeSet.empty(using byAuthority), Nil)
+    )
 
   final case class CompactionOutcome(
       firstSeq: Long,
@@ -216,13 +240,34 @@ object S3EventLog:
   // Keep compaction away from the live tail the shipper extends.
   private[marcel] val DefaultCompactionKeepTail = 4
 
+  // Bounds a merge in memory, and each merged segment boot prefetches.
+  private[marcel] val DefaultCompactionMaxEvents = 1_000
+
   private[marcel] def planCompaction(
-      chain: List[SegMeta],
+      chain: List[ChainLink],
       minSegments: Int,
-      keepTail: Int
-  ): Option[List[SegMeta]] =
+      keepTail: Int,
+      maxEvents: Int = DefaultCompactionMaxEvents
+  ): List[NonEmptyList[SegMeta]] =
+    @tailrec
+    def collectGroups(
+        links: List[ChainLink],
+        groups: List[NonEmptyList[SegMeta]]
+    ): List[NonEmptyList[SegMeta]] =
+      links match
+        case Nil => groups.reverse
+        case first :: rest =>
+          val joined = rest.takeWhile(next =>
+            first.isReadWhole && next.isReadWhole &&
+              next.segment.lastSeq - first.segment.firstSeq + 1 <= maxEvents
+          )
+          collectGroups(
+            rest.drop(joined.size),
+            if joined.isEmpty then groups
+            else NonEmptyList(first, joined).map(_.segment) :: groups
+          )
     val compactible = chain.dropRight(math.max(keepTail, 0))
-    if compactible.size < math.max(minSegments, 2) then None else Some(compactible)
+    if compactible.size < minSegments then Nil else collectGroups(compactible, Nil)
 
   private val SegmentReadAttemptTimeout = 2.minutes
 
@@ -486,58 +531,72 @@ final class S3EventLog private (
       case Left(failure) => Left(failure)
     }
 
-  /** Replay the gap-free chain HEAD covers, in event order. */
-  def readContiguousTail(uuid: String): IO[List[Event]] =
-    canonicalChain(uuid).flatMap { chain =>
-      getSegmentBodiesInOrder(chain)
-        .flatMap(_.traverse(b => IO.fromEither(decodeSegment(b))))
-        .map(_.flatten)
-    }
+  /** The gap-free chain HEAD covers, in event order. It holds at most `segmentReadConcurrency`
+    * undecoded segments ahead of the consumer.
+    */
+  def canonicalEvents(uuid: String): Stream[IO, Event] =
+    Stream
+      .evalSeq(canonicalChain(uuid))
+      .parEvalMap(segmentReadConcurrency)(link => getSegmentBody(link.segment).tupleLeft(link))
+      .flatMap((link, body) => decodeSegment(body, link.skippedEvents))
 
   private def readCanonicalHead(uuid: String): IO[Option[Head]] =
     readHead(uuid).flatMap(orRaise("GET", headKey(uuid)))
 
   // Read HEAD before listing: a segment HEAD covers was PUT before HEAD moved.
-  private def canonicalChain(uuid: String, attemptsLeft: Int = 5): IO[List[SegMeta]] =
-    readCanonicalHead(uuid).flatMap { head =>
-      calls.control.list(appPrefix(uuid)).flatMap { keys =>
-        val segments = keys.flatMap(parseSegKey)
-        head match
-          case Some(canonicalHead) =>
-            val chain = chooseChain(segments.filter(_.lastSeq <= canonicalHead.lastSeq))
-            if chain.lastOption.fold(0L)(_.lastSeq) == canonicalHead.lastSeq then IO.pure(chain)
-            else
-              // A short chain under an unchanged HEAD is a log HEAD ran ahead of.
-              readCanonicalHead(uuid).flatMap {
-                case Some(current) if current.etag == canonicalHead.etag => IO.pure(chain)
-                case _ if attemptsLeft > 1 => canonicalChain(uuid, attemptsLeft - 1)
-                case _ =>
-                  IO.raiseError(
-                    new IllegalStateException(
-                      s"[s3-event-log] $uuid HEAD kept moving during a read"
-                    )
-                  )
-              }
-          case None if segments.isEmpty => IO.pure(Nil)
-          case None =>
+  private def canonicalChain(uuid: String, attemptsLeft: Int = 5): IO[List[ChainLink]] =
+    def retry: IO[List[ChainLink]] =
+      if attemptsLeft > 1 then canonicalChain(uuid, attemptsLeft - 1)
+      else
+        IO.raiseError(
+          new IllegalStateException(s"[s3-event-log] $uuid kept changing during a read")
+        )
+    val listSegments = calls.control.list(appPrefix(uuid)).map(_.flatMap(parseSegKey))
+    readCanonicalHead(uuid).flatMap {
+      case None =>
+        listSegments.flatMap { segments =>
+          if segments.isEmpty then IO.pure(Nil)
+          else
             IO.raiseError(
               new IllegalStateException(s"[s3-event-log] $uuid has segments but no HEAD")
             )
-      }
+        }
+      case Some(head) =>
+        val listChain = listSegments.map(all => chooseChain(all.filter(_.lastSeq <= head.lastSeq)))
+        // A merge between two pages of a listing can hide its events from it.
+        (listChain, listChain).flatMapN { (chain, confirmed) =>
+          if chain != confirmed then retry
+          else if chain.lastOption.fold(0L)(_.segment.lastSeq) == head.lastSeq then IO.pure(chain)
+          else
+            // A short chain under an unchanged HEAD is a log HEAD ran ahead of.
+            readCanonicalHead(uuid).flatMap {
+              case Some(current) if current.etag == head.etag => IO.pure(chain)
+              case _ => retry
+            }
+        }
     }
 
   // Parallel reads preserve chain order so event order stays stable.
-  private def getSegmentBodiesInOrder(chain: List[SegMeta]): IO[List[Array[Byte]]] =
-    chain.parTraverseN(segmentReadConcurrency)(seg =>
-      calls.segmentReads.get(seg.key).flatMap(orRaise("GET", seg.key)).flatMap {
-        case None =>
-          IO.raiseError(new IllegalStateException(s"[s3-event-log] vanished segment ${seg.key}"))
-        case Some((bytes, _)) => IO.pure(bytes)
-      }
-    )
+  private def getSegmentBodiesInOrder(segments: NonEmptyList[SegMeta]): IO[List[Array[Byte]]] =
+    segments.toList.parTraverseN(segmentReadConcurrency)(getSegmentBody)
 
-  private def decodeSegment(bytes: Array[Byte]): Either[io.circe.Error, List[Event]] =
-    new String(bytes, "UTF-8").linesIterator.filter(_.nonEmpty).toList.traverse(decode[Event](_))
+  private def getSegmentBody(segment: SegMeta): IO[Array[Byte]] =
+    calls.segmentReads.get(segment.key).flatMap(orRaise("GET", segment.key)).flatMap {
+      case None =>
+        IO.raiseError(new IllegalStateException(s"[s3-event-log] vanished segment ${segment.key}"))
+      case Some((bytes, _)) => IO.pure(bytes)
+    }
+
+  // One segment can hold a whole log, so decode by page.
+  private def decodeSegment(bytes: Array[Byte], skippedEvents: Long): Stream[IO, Event] =
+    Stream
+      .suspend {
+        val lines = BufferedReader(InputStreamReader(ByteArrayInputStream(bytes), UTF_8)).lines()
+        Stream.fromIterator[IO](lines.iterator().asScala, EventStore.ReplayPageSize)
+      }
+      .filter(_.nonEmpty)
+      .drop(skippedEvents)
+      .evalMapChunk(line => IO.fromEither(decode[Event](line)))
 
   private def concatSegments(bodies: List[Array[Byte]]): Array[Byte] =
     val nonEmpty = bodies.filter(_.nonEmpty)
@@ -550,31 +609,46 @@ final class S3EventLog private (
       }
       out.toByteArray
 
-  /** Publish the merge before deleting sources to keep crashes gap-free. */
-  def compactOnce(
+  /** Merges each group of small segments in turn, and ends early once a later epoch owns HEAD.
+    * `writerEpoch` is read before each merge.
+    */
+  def compact(
+      uuid: String,
+      writerEpoch: IO[Long],
+      minSegments: Int = DefaultCompactionMinSegments,
+      keepTail: Int = DefaultCompactionKeepTail,
+      maxEvents: Int = DefaultCompactionMaxEvents
+  ): Stream[IO, CompactionOutcome] =
+    Stream
+      .evalSeq(canonicalChain(uuid).map(planCompaction(_, minSegments, keepTail, maxEvents)))
+      .evalMap { group =>
+        // This can go stale during a merge; chooseChain covers late merges.
+        (writerEpoch, readCanonicalHead(uuid)).flatMapN { (epoch, head) =>
+          val isFenced = head.exists(_.epoch > epoch)
+          Option.unless(isFenced)(mergeGroup(uuid, epoch, group)).sequence
+        }
+      }
+      .unNoneTerminate
+
+  // Publish the merge before deleting its sources to keep crashes gap-free.
+  private def mergeGroup(
       uuid: String,
       epoch: Long,
-      minSegments: Int = DefaultCompactionMinSegments,
-      keepTail: Int = DefaultCompactionKeepTail
-  ): IO[Option[CompactionOutcome]] =
-    canonicalChain(uuid).flatMap { chain =>
-      planCompaction(chain, minSegments, keepTail) match
-        case None => IO.pure(None)
-        case Some(group) =>
-          val firstSeq = group.head.firstSeq
-          val lastSeq = group.last.lastSeq
-          val mergedKey = segKey(uuid, epoch, firstSeq, lastSeq)
-          getSegmentBodiesInOrder(group).flatMap { bodies =>
-            val merged = concatSegments(bodies)
-            calls.control.put(mergedKey, merged, Precondition.IfAbsent).flatMap {
-              // A 412 means this deterministic merge key already exists.
-              case Right(_) | Left(S3Failure.PreconditionFailed) => IO.unit
-              case Left(failure) => IO.raiseError(failure.raised(s"[s3-event-log] PUT $mergedKey"))
-            } *> {
-              val sources = group.map(_.key).filter(_ != mergedKey)
-              if sources.isEmpty then IO.unit else calls.control.deleteAll(sources)
-            }.as(Some(CompactionOutcome(firstSeq, lastSeq, group.size, mergedKey)))
-          }
+      group: NonEmptyList[SegMeta]
+  ): IO[CompactionOutcome] =
+    val firstSeq = group.head.firstSeq
+    val lastSeq = group.last.lastSeq
+    val mergedKey = segKey(uuid, epoch, firstSeq, lastSeq)
+    getSegmentBodiesInOrder(group).flatMap { bodies =>
+      val merged = concatSegments(bodies)
+      calls.control.put(mergedKey, merged, Precondition.IfAbsent).flatMap {
+        // A 412 means this deterministic merge key already exists.
+        case Right(_) | Left(S3Failure.PreconditionFailed) => IO.unit
+        case Left(failure) => IO.raiseError(failure.raised(s"[s3-event-log] PUT $mergedKey"))
+      } *> {
+        val sources = group.map(_.key).filter(_ != mergedKey)
+        if sources.isEmpty then IO.unit else calls.control.deleteAll(sources)
+      }.as(CompactionOutcome(firstSeq, lastSeq, group.size, mergedKey))
     }
 
   // Fence before wiping so another writer cannot race the deletion.

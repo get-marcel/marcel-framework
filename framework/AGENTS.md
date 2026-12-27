@@ -221,10 +221,8 @@ Application state has one canonical logical source: the append-only event histor
   in-process runtimes, and apps served with `MARCEL_PROMOTION=at-boot`, promote themselves.
 - **Development without the S3 bucket:** local SQLite is canonical. The `events` table is append-only
   on the live path, uses WAL and `synchronous=FULL`, and commits a multi-event batch atomically.
-- **Projection:** in-memory state is a pure fold of the event history, optionally seeded by a
-  validated snapshot and followed by the tail.
-- **Snapshots:** snapshots are caches, keyed by schema and migration metadata. A missing, corrupt,
-  or incompatible snapshot falls back to replay.
+- **Projection:** in-memory state is a pure fold of the event history. Boot folds the log in pages
+  and never holds it whole in memory; no copy of the state is written to disk.
 
 - **Stored uploads:** an upload under `marcel-uploads/` is referenced only while an entity's
   `FieldDef.File` field in current state holds its key; nothing else protects it. Once a day by the
@@ -234,10 +232,14 @@ Application state has one canonical logical source: the append-only event histor
   file deleted. The sweep runs only in the writer of an app with a file field, after a boot that
   replayed up to the S3 HEAD, on per-app storage.
 
-One qualification is important: current S3 recovery selects the longest contiguous surviving
-segment chain and can stop at a gap. It does not yet have an immutable manifest/digest chain that
-proves the canonical history is complete. Silent gap truncation must be replaced with loud
-corruption failure before the strongest durability claim is justified.
+One qualification is important: S3 recovery reads the segments HEAD covers in seq order. Merges can
+leave segments that overlap, so it picks the next one among all that hold the next seq: the newest
+epoch, then the earliest start, then the longest reach. It skips the events of that segment it
+already read, and stops at the first seq no segment holds. A listing of
+several pages is not a snapshot, so recovery trusts a choice only when a second listing gives the
+same one. It does not yet have an immutable manifest/digest chain that proves the canonical history
+is complete. Silent gap truncation must be replaced with loud corruption failure before the
+strongest durability claim is justified.
 
 ## Versioning (`version.txt`) + publishing + app upgrades
 
@@ -245,19 +247,18 @@ corruption failure before the strongest durability claim is justified.
 built with, so a framework release never touches an app that is already running; the version moves
 only when the app is rebuilt.
 
-- **When to bump:** every change to the paths `framework-version.sh inputs`
-  lists, comments and internal refactors included: CI fails such a PR when
-  `version.txt` is unchanged (`check-version-bump.sh`). Before 1.0, **minor** =
-  an existing app must change (code, configuration or data) or behaves
-  differently, **patch** = everything else. Neither promises compatibility while
-  Marcel is pre-alpha.
+- **When to bump:** only for a release, when the maintainers decide to make one;
+  other PRs leave `version.txt` alone. The bump covers every change since the last
+  release. Before 1.0, **minor** = an existing app must change (code, configuration
+  or data) or behaves differently, **patch** = everything else. Neither promises
+  compatibility while Marcel is pre-alpha.
 - **The numbering restarted at 0.1.0.** Releases up to 118.2.x came before it, so
   a comment, fixture, upgrade guide or `contracts/floor/` that names such a number
   means an older release. A platform that orders versions (the floor, contract
   captures, the upgrade guides an app needs) must account for the restart: 0.1.0
   compares lower than all of them.
-- **To release:** as the last change of the release's own PR, set the version and
-  the download link in the root `README.md` to `version.txt`. After the merge, run
+- **To release:** as the last change of the release's own PR, set `version.txt`, then
+  the version and the download link in the root `README.md` to match it. After the merge, run
   the `release` workflow on `main` and publish its draft at once: until then the
   README's download gives 404.
 - **Why:** a published version is immutable. `framework-version.sh publish` skips a version its
@@ -272,8 +273,7 @@ only when the app is rebuilt.
   The dev hash covers the content of `inputs`, ordered by path, so equal sources hash equally on
   any machine. `inputs` lists the framework sources and the build definition. App assemblies
   include the resource, and `marcel app verify` rejects an app that ships its own.
-  `marcel.server.FrameworkVersion` (`Release | Dev`) parses it; the runtime stamps state snapshots
-  with `FrameworkVersion.embedded` and ignores one written by another version.
+  `marcel.server.FrameworkVersion` (`Release | Dev`) parses it.
 - **The app project template.** `app-project/` holds the `project.scala`, `jvm/project.scala` and
   `js/project.scala` of an app workspace; each platform template has one `@FRAMEWORK_VERSION@`
   placeholder in `using dep "dev.marcel::marcel-framework::..."`. The published POM supplies the

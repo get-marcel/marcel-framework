@@ -399,7 +399,7 @@ jobs:
         run: bash framework/scripts/check-skill-snippets.sh
 
   pull-request:
-    name: version bump, skill ratchet and contract compatibility
+    name: skill ratchet and contract compatibility
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -412,8 +412,6 @@ jobs:
           persist-credentials: false
 
       - uses: ./.github/actions/setup-scala-build
-
-      - run: bash framework/scripts/check-version-bump.sh "origin/$BASE_REF"
 
       - run: bash framework/scripts/check-unmarked-skill-blocks.sh "origin/$BASE_REF"
 
