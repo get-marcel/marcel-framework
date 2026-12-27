@@ -25,28 +25,17 @@ VERSION_KIND="$(framework_version_kind)" || die "bad framework version kind"
 use_framework_repository "$VERSION_KIND" "$SCRATCH" || die "no framework repository"
 log "framework $(bash framework/scripts/framework-version.sh print "$VERSION_KIND")"
 
-TW_VERSION="v3.4.19"
-uname_s="$(uname -s)"; uname_m="$(uname -m)"
-case "$uname_s:$uname_m" in
-  Linux:x86_64|Linux:amd64)   TW_ASSET="tailwindcss-linux-x64" ;;
-  Linux:aarch64|Linux:arm64)  TW_ASSET="tailwindcss-linux-arm64" ;;
-  Darwin:arm64)               TW_ASSET="tailwindcss-macos-arm64" ;;
-  Darwin:x86_64)              TW_ASSET="tailwindcss-macos-x64" ;;
-  *) die "no Tailwind binary mapping for $uname_s:$uname_m" ;;
-esac
-TW_BIN="${MARCEL_HOME:-$HOME/.marcel}/bin/tailwindcss-$TW_VERSION-$TW_ASSET"
-if [ ! -x "$TW_BIN" ]; then
-  mkdir -p "$(dirname "$TW_BIN")"
-  log "downloading Tailwind $TW_VERSION ($TW_ASSET)"
-  curl -fsSL "https://github.com/tailwindlabs/tailwindcss/releases/download/$TW_VERSION/$TW_ASSET" -o "$TW_BIN"
-  chmod +x "$TW_BIN"
-fi
-
 STAGE="$(mktemp -d)"
 SKEL="framework/.skeleton"
 
 [ -f "$SKEL/.scalafmt.conf" ] && cp "$SKEL/.scalafmt.conf" "$STAGE/.scalafmt.conf"
-cp -R "$WS/." "$STAGE/"
+# `data/` holds the app's local database, uploads and secret.
+(
+  shopt -s dotglob
+  for entry in "$WS"/*; do
+    [ "${entry##*/}" = data ] || cp -R "$entry" "$STAGE/"
+  done
+)
 rm -f "$STAGE/tailwind.config.js"
 cp "$SKEL/tailwind.config.js" "$STAGE/tailwind.config.js"
 
@@ -72,7 +61,7 @@ log "bundle js (scala-js, release)"
     --platform scala-js -o web/app.js -f --js-mode release )
 
 log "bundle css (tailwind)"
-( cd "$STAGE" && "$TW_BIN" -i app.css.src -o web/app.css -c tailwind.config.js )
+( cd "$STAGE" && bash "$REPO/infra/tailwind.sh" -i app.css.src -o web/app.css -c tailwind.config.js )
 
 log "package assembly jar (marcel.server.AppRunner)"
 mkdir -p "$STAGE/data"

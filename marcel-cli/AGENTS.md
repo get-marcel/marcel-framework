@@ -483,8 +483,8 @@ format.
 `marcelCli` sbt project and runs it on its classpath. In the archive that
 `infra/app-sdk/build-sdk.sh` packs, it always runs the packed assembly. Where `infra/app-sdk/`
 exists, it also owns `marcel new`, `marcel build` and `marcel scala-cli`, which the jar does not
-know. In that archive every `scala-cli` it or its scripts call is the pinned one that
-`infra/app-sdk/bin/scala-cli` downloads. Three scripts own the build:
+know, and it checks the machine for `marcel dev`. In that archive every `scala-cli` it or its scripts
+call is the pinned one that `infra/app-sdk/bin/scala-cli` downloads. Three scripts own the build:
 
 - `ensure-framework-jar.sh` packages `framework/{shared,jvm}` into
   `marcel-cli/.lib/marcel-framework-jvm.jar`, which `marcelCli` links. It rebuilds when
@@ -500,6 +500,22 @@ know. In that archive every `scala-cli` it or its scripts call is the pinned one
 The specs that compile fixture apps and `FrameworkTypesConformanceSuite` need
 `.lib/marcel-framework-jvm.jar` and the framework's dependency classpath in
 `MARCEL_FRAMEWORK_CLASSPATH`, which the build sets for the forked test JVM.
+
+## Local development
+
+`marcel dev` (`dev/`) is `infra/app-sdk/dev.sh`, which checks the tools and publishes the framework,
+and then the CLI's `app dev`. These rules hold it together:
+
+- Only the run that holds the lock in `data/dev/` changes the app's files. What writes into the
+  workspace belongs in `infra/app-sdk/write-project.sh`, which the CLI runs then, not in `dev.sh`.
+- `DevState` is the one answer about the app: `marcel dev status` and the script in the open page
+  both read the file. It names the saved files it answers for, so a reader can tell a stale one.
+- A build replaces the running app only when every part of it built. The parts and the sources each
+  one reads are `BuildPart`; a source missing there never triggers a build. `SourceSnapshot.read`
+  leaves out what no build reads, such as an editor's own files.
+- The page is linked in this process: scala-cli's own link starts from nothing each time.
+- The app runs its published runtime unchanged. Its data stays in `data/dev/`, and no `MARCEL_S3_*`
+  variable reaches it.
 
 ## Translations
 
@@ -775,6 +791,7 @@ lower one. Code that is private to the CLI is `private[cli]`.
 - `Main.scala` — argument parsing into a `Command` ADT and dispatch; the composition root, which
   builds the one HTTP client the translator uses.
 - `commands/` — one module per command body; each only orchestrates the packages below.
+- `dev/` — the `marcel dev` loop, its state file and `marcel dev status`.
 - `i18n/` — catalog and contract-translation check and translate, and the translator.
 - `drift/` — the inspect-and-diff step scaffold and verify share, the `ContractDiff` facets and
   the completeness check.
@@ -785,7 +802,7 @@ lower one. Code that is private to the CLI is `private[cli]`.
   vocabulary, `inventory/` holds the snapshot types.
 - `contract/load/`, `contract/rules/`, `contract/model/` — reading the contract, its semantic
   rules, and the decoded model with its resolver.
-- `compile/` — one platform compiled into a destination that is always removed.
+- `compile/` — one platform compiled, into a destination that is removed or that the caller owns.
 - `workspace/` — `WorkspaceLayout` (every module that touches the workspace takes it instead of a
   bare `Path`) and the compile-free workspace checks.
 - `env/` — every environment variable the CLI reads.

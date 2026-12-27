@@ -3,6 +3,8 @@ package marcel.cli
 import io.circe.syntax.*
 import marcel.cli.apicard.*
 import marcel.cli.commands.*
+import marcel.cli.dev.*
+import marcel.cli.env.CliEnv
 import marcel.cli.i18n.*
 import marcel.cli.inspection.inventory.*
 import marcel.cli.report.*
@@ -33,16 +35,22 @@ object Main:
     case Report(value: ContractReport, subject: ReportSubject)
     case Card(value: ApiCard)
     case Snapshot(value: AppContractSnapshot)
+    case Development(status: DevStatus)
+    case Refusal(refusal: DevRefusal)
 
     def render(isJson: Boolean): String = this match
       case Report(value, subject) =>
         if isJson then value.asJson.spaces2 else value.renderHuman(subject)
       case Card(value) => if isJson then value.asJson.spaces2 else value.renderHuman
       case Snapshot(value) => value.asJson.spaces2
+      case Development(status) => status.toString
+      case Refusal(refusal) => refusal.toString
 
     def exitCode: Int = this match
       case Report(value, _) => value.exitCode
       case Card(_) | Snapshot(_) => 0
+      case Development(status) => status.exitCode
+      case Refusal(refusal) => refusal.exitCode
 
   private[cli] def run(command: Command): Outcome = command match
     case Command.ContractValidate(workspace, _) =>
@@ -59,11 +67,25 @@ object Main:
       AppSnapshotCommand.run(workspace) match
         case Right(snapshot) => Outcome.Snapshot(snapshot)
         case Left(failure) => Outcome.Report(failure, ReportSubject.Snapshot)
+    case Command.AppDev(workspace, port) =>
+      inApp(workspace)(Outcome.Refusal(runDevServer(workspace, port)))
+    case Command.AppDevStatus(workspace) =>
+      inApp(workspace)(Outcome.Development(DevStatus.await(workspace)))
     case Command.I18n(workspace, _, mode, scope) =>
       Outcome.Report(
         I18nCommand.run(workspace, I18nOptions(mode = mode, scope = scope), translatorTransport),
         ReportSubject.Translations
       )
+
+  private def inApp(workspace: WorkspaceLayout)(outcome: => Outcome): Outcome =
+    if workspace.hasProject then outcome
+    else Outcome.Refusal(DevRefusal.NotAnApp(workspace.root))
+
+  private def runDevServer(workspace: WorkspaceLayout, port: Int): DevRefusal =
+    CliEnv.sdkRoot().fold(DevRefusal.NotPrepared) { sdkRoot =>
+      val httpClient = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(2)).build()
+      DevServer(workspace, port, sdkRoot, httpClient).run()
+    }
 
   private def translatorTransport(): HttpTransport =
     JdkHttpTransport(
@@ -72,13 +94,15 @@ object Main:
     )
 
   private[cli] enum Command:
-    def isJson: Boolean
+    def isJson: Boolean = false
 
     case ContractValidate(workspace: WorkspaceLayout, override val isJson: Boolean)
     case AppScaffold(workspace: WorkspaceLayout, override val isJson: Boolean)
     case AppVerify(workspace: WorkspaceLayout, override val isJson: Boolean)
     case AppDescribe(workspace: WorkspaceLayout, override val isJson: Boolean)
     case AppSnapshot(workspace: WorkspaceLayout, override val isJson: Boolean)
+    case AppDev(workspace: WorkspaceLayout, port: Int)
+    case AppDevStatus(workspace: WorkspaceLayout)
     case I18n(
         workspace: WorkspaceLayout,
         override val isJson: Boolean,
@@ -93,6 +117,8 @@ object Main:
   marcel app verify        [--json] [--workspace PATH]
   marcel app describe      [--json] [--workspace PATH]
   marcel app snapshot      [--json] [--workspace PATH]
+  marcel dev               [--port PORT] [--workspace PATH]
+  marcel dev status        [--workspace PATH]
   marcel i18n check        (--jar PATH | --contract-only) [--json] [--workspace PATH]
   marcel i18n translate    (--jar PATH | --contract-only) [--json] [--workspace PATH]
 
@@ -116,22 +142,43 @@ marcel app snapshot prints the compiled app's contract inventory from both
 platforms, always as JSON; --json selects only the format of the report a
 failed inspection prints.
 
+marcel dev runs the app on this machine, without Docker, until it is stopped. On
+every save it rebuilds what changed, restarts the server if it has to and reloads
+the open pages. A build that fails leaves the last working version running. The
+data stays in data/dev/; delete that folder, with marcel dev stopped, to start over.
+It exits with 5 when the app is already running, 6 when the port is in use, 4 for a
+wrong option and 1 when it cannot start for another reason.
+
+marcel dev status waits until marcel dev has started and handled every saved file,
+then prints the app's address or what failed. It exits with 0 when the app runs the
+saved code, 3 when that code fails, 7 when marcel dev is not running, 4 for a wrong
+option and 1 when the folder is not an app.
+
 marcel i18n check reports translation coverage and never writes; marcel i18n
 translate reconciles the catalogs and fills them through the translator."""
 
     private final case class Options(
         workspace: WorkspaceLayout = WorkspaceLayout(Paths.get(".")),
         isJson: Boolean = false,
+        port: Int = DevServer.DefaultPort,
         i18nScope: Option[I18nScope] = None
     )
 
     private enum Selected:
-      case ContractValidate, AppScaffold, AppVerify, AppDescribe, AppSnapshot
+      case ContractValidate, AppScaffold, AppVerify, AppDescribe, AppSnapshot, AppDev,
+        AppDevStatus
       case I18n(mode: I18nMode)
 
       def isI18n: Boolean = this match
         case I18n(_) => true
-        case ContractValidate | AppScaffold | AppVerify | AppDescribe | AppSnapshot => false
+        case ContractValidate | AppScaffold | AppVerify | AppDescribe | AppSnapshot | AppDev |
+            AppDevStatus =>
+          false
+
+      def printsJson: Boolean = this match
+        case AppDev | AppDevStatus => false
+        case ContractValidate | AppScaffold | AppVerify | AppDescribe | AppSnapshot | I18n(_) =>
+          true
 
     def isJsonRequested(args: List[String]): Boolean = args.contains("--json")
 
@@ -150,6 +197,8 @@ translate reconciles the catalogs and fills them through the translator."""
         case "app" :: "verify" :: rest => Some(Selected.AppVerify -> rest)
         case "app" :: "describe" :: rest => Some(Selected.AppDescribe -> rest)
         case "app" :: "snapshot" :: rest => Some(Selected.AppSnapshot -> rest)
+        case "app" :: "dev" :: "status" :: rest => Some(Selected.AppDevStatus -> rest)
+        case "app" :: "dev" :: rest => Some(Selected.AppDev -> rest)
         case "i18n" :: "check" :: rest => Some(Selected.I18n(I18nMode.Check) -> rest)
         case "i18n" :: "translate" :: rest => Some(Selected.I18n(I18nMode.Translate) -> rest)
         case _ => None
@@ -165,7 +214,14 @@ translate reconciles the catalogs and fills them through the translator."""
     ): Either[String, Options] =
       remaining match
         case Nil => Right(parsed)
-        case "--json" :: tail => read(command, tail, parsed.copy(isJson = true))
+        case "--json" :: tail if command.printsJson =>
+          read(command, tail, parsed.copy(isJson = true))
+        case "--port" :: value :: tail if command == Selected.AppDev =>
+          value.toIntOption
+            .filter(port => port > 0 && port <= 65535)
+            .toRight(s"--port needs a number from 1 to 65535, not '$value'.")
+            .flatMap(port => read(command, tail, parsed.copy(port = port)))
+        case "--port" :: _ if command == Selected.AppDev => Left("--port needs a number.")
         case "--jar" :: value :: tail if command.isI18n && !value.startsWith("--") =>
           if parsed.i18nScope.isDefined then Left(scopeConflict)
           else
@@ -191,6 +247,8 @@ translate reconciles the catalogs and fills them through the translator."""
         case Selected.AppVerify => Right(Command.AppVerify(parsed.workspace, parsed.isJson))
         case Selected.AppDescribe => Right(Command.AppDescribe(parsed.workspace, parsed.isJson))
         case Selected.AppSnapshot => Right(Command.AppSnapshot(parsed.workspace, parsed.isJson))
+        case Selected.AppDev => Right(Command.AppDev(parsed.workspace, parsed.port))
+        case Selected.AppDevStatus => Right(Command.AppDevStatus(parsed.workspace))
         case Selected.I18n(mode) =>
           for
             scope <- parsed.i18nScope.toRight("marcel i18n requires --jar PATH or --contract-only.")

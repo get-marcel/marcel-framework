@@ -118,3 +118,8 @@ class CliEnvSpec extends FunSuite:
     assertEquals(CliEnv.bloopHeap(env()), "4g")
     assertEquals(CliEnv.bloopHeap(env("MARCEL_BLOOP_HEAP" -> "10g")), "10g")
   }
+
+  test("the SDK root is known only when the marcel command sets it") {
+    assertEquals(CliEnv.sdkRoot(env("MARCEL_SDK_ROOT" -> "/sdk")), Some(Path.of("/sdk")))
+    assertEquals(CliEnv.sdkRoot(env()), None)
+  }
