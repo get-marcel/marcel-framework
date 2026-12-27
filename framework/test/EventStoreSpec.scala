@@ -2,7 +2,9 @@ package marcel.test
 
 import java.time.Instant
 
-import cats.effect.IO
+import cats.effect.{Deferred, IO}
+import cats.syntax.all.*
+import fs2.Stream
 import io.circe.Json
 import marcel.core.*
 import marcel.runtime.*
@@ -183,7 +185,9 @@ class EventStoreSpec extends CatsEffectSuite:
       p <- freshPath
       back <- EventStore.open(p).use { store =>
         store.append(List(created("stale-1"), created("stale-2"))) *> // a crashed box's local tail
-          store.replaceAllWith(List(created("s3-a"), created("s3-b"), created("s3-c"))) *>
+          store.replaceAllWith(
+            Stream(created("s3-a"), created("s3-b"), created("s3-c"))
+          ) *>
           store.readAll
       }
     yield assertEquals(back.map(_.envelope.id.value), List("s3-a", "s3-b", "s3-c"))
@@ -195,7 +199,7 @@ class EventStoreSpec extends CatsEffectSuite:
       result <- EventStore.open(p).use { store =>
         for
           _ <- store.append(List(created("old-1"), created("old-2"), created("old-3"))) // seq 1..3
-          _ <- store.replaceAllWith(List(created("t1"), created("t2"))) // tail of 2 → seq 1..2
+          _ <- store.replaceAllWith(Stream(created("t1"), created("t2")))
           next <- store.append(List(created("live"))) // must be seq 3, not 6
         yield next
       }
@@ -212,9 +216,63 @@ class EventStoreSpec extends CatsEffectSuite:
     for
       p <- freshPath
       back <- EventStore.open(p).use { store =>
-        store.append(List(created("a"))) *> store.replaceAllWith(Nil) *> store.readAll
+        store.append(List(created("a"))) *> store.replaceAllWith(Stream.empty) *> store.readAll
       }
     yield assertEquals(back, Nil)
+  }
+
+  test("a failed replaceAllWith leaves nothing for the next append to commit") {
+    val failing =
+      Stream(created("s3-a")) ++ Stream.raiseError[IO](RuntimeException("S3 is down"))
+    for
+      p <- freshPath
+      (failure, appended, contents) <- EventStore.open(p).use { store =>
+        for
+          _ <- store.append(List(created("old-1"), created("old-2")))
+          failure <- store.replaceAllWith(failing).attempt
+          appended <- store.append(List(created("live")))
+          contents <- store.readAll
+        yield (failure, appended, contents)
+      }
+    yield
+      assertEquals(failure.left.map(_.getMessage), Left("S3 is down"))
+      assertEquals(appended, Some((3L, 3L)))
+      assertEquals(contents, List(created("old-1"), created("old-2"), created("live")))
+  }
+
+  test("a canceled replaceAllWith leaves nothing for the next append to commit") {
+    for
+      p <- freshPath
+      (appended, contents) <- EventStore.open(p).use { store =>
+        for
+          _ <- store.append(List(created("old-1"), created("old-2")))
+          isInserted <- Deferred[IO, Unit]
+          replacing <- store
+            .replaceAllWith(
+              Stream(created("s3-a")) ++ Stream.exec(isInserted.complete(()) *> IO.never)
+            )
+            .start
+          _ <- isInserted.get *> replacing.cancel
+          appended <- store.append(List(created("live")))
+          contents <- store.readAll
+        yield (appended, contents)
+      }
+    yield
+      assertEquals(appended, Some((3L, 3L)))
+      assertEquals(contents, List(created("old-1"), created("old-2"), created("live")))
+  }
+
+  test("foldAll visits every event once, in commit order, across pages") {
+    val events = List.tabulate(2 * EventStore.ReplayPageSize + 1)(index => created(s"e-$index"))
+    for
+      p <- freshPath
+      (empty, folded) <- EventStore.open(p).use { store =>
+        def refs = store.foldAll(List.empty[Event])((seen, event) => event :: seen).map(_.reverse)
+        (refs, store.append(events) *> refs).tupled
+      }
+    yield
+      assertEquals(empty, Nil)
+      assertEquals(folded, events)
   }
 
   // Atomicity & integrity

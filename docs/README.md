@@ -155,7 +155,7 @@ the whole scan. Diff every path in the table below.
 | `framework/jvm/handlers/{ServerQueryHandler,LiveQueryHandler}.scala`, `framework/shared/read/{QuerySpec,LiveQuerySpec}.scala`, `framework/js/page/Live.scala` | `server-queries.html` |
 | `framework/shared/i18n/`, `framework/js/i18n/i18n.scala` + `ClientI18nMacro.scala`, `framework/jvm/i18n/I18nCatalogs.scala`, `framework/jvm/resources/marcel-i18n/`, `marcel-cli/i18n/`, `framework/.skeleton/.agents/skills/i18n/` | `i18n.html` — and a tripwire for `commands.html` (`OperationError`'s message), `effects.html` (email bodies) and `frontend.html` (page copy) |
 | `framework/.skeleton/` layout, `framework/jvm/boot/MarcelApp.scala`, `framework/jvm/server/AppRunner.scala`, `build.sbt` | `file-map.html` |
-| `framework/jvm/runtime/store/{EventStore,S3EventLog,Snapshot}.scala`, `framework/shared/write/Projection.scala`, `framework/shared/codec/Codecs.scala`, `framework/shared/evolution/migrations.scala`, the founding principles in `AGENTS.md` | `guarantees.html` |
+| `framework/jvm/runtime/store/{EventStore,S3EventLog}.scala`, `framework/jvm/runtime/ReplayedLog.scala`, `framework/shared/write/Projection.scala`, `framework/shared/codec/Codecs.scala`, `framework/shared/evolution/migrations.scala`, the founding principles in `AGENTS.md` | `guarantees.html` |
 | Anything that breaks the barbershop example (an API it uses, a rule it demonstrates) | `bookit-example.html` |
 | A change to the core mental model — new top-level concept, a concept removed | `index.html` (+ renumber the `0000–0013` chips and `NAV` if a page is added) |
 
