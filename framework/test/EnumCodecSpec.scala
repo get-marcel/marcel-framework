@@ -1,6 +1,6 @@
 package marcel.test
 
-import io.circe.{Codec, Json}
+import io.circe.Json
 import io.circe.parser.parse
 import io.circe.syntax.*
 import marcel.codec.*
@@ -20,7 +20,7 @@ class EnumCodecSpec extends FunSuite:
     case Low, High
 
   object Priority:
-    given Codec[Priority] = EnumCodec.byName(Priority.values)
+    given EnumCodec[Priority] = EnumCodec.byName(Priority.values)
 
   test("encoder produces a plain JSON string equal to the case name") {
     assertEquals(Status.Active.asJson, Json.fromString("Active"))

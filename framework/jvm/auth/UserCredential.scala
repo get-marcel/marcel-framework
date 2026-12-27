@@ -77,11 +77,11 @@ object UserCredentials:
       db: TypedDb[?]
   ): Option[UserCredential] =
     db.view[UserCredential]
-      .where(
+      .all
+      .find(
         _.externalIdentities
           .exists(identity => identity.provider == provider && identity.subjectId == subjectId)
       )
-      .headOption
 
   def findUserByExternalIdentity(provider: String, subjectId: String)(using
       db: TypedDb[?]

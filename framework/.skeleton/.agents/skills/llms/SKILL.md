@@ -234,6 +234,11 @@ object LlmRejections:
         PortFailure.NotSent(_) | PortFailure.OutcomeUnknown(_) | PortFailure.KeyConflict(_)) =>
       Errors.llmUnavailable(s"LLM call failed: $unavailable")
 
+// shared/repositories/StudyTopicRepository.scala
+/** Root aggregate: StudyTopic. */
+object StudyTopicRepository:
+  def all(using db: Db): List[StudyTopic] = db.studyTopics.all
+
 case class GenerateExercisesCommand() derives MarcelCodec
 
 object GenerateExercisesCommand extends Authed[GenerateExercisesCommand]:
@@ -246,7 +251,7 @@ object GenerateExercisesHandler extends Handler(GenerateExercisesCommand):
       db: Db
   ): Either[OperationError, List[EventDraft]] =
     for
-      topics <- NonEmptyList.fromList(db.studyTopics.all).toRight(Errors.noStudyTopics)
+      topics <- NonEmptyList.fromList(StudyTopicRepository.all).toRight(Errors.noStudyTopics)
       exercises <- ports.exerciseWriter.write_!(topics, 3).left.map(LlmRejections.of)
     yield exercises.map(exercise =>
       PracticeExercise

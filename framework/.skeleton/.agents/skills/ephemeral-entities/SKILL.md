@@ -43,14 +43,25 @@ enum PresenceStatus derives EnumCodec:
   case Online, Away
 ```
 
-The heartbeat is an ordinary upsert handler — nothing special:
+The heartbeat is an ordinary upsert handler — nothing special. Its query lives
+in the aggregate's Repository, as every query does (`db-aggregates` skill):
 
 <!-- compile-check -->
 ```scala
+// shared/repositories/PresenceRepository.scala
+/** Root aggregate: Presence, one row per connected user. */
+object PresenceRepository:
+  def ofUser(userId: RefTo[User])(using db: Db): Option[Presence] =
+    db.presences.where(_.userId == userId).headOption
+
+  def lastSeenBefore(cutoff: Instant)(using db: Db): List[Presence] =
+    db.presences.where(_.lastSeenAt.isBefore(cutoff))
+
+// jvm/Handlers.scala
 object HeartbeatHandler extends Handler(HeartbeatCommand):
   def handle(args: HeartbeatCommand, actor: User, ports: CommandPorts)(using db: Db) =
     val now = ports.clock.now_!()
-    val draft = db.presences.where(_.userId == actor.id).headOption match
+    val draft = PresenceRepository.ofUser(actor.id) match
       case Some(presence) =>
         presence.update(_.copy(lastSeenAt = now, cursorX = args.x, cursorY = args.y)).draft
       case None =>
@@ -126,7 +137,7 @@ object ReapPresenceHandler extends DomainEventHandler[ReapPresenceRequested]("re
       cap: IdempotentWriteEffect
   ): Either[JobError, List[EventDraft]] =
     val cutoff = ports.clock.now_!().minusSeconds(60)
-    Right(db.presences.where(_.lastSeenAt.isBefore(cutoff)).map(_.delete))
+    Right(PresenceRepository.lastSeenBefore(cutoff).map(_.delete))
 ```
 
 ## `@ephemeral @unbounded` (throwaway chat) — mind memory

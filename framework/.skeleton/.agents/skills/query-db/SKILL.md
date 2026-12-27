@@ -34,8 +34,9 @@ Each Schema entity is exposed as a label-typed view: `db.employees`,
   lookup. Cross-entity ref mismatch is a compile error.
 - `db.employees.findByRef(ref: Ref): Option[Employee]` — for cases
   where the ref came in untyped (URL path, JSON arg).
-- `db.employees.where(p: Employee => Boolean): List[Employee]`
-- `db.employees.count: Int` / `db.employees.count(p)`
+- `db.employees.where(filter): List[Employee]` — see "What a filter can say"
+  below.
+- `db.employees.count: Int` / `db.employees.count(filter)`
 - `db.employees.findOrReject(ref, code)` — `Either[OperationError, Employee]`,
   with the framework's own generated sentence.
 - `db.employees.findOrReject(ref, code, reason: Copy.x)` — same, with the
@@ -50,10 +51,92 @@ Each Schema entity is exposed as a label-typed view: `db.employees`,
   check that returns `Either[OperationError, Unit]`. Cleaner than
   `findOrReject(...).void` when the handler only needs to assert the
   ref points at something.
-- `db.employees.firstOrReject(code, reason: Copy.x)(p)` — first match or
+- `db.employees.firstOrReject(code, reason: Copy.x)(filter)` — first match or
   `Either[OperationError, Employee]`; `reason` is a definition too.
 - `db.employees.entityDef` — escape hatch for the underlying schema
   metadata.
+
+## What a filter can say
+
+Filters are written in a query DSL built on kyo-sql, a Scala library that turns
+typed queries into SQL. In `where`, `count(filter)`,
+`firstOrReject(code, reason)(filter)` and `ReadPredicate.where(filter)`, the
+`item` of `item => ...` is not a `ChecklistItem`: it is the entity's columns.
+You need no kyo-sql import. The filters below are all there is, and they read
+like Scala:
+
+- `==` and `!=` on a field stored as one value: text, number, Boolean, date,
+  instant, ref, enum of plain cases or framework primitive such as `Email`;
+- a Boolean field by itself: `_.isActive`;
+- `<`, `<=`, `>`, `>=` on numbers; `isBefore` and `isAfter` on instants and
+  dates;
+- `startsWith`, `endsWith`, `contains`, `isEmpty` and `nonEmpty` on text, with
+  case and accents told apart;
+- `isEmpty`, `isDefined`, `nonEmpty`, `contains`, `exists` and `forall` on an
+  `Option` field;
+- `_.id.in(ids)`, for any collection or `Option` of values;
+- `.value` of a framework primitive, `_.price.value > 0`, and `.millis` of a
+  duration;
+- `&&`, `||` and `!`.
+
+Almost anything else is a compile error. What to write instead:
+
+| Does not compile | Write |
+| --- | --- |
+| `id == _.ownerId` | `_.ownerId == id`: the field comes first |
+| `ids.contains(_.id)` | `_.id.in(ids)` |
+| `_.ownerId == id`, for an `Option` field | `_.ownerId.contains(id)` |
+| `item => showAll \|\| item.isDone` | `if showAll then db.checklistItems.all else db.checklistItems.where(_.isDone)` |
+| `db.checklistItems.where(isOpen)`, with `def isOpen(item: ChecklistItem)` | `val isOpen: RowFilter[ChecklistItem] = !_.isDone`, with `import marcel.read.RowFilter` |
+| a method of the entity, `toLowerCase`, arithmetic, two fields compared, a list or nested case class | `db.checklistItems.all.filter(...)`, which decodes every row; in a read rule, `ReadPredicate.auth((row, _) => ...)` |
+
+Every query is a method of its aggregate's Repository, which handlers, live
+queries and pages all call (`db-aggregates` skill):
+
+<!-- compile-check -->
+```scala
+// shared/repositories/ExpenseRepository.scala
+import marcel.read.RowFilter
+
+/** Root aggregate: Expense. The approver is a User, an independent root. */
+object ExpenseRepository:
+  private val isOpen: RowFilter[Expense] =
+    _.status.in(List(ExpenseStatus.Draft, ExpenseStatus.Submitted))
+
+  def open(using db: Db): List[Expense] = db.expenses.where(isOpen)
+
+  def openWithoutApprover(using db: Db): List[Expense] =
+    db.expenses.where(expense => isOpen(expense) && expense.approverId.isEmpty)
+
+  def awaiting(approverId: RefTo[User], since: Instant)(using db: Db): List[Expense] =
+    db.expenses.where(expense =>
+      expense.approverId.contains(approverId) &&
+        expense.status == ExpenseStatus.Submitted && expense.createdAt.isAfter(since)
+    )
+
+  def costingAtLeast(minimum: MoneyCents["USD"])(using db: Db): List[Expense] =
+    db.expenses.where(_.amountCents.value >= minimum.value)
+
+  /** Ignores case, which a filter cannot, so it tests the rows in memory. */
+  def titledLike(search: String)(using db: Db): List[Expense] =
+    db.expenses.all.filter(_.title.toLowerCase.contains(search.toLowerCase))
+```
+
+The lambda runs once to build the query, not once for every row, so three
+mistakes compile:
+
+- **A field handed to other Scala code.** `s"${item.title}!"` and
+  `if ids.contains(item.id) then ...` throw "uses a field as a plain value" when
+  the filter is written. Write `item.id.in(ids)`, or test the row in memory.
+- **A named field handed to a collection.** `contains` or `indexOf` of a list,
+  given a field that also has a name, can select the wrong rows with no error:
+  `checklist.note.exists(note => if notes.contains(note) then ... else ...)`.
+  Write `note.in(notes)`.
+- **A value that changes,** such as a clock or a `var`. `where`, `count` and
+  `firstOrReject` read it once for each call; `ReadPredicate.where` reads it
+  once, when the rule is built.
+
+The `.where` of an `Invariant` is not a query: it takes any test of the row.
 
 ## Lookup absence versus domain outcomes
 
@@ -166,20 +249,18 @@ unstable across mutations (e.g., when the optimistic overlay swaps a
 `local:<reqId>:0` ref for the real UUIDv7 ref the server returns) — without
 a stable order, every add would flicker.
 
-**To override**, sort explicitly on the result:
+**To override**, sort explicitly on the result, in the Repository method:
 
 <!-- compile-check -->
 ```scala
-def itemsNewestFirst(using db: Db): List[ChecklistItem] =
-  db.checklistItems.all.sortBy(_.createdAt)(using Ordering[Instant].reverse)
+/** Root aggregate: Report. */
+object ReportRepository:
+  def newestFirst(using db: Db): List[Report] =
+    db.reports.all.sortBy(_.createdAt)(using Ordering[Instant].reverse)
 
-def itemsAlphabetical(using db: Db): List[ChecklistItem] =
-  db.checklistItems.all.sortBy(_.title)
+  def alphabetical(using db: Db): List[Report] =
+    db.reports.all.sortBy(_.title)
 
-def itemsOpenFirst(checklistId: RefTo[Checklist])(using db: Db): List[ChecklistItem] =
-  db.checklistItems
-    .where(_.checklistId == checklistId)
-    .sortBy(item => (item.isDone, item.createdAt))(using
-      Ordering.Tuple2(using Ordering.Boolean, Ordering[Instant].reverse)
-    )
+  def pendingAlphabetical(using db: Db): List[Report] =
+    db.reports.where(_.generatedAt.isEmpty).sortBy(_.title)
 ```

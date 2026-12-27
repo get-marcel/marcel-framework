@@ -1,7 +1,8 @@
 # Read rules that change with time in framework 0.3.0
 
 An open page no longer loses a row whose read rule turned false on its own. A
-rule that reads the clock still compiles, and a fresh load still applies it.
+rule that reads the clock still compiles. A fresh load still applies it, except
+in `ReadPredicate.where`, which reads the clock once, when the rule is built.
 Before, the next commit that touched the row also removed it from open pages.
 Now no later commit does, not even the one that deletes the row: it stays on
 the page until the client loads a full snapshot. The same happens when a

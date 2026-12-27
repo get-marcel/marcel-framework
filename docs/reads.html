@@ -31,6 +31,13 @@ db.view[Booking]                         // type-driven escape hatch (generic he
 </figure>
 
 <p>
+A filter is a query, written in a DSL built on kyo-sql: in <code>_.status == …</code>,
+<code>_</code> is the entity's columns, not a row. The field comes first
+(<code>_.id.in(ids)</code>), and a test the DSL cannot express goes in
+<code>.filter(…)</code>, which runs in memory.
+</p>
+
+<p>
 Non-trivial pure queries get a home: <strong>one repository file per DDD root aggregate</strong>,
 read-only by convention (never <code>save</code>/<code>update</code>), shared by backend and
 frontend alike:

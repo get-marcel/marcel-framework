@@ -68,10 +68,16 @@ the `llms` skill defines ("Map failures to app errors"):
 
 <!-- compile-check: CI type-checks this block against the current framework (framework/scripts/check-skill-snippets.sh). Keep it compiling. -->
 ```scala
+// shared/repositories/ChatMessageRepository.scala
+/** Root aggregate: ChatMessage. */
+object ChatMessageRepository:
+  def history(using db: Db): List[ChatMessage] = db.chatMessages.all
+
+// jvm/Handlers.scala
 object SendChatMessageHandler extends Handler(SendChatMessageCommand):
   def handle(args: SendChatMessageCommand, actor: User, ports: CommandPorts)
       (using db: Db): Either[OperationError, List[EventDraft]] =
-    ports.chatLlm.complete_!(db.chatMessages.all, args.content.trim) match
+    ports.chatLlm.complete_!(ChatMessageRepository.history, args.content.trim) match
       case Right(reply) =>
         Right(List(
           ChatMessage.create(NewChatMessage(role = ChatRole.User, content = args.content.trim)).draft,

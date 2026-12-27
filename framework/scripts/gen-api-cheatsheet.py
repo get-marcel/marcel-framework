@@ -93,6 +93,7 @@ AREAS = [
             "shared/read/LiveQuerySpec.scala",
             "jvm/handlers/LiveQueryHandler.scala",
             "shared/read/TypedDb.scala",
+            "shared/read/RowTerm.scala",
             "shared/read/Slice.scala",
             "jvm/platform/PartialEntityViewPlatform.scala",
             "shared/read/EntityHistory.scala",
@@ -211,6 +212,7 @@ CURATED = [
     ("shared/core/types.scala", "Core types: Event, EntityDef, CommandSpec, EventDraft"),
     ("shared/core/FrameworkErrors.scala", "Every error code the framework itself rejects with"),
     ("shared/read/TypedDb.scala", "TypedDb[Schema] — the typed read API handed to handlers/pages"),
+    ("shared/read/RowTerm.scala", "RowFilter — what a `where` filter can say about a row's columns"),
     ("shared/read/Slice.scala", "PartialEntityView and slice results for @unbounded entity reads"),
     (
         "jvm/platform/PartialEntityViewPlatform.scala",
@@ -306,7 +308,7 @@ CURATED = [
     ("js/ui/Sidebar.scala", "marcel.ui layout/sidebar components"),
 ]
 
-CURATED_TYPES = {"shared/read/Slice.scala": {"Slice", "SliceOne", "PartialEntityView"}}
+CURATED_TYPES = {"shared/read/Slice.scala": {"Slice", "SliceOne", "PartialEntityView"}, "shared/read/RowTerm.scala": {"RowFilter", "RowTerm"}}
 
 MODIFIERS = r"final|sealed|abstract|case|open|transparent|inline|lazy"
 DECL = re.compile(

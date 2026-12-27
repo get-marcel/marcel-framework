@@ -288,7 +288,7 @@ class ReadPolicySpec extends FunSuite:
 
       private val countedProjects: ReadRule[Schema, AuthContext, Project] =
         ReadRule.fromPredicate(
-          ReadPredicate.where[Schema, AuthContext, Project] { _ =>
+          ReadPredicate.auth[Schema, AuthContext, Project] { (_, _) =>
             checks += 1
             true
           }
@@ -538,7 +538,7 @@ class ReadPolicySpec extends FunSuite:
               "jobId",
               row => row.hcursor.get[String]("jobId").toOption.toList.map(Ref(_)),
               MarcelEntity.of[TrackedJob],
-              ReadPredicate.where(_.status == JobStatus.Queued),
+              ReadPredicate.auth((job, _) => job.status == JobStatus.Queued),
               ReadPredicate.RefArity.Required
             )
           )

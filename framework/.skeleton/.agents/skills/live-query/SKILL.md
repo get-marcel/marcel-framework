@@ -47,17 +47,24 @@ A result that is a case class takes `derives MarcelCodec`. The result is the ful
 value: return what the page renders, such as a count or the rows of a ranking,
 and keep it small.
 
-### 2. Handler — `jvm/`
+### 2. Query and handler
 
 <!-- compile-check -->
 ```scala
+// shared/repositories/AppointmentRepository.scala
+/** Root aggregate: Appointment. */
+object AppointmentRepository:
+  def confirmedCount(from: Instant, until: Instant)(using db: Db): Int =
+    db.appointments.count(appointment =>
+      appointment.status == AppointmentStatus.Confirmed &&
+        !appointment.startAt.isBefore(from) && appointment.startAt.isBefore(until)
+    )
+
+// jvm/
 object ConfirmedAppointmentCountHandler
     extends LiveQueryHandler(ConfirmedAppointmentCountQuery):
   def run(args: ConfirmedAppointmentCountQuery, actor: User)(using db: Db): Int =
-    db.appointments.count(appointment =>
-      appointment.status == AppointmentStatus.Confirmed &&
-        !appointment.startAt.isBefore(args.from) && appointment.startAt.isBefore(args.until)
-    )
+    AppointmentRepository.confirmedCount(args.from, args.until)
 ```
 
 `run` receives the proof its `access` rule returned and the server's full `db`.
@@ -75,8 +82,8 @@ for the same data:
   call or other IO written in `run` itself as `DIRECT_IO_IN_HANDLER`.
 - It returns the value itself. A domain refusal belongs in the `access` rule;
   a throw reaches the page as a failed run.
-- Reuse the root's Repository functions for the computation, so a command and
-  the live query agree on the rule.
+- The computation is a function of the root's Repository, so a command and the
+  live query agree on the rule.
 
 ### 3. Register it — `jvm/AppMain.scala`
 

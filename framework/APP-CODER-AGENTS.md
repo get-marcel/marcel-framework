@@ -172,6 +172,12 @@
 - **`db.projects.all` default-sorts by `createdAt`** ascending (oldest
   first), with `id.value` as tiebreaker. Sort explicitly when you want
   a different order.
+- **`db.projects.where(...)` takes a query, not a test of a row.** In
+  `db.tasks.where(_.projectId == project.id)`, `_` is the entity's columns, in a
+  DSL built on kyo-sql. The field comes first (`_.id.in(ids)`, never
+  `ids.contains(_.id)`), and never reaches other Scala code. `query-db` lists
+  what a filter can say; `.all.filter(...)` takes any other test. Both belong in
+  a Repository, never in a handler or a page.
 - **`@unbounded` is for when ONE viewer's visible set is unbounded —
   not when the global table grows.** Feeds, chat logs, notifications: the
   client never holds the whole collection — pages read hydrated slices
@@ -392,6 +398,13 @@ projects and tasks, plus room bookings. Its `AppAccess`:
 
 <!-- compile-check -->
 ```scala
+// shared/repositories/MembershipRepository.scala
+/** Root aggregate: Membership, the link between a user and an organization. */
+object MembershipRepository:
+  def organizationIds(userId: RefTo[User])(using db: Db): Set[String] =
+    db.memberships.where(_.userId == userId).map(_.orgId).toSet
+
+// shared/Access.scala
 object AppAccess:
   import Copy.given
 
@@ -402,9 +415,7 @@ object AppAccess:
 
   def buildAuthContext(actor: Option[User])(using db: Db): AuthContext =
     AuthContext(
-      actor.fold(Set.empty[String])(user =>
-        db.memberships.where(_.userId == user.id).map(_.orgId).toSet
-      )
+      actor.fold(Set.empty[String])(user => MembershipRepository.organizationIds(user.id))
     )
 
   def sameOrganization[T](orgOf: T => String): AccessRule[Schema, AuthContext, T, User] =

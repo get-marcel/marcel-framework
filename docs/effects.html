@@ -262,11 +262,16 @@ dropping work.
 </p>
 
 <figure class="code">
-<figcaption>shared/Events.scala + jvm/Handlers.scala</figcaption>
+<figcaption>shared/Events.scala + shared/repositories/BookingRepository.scala + jvm/Handlers.scala</figcaption>
 <pre><code class="scala">// payload-free on purpose: cron drafts are stored TEMPLATES, re-emitted per fire —
 // baking AppTime.today() into the template would freeze the boot day forever.
 case class DayClosed() extends AppEvent derives MarcelCodec
 given AppEventMeta[DayClosed] = AppEvent.derived[DayClosed]
+
+object BookingRepository:
+  def confirmedEndingOn(day: LocalDate)(using db: Db): List[Booking] =
+    db.bookings.where(_.status == BookingStatus.Confirmed)
+      .filter(b => AppTime.toLocal(b.period.end).toLocalDate == day)
 
 class DayClosedHandler extends DomainEventHandler[DayClosed]("day_closed"):
   // system-originated work declares the smallest write surface it needs (fail-closed):
@@ -274,8 +279,7 @@ class DayClosedHandler extends DomainEventHandler[DayClosed]("day_closed"):
 
   def handle(event: DayClosed, ctx: EventCtx, ports: Ports)(using db: Db, cap: IdempotentWriteEffect) =
     val day  = AppTime.today()                      // computed at FIRE time, not at boot
-    val done = db.bookings.where(b =>
-      b.status == BookingStatus.Confirmed && AppTime.toLocal(b.period.end).toLocalDate == day)
+    val done = BookingRepository.confirmedEndingOn(day)
     Right(done.map(b => Booking.complete.draft(b.id)))   // auto-complete the day's bookings
 
 // emit from anywhere: DayClosed().produced
