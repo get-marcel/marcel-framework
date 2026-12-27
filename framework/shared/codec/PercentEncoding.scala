@@ -11,6 +11,9 @@ object PercentEncoding:
       .map(octet => if isUnreserved(octet) then octet.toChar.toString else percent(octet))
       .mkString
 
+  /** `encode` applied to each segment of a `/`-separated path. */
+  def encodePath(path: String): String = path.split("/", -1).map(encode).mkString("/")
+
   /** The inverse of `encode`: `%XX` escapes decode as UTF-8 and `+` stays a plus. `None` for a
     * malformed escape such as `%G1`.
     */

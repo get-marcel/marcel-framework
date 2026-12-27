@@ -56,14 +56,7 @@ import org.http4s.*
 import org.http4s.StaticFile
 import org.http4s.circe.CirceEntityCodec.{circeEntityDecoder, circeEntityEncoder}
 import org.http4s.dsl.io.*
-import org.http4s.headers.{
-  Accept,
-  `Content-Disposition`,
-  `Content-Type`,
-  ETag,
-  `If-None-Match`,
-  MediaRangeAndQValue
-}
+import org.http4s.headers.{Accept, `Content-Disposition`, `Content-Type`, ETag, `If-None-Match`}
 import org.http4s.ember.server.EmberServerBuilder
 import org.http4s.server.middleware.CORS
 import org.http4s.server.websocket.WebSocketBuilder2
@@ -837,8 +830,7 @@ object MarcelServer:
         marcel.i18n.Locales.frameworkDefault
       ),
       servedIndex: ServedIndex,
-      publicPages: PublicPages = PublicPages.none,
-      appPublicUrl: AppPublicUrl = AppPublicUrl.forScenarios
+      publicSite: Option[PublicSite] = None
   ): HttpRoutes[IO] =
     val dependencies = RouteDependencies(
       runtime,
@@ -855,7 +847,7 @@ object MarcelServer:
       presence,
       i18n,
       servedIndex,
-      PublicSite(publicPages, appPublicUrl),
+      publicSite,
       WebhookGetHandshake(runtime)
     )
     contractRoutes(dependencies) <+>
@@ -887,7 +879,7 @@ object MarcelServer:
       presence: Option[PresenceChannel],
       i18n: I18nCatalogs,
       servedIndex: ServedIndex,
-      publicSite: PublicSite,
+      publicSite: Option[PublicSite],
       handshakeWebhook: WebhookGetHandshake
   ):
     val authorizedProjection =
@@ -1009,65 +1001,67 @@ object MarcelServer:
   private def pageNavigationRoutes[A](dependencies: RouteDependencies[A]): HttpRoutes[IO] =
     HttpRoutes.of[IO] {
       case req @ GET -> path
-          if !Routes.isServerPath(path.renderString) &&
-            (isPageNavigation(req) ||
-              (takesHtml(req) && dependencies.publicSite.visit(path.renderString).isDefined)) =>
+          if !Routes.isServerPath(path.renderString) && opensPage(req, dependencies) =>
         indexPage(req, dependencies)
     }
 
+  private def opensPage(req: Request[IO], dependencies: RouteDependencies[?]): Boolean =
+    HtmlAcceptance.of(req) match
+      case HtmlAcceptance.Named => true
+      case HtmlAcceptance.Unnamed =>
+        dependencies.publicSite.exists(_.visit(req.uri.path.renderString).isDefined)
+      case HtmlAcceptance.Refused => false
+
   private def publicSiteRoutes[A](dependencies: RouteDependencies[A]): HttpRoutes[IO] =
-    import dependencies.*
-    val xml = `Content-Type`(MediaType.application.xml, Charset.`UTF-8`)
-    if publicSite.isEmpty then HttpRoutes.empty[IO]
-    else
+    dependencies.publicSite.fold(HttpRoutes.empty[IO])(site =>
+      val xml = `Content-Type`(MediaType.application.xml, Charset.`UTF-8`)
       HttpRoutes.of[IO] {
         case req @ GET -> Root / "robots.txt" =>
           revalidated(
             req,
-            RevisedBody.of(publicSite.robots),
+            RevisedBody.of(site.robots),
             `Content-Type`(MediaType.text.plain, Charset.`UTF-8`)
           )
 
         case req @ GET -> Root / "sitemap.xml" =>
           anonymousRows(dependencies).flatMap(rows =>
-            revalidated(req, RevisedBody.of(publicSite.sitemap(rows)), xml)
+            revalidated(req, RevisedBody.of(site.sitemap(rows)), xml)
           )
 
         case req @ GET -> Root / PublicSite.PartNumber(number) =>
           anonymousRows(dependencies).flatMap(rows =>
-            publicSite
+            site
               .sitemapPart(number, rows)
               .fold(NotFound())(part => revalidated(req, RevisedBody.of(part), xml))
           )
       }
+    )
 
   private def anonymousRows[A](dependencies: RouteDependencies[A]): IO[ViewerRows[A]] =
     import dependencies.*
     runtime.currentDb.map(readPolicy.viewerRows(None, _, appDefs))
 
-  private def isPageNavigation(req: Request[IO]): Boolean =
-    htmlRanges(req).exists(_.exists(_.qValue.isAcceptable))
+  private enum HtmlAcceptance:
+    case Named
+    // Link preview robots often accept anything, or do not say.
+    case Unnamed
+    case Refused
 
-  /** Link preview robots often accept anything, or do not say. */
-  private def takesHtml(req: Request[IO]): Boolean =
-    htmlRanges(req).fold(true)(named =>
-      if named.nonEmpty then named.exists(_.qValue.isAcceptable)
-      else
-        acceptedRanges(req).exists(accepted =>
-          accepted.qValue.isAcceptable && accepted.mediaRange.satisfiedBy(MediaType.text.html)
-        )
-    )
-
-  private def acceptedRanges(req: Request[IO]): List[MediaRangeAndQValue] =
-    req.headers.get[Accept].toList.flatMap(_.values.toList)
-
-  /** The ranges that name `text/html` itself; `None` without an `Accept` header. */
-  private def htmlRanges(req: Request[IO]): Option[List[MediaRangeAndQValue]] =
-    req.headers
-      .get[Accept]
-      .map(_.values.toList.filter(_.mediaRange match
-        case mediaType: MediaType => mediaType.mainType == "text" && mediaType.subType == "html"
-        case _ => false))
+  private object HtmlAcceptance:
+    def of(req: Request[IO]): HtmlAcceptance =
+      req.headers.get[Accept].map(_.values.toList) match
+        case None => Unnamed
+        case Some(accepted) =>
+          val (named, others) = accepted.partition(_.mediaRange match
+            case mediaType: MediaType =>
+              mediaType.mainType == "text" && mediaType.subType == "html"
+            case _ => false)
+          if named.exists(_.qValue.isAcceptable) then Named
+          else if named.isEmpty && others.exists(other =>
+              other.qValue.isAcceptable && other.mediaRange.satisfiedBy(MediaType.text.html)
+            )
+          then Unnamed
+          else Refused
 
   private def indexPage[A](req: Request[IO], dependencies: RouteDependencies[A]): IO[Response[IO]] =
     import dependencies.*
@@ -1076,8 +1070,10 @@ object MarcelServer:
       .flatMap(
         _.fold(NotFound())(index =>
           publicSite
-            .visit(req.uri.path.renderString)
-            .fold(IO.pure(index))(describedIndex(req, index, _, dependencies))
+            .flatMap(site => site.visit(req.uri.path.renderString).map(site -> _))
+            .fold(IO.pure(index))((site, visit) =>
+              describedIndex(req, index, site, visit, dependencies)
+            )
             .flatMap(
               revalidated(req, _, `Content-Type`(MediaType.text.html, Charset.`UTF-8`))
             )
@@ -1087,14 +1083,17 @@ object MarcelServer:
   private def describedIndex[A](
       req: Request[IO],
       index: RevisedBody,
+      site: PublicSite,
       visit: PublicPageVisit,
       dependencies: RouteDependencies[A]
   ): IO[RevisedBody] =
     import dependencies.*
     anonymousRows(dependencies)
-      .flatMap(rows => IO(publicSite.head(visit, rows, requestMessages(req, i18n))))
-      .map(head => RevisedBody.of(head.fold(PageHead.unlisted(index.body))(_.in(index.body))))
-      // The page itself still works without its description.
+      .flatMap(rows => IO(site.head(visit, rows, requestMessages(req, i18n))))
+      .map(head =>
+        RevisedBody.of(head.fold(PageHead.unlisted(index.body))(_.writeInto(index.body)))
+      )
+      // A failed description must not fail the page.
       .handleErrorWith(error =>
         MarcelLog
           .line(runtime.name, s"DescribedPage ${visit.path} failed to describe itself: $error")
@@ -2998,8 +2997,7 @@ object MarcelServer:
                       Some(presenceChannel),
                       i18nCatalogs,
                       servedIndex,
-                      opts.publicPages,
-                      opts.appPublicUrl
+                      PublicSite.of(opts.publicPages, opts.appPublicUrl)
                     )
                 )
               )

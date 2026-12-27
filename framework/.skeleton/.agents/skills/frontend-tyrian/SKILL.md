@@ -555,7 +555,7 @@ only hands it to the shell; call `urlFor` on `AppRoutes.table`.
   `Route[Page.OrderDetail](address)(build)(extract)`, where `extract`
   (`_.orderId`) reads the URL params back from the case. A case without
   fields is named by its singleton type:
-  `Route.static[Page.About.type]("/about")(Page.About)`, and likewise
+  `Route.static[Page.About.type](AppPaths.about)(Page.About)`, and likewise
   `urlFor[Page.About.type]` and `pageCase[Page.About.type]`.
 - A URL opens the first route it matches, so list a literal route before a
   parameterized one that could match it (`/orders/new` before
@@ -646,15 +646,21 @@ object ShopPages:
     case OrderDetail(orderId: String, model: Unit) extends Page[Unit], PublicPage
     case Account(model: Unit) extends Page[Unit], AuthedPage
 
+// An app writes these in shared/AppPaths.scala.
+object ShopPaths:
+  transparent inline def orders = "/orders"
+  transparent inline def orderDetail = "/orders" / arg[String]
+  transparent inline def account = "/account"
+
 object ShopRoutes:
   import ShopPages.Page
 
   val table = Routes[Page[Any]](
-    Route.static[Page.Orders]("/orders")(Page.Orders(())),
-    Route[Page.OrderDetail]("/orders" / arg[String])(orderId =>
+    Route.static[Page.Orders](ShopPaths.orders)(Page.Orders(())),
+    Route[Page.OrderDetail](ShopPaths.orderDetail)(orderId =>
       Page.OrderDetail(orderId, ())
     )(_.orderId),
-    Route.static[Page.Account]("/account")(Page.Account(()))
+    Route.static[Page.Account](ShopPaths.account)(Page.Account(()))
   )
 
 object ShopMenu:
@@ -711,6 +717,14 @@ declaration the server fills in the HTML a search engine or a link preview
 reads, serves `sitemap.xml` and `robots.txt`, and the browser tab follows the
 page's title. An app with no public pages leaves the list empty.
 
+Both entry points use the declaration. A new app already has this line in the
+`AppMain` object of `jvm/AppMain.scala` and in the `App` object of
+`js/App.scala`; an older app adds it to both:
+
+```scala
+override def publicPages: marcel.routes.PublicPages = AppPublicPages.all
+```
+
 <!-- compile-check -->
 ```scala
 import java.time.Instant
@@ -729,6 +743,7 @@ object Recipe extends MarcelEntityCompanion[Recipe]
 
 object RecipePaths:
   transparent inline def home = "/"
+  transparent inline def newRecipe = "/recipes/new"
   transparent inline def recipe = "/recipes" / arg[RefTo[Recipe]]
 
 object RecipePublicPages:
@@ -740,6 +755,7 @@ object RecipePublicPages:
         image = Some(PageImage.Asset("share.png"))
       )
     ),
+    UndescribedPage(RecipePaths.newRecipe),
     DescribedPage(RecipePaths.recipe)(recipe =>
       PageInfo(
         title = recipe.name,
@@ -753,6 +769,16 @@ object RecipePublicPages:
 - The function receives the row for `arg[RefTo[E]]` and for `entity[E]`, and
   the value itself for any other param. It is pure and sees nothing else, so
   put what the title needs on that entity.
+- A URL belongs to the first address in the list that fits it, as in the route
+  table. `/recipes/new` also fits `/recipes/:id`, so it is listed first, here
+  with `UndescribedPage(address)`: that page keeps the title of
+  `web/index.html`.
+- `marcel app verify` compares the list with `AppRoutes.table`.
+  `PUBLIC_PAGE_ROUTE_MISMATCH` names an address without a route, a page that
+  requires login, or a route whose URLs a described address would take.
+  `PUBLIC_PAGES_UNREADABLE` means an entry is not written in place inside
+  `PublicPages(...)`, and `PUBLIC_PAGES_NOT_CONNECTED` that `AppMain` or `App`
+  lacks the line above.
 - The app's own sentences come from `Copy`: `title = Message(Copy.homeTitle)`.
 - The server reads the row as an anonymous visitor. A row the read policy
   hides from that visitor gives no title, stays out of the sitemap and tells

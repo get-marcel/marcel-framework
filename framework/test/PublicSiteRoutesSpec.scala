@@ -1,21 +1,28 @@
 package marcel.test
 
 import cats.effect.{IO, Resource}
+import cats.syntax.all.*
+import io.circe.Encoder
+import io.circe.syntax.*
 import marcel.appaccess.DeclaredAccess
+import marcel.auth.{AuthConfig, AuthMiddleware, JwtCodec}
 import marcel.boot.*
 import marcel.core.*
 import marcel.effects.CommandPortRegistry
-import marcel.entity.StoredFileRef
+import marcel.entity.{StoredFileRef, User}
 import marcel.policy.*
 import marcel.read.TypedDb
 import marcel.routes.*
 import marcel.runtime.*
 import marcel.runtime.publication.{PageHead, ServedIndex}
+import marcel.runtime.store.EventStore
 import marcel.schema.*
 import marcel.server.*
-import marcel.values.UrlString
+import marcel.sync.SyncBootstrapRequest
+import marcel.values.{Email, UrlString}
 import munit.CatsEffectSuite
 import org.http4s.*
+import org.http4s.circe.CirceEntityCodec.circeEntityEncoder
 import org.http4s.headers.{Accept, `Content-Type`}
 import org.http4s.implicits.*
 import org.http4s.server.websocket.WebSocketBuilder2
@@ -24,6 +31,8 @@ import org.jsoup.nodes.Document
 import org.jsoup.parser.Parser
 
 import java.nio.file.Files as JFiles
+import java.time.Instant
+import scala.concurrent.duration.*
 import scala.jdk.CollectionConverters.*
 
 class PublicSiteRoutesSpec extends CatsEffectSuite:
@@ -32,24 +41,25 @@ class PublicSiteRoutesSpec extends CatsEffectSuite:
   private val publicUrl = AppPublicUrl.parse("https://cook.example/apps/book/").get
 
   private object RecipePolicy extends ReadPolicy[Any]:
-    type AuthContext = Unit
-    def buildAuthContext(actor: Option[marcel.entity.User])(using db: TypedDb[Any]): Unit = ()
-    def rules: ReadRules[Any, Unit] = ReadRules.unsafePartial[Any, Unit](
+    type AuthContext = Boolean
+    def buildAuthContext(actor: Option[User])(using db: TypedDb[Any]): Boolean = actor.isDefined
+    def rules: ReadRules[Any, Boolean] = ReadRules.unsafePartial[Any, Boolean](
       ReadRuleEntry.of(
-        ReadRule.unsafeOpaque[Any, Unit, Recipe](Invalidation.selfRowOnly, false)((row, _) =>
-          row.summary != "secret"
+        ReadRule.unsafeOpaque[Any, Boolean, Recipe](Invalidation.selfRowOnly, true)((row, access) =>
+          row.summary != "secret" || access.authContext
         )
       )
     )
 
-  private def viewerRows(recipes: Recipe*): ViewerRows[Unit] =
+  private def viewerRows(recipes: Recipe*): ViewerRows[Boolean] =
     RecipePolicy.viewerRows(
       None,
       TypedDb.detached[Any](rowsOf(recipes*)),
       Map(entityDef.name -> entityDef)
     )
 
-  private def site(declared: PublicPages = pages): PublicSite = PublicSite(declared, publicUrl)
+  private def site(declared: PublicPages = pages): PublicSite =
+    PublicSite.of(declared, publicUrl).get
 
   private def headAt(path: String, recipes: Recipe*): Option[PageHead] =
     site()
@@ -81,11 +91,13 @@ class PublicSiteRoutesSpec extends CatsEffectSuite:
     assertEquals(
       List(
         PageImage.Asset("share.png"),
+        PageImage.Asset("/previews/my photo.png"),
         PageImage.Stored(StoredFileRef.fromKey("covers/a b.png").fold(fail(_), identity)),
         PageImage.External(UrlString("https://cdn.example/x.png"))
       ).map(imageUrl),
       List(
         "https://cook.example/apps/book/assets/share.png",
+        "https://cook.example/apps/book/assets/previews/my%20photo.png",
         "https://cook.example/apps/book/__marcel/files/content/covers/a%20b.png",
         "https://cdn.example/x.png"
       ).map(Some(_))
@@ -109,8 +121,10 @@ class PublicSiteRoutesSpec extends CatsEffectSuite:
     )
 
   test("a sitemap past 50,000 URLs becomes an index of parts"):
-    val many = site(PublicPages((0 to 50000).map(n => DescribedPage(s"/p$n")(PageInfo("T", "D")))*))
-    val rows = viewerRows()
+    val many = site(
+      PublicPages(DescribedPage(Paths.recipe)(recipe => PageInfo(recipe.name, recipe.summary)))
+    )
+    val rows = viewerRows((0 to 50000).map(n => recipe(s"r$n", "Bread"))*)
     assertEquals(
       locations(many.sitemap(rows)),
       List(1, 2).map(n => s"https://cook.example/apps/book/sitemap-$n.xml")
@@ -119,7 +133,7 @@ class PublicSiteRoutesSpec extends CatsEffectSuite:
       List(0, 1, 2, 3).map(many.sitemapPart(_, rows).map(locations(_).size)),
       List(None, Some(50000), Some(1), None)
     )
-    assertEquals(site().sitemapPart(1, rows), None)
+    assertEquals(site().sitemapPart(1, viewerRows()), None)
 
   test("only a part's exact file name names a part"):
     assertEquals(
@@ -129,9 +143,33 @@ class PublicSiteRoutesSpec extends CatsEffectSuite:
       List(Some(2), None, None, None)
     )
 
-  private def app(declared: PublicPages): Resource[IO, HttpApp[IO]] =
+  private val secret = Array.fill[Byte](64)(7)
+  private val cook = User(
+    RefTo("01970000-0000-7000-8000-000000000001"),
+    Instant.EPOCH,
+    Instant.EPOCH,
+    Email.unsafe("cook@example.com"),
+    true,
+    PermissionScopes.empty
+  )
+  private def created(recipe: Recipe): Event =
+    Event.EntityCreated(
+      EventEnvelope(EventId(recipe.id.value), Instant.EPOCH, TxnId("seed")),
+      entityDef.name,
+      recipe.id.toRef,
+      recipe.asJson.asObject.get.toMap,
+      Version(1)
+    )
+
+  private def app(declared: PublicPages, recipes: Recipe*): Resource[IO, HttpApp[IO]] =
     for
       logPath <- Resource.eval(IO(JFiles.createTempFile("public-site-spec-", ".db")))
+      authConfig = AuthConfig(secret = secret)
+      _ <- Resource.eval(
+        EventStore
+          .open(logPath)
+          .use(_.append(AppAccessFixtures.memberEvents(cook) ++ recipes.map(created)).void)
+      )
       webDir <- Resource.eval(IO.blocking {
         val webDir = JFiles.createTempDirectory("public-site-spec-web-")
         val _ = JFiles.writeString(
@@ -143,23 +181,24 @@ class PublicSiteRoutesSpec extends CatsEffectSuite:
         webDir
       })
       runtime <- Runtime.create(
-        RuntimeOptions[Unit, Unit, Unit](
+        RuntimeOptions[Boolean, Unit, Unit](
           appPublicUrl = publicUrl,
           commandPorts = CommandPortRegistry(()),
           readPolicy = RecipePolicy,
-          authContextEncoder = io.circe.Encoder.encodeUnit,
+          authContextEncoder = Encoder.encodeBoolean,
+          authConfig = authConfig,
           dbPath = logPath,
           entities = List(entityDef),
           ports = ()
         )
       )
       ws <- Resource.eval(WebSocketBuilder2[IO])
-    yield MarcelServer
-      .routes(
+    yield AuthMiddleware(authConfig, runtime.currentDb)(
+      MarcelServer.routes(
         runtime,
         SchemaDoc(entities = Nil, commands = Nil, secrets = Nil, crons = Nil),
         RecipePolicy,
-        io.circe.Encoder.encodeUnit,
+        Encoder.encodeBoolean,
         Map(entityDef.name -> entityDef),
         access = DeclaredAccess.inviteOnly,
         scopeRegistry = ScopeRegistry.empty,
@@ -167,10 +206,9 @@ class PublicSiteRoutesSpec extends CatsEffectSuite:
         webDir = fs2.io.file.Path.fromNioPath(webDir),
         ws = ws,
         servedIndex = ServedIndex.Source(webDir, publicUrl),
-        publicPages = declared,
-        appPublicUrl = publicUrl
+        publicSite = PublicSite.of(declared, publicUrl)
       )
-      .orNotFound
+    ).orNotFound
 
   private def get(app: HttpApp[IO], uri: Uri, accept: Option[String] = None) =
     val request = accept
@@ -210,6 +248,53 @@ class PublicSiteRoutesSpec extends CatsEffectSuite:
         assertEquals(content(document, "meta[property=og:image]"), List("/old.png"))
         assertEquals(content(document, s"meta[name=${AppTitle.MetaName}]"), List("Cookbook"))
         assertEquals(content(document, "meta[name=robots]"), Nil)
+    }
+
+  test("pages and sitemap show a signed-in reader only what an anonymous visitor may read"):
+    val open = recipe("01980000-0000-7000-8000-000000000001", "Bread")
+    val hidden = recipe("01980000-0000-7000-8000-000000000002", "Mine", "secret")
+    def asCook(request: Request[IO]): Request[IO] =
+      val token = JwtCodec.sign(secret, cook.id, Instant.now(), 1.hour)
+      request.addCookie(AuthMiddleware.SessionCookieName, token)
+    app(pages, open, hidden).use { app =>
+      def body(request: Request[IO]): IO[String] =
+        app.run(request).flatMap(_.bodyText.compile.string)
+      def page(path: String): Request[IO] = Request(Method.GET, Uri.unsafeFromString(path))
+      val rows = Request[IO](Method.POST, uri"/__marcel/db?sync=2")
+        .withEntity(SyncBootstrapRequest(Set.empty, None, Set.empty).asJson)
+      for
+        readable <- List(rows, asCook(rows)).traverse(body)
+        titles <- List(open, hidden)
+          .map(row => page(s"/recipes/${row.id.value}"))
+          .flatMap(request => List(request, asCook(request)))
+          .traverse(body(_).map(html => Jsoup.parse(html).title))
+        sitemaps <- List(page("/sitemap.xml"), asCook(page("/sitemap.xml"))).traverse(body)
+      yield
+        assertEquals(readable.map(_.contains(hidden.name)), List(false, true))
+        assertEquals(titles, List("Bread", "Bread", "Cookbook", "Cookbook"))
+        assertEquals(
+          sitemaps.map(locations),
+          List.fill(2)(
+            List("", s"recipes/${open.id.value}", s"shown/${open.id.value}")
+              .map("https://cook.example/apps/book/" + _)
+          )
+        )
+    }
+
+  test("an undescribed sibling of a described page answers as if it were not declared"):
+    val declared = PublicPages(
+      UndescribedPage("/recipes/new"),
+      DescribedPage(Paths.recipe)(recipe => PageInfo(recipe.name, recipe.summary))
+    )
+    app(declared).use { app =>
+      for
+        robot <- get(app, uri"/recipes/new", Some("*/*"))
+        browser <- get(app, uri"/recipes/new", Some("text/html"))
+        plain <- get(app, uri"/other", Some("text/html"))
+      yield
+        assertEquals(robot._1, Status.NotFound)
+        assertEquals(browser, plain)
+        assertEquals(browser._1, Status.Ok)
     }
 
   test("a public page without its row loads the app and asks not to be listed"):
@@ -268,7 +353,8 @@ class PublicSiteRoutesSpec extends CatsEffectSuite:
         |<meta property="og:image:width" content="10"><meta name="twitter:title" content="Old">
         |<meta property="og:site_name" content="Site"></head>""".stripMargin
     val document = Jsoup.parse(
-      PageHead(None, None, "https://a.example/", Some("https://a.example/new.png")).in(index)
+      PageHead(None, None, "https://a.example/", Some("https://a.example/new.png"))
+        .writeInto(index)
     )
     assertEquals(content(document, "meta[property^=og:image]"), List("https://a.example/new.png"))
     assertEquals(content(document, "meta[name=twitter:card]"), List("summary_large_image"))

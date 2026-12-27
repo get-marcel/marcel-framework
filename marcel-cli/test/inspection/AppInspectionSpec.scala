@@ -267,7 +267,7 @@ class AppInspectionSpec extends FunSuite:
             "SharedRow" -> "shared/App.scala"
           )
         )
-        assertEquals(rules, RuleFindings(Right(Nil), Right(Nil), Right(Nil)))
+        assertEquals(rules, RuleFindings(Right(Nil), Right(Nil), Right(Nil), Right(Nil)))
       case other => fail(s"expected one combined snapshot, got $other")
     assertEquals(leftoverDestinations(root), Nil)
   }

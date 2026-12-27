@@ -27,6 +27,9 @@ object PublicPagesFixture:
   def rowsOf(recipes: Recipe*): RawDb =
     Map(entityDef.name -> recipes.map(row => row.id.toRef -> row.asJson.asObject.get.toMap).toMap)
 
+  def lookup(rows: RawDb)(key: RowKey): Option[EntityInstance] =
+    rows.get(key.entity).flatMap(_.get(key.ref))
+
   def recipe(id: String, name: String, summary: String = "Quick"): Recipe =
     Recipe(RefTo(id), Instant.EPOCH, Instant.EPOCH, name, summary)
 
@@ -55,7 +58,7 @@ class PublicPagesSpec extends FunSuite:
   private val rows = rowsOf(recipe("r1", "Bread"))
 
   private def titleAt(url: String): Option[String] =
-    pages.visit(url).flatMap(_.infoFrom(rows)).flatMap(_.titleIn(Messages.source))
+    pages.visit(url).flatMap(_.infoFrom(lookup(rows))).flatMap(_.titleIn(Messages.source))
 
   private def descriptionOf(text: String): Option[String] =
     PageInfo("Title", text).descriptionIn(Messages.source)
@@ -67,15 +70,21 @@ class PublicPagesSpec extends FunSuite:
       List("Hello, Ana!", "Bread", "Shown Bread", "Year 2026", "Bread 3", "1 Bread 2").map(Some(_))
     )
 
-  test("a visit names only the rows the page needs"):
-    assertEquals(
-      pages.visit("/pairs/r1/3").map(_.rowKeys),
-      Some(Set(RowKey(entityDef.name, Ref("r1"))))
-    )
-    assertEquals(pages.visit("/years/2026").map(_.rowKeys), Some(Set.empty[RowKey]))
+  test("a page reads only the rows its URL names"):
+    def keysRead(url: String): List[RowKey] =
+      val keys = List.newBuilder[RowKey]
+      val _ = pages
+        .visit(url)
+        .map(_.infoFrom { key =>
+          keys += key
+          lookup(rows)(key)
+        })
+      keys.result()
+    assertEquals(keysRead("/pairs/r1/3"), List(RowKey(entityDef.name, Ref("r1"))))
+    assertEquals(keysRead("/years/2026"), Nil)
 
   test("a page whose row is missing has no description of itself"):
-    assertEquals(pages.visit("/recipes/gone").map(_.infoFrom(rows)), Some(None))
+    assertEquals(pages.visit("/recipes/gone").map(_.infoFrom(lookup(rows))), Some(None))
 
   test("an undeclared or malformed URL is no public page"):
     assertEquals(List("/other", "/years/soon", "/recipes").flatMap(pages.visit), Nil)
@@ -88,7 +97,7 @@ class PublicPagesSpec extends FunSuite:
 
   test("fixed pages and single-row pages are listed, one path per row"):
     assertEquals(
-      pages.pages.flatMap(_.listedPaths(_ => List(Ref("a"), Ref("b")))),
+      pages.listedPaths(_ => List(Ref("a"), Ref("b"))),
       List("/", "/recipes/a", "/recipes/b", "/shown/a", "/shown/b")
     )
 
@@ -104,8 +113,51 @@ class PublicPagesSpec extends FunSuite:
     assertEquals(descriptionOf("x" * 301), Some("x" * 299 + "…"))
     assertEquals(descriptionOf("x" * 298 + "😀" + "x" * 9), Some("x" * 298 + "…"))
 
+  private val newRecipe = UndescribedPage("/recipes/new")
+  private val anyRecipe = DescribedPage(Paths.recipe)(recipe => PageInfo(recipe.name, ""))
+
+  test("an undescribed address keeps its URL from a later address that also fits it"):
+    val declared = PublicPages(newRecipe, anyRecipe)
+    assertEquals(declared.visit("/recipes/new").map(_.path), None)
+    assertEquals(declared.visit("/recipes/r1").map(_.path), Some("/recipes/r1"))
+    assertEquals(declared.listedPaths(_ => List(Ref("r1"))), List("/recipes/r1"))
+
+  test("an undescribed address takes one, two or three params"):
+    val declared = PublicPages(
+      UndescribedPage("/a" / arg[Int]),
+      UndescribedPage("/a" / arg[Int] / arg[Int]),
+      UndescribedPage("/a" / arg[Int] / arg[Int] / arg[Int]),
+      DescribedPage("/a" / arg[String])(PageInfo(_, "")),
+      DescribedPage("/a" / arg[String] / arg[String])((first, _) => PageInfo(first, "")),
+      DescribedPage("/a" / arg[String] / arg[String] / arg[String])((first, _, _) =>
+        PageInfo(first, "")
+      )
+    )
+    assertEquals(
+      List("/a/1", "/a/1/2", "/a/1/2/3", "/a/x", "/a/x/2", "/a/x/2/3")
+        .filter(declared.visit(_).isDefined),
+      List("/a/x", "/a/x/2", "/a/x/2/3")
+    )
+
+  test("a declaration that describes no page is empty"):
+    assertEquals(
+      List(PublicPages.none, PublicPages(newRecipe), PublicPages(anyRecipe)).map(_.isEmpty),
+      List(true, true, false)
+    )
+
+  test("a literal address an earlier one takes is refused"):
+    def refusal(entries: PublicPageEntry*): String =
+      intercept[IllegalArgumentException](PublicPages(entries*)).getMessage
+    val expected =
+      "PublicPages: an earlier address takes /recipes/new. List /recipes/new before it."
+    assertEquals(refusal(anyRecipe, newRecipe), expected)
+    assertEquals(refusal(newRecipe, UndescribedPage("/recipes/new")), expected)
+
   test("an address the app server owns is refused"):
     val refusal = intercept[IllegalArgumentException](
       PublicPages(DescribedPage("/auth/welcome")(PageInfo("Title", "Text")))
     )
-    assert(refusal.getMessage.contains("/auth"), refusal.getMessage)
+    assertEquals(
+      refusal.getMessage,
+      "PublicPages: an address cannot start with /auth, which the app server owns."
+    )

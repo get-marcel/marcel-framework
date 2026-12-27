@@ -1,0 +1,145 @@
+package marcel.cli.inspection.rules
+
+import java.nio.file.{Files, Path}
+import marcel.cli.inspection.*
+import marcel.cli.report.*
+import marcel.cli.scaffold.{FrameworkJars, ScaffoldFixtures}
+import marcel.cli.workspace.WorkspaceLayout
+import munit.FunSuite
+import scala.concurrent.duration.*
+
+class PublicPagesRuleSpec extends FunSuite:
+  override val munitTimeout: Duration = 10.minutes
+
+  private val paths =
+    """package app
+      |import marcel.routes.*
+      |object AppPaths:
+      |  transparent inline def newRecipe = "/recipes/new"
+      |  transparent inline def recipe = "/recipes" / arg[String]
+      |  transparent inline def account = "/account"
+      |  transparent inline def forgotten = "/forgotten"
+      |""".stripMargin
+
+  private val routes =
+    """//> using target.platform scala-js
+      |package app
+      |import marcel.policy.*
+      |import marcel.routes.*
+      |enum Page:
+      |  case NewRecipe() extends Page, PublicPage
+      |  case Recipe(slug: String) extends Page, PublicPage
+      |  case Account() extends Page, AuthedPage
+      |object AppRoutes:
+      |  val table = Routes[Page](
+      |    Route.static[Page.NewRecipe](AppPaths.newRecipe)(Page.NewRecipe()),
+      |    Route[Page.Recipe](AppPaths.recipe)(slug => Page.Recipe(slug))(_.slug),
+      |    Route.static[Page.Account](AppPaths.account)(Page.Account())
+      |  )
+      |""".stripMargin
+
+  private def declaration(name: String, entries: String): String =
+    s"object $name:\n  val all: PublicPages = PublicPages($entries)\n"
+
+  private val recipe = "DescribedPage(AppPaths.recipe)(slug => PageInfo(slug, slug))"
+
+  /** The findings of each declaration, all compiled in one app. */
+  private def routeFindings(declarations: (String, String)*): Map[String, List[Diagnostic]] =
+    val workspace = WorkspaceLayout(Files.createTempDirectory("marcel-public-pages"))
+    FrameworkJars.renderDevProject(workspace.root)
+    val source = "package app\nimport marcel.routes.*\n" +
+      declarations.map(declaration).mkString
+    AppWorkspace.write(workspace, "shared/AppPaths.scala", paths)
+    AppWorkspace.write(workspace, "shared/AppPublicPages.scala", source)
+    AppWorkspace.write(workspace, "js/AppRoutes.scala", routes)
+    val findings = AppInspection
+      .inspectScalaJsPlatform(workspace)
+      .fold(
+        failure => fail(s"inspection failed: $failure"),
+        app => AppWorkspace.ran(app.publicPages)
+      )
+    val lines = source.linesIterator.toVector
+    findings.groupBy { finding =>
+      val line = finding.source.fold(fail(s"no source: $finding"))(_.line)
+      lines.take(line).reverseIterator.collectFirst { case s"object $name:" => name }.getOrElse("")
+    }
+
+  test("a declaration is held to the route table's addresses, order and login") {
+    val findings = routeFindings(
+      "Complete" -> s"UndescribedPage(AppPaths.newRecipe), $recipe",
+      "Empty" -> "",
+      "Captures" -> recipe,
+      "WithoutRoute" -> """DescribedPage(AppPaths.forgotten)(PageInfo("Title", "Text"))""",
+      "BehindLogin" -> """DescribedPage(AppPaths.account)(PageInfo("Title", "Text"))""",
+      "Spread" -> "List.empty[PublicPageEntry]*"
+    )
+    assertEquals(
+      findings.view.mapValues(_.map(finding => finding.code -> finding.message)).toMap,
+      Map[String, List[(DiagnosticCode, String)]](
+        "Captures" -> List(
+          InspectionCode.PublicPageRouteMismatch ->
+            ("/recipes/:param also fits URLs of the route /recipes/new, which would show this " +
+              "page's data")
+        ),
+        "WithoutRoute" -> List(
+          InspectionCode.PublicPageRouteMismatch -> "no route has the address /forgotten"
+        ),
+        "BehindLogin" -> List(
+          InspectionCode.PublicPageRouteMismatch ->
+            "the page at /account requires login, so no visitor can open what it describes"
+        ),
+        "Spread" -> List(
+          InspectionCode.PublicPagesUnreadable ->
+            "a public page is not written in place, so it cannot be compared with the route table"
+        )
+      )
+    )
+  }
+
+  private def skeletonWithPublicHome(): WorkspaceLayout =
+    val workspace = WorkspaceLayout(Files.createTempDirectory("marcel-public-pages-skeleton"))
+    ScaffoldFixtures.copyTree(Path.of("framework/.skeleton"), workspace.root)
+    FrameworkJars.renderDevProject(workspace.root)
+    val declarationPath = workspace.resolve("shared/AppPublicPages.scala")
+    val lines = Files.readString(declarationPath).linesIterator.toVector
+    val start = lines.indexWhere(_.contains("// DescribedPage(AppPaths.home)"))
+    val end = lines.indexWhere(_.trim == "// ),", start)
+    assert(start >= 0 && end > start, lines.mkString("\n"))
+    val example = lines.slice(start, end + 1).map(_.replaceFirst("// ", ""))
+    Files.writeString(
+      declarationPath,
+      (lines.take(start) ++ example ++ lines.drop(end + 1))
+        .mkString("\n")
+        .replace("import marcel.routes.*", "import marcel.i18n.*\nimport marcel.routes.*")
+    ): Unit
+    workspace
+
+  private def publicPageFindings(workspace: WorkspaceLayout): List[(DiagnosticCode, String)] =
+    AppInspection
+      .inspect(workspace)
+      .fold(
+        failure => fail(s"inspection failed: $failure"),
+        app => AppWorkspace.ran(app.rules.publicPages)
+      )
+      .map(finding => finding.code -> finding.path)
+
+  test("the skeleton's own example passes, and must stay connected to both entry points") {
+    val workspace = skeletonWithPublicHome()
+    assertEquals(publicPageFindings(workspace), Nil)
+
+    List("jvm/AppMain.scala", "js/App.scala").foreach { file =>
+      val path = workspace.resolve(file)
+      val source = Files.readString(path)
+      val disconnected =
+        source.linesIterator.filterNot(_.contains("def publicPages")).mkString("\n")
+      assertNotEquals(disconnected, source.stripTrailing)
+      Files.writeString(path, disconnected): Unit
+    }
+    assertEquals(
+      publicPageFindings(workspace),
+      List[(DiagnosticCode, String)](
+        InspectionCode.PublicPagesNotConnected -> "jvm/AppMain.scala",
+        InspectionCode.PublicPagesNotConnected -> "js/App.scala"
+      )
+    )
+  }

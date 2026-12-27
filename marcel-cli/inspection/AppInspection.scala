@@ -1,6 +1,7 @@
 package marcel.cli.inspection
 
 import cats.data.NonEmptyList
+import cats.syntax.all.*
 import marcel.cli.compile.*
 import marcel.cli.inspection.inventory.*
 import marcel.cli.inspection.readers.*
@@ -15,7 +16,7 @@ import scala.tasty.inspector.{Inspector, Tasty, TastyInspector}
 import scala.util.control.NonFatal
 
 enum InspectionPass:
-  case ContractInventory, ApiCardFacts, EffectBoundary, DomainWrites, FrontendBoundary
+  case ContractInventory, ApiCardFacts, EffectBoundary, DomainWrites, FrontendBoundary, PublicPages
 
 enum InspectionStage:
   case VersionCheck
@@ -88,7 +89,8 @@ type PassOutcome[A] = Either[InspectionFailure.ToolFailed, A]
 final case class RuleFindings(
     effectBoundary: PassOutcome[List[Diagnostic]],
     frontendBoundary: PassOutcome[List[Diagnostic]],
-    domainWrites: PassOutcome[List[Diagnostic]]
+    domainWrites: PassOutcome[List[Diagnostic]],
+    publicPages: PassOutcome[List[Diagnostic]]
 )
 
 final case class InspectedApp(
@@ -107,7 +109,12 @@ object AppInspection:
       scalaJs <- inspectScalaJsPlatform(workspace)
     yield InspectedApp(
       SourceRootOwnership.inspected(jvm.contract, scalaJs.contract),
-      RuleFindings(jvm.effectBoundary, scalaJs.frontendBoundary, jvm.domainWrites)
+      RuleFindings(
+        jvm.effectBoundary,
+        scalaJs.frontendBoundary,
+        jvm.domainWrites,
+        List(jvm.publicPages, scalaJs.publicPages).flatSequence
+      )
     )
 
   def inspectJvm(workspace: WorkspaceLayout): Either[InspectionFailure, InspectedJvm] =
@@ -121,12 +128,14 @@ object AppInspection:
       contract: AppContractSnapshot,
       cardFacts: PassOutcome[ApiCardFacts],
       effectBoundary: PassOutcome[List[Diagnostic]],
-      domainWrites: PassOutcome[List[Diagnostic]]
+      domainWrites: PassOutcome[List[Diagnostic]],
+      publicPages: PassOutcome[List[Diagnostic]]
   )
 
   private[cli] final case class ScalaJsPlatform(
       contract: AppContractSnapshot,
-      frontendBoundary: PassOutcome[List[Diagnostic]]
+      frontendBoundary: PassOutcome[List[Diagnostic]],
+      publicPages: PassOutcome[List[Diagnostic]]
   )
 
   private[cli] def inspectJvmPlatform(
@@ -151,14 +160,21 @@ object AppInspection:
       InspectionPass.DomainWrites,
       DomainWriteRule.Collector(workspace, sources)
     )
+    val publicPages =
+      GuardedPass(platform, InspectionPass.PublicPages, PublicPagesRule.Collector(sources))
     for
-      _ <- read(workspace, platform, List(contract, cardFacts, effectBoundary, domainWrites))
+      _ <- read(
+        workspace,
+        platform,
+        List(contract, cardFacts, effectBoundary, domainWrites, publicPages)
+      )
       snapshot <- contract.decoded(contract.pass.result)
     yield JvmPlatform(
       snapshot,
       cardFacts.outcome(cardFacts.pass.result),
       effectBoundary.outcome(effectBoundary.pass.result),
-      domainWrites.outcome(domainWrites.pass.result)
+      domainWrites.outcome(domainWrites.pass.result),
+      publicPages.outcome(publicPages.pass.result)
     )
 
   private[cli] def inspectScalaJsPlatform(
@@ -176,10 +192,16 @@ object AppInspection:
       InspectionPass.FrontendBoundary,
       FrontendBoundaryRule.Collector(sources)
     )
+    val publicPages =
+      GuardedPass(platform, InspectionPass.PublicPages, PublicPagesRule.Collector(sources))
     for
-      _ <- read(workspace, platform, List(contract, frontendBoundary))
+      _ <- read(workspace, platform, List(contract, frontendBoundary, publicPages))
       snapshot <- contract.decoded(contract.pass.result)
-    yield ScalaJsPlatform(snapshot, frontendBoundary.outcome(frontendBoundary.pass.result))
+    yield ScalaJsPlatform(
+      snapshot,
+      frontendBoundary.outcome(frontendBoundary.pass.result),
+      publicPages.outcome(publicPages.pass.result)
+    )
 
   private[cli] def read(
       workspace: WorkspaceLayout,

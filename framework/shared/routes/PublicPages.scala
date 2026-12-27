@@ -1,6 +1,6 @@
 package marcel.routes
 
-import marcel.core.{EntityDef, EntityName, RawDb, Ref, RefTo}
+import marcel.core.{EntityDef, EntityInstance, EntityName, RawDb, Ref, RefTo}
 import marcel.entity.StoredFileRef
 import marcel.i18n.{Message, Messages}
 import marcel.policy.RowKey
@@ -22,7 +22,7 @@ enum PageImage:
 /** What search engines, link previews and the browser tab show for one page.
   *
   * Runs of whitespace become one space, and a description is cut at 300 characters. A blank title
-  * falls back to the one in `web/index.html`.
+  * or description falls back to the one in `web/index.html`.
   */
 final case class PageInfo(
     title: PageText,
@@ -59,29 +59,37 @@ object PageInfo:
   * the value itself.
   */
 sealed trait PageSubject[O, T]:
-  private[marcel] def rowKey(param: O): Option[RowKey]
-  private[marcel] def resolve(param: O, rows: RawDb): Option[T]
+  private[marcel] def resolve(param: O, readRow: RowKey => Option[EntityInstance]): Option[T]
 
-  /** The entity whose every row has a page; `None` when the values cannot be listed. */
-  private[marcel] def listedEntity: Option[EntityName]
-  private[marcel] def paramFor(ref: Ref): O
+  /** `None` when the sitemap cannot list the values the param takes. */
+  private[marcel] def listing: Option[RowListing[O]]
+
+/** An entity whose every row has a page, and the URL param that names one. */
+private[marcel] final case class RowListing[O](entity: EntityName, paramFor: Ref => O)
 
 private[routes] trait PlainPageSubject:
   given plainValue[A]: PageSubject[A, A] with
-    private[marcel] def rowKey(param: A): Option[RowKey] = None
-    private[marcel] def resolve(param: A, rows: RawDb): Option[A] = Some(param)
-    private[marcel] def listedEntity: Option[EntityName] = None
-    private[marcel] def paramFor(ref: Ref): A =
-      throw new IllegalStateException("a plain URL param names no row")
+    private[marcel] def resolve(param: A, readRow: RowKey => Option[EntityInstance]): Option[A] =
+      Some(param)
+    private[marcel] def listing: Option[RowListing[A]] = None
 
 object PageSubject extends PlainPageSubject:
   given namedRow[E](using entityDef: EntityDef[E]): PageSubject[RefTo[E], E] with
-    private[marcel] def rowKey(param: RefTo[E]): Option[RowKey] =
-      Some(RowKey(entityDef.name, param.toRef))
-    private[marcel] def resolve(param: RefTo[E], rows: RawDb): Option[E] =
-      rows.find(entityDef, param.toRef)
-    private[marcel] def listedEntity: Option[EntityName] = Some(entityDef.name)
-    private[marcel] def paramFor(ref: Ref): RefTo[E] = RefTo[E](ref.value)
+    private[marcel] def resolve(
+        param: RefTo[E],
+        readRow: RowKey => Option[EntityInstance]
+    ): Option[E] =
+      val ref = param.toRef
+      readRow(RowKey(entityDef.name, ref)).flatMap { row =>
+        val rows: RawDb = Map(entityDef.name -> Map(ref -> row))
+        rows.find(entityDef, ref)
+      }
+    private[marcel] def listing: Option[RowListing[RefTo[E]]] =
+      Some(RowListing(entityDef.name, ref => RefTo[E](ref.value)))
+
+/** One address in [[PublicPages]]. */
+sealed trait PublicPageEntry:
+  private[routes] def pattern: UrlPattern
 
 /** A page anyone may open, with what the server and the browser tab say about it.
   *
@@ -96,36 +104,27 @@ object PageSubject extends PlainPageSubject:
   * readable row; other pages work but are not listed.
   */
 final class DescribedPage private (
-    pattern: UrlPattern,
+    private[routes] val pattern: UrlPattern,
     subjects: List[PageSubject[Any, Any]],
     info: List[Any] => PageInfo
-):
-  private[routes] def segments: List[UrlSeg] = pattern.segments
+) extends PublicPageEntry:
+  private[routes] def visit(params: List[Any]): PublicPageVisit =
+    PublicPageVisit(
+      path = pattern.render(params),
+      infoFrom = readRow =>
+        subjects
+          .zip(params)
+          .foldLeft(Option(Vector.empty[Any])) { case (resolved, (subject, param)) =>
+            resolved.flatMap(values => subject.resolve(param, readRow).map(values :+ _))
+          }
+          .map(values => info(values.toList))
+    )
 
-  private[marcel] def visit(urlSegments: List[String]): Option[PublicPageVisit] =
-    pattern
-      .parse(urlSegments)
-      .map(params =>
-        PublicPageVisit(
-          path = pattern.render(params),
-          rowKeys = subjects.zip(params).flatMap(_.rowKey(_)).toSet,
-          infoFrom = rows =>
-            subjects
-              .zip(params)
-              .foldLeft(Option(Vector.empty[Any])) { case (resolved, (subject, param)) =>
-                resolved.flatMap(values => subject.resolve(param, rows).map(values :+ _))
-              }
-              .map(values => info(values.toList))
-        )
-      )
-
-  private[marcel] def listedPaths(refsOf: EntityName => List[Ref]): List[String] =
-    subjects match
+  private[routes] def listedPaths(refsOf: EntityName => List[Ref]): List[String] =
+    subjects.map(_.listing) match
       case Nil => List(pattern.render(Nil))
-      case List(subject) =>
-        subject.listedEntity.toList
-          .flatMap(refsOf)
-          .map(ref => pattern.render(List(subject.paramFor(ref))))
+      case List(Some(listing)) =>
+        refsOf(listing.entity).map(ref => pattern.render(List(listing.paramFor(ref))))
       case _ => Nil
 
 object DescribedPage:
@@ -174,40 +173,83 @@ object DescribedPage:
   private def erased(subject: PageSubject[?, ?]): PageSubject[Any, Any] =
     subject.asInstanceOf[PageSubject[Any, Any]]
 
-/** One URL that a [[DescribedPage]] owns. `infoFrom` needs only the rows `rowKeys` names, and is
-  * `None` when one is missing.
+/** A page that keeps the app's own title although a later described address also fits its URL.
+  *
+  * {{{
+  * UndescribedPage(AppPaths.newRecipe), // "/recipes/new"
+  * DescribedPage(AppPaths.recipe)(recipe => PageInfo(recipe.name, recipe.summary))
+  * }}}
   */
+final class UndescribedPage private (private[routes] val pattern: UrlPattern)
+    extends PublicPageEntry
+
+object UndescribedPage:
+  def apply(
+      address: String | Pattern1[?, ?] | Pattern2[?, ?, ?, ?] | Pattern3[?, ?, ?, ?, ?, ?]
+  ): UndescribedPage =
+    val segments = address match
+      case path: String => UrlSeg.lits(path)
+      case pattern: Pattern1[?, ?] => pattern.segs
+      case pattern: Pattern2[?, ?, ?, ?] => pattern.segs
+      case pattern: Pattern3[?, ?, ?, ?, ?, ?] => pattern.segs
+    new UndescribedPage(UrlPattern(segments))
+
+/** One URL of a [[DescribedPage]]; `infoFrom` is `None` when a row the URL names is missing. */
 private[marcel] final case class PublicPageVisit(
     path: String,
-    rowKeys: Set[RowKey],
-    infoFrom: RawDb => Option[PageInfo]
+    infoFrom: (RowKey => Option[EntityInstance]) => Option[PageInfo]
 )
 
-/** The app's public pages. A URL belongs to the first page whose address matches it, as in the
-  * route table, so keep the same order.
+/** The app's public pages. A URL belongs to the first entry whose address fits it, as in the route
+  * table: list a literal address before one with a param in the same place.
   */
-final class PublicPages private (private[marcel] val pages: List[DescribedPage]):
-  private[marcel] def isEmpty: Boolean = pages.isEmpty
+final class PublicPages private (entries: List[PublicPageEntry]):
+  private def described: List[DescribedPage] = entries.collect { case page: DescribedPage => page }
+
+  private[marcel] def isEmpty: Boolean = described.isEmpty
 
   /** The page at a path relative to the app's base; the query and fragment are ignored. */
   private[marcel] def visit(url: String): Option[PublicPageVisit] =
-    val segments = Routes.splitPath(Routes.pathOf(url))
-    pages.iterator.flatMap(_.visit(segments)).nextOption()
+    entryAt(Routes.pathOf(url)).collect { case (page: DescribedPage, params) => page.visit(params) }
+
+  private[marcel] def listedPaths(refsOf: EntityName => List[Ref]): List[String] =
+    described.flatMap(_.listedPaths(refsOf)).distinct
+
+  private def entryAt(path: String): Option[(PublicPageEntry, List[Any])] =
+    val segments = Routes.splitPath(path)
+    entries.iterator
+      .flatMap(entry => entry.pattern.parse(segments).map(entry -> _))
+      .nextOption()
 
 object PublicPages:
   val none: PublicPages = new PublicPages(Nil)
 
-  /** Refuses an address under a path the app server owns: no page can open there. */
-  def apply(pages: DescribedPage*): PublicPages =
-    pages.foreach(page =>
-      page.segments.headOption
-        .collect { case UrlSeg.Lit(literal) => literal }
-        .flatMap(ReservedNamespace.named)
-        .foreach(namespace =>
-          throw new IllegalArgumentException(
-            s"PublicPages: an address cannot start with /${namespace.segment}, which the app " +
-              "server owns."
-          )
+  /** Refuses an address under a path the app server owns, and one without params that an earlier
+    * address takes: no URL reaches either.
+    */
+  def apply(entries: PublicPageEntry*): PublicPages =
+    val pages = new PublicPages(entries.toList)
+    entries.foreach { entry =>
+      refuseReserved(entry)
+      refuseTaken(entry, pages)
+    }
+    pages
+
+  private def refuseReserved(entry: PublicPageEntry): Unit =
+    entry.pattern.segments.headOption
+      .collect { case UrlSeg.Lit(literal) => literal }
+      .flatMap(ReservedNamespace.named)
+      .foreach(namespace =>
+        throw new IllegalArgumentException(
+          s"PublicPages: an address cannot start with /${namespace.segment}, which the app " +
+            "server owns."
         )
-    )
-    new PublicPages(pages.toList)
+      )
+
+  private def refuseTaken(entry: PublicPageEntry, pages: PublicPages): Unit =
+    if entry.pattern.holes.isEmpty then
+      val path = entry.pattern.render(Nil)
+      if pages.entryAt(path).exists((owner, _) => owner ne entry) then
+        throw new IllegalArgumentException(
+          s"PublicPages: an earlier address takes $path. List $path before it."
+        )

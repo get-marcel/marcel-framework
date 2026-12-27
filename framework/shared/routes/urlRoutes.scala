@@ -162,12 +162,11 @@ object PageCase:
   @publicInBinary private[marcel] def apply(entry: RouteEntry[Any]): PageCase =
     entry.caseIdentity
 
-/** Reads one URL shape's params from a path, and writes them back. */
 private[marcel] final class UrlPattern(val segments: List[UrlSeg]):
   def holes: List[UrlHole[Any, Any]] =
     segments.collect { case UrlSeg.Hole(hole) => hole.asInstanceOf[UrlHole[Any, Any]] }
 
-  /** The params of a path split by [[Routes.splitPath]]; `None` when it has another shape. */
+  /** Takes [[Routes.splitPath]] segments; `None` for another shape. */
   def parse(urlSegments: List[String]): Option[List[Any]] =
     if urlSegments.lengthCompare(segments.length) != 0 then None
     else

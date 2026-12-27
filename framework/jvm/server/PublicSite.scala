@@ -1,27 +1,25 @@
 package marcel.server
 
-import marcel.core.{EntityName, RawDb, Ref}
+import marcel.codec.PercentEncoding
+import marcel.core.{EntityName, Ref}
 import marcel.i18n.Messages
 import marcel.native.StoredFileRoute
 import marcel.entity.StoredFileRef
-import marcel.policy.{RowKey, ViewerRows}
+import marcel.policy.ViewerRows
 import marcel.routes.{PageImage, PublicPages, PublicPageVisit}
 import marcel.runtime.publication.PageHead
 
 import java.io.StringWriter
 import javax.xml.stream.{XMLOutputFactory, XMLStreamWriter}
 
-/** What the server tells search engines and link previews about the declared public pages. */
-private[marcel] final class PublicSite(pages: PublicPages, publicUrl: AppPublicUrl):
-
-  def isEmpty: Boolean = pages.isEmpty
+private[marcel] final class PublicSite private (pages: PublicPages, publicUrl: AppPublicUrl):
 
   def visit(path: String): Option[PublicPageVisit] = pages.visit(path)
 
-  /** `None` when a row the URL names is missing or not readable by this visitor. */
+  /** `None` when a row the URL names is missing or not readable. */
   def head(visit: PublicPageVisit, rows: ViewerRows[?], messages: Messages): Option[PageHead] =
     visit
-      .infoFrom(readableRows(visit.rowKeys, rows))
+      .infoFrom(rows.row)
       .map(info =>
         PageHead(
           title = info.titleIn(messages),
@@ -55,21 +53,15 @@ private[marcel] final class PublicSite(pages: PublicPages, publicUrl: AppPublicU
   private def sitemapParts(rows: ViewerRows[?]): List[List[String]] =
     def refsOf(entity: EntityName): List[Ref] =
       rows.matching(entity, _ => true).keys.toList.sortBy(_.value)
-    pages.pages
-      .flatMap(_.listedPaths(refsOf))
-      .distinct
+    pages
+      .listedPaths(refsOf)
       .map(absolute)
       .grouped(PublicSite.UrlsPerSitemap)
       .toList
 
-  private def readableRows(keys: Set[RowKey], rows: ViewerRows[?]): RawDb =
-    keys.toList
-      .flatMap(key => rows.row(key).map(key -> _))
-      .groupMap((key, _) => key.entity)((key, row) => key.ref -> row)
-      .map((entity, found) => entity -> found.toMap)
-
   private def imageUrl(image: PageImage): String = image match
-    case PageImage.Asset(path) => absolute(s"/assets/${path.stripPrefix("/")}")
+    case PageImage.Asset(path) =>
+      absolute(s"/assets/${PercentEncoding.encodePath(path.stripPrefix("/"))}")
     case PageImage.Stored(file) =>
       absolute(StoredFileRoute.contentUrl(s"/${StoredFileRoute.Mount}", StoredFileRef.keyOf(file)))
     case PageImage.External(url) => url.value
@@ -77,6 +69,9 @@ private[marcel] final class PublicSite(pages: PublicPages, publicUrl: AppPublicU
   private def absolute(path: String): String = s"${publicUrl.root}${path.stripPrefix("/")}"
 
 private[marcel] object PublicSite:
+  def of(pages: PublicPages, publicUrl: AppPublicUrl): Option[PublicSite] =
+    Option.unless(pages.isEmpty)(PublicSite(pages, publicUrl))
+
   val SitemapPath = "/sitemap.xml"
 
   // The sitemap protocol's limit for one file.

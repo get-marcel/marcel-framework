@@ -86,7 +86,7 @@ Links are typed values. The route table lives in its own object, each entry name
 <code>Page</code> case it opens, and <code>urlFor</code> builds a link to that case from the route's
 URL parameters, checked by the compiler. Think of it as a typed router where a renamed route or a
 wrong parameter type is a compile error rather than a dead link. A case without fields is named by
-its singleton type: <code>Route.static[Page.About.type]("/about")(Page.About)</code> and
+its singleton type: <code>Route.static[Page.About.type](AppPaths.about)(Page.About)</code> and
 <code>urlFor[Page.About.type]</code>.
 </p>
 
@@ -142,6 +142,8 @@ reads that row as an anonymous visitor and writes the result into the HTML, so s
 link previews get it without running JavaScript; it also serves <code>sitemap.xml</code> and
 <code>robots.txt</code> from the same list. The browser changes the tab title from the same
 declaration as pages change. The content of the page is still drawn by the browser.
+<code>marcel app verify</code> refuses a listed address that has no route, that requires login, or
+that would also describe another route's URLs (<code>PUBLIC_PAGE_ROUTE_MISMATCH</code>).
 </p>
 
 <p>

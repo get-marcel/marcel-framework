@@ -1,5 +1,5 @@
 package marcel.routes
 
-/** Where the server keeps `web/index.html`'s own title when it serves a page's title instead. */
+/** Meta holding the app's own title when a page's title replaces it. */
 private[marcel] object AppTitle:
   val MetaName = "marcel-app-title"

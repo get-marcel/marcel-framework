@@ -198,9 +198,10 @@ object RoutesMacro:
       RoutePatterns.of(entry) match
         case None =>
           report.error(
-            s"Routes[$pageName]: write this route inside Routes(...) with its path as string " +
-              "literals and arg[...] holes, so the compiler can check it against the paths " +
-              "the app server owns.",
+            s"Routes[$pageName]: write this route inside Routes(...), with its path as a " +
+              "`transparent inline def` of shared/AppPaths.scala or as string literals and " +
+              "arg[...] holes in place, so the compiler can check it against the paths the app " +
+              "server owns.",
             entry.pos
           )
         case Some(segments) =>
@@ -216,12 +217,12 @@ object RoutesMacro:
             )
     )
 
-private enum PatternSegment:
+private[marcel] enum PatternSegment:
   case Literal(value: String)
   // `accepts` and `finiteValues` take a segment as a URL spells it.
   case Hole(accepts: String => Boolean, finiteValues: Option[Set[String]])
 
-private object RoutePatterns:
+private[marcel] object RoutePatterns:
   def of(using q: Quotes)(entry: q.reflect.Term): Option[List[PatternSegment]] =
     pathArgument(entry).flatMap(segmentsOf)
 
@@ -229,9 +230,8 @@ private object RoutePatterns:
     case PatternSegment.Literal(value) => value == "." || value == ".."
     case PatternSegment.Hole(_, _) => false
 
-  def isShadowed(earlier: List[PatternSegment], later: List[PatternSegment]): Boolean =
-    val positions = earlier.zip(later)
-    val canMatchSameUrl = earlier.lengthCompare(later) == 0 && positions.forall {
+  def canMatchSameUrl(first: List[PatternSegment], second: List[PatternSegment]): Boolean =
+    first.lengthCompare(second) == 0 && first.zip(second).forall {
       case (PatternSegment.Literal(first), PatternSegment.Literal(second)) => first == second
       case (PatternSegment.Literal(literal), PatternSegment.Hole(accepts, _)) =>
         accepts(PercentEncoding.encode(literal))
@@ -243,6 +243,9 @@ private object RoutePatterns:
         values.exists(accepts)
       case (PatternSegment.Hole(_, None), PatternSegment.Hole(_, None)) => true
     }
+
+  def isShadowed(earlier: List[PatternSegment], later: List[PatternSegment]): Boolean =
+    val positions = earlier.zip(later)
     val isEarlierMoreSpecific =
       positions.exists {
         case (PatternSegment.Literal(_), PatternSegment.Hole(_, _)) => true
@@ -251,7 +254,7 @@ private object RoutePatterns:
         case (PatternSegment.Hole(_, _), PatternSegment.Literal(_)) => false
         case _ => true
       }
-    canMatchSameUrl && !isEarlierMoreSpecific
+    canMatchSameUrl(earlier, later) && !isEarlierMoreSpecific
 
   def reservedNamespaceOf(segments: List[PatternSegment]): Option[ReservedNamespace] =
     segments.headOption.flatMap {
@@ -290,7 +293,7 @@ private object RoutePatterns:
       case Select(qualifier, _) => pathArgument(qualifier)
       case _ => None
 
-  private def segmentsOf(using q: Quotes)(path: q.reflect.Term): Option[List[PatternSegment]] =
+  def segmentsOf(using q: Quotes)(path: q.reflect.Term): Option[List[PatternSegment]] =
     import q.reflect.*
     val holeSpecSymbol = TypeRepr.of[HoleSpec[?, ?]].typeSymbol
     val slashes = Symbol.requiredMethod("marcel.routes./") :: List(

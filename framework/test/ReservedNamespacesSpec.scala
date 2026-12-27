@@ -22,8 +22,13 @@ class ReservedNamespacesSpec extends FunSuite:
   private val dslRoute = """(?:GET|POST|PUT|PATCH|DELETE) -> Root\s*/\s*"([^"]+)"""".r
   private val prefixRoute = """renderString\.startsWith\("/([^"/]+)/""".r
 
-  /** Crawlers look for these at the app's base, whatever the app routes. */
-  private val crawlerFiles = Set("robots.txt", "sitemap.xml")
+  private val extractorRoute =
+    """(?:GET|POST|PUT|PATCH|DELETE) -> Root\s*/\s*([A-Z][\w.]*)\(""".r
+
+  private val sampleSegments = Map("PublicSite.PartNumber" -> "sitemap-1.xml")
+
+  // Crawlers look for these at the app's base, whatever the app routes.
+  private val crawlerFiles = Set("robots.txt", "sitemap.xml", "sitemap-1.xml")
 
   private def firstSegment(path: String): String = Routes.splitPath(path).head
 
@@ -40,6 +45,9 @@ class ReservedNamespacesSpec extends FunSuite:
 
   private def handlerNamespaces: Set[String] =
     sourceMatches(dslRoute) ++
+      sourceMatches(extractorRoute).map(name =>
+        sampleSegments.getOrElse(name, fail(s"add a segment that $name accepts to sampleSegments"))
+      ) ++
       AppServedContract.documentedEndpoints.map(endpoint =>
         firstSegment(endpoint.showPathTemplate(showQueryParam = None))
       )

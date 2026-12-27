@@ -767,7 +767,59 @@ marcel.routes.Routes[P9](
       enumCase.map(_.message).mkString("\n")
     )
 
-  test("a route whose path is not written in place fails compilation"):
+  private def pathNotReadable(pageName: String): List[String] = List(
+    s"Routes[$pageName]: write this route inside Routes(...), with its path as a " +
+      "`transparent inline def` of shared/AppPaths.scala or as string literals and arg[...] " +
+      "holes in place, so the compiler can check it against the paths the app server owns."
+  )
+
+  object SharedPaths:
+    transparent inline def newOrder = "/orders/new"
+    transparent inline def order = "/orders" / arg[RefTo[Item]]
+    inline def plainOrder = "/orders" / arg[RefTo[Item]]
+
+  test("a table built from shared addresses opens its own links"):
+    enum Order:
+      case Create
+      case Detail(ref: RefTo[Item])
+    val orderRoutes = Routes[Order](
+      Route.static[Order.Create.type](SharedPaths.newOrder)(Order.Create),
+      Route[Order.Detail](SharedPaths.order)(Order.Detail(_))(_.ref)
+    )
+    assertEquals(
+      List(Order.Create, Order.Detail(itemRef)).map(orderRoutes.toUrl),
+      List("./orders/new", s"./orders/${itemRef.value}")
+    )
+    assertEquals(orderRoutes.fromUrl("orders/new", emptyDb), Right(Order.Create))
+
+  test("shared addresses keep the table's compile checks"):
+    val overlap = compiletime.testing.typeCheckErrors(
+      """enum P19:
+  case Detail(ref: RefTo[Item])
+  case Create
+marcel.routes.Routes[P19](
+  marcel.routes.Route[P19.Detail](SharedPaths.order)(P19.Detail(_))(_.ref),
+  marcel.routes.Route.static[P19.Create.type](SharedPaths.newOrder)(P19.Create)
+)"""
+    )
+    assertEquals(
+      overlap.map(_.message),
+      List(
+        "Routes[P19]: URLs of this route (/orders/new) can open the earlier route " +
+          "/orders/:param instead. List the route with the literal segment first, or tell " +
+          "the two paths apart by a literal."
+      )
+    )
+    val plainInline = compiletime.testing.typeCheckErrors(
+      """enum P20:
+  case Detail(ref: RefTo[Item])
+marcel.routes.Routes[P20](
+  marcel.routes.Route[P20.Detail](SharedPaths.plainOrder)(P20.Detail(_))(_.ref)
+)"""
+    )
+    assertEquals(plainInline.map(_.message), pathNotReadable("P20"))
+
+  test("a route whose path the compiler cannot read fails compilation"):
     val stringVal = compiletime.testing.typeCheckErrors(
       """enum P11:
   case Login
@@ -792,14 +844,9 @@ marcel.routes.Routes[P16](
   marcel.routes.Route.static[P16.Login.type](loginPath())(P16.Login)
 )"""
     )
-    def notInPlace(pageName: String): List[String] = List(
-      s"Routes[$pageName]: write this route inside Routes(...) with its path as string " +
-        "literals and arg[...] holes, so the compiler can check it against the paths the app " +
-        "server owns."
-    )
-    assertEquals(stringVal.map(_.message), notInPlace("P11"))
-    assertEquals(patternVal.map(_.message), notInPlace("P15"))
-    assertEquals(stringCall.map(_.message), notInPlace("P16"))
+    assertEquals(stringVal.map(_.message), pathNotReadable("P11"))
+    assertEquals(patternVal.map(_.message), pathNotReadable("P15"))
+    assertEquals(stringCall.map(_.message), pathNotReadable("P16"))
 
   test("a route whose path is a named argument is checked like a positional one"):
     val named = compiletime.testing.typeCheckErrors(
@@ -826,13 +873,7 @@ marcel.routes.Routes[P18](
   marcel.routes.Route.static[P18.Login.type](path = loginPath)(P18.Login)
 )"""
     )
-    assertEquals(
-      computed.map(_.message),
-      List(
-        "Routes[P18]: write this route inside Routes(...) with its path as string literals " +
-          "and arg[...] holes, so the compiler can check it against the paths the app server owns."
-      )
-    )
+    assertEquals(computed.map(_.message), pathNotReadable("P18"))
 
   test("a route that starts with a parameter, or names a namespace later, compiles"):
     val accepted = compiletime.testing.typeCheckErrors(

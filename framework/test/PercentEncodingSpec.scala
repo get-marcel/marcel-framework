@@ -31,6 +31,9 @@ class PercentEncodingSpec extends FunSuite:
     assertEquals(PercentEncoding.encode(","), "%2C")
     assertEquals(PercentEncoding.encode("\r\n"), "%0D%0A")
 
+  test("encodePath encodes each segment and keeps the slashes"):
+    assertEquals(PercentEncoding.encodePath("/covers/my photo.png"), "/covers/my%20photo.png")
+
   test("encode emits the full UTF-8 sequence of a non-ASCII character"):
     // The bug this replaces: one %XX per Char, which mangles every accented name.
     assertEquals(PercentEncoding.encode("ã"), "%C3%A3")

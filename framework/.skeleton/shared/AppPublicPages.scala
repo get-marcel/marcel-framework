@@ -8,9 +8,9 @@ import marcel.routes.*
   */
 object AppPublicPages:
   val all: PublicPages = PublicPages(
-    // TODO: when the app has public pages, e.g.:
+    // TODO: import marcel.i18n.* and add the app's public pages, e.g.:
     // DescribedPage(AppPaths.home)(
-    //   PageInfo(title = Message(Copy.welcome), description = Message(Copy.homeSummary))
+    //   PageInfo(title = Message(Copy.welcome), description = Message(Copy.howToStart))
     // ),
     // DescribedPage(AppPaths.itemDetail)(item =>
     //   PageInfo(title = item.name, description = item.summary)

@@ -402,7 +402,8 @@ final case class PageInfo(
 sealed trait PageSubject[O, T]
 object PageSubject:
   given namedRow[E](using entityDef: EntityDef[E]): PageSubject[RefTo[E], E] with
-final class DescribedPage private (...)
+sealed trait PublicPageEntry
+final class DescribedPage private (...) extends PublicPageEntry
 object DescribedPage:
   def apply(path: String)(info: => PageInfo): DescribedPage
   def apply[I, O, T](address: Pattern1[I, O])(using
@@ -421,10 +422,15 @@ object DescribedPage:
       second: PageSubject[O2, T2],
       third: PageSubject[O3, T3]
   )(info: (T1, T2, T3) => PageInfo): DescribedPage
+final class UndescribedPage private (...) extends PublicPageEntry
+object UndescribedPage:
+  def apply(
+      address: String | Pattern1[?, ?] | Pattern2[?, ?, ?, ?] | Pattern3[?, ?, ?, ?, ?, ?]
+  ): UndescribedPage
 final class PublicPages private (...)
 object PublicPages:
   val none: PublicPages
-  def apply(pages: DescribedPage*): PublicPages
+  def apply(entries: PublicPageEntry*): PublicPages
 ```
 
 ## `framework/js/page/ActionHandle.scala`

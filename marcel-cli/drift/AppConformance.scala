@@ -14,7 +14,7 @@ enum SurfacedRuleSet:
   /** Scaffolding precedes the implementation, so boundary rules stay silent. */
   case DomainWrites
 
-  /** The publish gate adds the effect and frontend boundary rules. */
+  /** The publish gate adds the effect, frontend boundary and public page rules. */
   case PublishGate
 
 final case class SurfacedRules(domainWrites: List[Diagnostic], boundary: List[Diagnostic])
@@ -67,7 +67,8 @@ object AppConformance:
   ): Either[InspectionFailure, SurfacedRules] =
     val boundaryRules = ruleSet match
       case SurfacedRuleSet.DomainWrites => Nil
-      case SurfacedRuleSet.PublishGate => List(rules.effectBoundary, rules.frontendBoundary)
+      case SurfacedRuleSet.PublishGate =>
+        List(rules.effectBoundary, rules.frontendBoundary, rules.publicPages)
     for
       domainWrites <- rules.domainWrites
       boundary <- boundaryRules.sequence

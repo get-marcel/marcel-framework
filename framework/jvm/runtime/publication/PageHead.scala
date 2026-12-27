@@ -10,10 +10,8 @@ private[marcel] final case class PageHead(
     url: String,
     imageUrl: Option[String]
 ):
-  /** `index` describing this page. What this page leaves out, `index` keeps saying for the whole
-    * app.
-    */
-  def in(index: String): String =
+  /** `index` keeps its own value for whatever this page leaves out. */
+  def writeInto(index: String): String =
     val document = PublishedIndex.parse(index)
     val appTitle = document.title()
     val shownTitle = title.getOrElse(appTitle)

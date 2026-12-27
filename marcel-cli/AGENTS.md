@@ -576,9 +576,9 @@ decision the card makes lives.
 `inspectJvm` only the jvm one (the api card's path). It checks the app's Scala line against the
 inspector's once, compiles each platform once through `ScalaCliCompiler` into a destination that
 is always removed, and reads that platform's TASTy in ONE inspector boot that runs every pass:
-`ContractInventory`, `ApiCardReader`, `EffectBoundaryRule` and — when the app has a
-`jvm/services` layer — `DomainWriteRule` on jvm; `ContractInventory` and
-`FrontendBoundaryRule` on Scala.js.
+`ContractInventory`, `ApiCardReader`, `EffectBoundaryRule`, `PublicPagesRule` and — when the app
+has a `jvm/services` layer — `DomainWriteRule` on jvm; `ContractInventory`,
+`FrontendBoundaryRule` and `PublicPagesRule` on Scala.js.
 
 Rules run whichever command asked, and each rule's result is a `PassOutcome`: its findings, or
 the typed crash of that one pass. `inspect` answers `InspectedApp(contract, rules)`, where
@@ -693,7 +693,7 @@ compiled output into data, mostly from TASTy (`DeclarationReader` → `Declarati
 `ApiCardReader`) and once from the app jar (`AppCopyCatalogReader`). The **Inventory**
 (`ContractInventory`) assembles the readers' surfaces into the `AppContractSnapshot`. A **Rule**
 holds app code to a boundary and answers findings (`DomainWriteRule`, `EffectBoundaryRule`,
-`FrontendBoundaryRule`), from a TASTy pass or, in a compile-free mode, from the sources
+`FrontendBoundaryRule`, `PublicPagesRule`), from a TASTy pass or, in a compile-free mode, from the sources
 (`DomainWriteRule.inspect`). A **Check** compares the contract or workspace files against an
 expectation or the snapshot (`AdversarialSuiteCheck`, `AuthPageCopyCheck`, `CompletenessCheck`,
 `ContractTranslationCheck`, `I18nCheck`, `JsonSchemaCheck`). A **Command** is one CLI verb under
@@ -781,6 +781,17 @@ page-visible while a data shape nested inside a hatch object is not.
 The hatch bases are the Scala.js-only `FrameworkMarker` entries (`isScalaJsOnly = true`) in
 `FrameworkMarker.hatchBases`, matched by symbol through `FrameworkSymbols`. They are named by a
 string rather than a `classOf` derivation because the framework jar the CLI links is JVM-only.
+
+## Public pages
+
+`PublicPagesRule` runs on both platforms and only `app verify` surfaces it. The Scala.js pass, which
+has the route table, compares each `PublicPages(...)` entry with it: an address without a route, a
+described page that requires login, and a described address that also fits URLs of an earlier route
+the declaration does not list first are `PUBLIC_PAGE_ROUTE_MISMATCH`; an entry not written in place
+is `PUBLIC_PAGES_UNREADABLE`. Both passes require the platform's entry point to override
+`publicPages` once the declaration has an entry (`PUBLIC_PAGES_NOT_CONNECTED`). Addresses are read
+with the framework's own `RoutePatterns`, so the rule and the `Routes(...)` macro agree on which
+URLs two addresses share.
 
 ## Code layout
 

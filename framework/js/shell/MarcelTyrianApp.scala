@@ -973,13 +973,13 @@ abstract class MarcelTyrianApp[Page[+_], PageMsg, AppState, AppMsg, S, AuthConte
     msg =>
       try
         val (next, command) = shellUpdate(model)(msg)
-        val (titled, showTitle) = retitle(
+        val (modelWithTitle, titleCommand) = retitle(
           recordConnectionNotice(
             discardAbandonedCommands(next),
             ConnectionObservation.ShellUpdated
           )
         )
-        (titled, showTitle.fold(command)(Cmd.Batch(command, _)))
+        (modelWithTitle, titleCommand.fold(command)(Cmd.Batch(command, _)))
       catch
         case failure: Throwable =>
           reportClientError(
@@ -994,17 +994,17 @@ abstract class MarcelTyrianApp[Page[+_], PageMsg, AppState, AppMsg, S, AuthConte
     val isPageKnown = gateOpen(model) && (model.notFound.isDefined || isPageContentVisible(model))
     model.tabTitle.filter(_ => isPageKnown) match
       case None => (model, None)
-      case Some(shown) =>
-        val next = shown.on(
+      case Some(shownTitle) =>
+        val openTitle = shownTitle.follow(
           Routes.pathOf(routes.shownUrl(model.page, model.notFound)),
           if model.notFound.isDefined then PublicPages.none else publicPages,
           confirmedRows(model),
           I18n.current
         )
         (
-          model.copy(tabTitle = Some(next)),
-          Option.when(next.text != shown.text)(
-            Cmd.SideEffect(IO(org.scalajs.dom.window.document.title = next.text))
+          model.copy(tabTitle = Some(openTitle)),
+          Option.when(openTitle.text != shownTitle.text)(
+            Cmd.SideEffect(IO(org.scalajs.dom.window.document.title = openTitle.text))
           )
         )
 

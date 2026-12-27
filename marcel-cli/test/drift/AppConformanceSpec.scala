@@ -18,7 +18,7 @@ class AppConformanceSpec extends FunSuite:
 
   test("a crashed boundary rule is ignored by app scaffold and fails app verify with its stage") {
     val violation = Diagnostic(InspectionCode.DirectIoInHandler, "jvm/Handlers.scala", "io")
-    val rules = RuleFindings(Right(List(violation)), crashedRule, Right(Nil))
+    val rules = RuleFindings(Right(List(violation)), crashedRule, Right(Nil), Right(Nil))
     assertEquals(
       AppConformance.surfacedRules(rules, SurfacedRuleSet.DomainWrites),
       Right(SurfacedRules(Nil, Nil))
@@ -40,7 +40,7 @@ class AppConformanceSpec extends FunSuite:
   }
 
   test("a crashed domain-write rule fails scaffold and verify, which both surface it") {
-    val rules = RuleFindings(Right(Nil), Right(Nil), crashedRule)
+    val rules = RuleFindings(Right(Nil), Right(Nil), crashedRule, Right(Nil))
     assert(AppConformance.surfacedRules(rules, SurfacedRuleSet.DomainWrites).isLeft)
     assert(AppConformance.surfacedRules(rules, SurfacedRuleSet.PublishGate).isLeft)
   }
@@ -49,7 +49,8 @@ class AppConformanceSpec extends FunSuite:
     Diagnostic(InspectionCode.ContractSurfaceOutsideShared, "jvm/Order.scala", "entity Order")
   private val boundaryViolation =
     Diagnostic(InspectionCode.FrontendBoundaryViolation, "js/pages/Page.scala", "dom")
-  private val cleanRules = RuleFindings(Right(Nil), Right(List(boundaryViolation)), Right(Nil))
+  private val cleanRules =
+    RuleFindings(Right(Nil), Right(List(boundaryViolation)), Right(Nil), Right(Nil))
 
   test("a surface outside shared/ is reported, plus boundary findings only on app verify") {
     val misplaced = InspectedApp(Left(NonEmptyList.one(misplacedSurface)), cleanRules)
