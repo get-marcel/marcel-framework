@@ -545,32 +545,35 @@ final class S3EventLog private (
 
   // Read HEAD before listing: a segment HEAD covers was PUT before HEAD moved.
   private def canonicalChain(uuid: String, attemptsLeft: Int = 5): IO[List[ChainLink]] =
-    readCanonicalHead(uuid).flatMap { head =>
-      calls.control.list(appPrefix(uuid)).flatMap { keys =>
-        val segments = keys.flatMap(parseSegKey)
-        head match
-          case Some(canonicalHead) =>
-            val chain = chooseChain(segments.filter(_.lastSeq <= canonicalHead.lastSeq))
-            if chain.lastOption.fold(0L)(_.segment.lastSeq) == canonicalHead.lastSeq then
-              IO.pure(chain)
-            else
-              // A short chain under an unchanged HEAD is a log HEAD ran ahead of.
-              readCanonicalHead(uuid).flatMap {
-                case Some(current) if current.etag == canonicalHead.etag => IO.pure(chain)
-                case _ if attemptsLeft > 1 => canonicalChain(uuid, attemptsLeft - 1)
-                case _ =>
-                  IO.raiseError(
-                    new IllegalStateException(
-                      s"[s3-event-log] $uuid HEAD kept moving during a read"
-                    )
-                  )
-              }
-          case None if segments.isEmpty => IO.pure(Nil)
-          case None =>
+    def retry: IO[List[ChainLink]] =
+      if attemptsLeft > 1 then canonicalChain(uuid, attemptsLeft - 1)
+      else
+        IO.raiseError(
+          new IllegalStateException(s"[s3-event-log] $uuid kept changing during a read")
+        )
+    val listSegments = calls.control.list(appPrefix(uuid)).map(_.flatMap(parseSegKey))
+    readCanonicalHead(uuid).flatMap {
+      case None =>
+        listSegments.flatMap { segments =>
+          if segments.isEmpty then IO.pure(Nil)
+          else
             IO.raiseError(
               new IllegalStateException(s"[s3-event-log] $uuid has segments but no HEAD")
             )
-      }
+        }
+      case Some(head) =>
+        val listChain = listSegments.map(all => chooseChain(all.filter(_.lastSeq <= head.lastSeq)))
+        // A merge between two pages of a listing can hide its events from it.
+        (listChain, listChain).flatMapN { (chain, confirmed) =>
+          if chain != confirmed then retry
+          else if chain.lastOption.fold(0L)(_.segment.lastSeq) == head.lastSeq then IO.pure(chain)
+          else
+            // A short chain under an unchanged HEAD is a log HEAD ran ahead of.
+            readCanonicalHead(uuid).flatMap {
+              case Some(current) if current.etag == head.etag => IO.pure(chain)
+              case _ => retry
+            }
+        }
     }
 
   // Parallel reads preserve chain order so event order stays stable.

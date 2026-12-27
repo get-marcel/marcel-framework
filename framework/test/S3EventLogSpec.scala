@@ -720,6 +720,47 @@ class S3EventLogSpec extends CatsEffectSuite:
       assertEquals(again.map(_.mergedKey), List(s"$uuid/2/seg-9-12.ndjson"))
       assertEquals(readAgain, events)
 
+  test("a merge between two pages of a listing hides no event"):
+    val events = (1 to 6).toList.map(i => evt(f"019ecc8f-c1cd-7fc2-ace1-$i%012d"))
+    for
+      (log, ops) <- freshLog
+      _ <- events.zipWithIndex.traverse((event, index) =>
+        log.seedSegment(uuid, 9, index + 1L, index + 1L, List(event))
+      )
+      _ <- log.claimHead(uuid, epoch = 11, durableTailSeq = 6)
+      isMerged <- Ref.of[IO, Boolean](false)
+      lateMerge = log.seedSegment(uuid, 10, 3, 4, events.slice(2, 4)) *>
+        ops.deleteAll(List(3, 4).map(i => s"$uuid/9/seg-$i-$i.ndjson"))
+      // Page one ends before "10/seg-3-4", and page two starts after it.
+      paged = new S3Ops:
+        def put(k: String, b: Array[Byte], p: Precondition) = ops.put(k, b, p)
+        def get(k: String) = ops.get(k)
+        def deleteAll(k: List[String]) = ops.deleteAll(k)
+        def until(deadline: RetryDeadline) = this
+        def list(prefix: String) =
+          isMerged.getAndSet(true).flatMap {
+            case true => ops.list(prefix)
+            case false => lateMerge *> ops.list(prefix).map(_.filterNot(_.contains("/10/")))
+          }
+      read <- InMemoryS3Ops.logOver(paged).readContiguousTail(uuid)
+    yield assertEquals(read, events)
+
+  test("a log that changes on every listing fails the read"):
+    for
+      (log, ops, events) <- singleEventLog(1)
+      listings <- Ref.of[IO, Int](0)
+      changing = interleaved(
+        ops,
+        onList = listings
+          .updateAndGet(_ + 1)
+          .flatMap(count => log.seedSegment(uuid, count + 1L, 1, 1, events).void)
+      )
+      failure <- changing.readContiguousTail(uuid).attempt
+    yield assertEquals(
+      failure.left.map(_.getMessage),
+      Left(s"[s3-event-log] $uuid kept changing during a read")
+    )
+
   test("repeated boots with nothing new to merge rewrite nothing"):
     val events = (1 to 200).toList.map(i => evt(f"019ecc8f-c1cd-7fc2-ace1-$i%012d"))
     for
@@ -747,7 +788,7 @@ class S3EventLogSpec extends CatsEffectSuite:
       assertEquals(segmentsAfter, segments)
       assertEquals(read, events)
 
-  test("compact merges every group from one listing"):
+  test("compact reads the log once for all its groups"):
     for
       (log, ops, events) <- singleEventLog(7)
       listings <- Ref.of[IO, Int](0)
@@ -759,7 +800,7 @@ class S3EventLogSpec extends CatsEffectSuite:
       read <- log.readContiguousTail(uuid)
     yield
       assertEquals(merged.map(o => (o.firstSeq, o.lastSeq)), List((1L, 3L), (4L, 6L)))
-      assertEquals(listed, 1)
+      assertEquals(listed, 2, "one read lists twice")
       assertEquals(read, events)
 
   // HEAD moves to epoch 2 after the first merge.

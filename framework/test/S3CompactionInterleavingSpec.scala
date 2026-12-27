@@ -3,7 +3,7 @@ package marcel.test
 import cats.data.NonEmptyList
 import cats.effect.std.Queue
 import cats.effect.syntax.all.*
-import cats.effect.{FiberIO, IO}
+import cats.effect.{FiberIO, IO, Ref}
 import cats.syntax.all.*
 import marcel.core.*
 import marcel.runtime.*
@@ -36,6 +36,9 @@ class S3CompactionInterleavingSpec extends CatsEffectSuite:
 object S3CompactionInterleavingSpec:
   private val Uuid = "app"
 
+  // Keys sort as text, so "10/" is listed before "9/".
+  private val FirstEpoch = 8L
+
   enum Step:
     case Commit(eventCount: Int)
 
@@ -44,6 +47,9 @@ object S3CompactionInterleavingSpec:
 
     /** One of the merges in progress makes its next S3 call. */
     case AdvanceMerge(pick: Int)
+
+    /** A boot whose every listing has two pages, with `mergeCalls` S3 calls between them. */
+    case BootDuringMerge(pick: Int, mergeCalls: Int)
 
   enum LegacyPlan:
     /** A 0.2.0 writer may list the segments to merge after a later epoch replaced it. */
@@ -69,7 +75,7 @@ object S3CompactionInterleavingSpec:
       Schedule(
         seed = seed,
         initialEvents = random.between(10, 20),
-        lastLegacyEpoch = random.between(1, 4).toLong,
+        lastLegacyEpoch = FirstEpoch + random.between(0, 3),
         keepTail = random.between(1, 5),
         maxEvents = random.between(2, 7),
         legacyPlan = legacyPlan,
@@ -79,6 +85,8 @@ object S3CompactionInterleavingSpec:
             Step.TakeOver(legacyPlan match
               case LegacyPlan.AnyTime => 0
               case LegacyPlan.UnderOwnLease => random.between(0, 7))
+          case roll if roll < 30 =>
+            Step.BootDuringMerge(random.nextInt(1_000), mergeCalls = random.between(1, 9))
           case _ => Step.AdvanceMerge(random.nextInt(1_000)))
       )
     }
@@ -102,7 +110,7 @@ object S3CompactionInterleavingSpec:
 
     private def start(ops: S3Ops, merge: S3Ops => IO[Unit]): IO[FiberIO[Unit]] =
       (pause *> merge(paused(ops))).attempt.flatMap {
-        case Left(error) if !isAbandonedMerge(error) => stops.offer(Stop.Failed(error))
+        case Left(error) if !isAbandoned(error) => stops.offer(Stop.Failed(error))
         case _ => stops.offer(Stop.Finished)
       }.start
 
@@ -120,8 +128,9 @@ object S3CompactionInterleavingSpec:
       case Paused, Finished
       case Failed(error: Throwable)
 
-    private def isAbandonedMerge(error: Throwable): Boolean =
-      List("vanished segment", "HEAD kept moving").exists(error.getMessage.contains)
+    /** Whether the log changed under a reader, which then failed instead of misreading it. */
+    def isAbandoned(error: Throwable): Boolean =
+      List("vanished segment", "kept changing during a read").exists(error.getMessage.contains)
 
     /** The merge, stopped before its first S3 call. */
     def started(ops: S3Ops)(merge: S3Ops => IO[Unit]): IO[SteppedMerge] =
@@ -252,10 +261,35 @@ object S3CompactionInterleavingSpec:
           if isUnfinished then this else copy(merges = merges.patch(index, Nil, 1))
         )
 
-    def take(step: Step): IO[World] = step match
-      case Step.Commit(eventCount) => commit(eventCount)
-      case Step.TakeOver(uncommittedEvents) => takeOver(uncommittedEvents)
-      case Step.AdvanceMerge(pick) => advanceMerge(pick)
+    /** The world after the boot, or what it read wrong. A boot that fails loses nothing. */
+    def bootDuringMerge(pick: Int, mergeCalls: Int): IO[Either[String, World]] =
+      Ref.of[IO, World](this).flatMap { world =>
+        val advance = world.get.flatMap(_.advanceMerge(pick)).flatMap(world.set)
+        val paged = new S3Ops:
+          def put(key: String, bytes: Array[Byte], pre: Precondition) = ops.put(key, bytes, pre)
+          def get(key: String) = ops.get(key)
+          def list(prefix: String) =
+            for
+              before <- ops.list(prefix)
+              firstPage = before.take(1 + pick % before.size)
+              _ <- advance.replicateA_(mergeCalls)
+              after <- ops.list(prefix)
+            yield firstPage ++ after.filter(_ > firstPage.last)
+          def deleteAll(keys: List[String]) = ops.deleteAll(keys)
+          def until(deadline: RetryDeadline) = this
+        S3EventLog.over(paged).canonicalEvents(Uuid).compile.toList.attempt.flatMap {
+          case Right(read) if read != acknowledged =>
+            IO.pure(Left(s"a boot read ${read.size} of ${acknowledged.size} events"))
+          case Left(error) if !SteppedMerge.isAbandoned(error) => IO.raiseError(error)
+          case _ => world.get.map(Right(_))
+        }
+      }
+
+    def take(step: Step): IO[Either[String, World]] = step match
+      case Step.Commit(eventCount) => commit(eventCount).map(Right(_))
+      case Step.TakeOver(uncommittedEvents) => takeOver(uncommittedEvents).map(Right(_))
+      case Step.AdvanceMerge(pick) => advanceMerge(pick).map(Right(_))
+      case Step.BootDuringMerge(pick, mergeCalls) => bootDuringMerge(pick, mergeCalls)
 
     def loss: IO[Option[String]] =
       log.canonicalEvents(Uuid).compile.toList.flatMap { read =>
@@ -276,7 +310,10 @@ object S3CompactionInterleavingSpec:
         (if keys == keysRead then IO.none else world.loss).flatMap {
           case None =>
             steps match
-              case step :: rest => world.take(step).flatMap(afterEach(_, rest, keys))
+              case step :: rest =>
+                world
+                  .take(step)
+                  .flatMap(_.fold(loss => IO.pure(Some(loss)), afterEach(_, rest, keys)))
               case Nil if world.merges.isEmpty => IO.none
               case Nil => world.advanceMerge(schedule.seed).flatMap(afterEach(_, Nil, keys))
           case loss => IO.pure(loss)
@@ -284,7 +321,9 @@ object S3CompactionInterleavingSpec:
       }
     for
       (log, ops) <- InMemoryS3Ops.fresh
-      head <- log.claimHead(Uuid, epoch = 1, durableTailSeq = 0).flatMap(S3Failure.orRaise("claim"))
+      head <- log
+        .claimHead(Uuid, FirstEpoch, durableTailSeq = 0)
+        .flatMap(S3Failure.orRaise("claim"))
       empty = World(log, ops, schedule, head, Nil, eventsMade = 0, Vector.empty)
       seeded <- List.fill(schedule.initialEvents)(1).foldM(empty)(_.commit(_))
       started <- seeded.startMerge
