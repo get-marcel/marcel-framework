@@ -1,5 +1,6 @@
 package marcel.read
 
+import io.circe.Json
 import kyo.{Sql, SqlSchema}
 
 /** A present value of a stored field that is not nested JSON, as a table column holds it: a Boolean
@@ -9,6 +10,11 @@ enum StoredScalar:
   case Text(value: String)
   case Integer(value: Long)
   case Real(value: Double)
+
+  private[marcel] def toJson: Json = this match
+    case Text(value) => Json.fromString(value)
+    case Integer(value) => Json.fromLong(value)
+    case Real(value) => Json.fromDoubleOrNull(value)
 
   /** The value as a bound parameter of a kyo-sql query, never as SQL text. */
   private[marcel] def term: Sql.Term[StoredScalar] =

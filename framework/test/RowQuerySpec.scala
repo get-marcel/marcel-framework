@@ -5,14 +5,14 @@ import marcel.core.*
 import marcel.entity.*
 import marcel.read.{RowFilter, StoredScalar, TypedDb}
 import marcel.runtime.store.RowQuery
-import marcel.values.{Email, MoneyCents, PositiveDuration, PositiveInt}
+import marcel.values.{Email, MoneyCents, PositiveDuration, PositiveInt, YearWeek}
 
 import io.circe.Json
 import io.circe.syntax.*
 import munit.FunSuite
 
 import java.sql.{Connection, DriverManager}
-import java.time.{Instant, LocalDate, LocalTime}
+import java.time.{Instant, LocalDate, LocalTime, YearMonth}
 import scala.collection.immutable.TreeSet
 import scala.compiletime.testing.typeCheckErrors
 import scala.util.{Random, Using}
@@ -32,7 +32,20 @@ class RowQuerySpec extends FunSuite:
         updatedAt = noon,
         title = random
           .shuffle(
-            List("", "a", "A", "é", "it's", "null", "Ana%_", "ana", "Conceição", "😀ana", "e\u0301")
+            List(
+              "",
+              "a",
+              "A",
+              "é",
+              "it's",
+              "null",
+              "Ana%_",
+              "ana",
+              "Conceição",
+              "😀ana",
+              "e\u0301",
+              "a\u0000ana"
+            )
           )
           .head,
         status = Status.fromOrdinal(random.nextInt(Status.values.length)),
@@ -56,6 +69,8 @@ class RowQuerySpec extends FunSuite:
         score = maybe(random.nextInt(3) / 2.0),
         length = minutes(1 + random.nextInt(3)),
         pause = maybe(minutes(1 + random.nextInt(3))),
+        month = random.shuffle(List(YearMonth.of(2026, 5), YearMonth.of(10000, 6))).head,
+        week = YearWeek.unsafe(s"2026-W5${random.nextInt(3)}"),
         nickname = maybe(random.shuffle(List("", "a", "ana", "Ana")).head)
       )
     }
@@ -130,12 +145,13 @@ class RowQuerySpec extends FunSuite:
   private val noOwner: Option[RefTo[User]] = None
   private val limit = 1
   private val zero = 0
+  private val thisWeek = YearWeek.unsafe("2026-W52")
   private val includesAll = false
   private val ignoringCase = TreeSet("a")(using Ordering.by((text: String) => text.toLowerCase))
   private val insideMillisecond = noon.plusNanos(500_000)
   private val people = Set(owner, RefTo[User]("user-2"))
 
-  /** A filter beside the same test over a decoded row, which decides the expected rows. */
+  // expected is the plain Scala test that decides which rows must match.
   private final case class Sameness(
       name: String,
       expected: Task => Boolean,
@@ -525,6 +541,23 @@ class RowQuerySpec extends FunSuite:
       task =>
         !(task.ownerId.contains(owner) || task.isDone && task.priority < limit) &&
           (task.status == Status.Closed || task.email.isEmpty)
+    ),
+    Sameness(
+      "month past year 9999",
+      _.month == YearMonth.of(10000, 6),
+      _.month == YearMonth.of(10000, 6)
+    ),
+    Sameness("week equality", _.week == thisWeek, _.week == thisWeek),
+    Sameness("text after a NUL", _.title.endsWith("\u0000ana"), _.title.endsWith("\u0000ana")),
+    Sameness(
+      "large Double in a list",
+      task => List(largeRatio, 0.5).contains(task.ratio),
+      _.ratio.in(List(largeRatio, 0.5))
+    ),
+    Sameness(
+      "more values than SQLite takes parameters",
+      task => task.priority >= 0,
+      _.priority.in(0 to 300_000)
     )
   )
 
@@ -592,6 +625,8 @@ object RowQuerySpec:
       score: Option[Double],
       length: PositiveDuration,
       pause: Option[PositiveDuration],
+      month: YearMonth,
+      week: YearWeek,
       nickname: Option[String]
   ) extends Entity[Task] derives MarcelCodec, MarcelEntity:
     def owner(using db: TypedDb[Any]): Option[User] = ownerId.flatMap(_.resolve)

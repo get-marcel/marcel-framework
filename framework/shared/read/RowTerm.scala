@@ -1,6 +1,7 @@
 package marcel.read
 
-import kyo.{Chunk, Sql}
+import io.circe.Json
+import kyo.{Chunk, Sql, SqlType}
 
 import scala.NamedTuple
 import scala.annotation.targetName
@@ -38,6 +39,9 @@ object RowColumns:
   * value read from a row in memory. Every operation defined here means the same in both, and any
   * other one does not compile. A condition is always true or false: an absent field equals no
   * value, so `!(_.ownerId.contains(id))` keeps the rows without an owner.
+  *
+  * It is a column, not the value of one: turning it into text, or looking it up in a set, throws
+  * [[UnsupportedOperationException]] when the filter is written.
   */
 final class RowTerm[Row, V] private[read] (
     private[marcel] val valueIn: Row => V,
@@ -53,7 +57,19 @@ final class RowTerm[Row, V] private[read] (
   def !=[Other](other: Other)(using RowEquality[V, Other]): RowTerm[Row, Boolean] =
     !(this == other)
 
+  override def toString: String = refuseValueUse()
+  override def equals(other: Any): Boolean = refuseValueUse()
+  override def hashCode: Int = refuseValueUse()
+
+  private def refuseValueUse(): Nothing = throw UnsupportedOperationException(
+    "A filter uses a field as a plain value, but it is a column of the query. Compare the field " +
+      "with an operation such as `==` or `in`, or filter in memory with `.all.filter(...)`."
+  )
+
 object RowTerm:
+  // Makes `id == _.ownerId`, which would always be false, a compile error.
+  given [Row, V]: CanEqual[RowTerm[Row, V], RowTerm[Row, V]] = CanEqual.derived
+
   private type Condition[Row] = RowTerm[Row, Boolean]
 
   /** Turns a plain Boolean, which a query would not see, into a compile error. */
@@ -81,26 +97,24 @@ object RowTerm:
     /** Whether the field equals one of `values`. */
     def in(values: Iterable[V])(using form: StoredForm[V]): Condition[Row] =
       val searched = values.toSet[V]
-      val scalars = searched.toList.flatMap(form.scalar).map(_.term)
       RowTerm(
         row => searched.contains(term.valueIn(row)),
-        if scalars.isEmpty then constantSql(false)
-        else Sql.InValues(sameColumn[StoredScalar](term.sql), Chunk.from(scalars))
+        inSql(term.sql, searched.toList.flatMap(form.scalar))
       )
 
     def <(bound: V)(using NumberForm[V]): Condition[Row] =
-      ordered(term, Sql.Comparison.Op.Lt, bound)
+      ordered(term, Order.Below, bound)
     def <=(bound: V)(using NumberForm[V]): Condition[Row] =
-      ordered(term, Sql.Comparison.Op.Lte, bound)
+      ordered(term, Order.AtMost, bound)
     def >(bound: V)(using NumberForm[V]): Condition[Row] =
-      ordered(term, Sql.Comparison.Op.Gt, bound)
+      ordered(term, Order.Above, bound)
     def >=(bound: V)(using NumberForm[V]): Condition[Row] =
-      ordered(term, Sql.Comparison.Op.Gte, bound)
+      ordered(term, Order.AtLeast, bound)
 
     def isBefore(bound: V)(using TimeForm[V]): Condition[Row] =
-      ordered(term, Sql.Comparison.Op.Lt, bound)
+      ordered(term, Order.Below, bound)
     def isAfter(bound: V)(using TimeForm[V]): Condition[Row] =
-      ordered(term, Sql.Comparison.Op.Gt, bound)
+      ordered(term, Order.Above, bound)
 
   extension [Row, V, Raw](term: RowTerm[Row, V])(using form: PrimitiveForm[V, Raw])
     def value: RowTerm[Row, Raw] = converted(term, form.unwrap)
@@ -118,12 +132,9 @@ object RowTerm:
         )
       )
     def endsWith(suffix: String): Condition[Row] =
-      val start = StoredScalar.Integer(-suffix.codePointCount(0, suffix.length).toLong).term
       RowTerm(
         row => term.valueIn(row).endsWith(suffix),
-        searchSql(suffix)(
-          Sql.Comparison(call("substr", term.sql, start), Sql.Comparison.Op.Eq, _)
-        )
+        searchSql(suffix)(endsWithSql(term.sql, _))
       )
     @targetName("containsText")
     def contains(part: String): Condition[Row] =
@@ -156,37 +167,48 @@ object RowTerm:
     def forall(test: RowTerm[Row, V] => Condition[Row]): Condition[Row] =
       isEmpty || test(present(term))
 
-  private def ordered[Row, V](
-      term: RowTerm[Row, V],
-      operator: Sql.Comparison.Op,
-      bound: V
-  )(using form: OrderedForm[V]): Condition[Row] =
-    val isMet: (V, V) => Boolean = operator match
-      case Sql.Comparison.Op.Lt => form.ordering.lt
-      case Sql.Comparison.Op.Lte => form.ordering.lteq
-      case Sql.Comparison.Op.Gt => form.ordering.gt
-      case Sql.Comparison.Op.Gte => form.ordering.gteq
-      case Sql.Comparison.Op.Eq => form.ordering.equiv
-      case Sql.Comparison.Op.NotEq => !form.ordering.equiv(_, _)
+  private enum Order(val operator: Sql.Comparison.Op, val isBelow: Boolean):
+    case Below extends Order(Sql.Comparison.Op.Lt, isBelow = true)
+    case AtMost extends Order(Sql.Comparison.Op.Lte, isBelow = true)
+    case Above extends Order(Sql.Comparison.Op.Gt, isBelow = false)
+    case AtLeast extends Order(Sql.Comparison.Op.Gte, isBelow = false)
+
+    def isMet[V](value: V, bound: V)(using ordering: Ordering[V]): Boolean = this match
+      case Below => ordering.lt(value, bound)
+      case AtMost => ordering.lteq(value, bound)
+      case Above => ordering.gt(value, bound)
+      case AtLeast => ordering.gteq(value, bound)
+
+  private def ordered[Row, V](term: RowTerm[Row, V], order: Order, bound: V)(using
+      form: OrderedForm[V]
+  ): Condition[Row] =
     RowTerm(
-      row => isMet(term.valueIn(row), bound),
-      orderedSql(term.sql, operator, form.bound(bound))
+      row => order.isMet(term.valueIn(row), bound)(using form.ordering),
+      orderedSql(term.sql, order, form.bound(bound))
     )
 
-  private def orderedSql(
-      column: Sql.Term[?],
-      operator: Sql.Comparison.Op,
-      bound: Bound
-  ): Sql.Term[Boolean] =
-    val isBelow = operator == Sql.Comparison.Op.Lt || operator == Sql.Comparison.Op.Lte
+  private def orderedSql(column: Sql.Term[?], order: Order, bound: Bound): Sql.Term[Boolean] =
     bound match
-      case Bound.At(scalar) => Sql.Comparison(column, operator, scalar.term)
+      case Bound.At(scalar) => Sql.Comparison(column, order.operator, scalar.term)
       case Bound.JustAbove(scalar) =>
-        val nearest = if isBelow then Sql.Comparison.Op.Lte else Sql.Comparison.Op.Gt
-        Sql.Comparison(column, nearest, scalar.term)
-      case Bound.AboveAll => constantSql(isBelow)
-      case Bound.BelowAll => constantSql(!isBelow)
+        val nearest = if order.isBelow then Order.AtMost else Order.Above
+        Sql.Comparison(column, nearest.operator, scalar.term)
+      case Bound.AboveAll => constantSql(order.isBelow)
+      case Bound.BelowAll => constantSql(!order.isBelow)
       case Bound.Unordered => constantSql(false)
+
+  // One JSON parameter, because SQLite limits how many a statement has.
+  private def inSql(column: Sql.Term[?], scalars: List[StoredScalar]): Sql.Term[Boolean] =
+    val values = StoredScalar.Text(Json.fromValues(scalars.map(_.toJson)).noSpaces)
+    Sql.Fragment(
+      Chunk(
+        Sql.Fragment.Lit("("),
+        Sql.Fragment.Embed(column),
+        Sql.Fragment.Lit(" IN (SELECT \"value\" FROM json_each("),
+        Sql.Fragment.Embed(values.term),
+        Sql.Fragment.Lit(")))")
+      )
+    )
 
   private[read] def equalSql(
       column: Sql.Term[?],
@@ -196,7 +218,7 @@ object RowTerm:
       Sql.Comparison(column, Sql.Comparison.Op.Eq, value.term)
     )
 
-  // The guard keeps a condition on an absent field false, where SQL alone gives NULL.
+  // Keeps a condition on an absent field false, where SQL gives NULL.
   private[read] def presentSql(
       column: Sql.Term[?],
       condition: Sql.Term[Boolean]
@@ -227,6 +249,24 @@ object RowTerm:
   // LIKE ignores the case of ASCII letters; instr and substr do not.
   private def call(name: String, arguments: Sql.Term[?]*): Sql.Term[StoredScalar] =
     Sql.FunctionCall(name, Chunk.from(arguments))
+
+  // Compares bytes: with a negative start, substr stops at a NUL character.
+  private def endsWithSql(
+      column: Sql.Term[?],
+      suffix: Sql.Term[StoredScalar]
+  ): Sql.Term[Boolean] =
+    val suffixBytes = bytes(suffix)
+    val start = Sql.Fragment[StoredScalar](
+      Chunk(Sql.Fragment.Lit("-"), Sql.Fragment.Embed(call("length", suffixBytes)))
+    )
+    Sql.Comparison(
+      call("substr", bytes(column), start),
+      Sql.Comparison.Op.Eq,
+      suffixBytes
+    )
+
+  private def bytes(text: Sql.Term[?]): Sql.Term[StoredScalar] =
+    Sql.Cast(text, SqlType.Type.Bytes)
 
   private def searchSql(text: String)(
       search: Sql.Term[StoredScalar] => Sql.Term[Boolean]

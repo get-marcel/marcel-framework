@@ -3,6 +3,7 @@ package marcel.read
 import marcel.codec.{EnumCodec, EpochMillis}
 import marcel.core.RefTo
 import marcel.entity.StoredFileRef
+import marcel.forms.MonthWire
 import marcel.read.StoredScalar.{Integer, Real, Text}
 import marcel.values.*
 
@@ -18,7 +19,7 @@ import scala.annotation.implicitNotFound
     "`.all.filter(...)`; in a read rule, write `ReadPredicate.auth((row, _) => ...)`"
 )
 sealed trait StoredForm[V]:
-  /** The column's value for `value`, or None when no stored field can equal it. */
+  /** The column's value for `value`, or None when no field can equal it. */
   private[marcel] def scalar(value: V): Option[StoredScalar]
 
 /** The form of a framework primitive, which also compares through its `.value`. */
@@ -75,11 +76,13 @@ object StoredForm:
   given flag: StoredForm[Boolean] = Plain(isTrue => Integer(if isTrue then 1 else 0))
   given time: StoredForm[LocalTime] =
     Plain(value => Text(DateTimeFormatter.ISO_LOCAL_TIME.format(value)))
-  given month: StoredForm[YearMonth] = Plain(value => Text(value.toString))
+  given month: StoredForm[YearMonth] = Plain(value => Text(MonthWire.format(value)))
   given week: StoredForm[YearWeek] = Plain(value => Text(value.toString))
   given file: StoredForm[StoredFileRef] = Plain(value => Text(StoredFileRef.keyOf(value)))
   given enumeration[E](using codec: EnumCodec[E]): StoredForm[E] =
-    Plain(value => Text(codec(value).asString.getOrElse(value.toString)))
+    Plain(value =>
+      Text(codec(value).asString.getOrElse(sys.error(s"The codec of $value does not write text")))
+    )
 
   given int: NumberForm[Int] =
     NumberForm(Ordering.Int, value => Bound.At(Integer(value.toLong)))

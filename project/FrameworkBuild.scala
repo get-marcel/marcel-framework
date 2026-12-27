@@ -120,13 +120,11 @@ object FrameworkBuild:
 
   private val kyoVersion = "1.0.0-RC7"
 
-  // The framework only writes queries with kyo-sql and renders them.
   // kyo's pom lists a GPL benchmark tool by mistake.
   private val kyoExclusions =
     Seq(ExclusionRule("org.openjdk.jmh"), ExclusionRule("com.lihaoyi", "pprint_3"))
 
-  // The kyo client's libraries. The time zone and locale data alone would add two
-  // compressed megabytes to every app's bundle.
+  // Rendering uses none; time zone and locale data add 2 MB to each bundle.
   private val kyoBrowserExclusions = Seq(
     ExclusionRule("io.getkyo", "kyo-net_sjs1_3"),
     ExclusionRule("io.getkyo", "kyo-pod_sjs1_3"),

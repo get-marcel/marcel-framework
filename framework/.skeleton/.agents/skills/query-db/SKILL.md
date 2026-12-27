@@ -79,8 +79,10 @@ like Scala:
   duration;
 - `&&`, `||` and `!`.
 
-Anything else is a compile error, never a failure at run time. What to write
-instead:
+Almost anything else is a compile error. Two mistakes compile. A field used as
+text, `s"${item.title}!"`, throws when the filter is written. A field looked up
+in a list as the test of an `if`, `if ids.contains(item.id) then ...`, is always
+false: never read `item` in the test of an `if`. What to write instead:
 
 | Does not compile | Write |
 | --- | --- |
@@ -88,6 +90,7 @@ instead:
 | `ids.contains(_.id)` | `_.id.in(ids)` |
 | `_.ownerId == id`, for an `Option` field | `_.ownerId.contains(id)` |
 | `item => showAll \|\| item.isDone` | `if showAll then db.checklistItems.all else db.checklistItems.where(_.isDone)` |
+| `db.checklistItems.where(isOpen)`, with `def isOpen(item: ChecklistItem)` | `val isOpen: RowFilter[ChecklistItem] = !_.isDone`, with `import marcel.read.RowFilter` |
 | a method of the entity, `toLowerCase`, arithmetic, two fields compared, a list or nested case class | `db.checklistItems.all.filter(...)`, which decodes every row; in a read rule, `ReadPredicate.auth((row, _) => ...)` |
 
 <!-- compile-check -->
@@ -102,6 +105,11 @@ def openItemsSince(checklistId: RefTo[Checklist], since: Instant)(using
 def itemsTitledLike(search: String)(using db: Db): List[ChecklistItem] =
   db.checklistItems.all.filter(_.title.toLowerCase.contains(search.toLowerCase))
 ```
+
+After a framework upgrade, if a filter in `where`, `count`, `firstOrReject` or
+`ReadPredicate.where` no longer compiles, throws "uses a field as a plain
+value", or selects other rows than before, follow
+`UPGRADING-COLUMN-FILTERS.md` beside this skill.
 
 ## Lookup absence versus domain outcomes
 

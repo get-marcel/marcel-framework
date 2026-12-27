@@ -60,6 +60,7 @@ class RowFilterSpec extends FunSuite:
     assertEquals(stored(host), Some(Text("host-1")))
     assertEquals(stored(LocalTime.of(9, 0)), Some(Text("09:00:00")))
     assertEquals(stored(YearMonth.of(2026, 5)), Some(Text("2026-05")))
+    assertEquals(stored(YearMonth.of(10000, 6)), Some(Text("+10000-06")))
     assertEquals(stored(LocalDate.of(2026, 5, 1)), Some(Text("2026-05-01")))
     assertEquals(stored(Email.unsafe("a@b.co")), Some(Text("a@b.co")))
     assertEquals(stored(MoneyCents.unsafe["USD"](5L)), Some(Integer(5)))
@@ -79,14 +80,30 @@ class RowFilterSpec extends FunSuite:
   private def refused(errors: List[Error], reason: String): Unit =
     assert(errors.exists(_.message.contains(reason)), errors.map(_.message))
 
-  test("a plain Boolean is refused with what to write"):
+  test("a field on the right of == is refused wherever it stands"):
     List(
       typeCheckErrors("(row => RowFilterSpec.host == row.hostId): RowFilter[RowFilterSpec.Visit]"),
+      typeCheckErrors(
+        "(row => if RowFilterSpec.host == row.hostId then row.isConfirmed else !row.isConfirmed)" +
+          ": RowFilter[RowFilterSpec.Visit]"
+      )
+    ).foreach(refused(_, "cannot be compared with == or !="))
+
+  test("a field used as a plain value throws when the filter is written"):
+    List[RowFilter[Visit]](
+      row => row.name == s"${row.guests} guests",
+      row => row.name == "A" + row.guests,
+      row => if row.name.equals("Ana") then row.isConfirmed else !row.isConfirmed,
+      row => if Set[Any]("Ana").contains(row.name) then row.isConfirmed else !row.isConfirmed
+    ).foreach: filter =>
+      val error = intercept[UnsupportedOperationException](RowFilter.term(filter))
+      assert(error.getMessage.contains("uses a field as a plain value"), error.getMessage)
+
+  test("a plain Boolean is refused with what to write"):
+    List(
       typeCheckErrors("(row => Set(\"Ana\").contains(row.name)): RowFilter[RowFilterSpec.Visit]"),
       typeCheckErrors("(_ => true): RowFilter[RowFilterSpec.Visit]"),
-      typeCheckErrors(
-        "(row => row.isConfirmed && RowFilterSpec.host == row.hostId): RowFilter[RowFilterSpec.Visit]"
-      )
+      typeCheckErrors("(row => row.isConfirmed && true): RowFilter[RowFilterSpec.Visit]")
     ).foreach(refused(_, "This test is a plain Boolean"))
 
   test("a comparison with a value of another type is refused"):
