@@ -3,10 +3,14 @@ package marcel.test
 import marcel.codec.{EnumCodec, MarcelCodec}
 import marcel.core.*
 import marcel.entity.*
-import marcel.read.{RowFilter, StoredScalar, TypedDb}
+import marcel.read.{CommittedState, RowFilter, StoredScalar, TypedDb}
+import marcel.runtime.db.{EntityTableRepo, EntityTables}
 import marcel.runtime.store.RowQuery
 import marcel.values.{Email, MoneyCents, PositiveDuration, PositiveInt, YearWeek}
 
+import cats.effect.IO
+import cats.effect.std.Mutex
+import cats.effect.unsafe.implicits.global
 import io.circe.Json
 import io.circe.syntax.*
 import munit.FunSuite
@@ -22,7 +26,7 @@ class RowQuerySpec extends FunSuite:
 
   private val task = MarcelEntity.of[Task]
 
-  private val rows: List[Task] =
+  private val storedRows: List[Json] =
     val random = Random(748)
     def maybe[V](value: => V): Option[V] = Option.when(random.nextInt(3) > 0)(value)
     val tasks = List.tabulate(600) { index =>
@@ -79,52 +83,28 @@ class RowQuerySpec extends FunSuite:
       "opensAt" -> "09:00".asJson,
       "email" -> " Person1@Example.com".asJson
     )
-    tasks.head.asJson.deepMerge(looselyStored).as[Task].fold(throw _, _ :: tasks)
+    tasks.head.asJson.deepMerge(looselyStored) :: tasks.map(_.asJson)
+
+  private val rows: List[Task] = storedRows.map(_.as[Task].fold(throw _, identity))
 
   private val database = FunFixture[Connection](
     setup = _ =>
       val connection = DriverManager.getConnection("jdbc:sqlite::memory:")
-      val columns = task.fields.keys.toList.sorted
-      Using.resource(connection.createStatement()) { statement =>
-        statement.execute(
-          columns
-            .map(name => s""""$name" ${affinity(task.fields(name))}""")
-            .mkString("""CREATE TABLE "task" (""", ", ", ")")
-        ): Unit
-      }
-      val placeholders = columns.map(_ => "?").mkString(", ")
-      Using.resource(
-        connection.prepareStatement(s"""INSERT INTO "task" VALUES ($placeholders)""")
-      ) { insert =>
-        rows.foreach { row =>
-          val stored = row.asJsonObject
-          columns.zipWithIndex.foreach { (name, index) =>
-            insert.setObject(index + 1, stored(name).fold(null)(stored => sqliteValue(stored)))
-          }
-          insert.executeUpdate(): Unit
-        }
-      }
+      connection.setAutoCommit(false)
+      val stored = storedRows.map { row =>
+        Ref(row.hcursor.get[String]("id").fold(throw _, identity)) -> row.asObject.get.toMap
+      }.toMap
+      val state = CommittedState(Map(task.name -> stored), EventId("last"), None)
+      val tables = EntityTables.of(List(task), Nil, None)
+      Mutex[IO]
+        .map(EntityTableRepo.over(tables, connection, _, _ => IO.pure(None)))
+        .flatMap(_.catchUp(state))
+        .void
+        .unsafeRunSync()
       connection
     ,
     teardown = _.close()
   )
-
-  private def affinity(field: FieldDef): String = field match
-    case FieldDef.Num(_, NumberKind.Decimal, _) => "REAL"
-    case _: (FieldDef.Num | FieldDef.Bool | FieldDef.DateTime | FieldDef.Money |
-          FieldDef.Duration) =>
-      "INTEGER"
-    case _ => "TEXT"
-
-  private def sqliteValue(value: Json): Any =
-    value.fold(
-      null,
-      flag => if flag then 1 else 0,
-      number => number.toLong.getOrElse(number.toDouble),
-      identity,
-      _ => fail("the fixture stores scalars only"),
-      _ => fail("the fixture stores scalars only")
-    )
 
   private def selected(connection: Connection, filter: RowFilter[Task]): List[String] =
     val query = RowQuery.select(task, filter)
@@ -583,13 +563,11 @@ class RowQuerySpec extends FunSuite:
 
   database.test("an equality test uses the index of its field"): connection =>
     val query = RowQuery.select(task, _.ownerId.contains(owner))
-    Using.resource(connection.createStatement()): statement =>
-      statement.execute("""CREATE INDEX "taskOwner" ON "task" ("ownerId")"""): Unit
     val plan = Using.resource(connection.prepareStatement(s"EXPLAIN QUERY PLAN ${query.sql}")):
       statement =>
         statement.setString(1, owner.value)
         Using.resource(statement.executeQuery())(_.getString("detail"))
-    assert(plan.contains("USING INDEX taskOwner"), plan)
+    assert(plan.contains("USING INDEX entity_task.ownerId"), plan)
 
 object RowQuerySpec:
   private val noon = Instant.parse("2026-12-26T12:00:00Z")
