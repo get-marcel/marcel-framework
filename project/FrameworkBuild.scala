@@ -136,6 +136,9 @@ object FrameworkBuild:
       "software.amazon.awssdk" % "s3" % awsSdkVersion,
       "software.amazon.awssdk" % "url-connection-client" % awsSdkVersion,
       "org.xerial" % "sqlite-jdbc" % "3.53.2.0",
+      // Only renders SQL text. Its pom lists a GPL benchmark tool by mistake.
+      ("io.getkyo" %% "kyo-sql-sqlite-driver" % "1.0.0-RC7")
+        .excludeAll(ExclusionRule("org.openjdk.jmh"), ExclusionRule("com.lihaoyi", "pprint_3")),
       // Email bodies only: keeps ScalaTags out of the browser bundle.
       "com.lihaoyi" %% "scalatags" % "0.13.1",
       "org.jsoup" % "jsoup" % "1.22.2",

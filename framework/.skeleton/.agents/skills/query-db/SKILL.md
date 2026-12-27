@@ -34,7 +34,8 @@ Each Schema entity is exposed as a label-typed view: `db.employees`,
   lookup. Cross-entity ref mismatch is a compile error.
 - `db.employees.findByRef(ref: Ref): Option[Employee]` — for cases
   where the ref came in untyped (URL path, JSON arg).
-- `db.employees.where(p: Employee => Boolean): List[Employee]`
+- `db.employees.where(p: Employee => Boolean): List[Employee]` — see
+  "What a filter can say" below.
 - `db.employees.count: Int` / `db.employees.count(p)`
 - `db.employees.findOrReject(ref, code)` — `Either[OperationError, Employee]`,
   with the framework's own generated sentence.
@@ -54,6 +55,41 @@ Each Schema entity is exposed as a label-typed view: `db.employees`,
   `Either[OperationError, Employee]`; `reason` is a definition too.
 - `db.employees.entityDef` — escape hatch for the underlying schema
   metadata.
+
+## What a filter can say
+
+`where`, `count(p)`, `firstOrReject(code, reason)(p)` and
+`ReadPredicate.where(p)` turn the lambda into a database condition when the app
+compiles. Write a lambda that compares stored fields with values:
+
+- `==` and `!=` on a field stored as one value: text, number, Boolean, date,
+  instant, ref, enum of plain cases or framework primitive such as `Email`;
+- a Boolean field by itself: `_.isActive`;
+- `<`, `<=`, `>`, `>=` on numbers; `isBefore` and `isAfter` on instants and
+  dates;
+- `isEmpty`, `isDefined`, `nonEmpty`, `contains`, `exists` and `forall` on an
+  `Option` field;
+- `ids.contains(_.id)`, for a collection read outside the row;
+- `.value` of a framework primitive: `_.price.value > 0`;
+- `&&`, `||`, `!`, and any Boolean that does not read the row.
+
+Anything else is a compile error: a method of the row class, a text operation
+such as `startsWith`, arithmetic on a field, a comparison of two fields of the
+row, a nested case class, or a list. Then filter in memory with
+`db.employees.all.filter(...)`, which decodes every row.
+
+<!-- compile-check -->
+```scala
+def openItemsSince(checklistId: RefTo[Checklist], since: Instant)(using
+    db: Db
+): List[ChecklistItem] =
+  db.checklistItems.where(item =>
+    item.checklistId == checklistId && !item.isDone && item.createdAt.isAfter(since)
+  )
+
+def itemsTitledLike(search: String)(using db: Db): List[ChecklistItem] =
+  db.checklistItems.all.filter(_.title.toLowerCase.contains(search.toLowerCase))
+```
 
 ## Lookup absence versus domain outcomes
 

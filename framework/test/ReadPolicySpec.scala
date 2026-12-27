@@ -550,7 +550,7 @@ class ReadPolicySpec extends FunSuite:
               "jobId",
               row => row.hcursor.get[String]("jobId").toOption.toList.map(Ref(_)),
               MarcelEntity.of[TrackedJob],
-              ReadPredicate.where(_.status == JobStatus.Queued),
+              ReadPredicate.auth((job, _) => job.status == JobStatus.Queued),
               ReadPredicate.RefArity.Required
             )
           )

@@ -200,9 +200,9 @@ final class EntityView[A] private[marcel] (...):
   def all: List[A]
   def find(ref: RefTo[A]): Option[A]
   def findByRef(ref: Ref): Option[A]
-  def where(p: A => Boolean): List[A]
+  inline def where(inline p: A => Boolean): List[A]
   def count: Int
-  def count(p: A => Boolean): Int
+  inline def count(inline p: A => Boolean): Int
   def findOrReject(ref: RefTo[A], code: String): Either[OperationError, A]
   def findOrReject(
       ref: RefTo[A],
@@ -224,11 +224,11 @@ final class EntityView[A] private[marcel] (...):
   def findByRefOrReject(ref: Ref, err: => OperationError): Either[OperationError, A]
   def requireExists(ref: RefTo[A], err: => OperationError): Either[OperationError, Unit]
   def requireExistsByRef(ref: Ref, err: => OperationError): Either[OperationError, Unit]
-  def firstOrReject(code: String, reason: CopyText[EmptyTuple])(
-      p: A => Boolean
+  inline def firstOrReject(code: String, reason: CopyText[EmptyTuple])(
+      inline p: A => Boolean
   ): Either[OperationError, A]
-  def firstOrReject(code: String, reason: Message)(
-      p: A => Boolean
+  inline def firstOrReject(code: String, reason: Message)(
+      inline p: A => Boolean
   ): Either[OperationError, A]
   inline def referencing[T](inline selector: A => RefTo[T], target: RefTo[T]): List[A]
   inline def referencing[T](inline selector: A => Option[RefTo[T]], target: RefTo[T]): List[A]
@@ -291,9 +291,9 @@ trait PartialEntityViewPlatform:
     def asFull: EntityView[A]
     def readHistory(ref: RefTo[A])(using HasHistory[A]): List[HistoryEntry[A]]
     def all: List[A]
-    def where(p: A => Boolean): List[A]
+    inline def where(inline p: A => Boolean): List[A]
     def count: Int
-    def count(p: A => Boolean): Int
+    inline def count(inline p: A => Boolean): Int
     def findByRef(ref: Ref): Option[A]
     def findOrReject(ref: RefTo[A], code: String): Either[OperationError, A]
     def findOrReject(
@@ -309,8 +309,8 @@ trait PartialEntityViewPlatform:
     ): Either[OperationError, A]
     def findOrReject(ref: RefTo[A], err: => OperationError): Either[OperationError, A]
     def requireExists(ref: RefTo[A], err: => OperationError): Either[OperationError, Unit]
-    def firstOrReject(code: String, reason: CopyText[EmptyTuple])(
-        p: A => Boolean
+    inline def firstOrReject(code: String, reason: CopyText[EmptyTuple])(
+        inline p: A => Boolean
     ): Either[OperationError, A]
 trait EntityViewPlatform:
   extension [A](view: EntityView[A])

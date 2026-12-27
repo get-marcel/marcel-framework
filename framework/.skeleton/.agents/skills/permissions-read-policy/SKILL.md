@@ -125,7 +125,9 @@ standalone `ReadPredicate` its `[Schema, AuthContext, Row]` (plus the target for
 Rules for choosing the predicate (NEVER write a visibility rule as a raw
 `ctx.db`-reading lambda — live WS connections would silently keep stale rows):
 
-- row-local condition: `ReadPredicate.where(_.published)`;
+- row-local condition: `ReadPredicate.where(_.published)`; it takes the filters
+  `query-db` lists, and for any other row test use
+  `ReadPredicate.auth((row, _) => ...)`;
 - viewer facts (role, org membership): precompute them in `AuthContext`, read
   with `ReadPredicate.auth((row, auth) => ...)` — this includes reverse joins
   ("a Membership row links the actor to this row");

@@ -450,8 +450,10 @@ object AuthorizedHistorySpec:
                 throw IllegalStateException("boom version")
               context.canManage && !title.contains("secret")
             }
-            .and(via("folderId", folder, ReadPredicate.where(isShared)))
-            .and(via("jobId", MarcelEntity.of[TrackedJob], ReadPredicate.where(isIdle)))
+            .and(via("folderId", folder, ReadPredicate.auth((folder, _) => isShared(folder))))
+            .and(
+              via("jobId", MarcelEntity.of[TrackedJob], ReadPredicate.auth((job, _) => isIdle(job)))
+            )
         )
       ),
       ReadRuleEntry(facts, ReadRule.hidden[Any, Context, Json]),

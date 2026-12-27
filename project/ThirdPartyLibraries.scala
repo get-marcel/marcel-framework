@@ -88,6 +88,12 @@ object ThirdPartyLibraries:
       "com.lihaoyi:geny:1.1.0",
       "org.scalameta:trees:4.17.3"
     ),
+    // kyo-schema ports number parsing from Go, whose LICENSE file this is.
+    CopiedTexts(
+      "go",
+      "https://github.com/getkyo/kyo/tree/v1.0.0-RC7",
+      "io.getkyo:kyo-schema:1.0.0-RC7"
+    ),
     CopiedTexts(
       "http4s",
       "https://github.com/http4s/http4s/tree/v0.23.38",
@@ -235,6 +241,12 @@ object ThirdPartyLibraries:
       "https://github.com/typelevel/vault/tree/v3.7.0",
       "org.typelevel:vault:3.7.0"
     ),
+    // kyo-config ports xxHash; the text is Debian's record of its license.
+    CopiedTexts(
+      "xxhash",
+      "https://github.com/getkyo/kyo/tree/v1.0.0-RC7",
+      "io.getkyo:kyo-config:1.0.0-RC7"
+    ),
     CopiedTexts(
       "zinc",
       "https://github.com/sbt/zinc/tree/v1.12.0",
@@ -251,6 +263,10 @@ object ThirdPartyLibraries:
     ApacheWithoutNotice(
       "https://github.com/ethlo/itu/tree/v1.14.0",
       "com.ethlo.time:itu:1.14.0"
+    ),
+    ApacheWithoutNotice(
+      "https://github.com/getkyo/kyo/tree/v1.0.0-RC7",
+      "io.getkyo:*:1.0.0-RC7"
     ),
     ApacheWithoutNotice(
       "https://github.com/scala-js/scala-js-macrotask-executor/tree/v1.1.1",

@@ -3,6 +3,7 @@ package marcel.policy
 import marcel.core.*
 import marcel.entity.*
 import marcel.forms.FormPath
+import marcel.read.RowFilter
 
 /** Closed predicate AST for row visibility — the blessed way to write read rules.
   *
@@ -52,7 +53,7 @@ object ReadPredicate:
   final case class Authenticated[S, AC, A]() extends ReadPredicate[S, AC, A]
   final case class SameUser[S, AC, A](field: String, userOf: A => RefTo[User])
       extends ReadPredicate[S, AC, A]
-  final case class Where[S, AC, A](f: A => Boolean) extends ReadPredicate[S, AC, A]
+  final case class Where[S, AC, A](filter: RowFilter[A]) extends ReadPredicate[S, AC, A]
   final case class Auth[S, AC, A](f: (A, AC) => Boolean) extends ReadPredicate[S, AC, A]
   final case class HasScope[S, AC, A](scope: PermissionScope) extends ReadPredicate[S, AC, A]
   final case class ViaRef[S, AC, A, B](
@@ -87,9 +88,11 @@ object ReadPredicate:
     SameUser(FormPath.select(userOf).name, userOf)
 
   /** Row-local condition — may read only the row itself (`_.published`, `_.status == Open`). Never
-    * causes staleness: the row is always a candidate when it changes.
+    * causes staleness: the row is always a candidate when it changes. The condition compares stored
+    * fields as [[RowFilter.of]] describes; [[auth]] takes any other test of the row.
     */
-  def where[S, AC, A](f: A => Boolean): ReadPredicate[S, AC, A] = Where(f)
+  inline def where[S, AC, A](inline f: A => Boolean): ReadPredicate[S, AC, A] =
+    Where(RowFilter.of(f))
 
   /** Row + precomputed viewer facts. `AuthContext` is rebuilt and value-compared on every commit,
     * so facts read here are always correctly invalidated. This is where reverse joins belong
@@ -149,7 +152,7 @@ object ReadPredicate:
       case Never() => false
       case Authenticated() => ctx.actor.isDefined
       case SameUser(_, userOf) => ctx.actor.exists(_.id == userOf(row))
-      case Where(f) => f(row)
+      case Where(filter) => filter.matches(row)
       case Auth(f) => f(row, ctx.authContext)
       case HasScope(scope) => ctx.actor.exists(_.scopes.has(scope))
       case node: ViaRef[S, AC, A, b] =>
@@ -214,7 +217,7 @@ object ReadPredicate:
       case Never() => "hidden"
       case Authenticated() => "authenticated"
       case SameUser(field, _) => s"sameUser($field)"
-      case Where(_) => "where(<row condition>)"
+      case Where(filter) => s"where(${filter.condition})"
       case Auth(_) => "auth(<row + auth-context condition>)"
       case HasScope(scope) => s"requireScope(${scope.value})"
       case node: ViaRef[S, AC, A, ?] =>

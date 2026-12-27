@@ -49,6 +49,20 @@ A notice can name code or license files that these libraries do not contain.
 - io.circe:circe-numbers 0.14.17: Apache-2.0
 - io.circe:circe-parser 0.14.17: Apache-2.0
 - io.circe:circe-scalajs 0.14.17: Apache-2.0
+- io.getkyo:kyo-config 1.0.0-RC7: Apache-2.0
+- io.getkyo:kyo-core 1.0.0-RC7: Apache-2.0
+- io.getkyo:kyo-data 1.0.0-RC7: Apache-2.0
+- io.getkyo:kyo-ffi 1.0.0-RC7: Apache-2.0
+- io.getkyo:kyo-kernel 1.0.0-RC7: Apache-2.0
+- io.getkyo:kyo-net 1.0.0-RC7: Apache-2.0
+- io.getkyo:kyo-prelude 1.0.0-RC7: Apache-2.0
+- io.getkyo:kyo-scheduler 1.0.0-RC7: Apache-2.0
+- io.getkyo:kyo-schema 1.0.0-RC7: Apache-2.0
+- io.getkyo:kyo-schema-json 1.0.0-RC7: Apache-2.0
+- io.getkyo:kyo-sql 1.0.0-RC7: Apache-2.0
+- io.getkyo:kyo-sql-sqlite-driver 1.0.0-RC7: Apache-2.0
+- io.getkyo:kyo-stats-registry 1.0.0-RC7: Apache-2.0
+- io.getkyo:kyo-system 1.0.0-RC7: Apache-2.0
 - io.github.cquiroz:cldr-api 4.5.0: BSD 3-Clause License
 - io.github.cquiroz:scala-java-locales 1.5.4: BSD 3-Clause License
 - io.github.cquiroz:scala-java-time 2.6.0: BSD 3-Clause License
@@ -1211,6 +1225,65 @@ Copyright (c) 2015, Ephox Pty Ltd, Mark Hibberd, Sean Parsons, Travis Brown, and
 other contributors. All rights reserved.
 
 Argonaut was initially developed to support products at Ephox.
+
+================================================================================
+io.getkyo:kyo-config
+================================================================================
+
+Copyright (c) 2012-2014 Yann Collet
+
+Redistribution and use in source and binary forms, with or without modification,
+are permitted provided that the following conditions are met:
+
+* Redistributions of source code must retain the above copyright notice, this
+  list of conditions and the following disclaimer.
+
+* Redistributions in binary form must reproduce the above copyright notice, this
+  list of conditions and the following disclaimer in the documentation and/or
+  other materials provided with the distribution.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND
+ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE FOR
+ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+(INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON
+ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+================================================================================
+io.getkyo:kyo-schema
+================================================================================
+
+Copyright 2009 The Go Authors.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are
+met:
+
+   * Redistributions of source code must retain the above copyright
+notice, this list of conditions and the following disclaimer.
+   * Redistributions in binary form must reproduce the above
+copyright notice, this list of conditions and the following disclaimer
+in the documentation and/or other materials provided with the
+distribution.
+   * Neither the name of Google LLC nor the names of its
+contributors may be used to endorse or promote products derived from
+this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+"AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ================================================================================
 io.github.cquiroz:cldr-api

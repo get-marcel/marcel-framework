@@ -288,7 +288,7 @@ class AuthorizedProjectionSpec extends FunSuite:
           linkedDef,
           ReadRule.fromPredicate(
             ReadPredicate.viaRef[Any, Unit, ScopeLink, User](_.ownerId)(
-              ReadPredicate.where(_.scopes.has(PermissionScope.MarcelAdmin))
+              ReadPredicate.auth((user, _) => user.scopes.has(PermissionScope.MarcelAdmin))
             )
           )
         )

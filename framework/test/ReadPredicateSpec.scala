@@ -388,10 +388,10 @@ class ReadPredicateSpec extends FunSuite:
   // Rendered visibility report
 
   test("render: predicate rules produce legible report lines"):
-    assertEquals(viaRefRule.rendered, "via projectId -> project[where(<row condition>)]")
+    assertEquals(viaRefRule.rendered, "via projectId -> project[where(shared = true)]")
     assertEquals(
       nestedRule.rendered,
-      "via projectId -> project[via orgId -> org[where(<row condition>)]]"
+      "via projectId -> project[via orgId -> org[where(open = true)]]"
     )
     assertEquals(
       ReadRule

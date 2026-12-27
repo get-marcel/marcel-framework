@@ -44,10 +44,21 @@ final class EntityView[A] @publicInBinary private[marcel] (
     */
   def findByRef(ref: Ref): Option[A] = db.find(ed, ref)
 
-  def where(p: A => Boolean): List[A] = db.where(ed)(p).map(_.value)
+  /** The instances that satisfy `p`, a condition on stored fields as [[RowFilter.of]] describes. A
+    * test it refuses runs in memory as `all.filter(p)`, which decodes every row.
+    */
+  inline def where(inline p: A => Boolean): List[A] = matching(RowFilter.of(p))
 
   def count: Int = db.all(ed).size
-  def count(p: A => Boolean): Int = db.count(ed)(p)
+
+  /** How many instances satisfy `p`, a condition as in [[where]]. */
+  inline def count(inline p: A => Boolean): Int = countMatching(RowFilter.of(p))
+
+  @publicInBinary private[marcel] def matching(filter: RowFilter[A]): List[A] =
+    db.where(ed)(filter.matches).map(_.value)
+
+  @publicInBinary private[marcel] def countMatching(filter: RowFilter[A]): Int =
+    db.count(ed)(filter.matches)
 
   /** Total handler-friendly lookup: returns the typed value or a `OperationError.Reference`.
     *
@@ -102,15 +113,23 @@ final class EntityView[A] @publicInBinary private[marcel] (
   def requireExistsByRef(ref: Ref, err: => OperationError): Either[OperationError, Unit] =
     if findByRef(ref).isDefined then Right(()) else Left(err)
 
-  def firstOrReject(code: String, reason: CopyText[EmptyTuple])(
-      p: A => Boolean
+  /** The first instance that satisfies `p`, a condition as in [[where]]. */
+  inline def firstOrReject(code: String, reason: CopyText[EmptyTuple])(
+      inline p: A => Boolean
   ): Either[OperationError, A] =
-    firstOrReject(code, Message(reason))(p)
+    firstMatching(code, Message(reason), RowFilter.of(p))
 
-  def firstOrReject(code: String, reason: Message)(
-      p: A => Boolean
+  inline def firstOrReject(code: String, reason: Message)(
+      inline p: A => Boolean
   ): Either[OperationError, A] =
-    db.firstOrReject(ed, code, reason)(p).map(_.value)
+    firstMatching(code, reason, RowFilter.of(p))
+
+  @publicInBinary private[marcel] def firstMatching(
+      code: String,
+      reason: Message,
+      filter: RowFilter[A]
+  ): Either[OperationError, A] =
+    db.firstOrReject(ed, code, reason)(filter.matches).map(_.value)
 
   /** Reverse-ref lookup: every instance of this entity whose ref field `selector` points at
     * `target`. This is the O(1) inverse-index form of the back-ref scan
