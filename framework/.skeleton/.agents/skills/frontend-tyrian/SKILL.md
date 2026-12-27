@@ -772,7 +772,8 @@ object RecipePublicPages:
   `web/index.html`.
 - `marcel app verify` compares the list with `AppRoutes.table`.
   `PUBLIC_PAGE_ROUTE_MISMATCH` names an address without a route, a page that
-  requires login, or a route whose URLs a described address would take.
+  requires login, an address listed twice or after one that takes its URLs, or
+  a route whose URLs a described address would take.
   `PUBLIC_PAGES_UNREADABLE` means an entry is not written in place inside
   `PublicPages(...)`, and `PUBLIC_PAGES_NOT_CONNECTED` that `AppMain` or `App`
   lacks the line above.

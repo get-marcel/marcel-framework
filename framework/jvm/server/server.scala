@@ -15,7 +15,7 @@ import marcel.read.*
 // Hides the route-pattern `/`, which clashes with the http4s DSL's `/`.
 import marcel.routes.{`/` as _, *}
 import marcel.runtime.*
-import marcel.runtime.publication.{IndexRequirement, PageHead, ServedIndex, ShellAsset, UiRuntime}
+import marcel.runtime.publication.{IndexRequirement, ServedIndex, ShellAsset, UiRuntime}
 import marcel.schema.*
 import marcel.server.CommandReceipts.{awaitTrackedEffects, awaitedEffectsOf}
 import marcel.sync.*
@@ -944,7 +944,7 @@ object MarcelServer:
     import dependencies.*
     HttpRoutes.of[IO] {
 
-      case req @ GET -> Root => indexPage(req, dependencies)
+      case req @ GET -> Root => indexPage(req, publicPage(req, dependencies), dependencies)
 
       case req @ GET -> Root / "__marcel" / "i18n" =>
         revalidated(
@@ -999,18 +999,22 @@ object MarcelServer:
 
   // Keep last: it answers every HTML GET that no earlier route matched.
   private def pageNavigationRoutes[A](dependencies: RouteDependencies[A]): HttpRoutes[IO] =
-    HttpRoutes.of[IO] {
-      case req @ GET -> path
-          if !Routes.isServerPath(path.renderString) && opensPage(req, dependencies) =>
-        indexPage(req, dependencies)
+    Kleisli { req =>
+      val page = publicPage(req, dependencies)
+      val isAnswered = req.method == Method.GET &&
+        !Routes.isServerPath(req.pathInfo.renderString) &&
+        (HtmlAcceptance.of(req) match
+          case HtmlAcceptance.Named => true
+          case HtmlAcceptance.Unnamed => page.isDefined
+          case HtmlAcceptance.Refused => false)
+      if isAnswered then OptionT.liftF(indexPage(req, page, dependencies)) else OptionT.none
     }
 
-  private def opensPage(req: Request[IO], dependencies: RouteDependencies[?]): Boolean =
-    HtmlAcceptance.of(req) match
-      case HtmlAcceptance.Named => true
-      case HtmlAcceptance.Unnamed =>
-        dependencies.publicSite.exists(_.visit(req.uri.path.renderString).isDefined)
-      case HtmlAcceptance.Refused => false
+  private def publicPage(
+      req: Request[IO],
+      dependencies: RouteDependencies[?]
+  ): Option[PublicSite#Page] =
+    dependencies.publicSite.flatMap(_.pageAt(req.uri.path.renderString))
 
   private def publicSiteRoutes[A](dependencies: RouteDependencies[A]): HttpRoutes[IO] =
     dependencies.publicSite.fold(HttpRoutes.empty[IO])(site =>
@@ -1063,17 +1067,18 @@ object MarcelServer:
           then Unnamed
           else Refused
 
-  private def indexPage[A](req: Request[IO], dependencies: RouteDependencies[A]): IO[Response[IO]] =
+  private def indexPage[A](
+      req: Request[IO],
+      page: Option[PublicSite#Page],
+      dependencies: RouteDependencies[A]
+  ): IO[Response[IO]] =
     import dependencies.*
     servedIndex
       .page(LocaleResolution.resolve(req, i18n.locales))
       .flatMap(
         _.fold(NotFound())(index =>
-          publicSite
-            .flatMap(site => site.visit(req.uri.path.renderString).map(site -> _))
-            .fold(IO.pure(index))((site, visit) =>
-              describedIndex(req, index, site, visit, dependencies)
-            )
+          page
+            .fold(IO.pure(index))(describedIndex(req, index, _, dependencies))
             .flatMap(
               revalidated(req, _, `Content-Type`(MediaType.text.html, Charset.`UTF-8`))
             )
@@ -1083,20 +1088,16 @@ object MarcelServer:
   private def describedIndex[A](
       req: Request[IO],
       index: RevisedBody,
-      site: PublicSite,
-      visit: PublicPageVisit,
+      page: PublicSite#Page,
       dependencies: RouteDependencies[A]
   ): IO[RevisedBody] =
     import dependencies.*
     anonymousRows(dependencies)
-      .flatMap(rows => IO(site.head(visit, rows, requestMessages(req, i18n))))
-      .map(head =>
-        RevisedBody.of(head.fold(PageHead.unlisted(index.body))(_.writeInto(index.body)))
-      )
-      // A failed description must not fail the page.
+      .map(rows => RevisedBody.of(page.writeInto(index.body, rows, requestMessages(req, i18n))))
+      // A read policy or a description that throws must not fail the page.
       .handleErrorWith(error =>
         MarcelLog
-          .line(runtime.name, s"DescribedPage ${visit.path} failed to describe itself: $error")
+          .line(runtime.name, s"public page ${page.path} served without its description: $error")
           .as(index)
       )
 

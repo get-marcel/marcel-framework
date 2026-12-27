@@ -10,6 +10,7 @@ import marcel.boot.*
 import marcel.core.*
 import marcel.effects.CommandPortRegistry
 import marcel.entity.{StoredFileRef, User}
+import marcel.i18n.Messages
 import marcel.policy.*
 import marcel.read.TypedDb
 import marcel.routes.*
@@ -46,7 +47,8 @@ class PublicSiteRoutesSpec extends CatsEffectSuite:
     def rules: ReadRules[Any, Boolean] = ReadRules.unsafePartial[Any, Boolean](
       ReadRuleEntry.of(
         ReadRule.unsafeOpaque[Any, Boolean, Recipe](Invalidation.selfRowOnly, true)((row, access) =>
-          row.summary != "secret" || access.authContext
+          if row.summary == "broken rule" then sys.error("bug")
+          else row.summary != "secret" || access.authContext
         )
       )
     )
@@ -61,46 +63,45 @@ class PublicSiteRoutesSpec extends CatsEffectSuite:
   private def site(declared: PublicPages = pages): PublicSite =
     PublicSite.of(declared, publicUrl).get
 
-  private def headAt(path: String, recipes: Recipe*): Option[PageHead] =
-    site()
-      .visit(path)
-      .flatMap(site().head(_, viewerRows(recipes*), marcel.i18n.Messages.source))
+  private def pageAt(site: PublicSite, path: String, recipes: Recipe*): Document =
+    val index = "<head><title>Cookbook</title></head>"
+    Jsoup.parse(site.pageAt(path).get.writeInto(index, viewerRows(recipes*), Messages.source))
 
   test("a head comes only from rows an anonymous visitor may read"):
+    val readable = pageAt(site(), "/recipes/r1", recipe("r1", "Bread"))
+    assertEquals(readable.title, "Bread")
+    assertEquals(content(readable, "meta[name=description]"), List("Quick"))
     assertEquals(
-      headAt("/recipes/r1", recipe("r1", "Bread")),
-      Some(
-        PageHead(
-          Some("Bread"),
-          Some("Quick"),
-          "https://cook.example/apps/book/recipes/r1",
-          imageUrl = None
-        )
-      )
+      content(readable, "meta[property=og:url]"),
+      List("https://cook.example/apps/book/recipes/r1")
     )
-    assertEquals(headAt("/recipes/r1", recipe("r1", "Bread", "secret")), None)
-    assertEquals(headAt("/recipes/r1"), None)
+    assertEquals(content(readable, "meta[property=og:image], meta[name=robots]"), Nil)
+    List(
+      pageAt(site(), "/recipes/r1", recipe("r1", "Bread", "secret")),
+      pageAt(site(), "/recipes/r1")
+    ).foreach { unlisted =>
+      assertEquals(unlisted.title, "Cookbook")
+      assertEquals(content(unlisted, "meta[name=robots]"), List("noindex"))
+      assertEquals(content(unlisted, "meta[name=description]"), Nil)
+    }
 
   test("every kind of image gets an absolute URL"):
-    def imageUrl(image: PageImage): Option[String] =
+    def imageUrls(image: PageImage): List[String] =
       val declared = site(PublicPages(DescribedPage("/")(PageInfo("T", "D", Some(image)))))
-      declared
-        .visit("/")
-        .flatMap(declared.head(_, viewerRows(), marcel.i18n.Messages.source))
-        .flatMap(_.imageUrl)
+      content(pageAt(declared, "/"), "meta[property=og:image]")
     assertEquals(
       List(
         PageImage.Asset("share.png"),
         PageImage.Asset("/previews/my photo.png"),
         PageImage.Stored(StoredFileRef.fromKey("covers/a b.png").fold(fail(_), identity)),
         PageImage.External(UrlString("https://cdn.example/x.png"))
-      ).map(imageUrl),
+      ).flatMap(imageUrls),
       List(
         "https://cook.example/apps/book/assets/share.png",
         "https://cook.example/apps/book/assets/previews/my%20photo.png",
         "https://cook.example/apps/book/__marcel/files/content/covers/a%20b.png",
         "https://cdn.example/x.png"
-      ).map(Some(_))
+      )
     )
 
   private def locations(xml: String): List[String] =
@@ -312,6 +313,15 @@ class PublicSiteRoutesSpec extends CatsEffectSuite:
     app(broken).use { app =>
       get(app, uri"/broken", Some("text/html")).map { (status, body) =>
         assertEquals((status, Jsoup.parse(body).title), (Status.Ok, "Cookbook"))
+      }
+    }
+
+  test("a page whose row the read policy cannot check still loads the app"):
+    val unchecked = recipe("01980000-0000-7000-8000-000000000001", "Bread", "broken rule")
+    app(pages, unchecked).use { app =>
+      get(app, Uri.unsafeFromString(s"/recipes/${unchecked.id.value}"), Some("text/html")).map {
+        (status, body) =>
+          assertEquals((status, Jsoup.parse(body).title), (Status.Ok, "Cookbook"))
       }
     }
 

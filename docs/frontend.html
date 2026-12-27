@@ -142,8 +142,9 @@ reads that row as an anonymous visitor and writes the result into the HTML, so s
 link previews get it without running JavaScript; it also serves <code>sitemap.xml</code> and
 <code>robots.txt</code> from the same list. The browser changes the tab title from the same
 declaration as pages change. The content of the page is still drawn by the browser.
-<code>marcel app verify</code> refuses a listed address that has no route, that requires login, or
-that would also describe another route's URLs (<code>PUBLIC_PAGE_ROUTE_MISMATCH</code>).
+<code>marcel app verify</code> refuses a listed address that has no route, that requires login, that
+an earlier address already takes, or that would also describe another route's URLs
+(<code>PUBLIC_PAGE_ROUTE_MISMATCH</code>).
 </p>
 
 <p>

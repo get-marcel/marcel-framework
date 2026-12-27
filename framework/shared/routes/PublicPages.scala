@@ -1,10 +1,10 @@
 package marcel.routes
 
-import marcel.core.{EntityDef, EntityInstance, EntityName, RawDb, Ref, RefTo}
+import marcel.core.{EntityDef, EntityInstance, EntityName, Ref, RefTo}
 import marcel.entity.StoredFileRef
 import marcel.i18n.{Message, Messages}
 import marcel.policy.RowKey
-import marcel.read.find
+import marcel.read.decodeFound
 import marcel.values.UrlString
 
 /** Text of a [[PageInfo]]: app data as a `String`, or a sentence of the app's `Copy` as a
@@ -80,14 +80,10 @@ object PageSubject extends PlainPageSubject:
         readRow: RowKey => Option[EntityInstance]
     ): Option[E] =
       val ref = param.toRef
-      readRow(RowKey(entityDef.name, ref)).flatMap { row =>
-        val rows: RawDb = Map(entityDef.name -> Map(ref -> row))
-        rows.find(entityDef, ref)
-      }
+      readRow(RowKey(entityDef.name, ref)).flatMap(decodeFound(entityDef, ref, _))
     private[marcel] def listing: Option[RowListing[RefTo[E]]] =
       Some(RowListing(entityDef.name, ref => RefTo[E](ref.value)))
 
-/** One address in [[PublicPages]]. */
 sealed trait PublicPageEntry:
   private[routes] def pattern: UrlPattern
 
@@ -194,7 +190,7 @@ object UndescribedPage:
       case pattern: Pattern3[?, ?, ?, ?, ?, ?] => pattern.segs
     new UndescribedPage(UrlPattern(segments))
 
-/** One URL of a [[DescribedPage]]; `infoFrom` is `None` when a row the URL names is missing. */
+/** `infoFrom` answers `None` when a row the URL names is missing. */
 private[marcel] final case class PublicPageVisit(
     path: String,
     infoFrom: (RowKey => Option[EntityInstance]) => Option[PageInfo]
@@ -208,12 +204,14 @@ final class PublicPages private (entries: List[PublicPageEntry]):
 
   private[marcel] def isEmpty: Boolean = described.isEmpty
 
-  /** The page at a path relative to the app's base; the query and fragment are ignored. */
+  /** Takes a URL relative to the app's base; ignores its query and fragment. */
   private[marcel] def visit(url: String): Option[PublicPageVisit] =
     entryAt(Routes.pathOf(url)).collect { case (page: DescribedPage, params) => page.visit(params) }
 
   private[marcel] def listedPaths(refsOf: EntityName => List[Ref]): List[String] =
-    described.flatMap(_.listedPaths(refsOf)).distinct
+    described.flatMap(page =>
+      page.listedPaths(refsOf).filter(entryAt(_).exists((owner, _) => owner eq page))
+    )
 
   private def entryAt(path: String): Option[(PublicPageEntry, List[Any])] =
     val segments = Routes.splitPath(path)

@@ -220,7 +220,7 @@ object RoutesMacro:
 private[marcel] enum PatternSegment:
   case Literal(value: String)
   // `accepts` and `finiteValues` take a segment as a URL spells it.
-  case Hole(accepts: String => Boolean, finiteValues: Option[Set[String]])
+  case Hole(valueType: String, accepts: String => Boolean, finiteValues: Option[Set[String]])
 
 private[marcel] object RoutePatterns:
   def of(using q: Quotes)(entry: q.reflect.Term): Option[List[PatternSegment]] =
@@ -228,30 +228,37 @@ private[marcel] object RoutePatterns:
 
   def isDotSegment(segment: PatternSegment): Boolean = segment match
     case PatternSegment.Literal(value) => value == "." || value == ".."
-    case PatternSegment.Hole(_, _) => false
+    case PatternSegment.Hole(_, _, _) => false
+
+  def isSameAddress(first: List[PatternSegment], second: List[PatternSegment]): Boolean =
+    first.lengthCompare(second) == 0 && first.zip(second).forall {
+      case (PatternSegment.Literal(first), PatternSegment.Literal(second)) => first == second
+      case (PatternSegment.Hole(first, _, _), PatternSegment.Hole(second, _, _)) => first == second
+      case _ => false
+    }
 
   def canMatchSameUrl(first: List[PatternSegment], second: List[PatternSegment]): Boolean =
     first.lengthCompare(second) == 0 && first.zip(second).forall {
       case (PatternSegment.Literal(first), PatternSegment.Literal(second)) => first == second
-      case (PatternSegment.Literal(literal), PatternSegment.Hole(accepts, _)) =>
+      case (PatternSegment.Literal(literal), PatternSegment.Hole(_, accepts, _)) =>
         accepts(PercentEncoding.encode(literal))
-      case (PatternSegment.Hole(accepts, _), PatternSegment.Literal(literal)) =>
+      case (PatternSegment.Hole(_, accepts, _), PatternSegment.Literal(literal)) =>
         accepts(PercentEncoding.encode(literal))
-      case (PatternSegment.Hole(_, Some(values)), PatternSegment.Hole(accepts, _)) =>
+      case (PatternSegment.Hole(_, _, Some(values)), PatternSegment.Hole(_, accepts, _)) =>
         values.exists(accepts)
-      case (PatternSegment.Hole(accepts, _), PatternSegment.Hole(_, Some(values))) =>
+      case (PatternSegment.Hole(_, accepts, _), PatternSegment.Hole(_, _, Some(values))) =>
         values.exists(accepts)
-      case (PatternSegment.Hole(_, None), PatternSegment.Hole(_, None)) => true
+      case (PatternSegment.Hole(_, _, None), PatternSegment.Hole(_, _, None)) => true
     }
 
   def isShadowed(earlier: List[PatternSegment], later: List[PatternSegment]): Boolean =
     val positions = earlier.zip(later)
     val isEarlierMoreSpecific =
       positions.exists {
-        case (PatternSegment.Literal(_), PatternSegment.Hole(_, _)) => true
+        case (PatternSegment.Literal(_), PatternSegment.Hole(_, _, _)) => true
         case _ => false
       } && positions.forall {
-        case (PatternSegment.Hole(_, _), PatternSegment.Literal(_)) => false
+        case (PatternSegment.Hole(_, _, _), PatternSegment.Literal(_)) => false
         case _ => true
       }
     canMatchSameUrl(earlier, later) && !isEarlierMoreSpecific
@@ -259,17 +266,17 @@ private[marcel] object RoutePatterns:
   def reservedNamespaceOf(segments: List[PatternSegment]): Option[ReservedNamespace] =
     segments.headOption.flatMap {
       case PatternSegment.Literal(value) => ReservedNamespace.named(value)
-      case PatternSegment.Hole(_, Some(values)) =>
+      case PatternSegment.Hole(_, _, Some(values)) =>
         val namedNamespaces = values.flatMap(Routes.reservedNamespaceOf)
         ReservedNamespace.values.find(namedNamespaces.contains)
-      case PatternSegment.Hole(_, None) => None
+      case PatternSegment.Hole(_, _, None) => None
     }
 
   def show(segments: List[PatternSegment]): String =
     segments
       .map {
         case PatternSegment.Literal(value) => value
-        case PatternSegment.Hole(_, _) => ":param"
+        case PatternSegment.Hole(_, _, _) => ":param"
       }
       .mkString("/", "/", "")
 
@@ -326,15 +333,20 @@ private[marcel] object RoutePatterns:
   private def holeOf(using q: Quotes)(holeSpec: q.reflect.TypeRepr): PatternSegment =
     import q.reflect.*
     holeSpec.baseType(TypeRepr.of[HoleSpec[?, ?]].typeSymbol) match
-      case AppliedType(_, List(_, valueType)) if valueType <:< TypeRepr.of[Int] =>
-        PatternSegment.Hole(_.toIntOption.isDefined, None)
-      case AppliedType(_, List(_, valueType)) if valueType <:< TypeRepr.of[Long] =>
-        PatternSegment.Hole(_.toLongOption.isDefined, None)
-      case AppliedType(_, List(_, valueType)) if valueType.typeSymbol.flags.is(Flags.Enum) =>
-        val caseSegments =
-          valueType.typeSymbol.children.map(child => summon[UrlArg[String]].show(child.name)).toSet
-        PatternSegment.Hole(caseSegments.contains, Some(caseSegments))
-      case _ => PatternSegment.Hole(_ => true, None)
+      case AppliedType(_, List(_, urlType)) =>
+        val valueType = urlType.dealias
+        if valueType <:< TypeRepr.of[Int] then
+          PatternSegment.Hole(valueType.show, _.toIntOption.isDefined, None)
+        else if valueType <:< TypeRepr.of[Long] then
+          PatternSegment.Hole(valueType.show, _.toLongOption.isDefined, None)
+        else if valueType.typeSymbol.flags.is(Flags.Enum) then
+          val caseSegments =
+            valueType.typeSymbol.children
+              .map(child => summon[UrlArg[String]].show(child.name))
+              .toSet
+          PatternSegment.Hole(valueType.show, caseSegments.contains, Some(caseSegments))
+        else PatternSegment.Hole(valueType.show, _ => true, None)
+      case _ => PatternSegment.Hole(holeSpec.show, _ => true, None)
 
 private object RouteTypes:
   def caseTypeOf(using q: Quotes)(entryType: q.reflect.TypeRepr): Option[q.reflect.TypeRepr] =

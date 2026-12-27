@@ -996,15 +996,17 @@ abstract class MarcelTyrianApp[Page[+_], PageMsg, AppState, AppMsg, S, AuthConte
       case None => (model, None)
       case Some(shownTitle) =>
         val openTitle = shownTitle.follow(
-          Routes.pathOf(routes.shownUrl(model.page, model.notFound)),
-          if model.notFound.isDefined then PublicPages.none else publicPages,
-          confirmedRows(model),
-          I18n.current
+          TitleSource(
+            Routes.pathOf(routes.shownUrl(model.page, model.notFound)),
+            if model.notFound.isDefined then PublicPages.none else publicPages,
+            confirmedRows(model),
+            I18n.current
+          )
         )
         (
           model.copy(tabTitle = Some(openTitle)),
           Option.when(openTitle.text != shownTitle.text)(
-            Cmd.SideEffect(IO(org.scalajs.dom.window.document.title = openTitle.text))
+            Cmd.SideEffect(IO(window.document.title = openTitle.text))
           )
         )
 
@@ -2473,7 +2475,7 @@ object MarcelTyrianApp:
       pendingRoute: Option[String],
       /** The document URL after the boot rewrite; the shell never reloads it. */
       bootUrl: String,
-      /** `None` when the app declares no public page, so the title never changes. */
+      /** `None` when the app declares no public page. */
       tabTitle: Option[TabTitle],
       /** Bumped per navigation; page messages from older epochs are dropped. */
       pageEpoch: Int,

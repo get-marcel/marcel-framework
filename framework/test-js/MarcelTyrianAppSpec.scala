@@ -2321,7 +2321,8 @@ class MarcelTyrianAppSpec extends FunSuite:
           PageInfo(s"$room for $player", "A room")
         )
       )
-    val home = model(actor = Some(ada)).copy(tabTitle = Some(TabTitle("App", "/", "App")))
+    val home = model(actor = Some(ada))
+      .copy(tabTitle = Some(TabTitle("App", "App", TitleOrigin.Served("/"))))
     val (room, opened) = app.update(home)(Msg.Page(0, PageMsg.GoToRoom))
     val (_, left) = app.update(room.copy(page = home.page))(
       Msg.Page(room.pageEpoch, PageMsg.SetGreeting("hi"))

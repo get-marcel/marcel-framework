@@ -785,10 +785,11 @@ string rather than a `classOf` derivation because the framework jar the CLI link
 ## Public pages
 
 `PublicPagesRule` runs on both platforms and only `app verify` surfaces it. The Scala.js pass, which
-has the route table, compares each `PublicPages(...)` entry with it: an address without a route, a
-described page that requires login, and a described address that also fits URLs of an earlier route
-the declaration does not list first are `PUBLIC_PAGE_ROUTE_MISMATCH`; an entry not written in place
-is `PUBLIC_PAGES_UNREADABLE`. Both passes require the platform's entry point to override
+has the route table, compares each `PublicPages(...)` entry with it and with the entries before it:
+an address without a route, a described page that requires login, an address listed twice or taken by
+an earlier entry, and a described address that also fits URLs of an earlier route the declaration
+does not list first are `PUBLIC_PAGE_ROUTE_MISMATCH`; an entry not written in place is
+`PUBLIC_PAGES_UNREADABLE`. Both passes require the platform's entry point to override
 `publicPages` once the declaration has an entry (`PUBLIC_PAGES_NOT_CONNECTED`). Addresses are read
 with the framework's own `RoutePatterns`, so the rule and the `Routes(...)` macro agree on which
 URLs two addresses share.

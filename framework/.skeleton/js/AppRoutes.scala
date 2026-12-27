@@ -7,7 +7,6 @@ import marcel.routes.*
 object AppRoutes:
   import App.Page
 
-  // Addresses live in shared/AppPaths.scala.
   // No type annotation: `urlFor` checks links against the inferred type.
   val table = Routes[Page[Any]](
     Route.static[Page.Home](AppPaths.home)(Page.Home(HomePage.init))

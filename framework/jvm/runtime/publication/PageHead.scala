@@ -24,15 +24,15 @@ private[marcel] final case class PageHead(
       PageHead.remove(document, "meta[property^=og:image], meta[name^=twitter:image]")
     document.title(shownTitle)
     List(
-      ("name", AppTitle.MetaName, Some(appTitle)),
-      ("name", "description", shownDescription),
-      ("name", "twitter:card", imageUrl.map(_ => "summary_large_image")),
-      ("property", "og:type", Some("website")),
-      ("property", "og:title", Some(shownTitle)),
-      ("property", "og:description", shownDescription),
-      ("property", "og:url", Some(url)),
-      ("property", "og:image", imageUrl)
-    ).foreach((key, name, content) => content.foreach(PageHead.set(document, key, name, _)))
+      AppTitle.MetaName -> Some(appTitle),
+      "description" -> shownDescription,
+      "twitter:card" -> imageUrl.map(_ => "summary_large_image"),
+      "og:type" -> Some("website"),
+      "og:title" -> Some(shownTitle),
+      "og:description" -> shownDescription,
+      "og:url" -> Some(url),
+      "og:image" -> imageUrl
+    ).foreach((key, content) => content.foreach(PageHead.set(document, key, _)))
     val _ = document.head().appendElement("link").attr("rel", "canonical").attr("href", url)
     document.outerHtml()
 
@@ -41,12 +41,17 @@ private[marcel] object PageHead:
   /** `index` asking search engines not to list the page. */
   def unlisted(index: String): String =
     val document = PublishedIndex.parse(index)
-    set(document, "name", "robots", "noindex")
+    set(document, "robots", "noindex")
     document.outerHtml()
 
-  private def set(document: Document, key: String, name: String, content: String): Unit =
-    remove(document, s"meta[$key=$name]")
-    val _ = document.head().appendElement("meta").attr(key, name).attr("content", content)
+  private def set(document: Document, key: String, content: String): Unit =
+    val attribute = attributeNaming(key)
+    remove(document, s"meta[$attribute=$key]")
+    val _ = document.head().appendElement("meta").attr(attribute, key).attr("content", content)
+
+  // Open Graph readers skip a key that sits under `name`.
+  private def attributeNaming(key: String): String =
+    if key.startsWith("og:") then "property" else "name"
 
   private def remove(document: Document, selector: String): Unit =
     val _ = document.select(selector).remove()

@@ -13,12 +13,18 @@ class PublicPagesRuleSpec extends FunSuite:
 
   private val paths =
     """package app
+      |import marcel.codec.*
       |import marcel.routes.*
       |object AppPaths:
       |  transparent inline def newRecipe = "/recipes/new"
       |  transparent inline def recipe = "/recipes" / arg[String]
       |  transparent inline def account = "/account"
       |  transparent inline def forgotten = "/forgotten"
+      |  transparent inline def year = "/years" / arg[Int]
+      |  transparent inline def boardsIn = "/boards" / arg[Status]
+      |  transparent inline def board = "/boards" / arg[Int]
+      |enum Status derives EnumCodec:
+      |  case Open, Done
       |""".stripMargin
 
   private val routes =
@@ -30,11 +36,17 @@ class PublicPagesRuleSpec extends FunSuite:
       |  case NewRecipe() extends Page, PublicPage
       |  case Recipe(slug: String) extends Page, PublicPage
       |  case Account() extends Page, AuthedPage
+      |  case Year(year: Int) extends Page, PublicPage
+      |  case BoardsIn(status: Status) extends Page, AuthedPage
+      |  case Board(number: Int) extends Page, PublicPage
       |object AppRoutes:
       |  val table = Routes[Page](
       |    Route.static[Page.NewRecipe](AppPaths.newRecipe)(Page.NewRecipe()),
       |    Route[Page.Recipe](AppPaths.recipe)(slug => Page.Recipe(slug))(_.slug),
-      |    Route.static[Page.Account](AppPaths.account)(Page.Account())
+      |    Route.static[Page.Account](AppPaths.account)(Page.Account()),
+      |    Route[Page.Year](AppPaths.year)(year => Page.Year(year))(_.year),
+      |    Route[Page.BoardsIn](AppPaths.boardsIn)(status => Page.BoardsIn(status))(_.status),
+      |    Route[Page.Board](AppPaths.board)(number => Page.Board(number))(_.number)
       |  )
       |""".stripMargin
 
@@ -71,6 +83,10 @@ class PublicPagesRuleSpec extends FunSuite:
       "Captures" -> recipe,
       "WithoutRoute" -> """DescribedPage(AppPaths.forgotten)(PageInfo("Title", "Text"))""",
       "BehindLogin" -> """DescribedPage(AppPaths.account)(PageInfo("Title", "Text"))""",
+      "OtherParamType" -> """DescribedPage("/years" / arg[String])(year => PageInfo(year, year))""",
+      "SameShape" -> """DescribedPage(AppPaths.board)(number => PageInfo(s"Board $number", ""))""",
+      "Repeated" -> s"UndescribedPage(AppPaths.recipe), $recipe",
+      "OutOfOrder" -> "UndescribedPage(AppPaths.recipe), UndescribedPage(AppPaths.newRecipe)",
       "Spread" -> "List.empty[PublicPageEntry]*"
     )
     assertEquals(
@@ -87,6 +103,17 @@ class PublicPagesRuleSpec extends FunSuite:
         "BehindLogin" -> List(
           InspectionCode.PublicPageRouteMismatch ->
             "the page at /account requires login, so no visitor can open what it describes"
+        ),
+        "OtherParamType" -> List(
+          InspectionCode.PublicPageRouteMismatch -> "no route has the address /years/:param"
+        ),
+        "Repeated" -> List(
+          InspectionCode.PublicPageRouteMismatch ->
+            "/recipes/:param is already listed, and only its first entry counts"
+        ),
+        "OutOfOrder" -> List(
+          InspectionCode.PublicPageRouteMismatch ->
+            "the earlier entry /recipes/:param takes URLs of /recipes/new"
         ),
         "Spread" -> List(
           InspectionCode.PublicPagesUnreadable ->

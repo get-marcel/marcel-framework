@@ -14,7 +14,7 @@ enum SurfacedRuleSet:
   /** Scaffolding precedes the implementation, so boundary rules stay silent. */
   case DomainWrites
 
-  /** The publish gate adds the effect, frontend boundary and public page rules. */
+  /** Adds the rules that need a finished implementation. */
   case PublishGate
 
 final case class SurfacedRules(domainWrites: List[Diagnostic], boundary: List[Diagnostic])

@@ -63,6 +63,16 @@ private[marcel] object DecodedByRefCache:
 
   private[marcel] def clear(): Unit = cache.clear()
 
+/** `None`, after a report, for a row that does not decode. */
+private[marcel] def decodeFound[A](ed: EntityDef[A], ref: Ref, row: EntityInstance): Option[A] =
+  decodeInstance(row)(using ed.decoder) match
+    case Right(value) => Some(value)
+    case Left(failure) =>
+      QueryDiagnostics.report(
+        s"Db.find[${ed.name.value}]: decode failed for ref=${ref.value}: " + failure.toString
+      )
+      None
+
 extension (db: RawDb)
   def all[A](ed: EntityDef[A]): List[EntityRecord[A]] =
     given Decoder[A] = ed.decoder
@@ -103,17 +113,7 @@ extension (db: RawDb)
     }
 
   def find[A](ed: EntityDef[A], ref: Ref): Option[A] =
-    given Decoder[A] = ed.decoder
-    db.get(ed.name).flatMap(_.get(ref)).flatMap { inst =>
-      decodeInstance(inst) match
-        case Right(v) => Some(v)
-        case Left(failure) =>
-          QueryDiagnostics.report(
-            s"Db.find[${ed.name.value}]: decode failed for ref=${ref.value}: " +
-              failure.toString
-          )
-          None
-    }
+    db.get(ed.name).flatMap(_.get(ref)).flatMap(decodeFound(ed, ref, _))
 
   // RefTo[A] erases to the same JVM signature as Ref (both opaque String). Keep the typed-ref form
   // accessible via a distinct method name; callers can write `.byRefTo(ed, projectRef)` when they

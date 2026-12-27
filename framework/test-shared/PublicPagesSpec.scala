@@ -122,6 +122,15 @@ class PublicPagesSpec extends FunSuite:
     assertEquals(declared.visit("/recipes/r1").map(_.path), Some("/recipes/r1"))
     assertEquals(declared.listedPaths(_ => List(Ref("r1"))), List("/recipes/r1"))
 
+  test("an address listed twice belongs to its first entry, in the sitemap too"):
+    val declared = PublicPages(UndescribedPage(Paths.recipe), anyRecipe)
+    assertEquals(declared.visit("/recipes/r1").map(_.path), None)
+    assertEquals(declared.listedPaths(_ => List(Ref("r1"))), Nil)
+    assertEquals(
+      PublicPages(anyRecipe, UndescribedPage(Paths.recipe)).listedPaths(_ => List(Ref("r1"))),
+      List("/recipes/r1")
+    )
+
   test("an undescribed address takes one, two or three params"):
     val declared = PublicPages(
       UndescribedPage("/a" / arg[Int]),

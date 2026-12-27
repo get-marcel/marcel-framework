@@ -14,20 +14,23 @@ import javax.xml.stream.{XMLOutputFactory, XMLStreamWriter}
 
 private[marcel] final class PublicSite private (pages: PublicPages, publicUrl: AppPublicUrl):
 
-  def visit(path: String): Option[PublicPageVisit] = pages.visit(path)
+  def pageAt(path: String): Option[Page] = pages.visit(path).map(Page(_))
 
-  /** `None` when a row the URL names is missing or not readable. */
-  def head(visit: PublicPageVisit, rows: ViewerRows[?], messages: Messages): Option[PageHead] =
-    visit
-      .infoFrom(rows.row)
-      .map(info =>
-        PageHead(
-          title = info.titleIn(messages),
-          description = info.descriptionIn(messages),
-          url = absolute(visit.path),
-          imageUrl = info.image.map(imageUrl)
+  final class Page private[PublicSite] (visit: PublicPageVisit):
+    def path: String = visit.path
+
+    /** Marks the page `noindex` when its row is missing or not readable. */
+    def writeInto(index: String, rows: ViewerRows[?], messages: Messages): String =
+      visit
+        .infoFrom(rows.row)
+        .fold(PageHead.unlisted(index))(info =>
+          PageHead(
+            title = info.titleIn(messages),
+            description = info.descriptionIn(messages),
+            url = absolute(visit.path),
+            imageUrl = info.image.map(imageUrl)
+          ).writeInto(index)
         )
-      )
 
   def robots: String =
     s"""User-agent: *

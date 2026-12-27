@@ -142,8 +142,7 @@ private[cli] object FrameworkMarker:
   /** The framework bases an escape-hatch object extends. */
   val hatchBases: Set[FrameworkMarker] = Set(Widget, RequestPort, SubscriptionPort)
 
-  /** The framework bases the app's server and browser entry points extend. */
-  val appBases: Set[FrameworkMarker] = Set(MarcelApp, MarcelTyrianApp)
+  val entryPointBases: Set[FrameworkMarker] = Set(MarcelApp, MarcelTyrianApp)
 
 // Conformance tests check these member forms against the framework TASTy.
 object FrameworkTypes:

@@ -160,8 +160,11 @@ object AppInspection:
       InspectionPass.DomainWrites,
       DomainWriteRule.Collector(workspace, sources)
     )
-    val publicPages =
-      GuardedPass(platform, InspectionPass.PublicPages, PublicPagesRule.Collector(sources))
+    val publicPages = GuardedPass(
+      platform,
+      InspectionPass.PublicPages,
+      PublicPagesRule.Collector(sources, platform)
+    )
     for
       _ <- read(
         workspace,
@@ -192,8 +195,11 @@ object AppInspection:
       InspectionPass.FrontendBoundary,
       FrontendBoundaryRule.Collector(sources)
     )
-    val publicPages =
-      GuardedPass(platform, InspectionPass.PublicPages, PublicPagesRule.Collector(sources))
+    val publicPages = GuardedPass(
+      platform,
+      InspectionPass.PublicPages,
+      PublicPagesRule.Collector(sources, platform)
+    )
     for
       _ <- read(workspace, platform, List(contract, frontendBoundary, publicPages))
       snapshot <- contract.decoded(contract.pass.result)

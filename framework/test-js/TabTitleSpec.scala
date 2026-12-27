@@ -3,18 +3,18 @@ package marcel.test
 import marcel.core.RawDb
 import marcel.i18n.Messages
 import marcel.routes.*
-import marcel.shell.TabTitle
+import marcel.shell.{TabTitle, TitleOrigin, TitleSource}
 import munit.FunSuite
 
 class TabTitleSpec extends FunSuite:
   import PublicPagesFixture.*
 
-  private val served = TabTitle(appTitle = "Cookbook", path = "/recipes/r1", text = "Bread")
+  private val served = TabTitle("Cookbook", text = "Bread", TitleOrigin.Served("/recipes/r1"))
   private val rows = rowsOf(recipe("r1", "Sourdough"), recipe("r2", "Soup"))
   private val empty: RawDb = Map.empty
 
   private def textOn(path: String, rows: RawDb, from: TabTitle = served): String =
-    from.follow(path, pages, rows, Messages.source).text
+    from.follow(TitleSource(path, pages, rows, Messages.source)).text
 
   test("a public page shows its own title"):
     assertEquals(textOn("/recipes/r2", rows), "Soup")
@@ -23,7 +23,7 @@ class TabTitleSpec extends FunSuite:
     assertEquals(textOn("/orders", rows), "Cookbook")
 
   test("the served title stays until the row arrives, then follows the row"):
-    val waiting = served.follow("/recipes/r1", pages, empty, Messages.source)
+    val waiting = served.follow(TitleSource("/recipes/r1", pages, empty, Messages.source))
     assertEquals(waiting.text, "Bread")
     assertEquals(textOn("/recipes/r1", rows, from = waiting), "Sourdough")
 
@@ -37,7 +37,7 @@ class TabTitleSpec extends FunSuite:
       PageInfo(recipe.name, recipe.summary)
     })
     def follow(title: TabTitle, path: String, rows: RawDb): TabTitle =
-      title.follow(path, counted, rows, Messages.source)
+      title.follow(TitleSource(path, counted, rows, Messages.source))
     val first = follow(served, "/recipes/r1", rows)
     assertEquals(follow(first, "/recipes/r1", rows).text, "Sourdough")
     assertEquals(titles, 1)
