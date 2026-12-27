@@ -3,11 +3,11 @@ package marcel.cli.dev
 import cats.data.NonEmptyList
 import io.circe.Codec
 
-/** Where a development run can fail. */
 enum DevStep(val description: String) derives Codec.AsObject:
   case CompileServer extends DevStep("The server does not compile")
   case BuildPage extends DevStep("The page does not compile")
   case BuildStyle extends DevStep("The CSS does not build")
+  case RunBuild extends DevStep("The build could not finish. Save any file to try again")
   case StartApp extends DevStep("The app does not start")
   case RunApp extends DevStep("The app stopped")
 

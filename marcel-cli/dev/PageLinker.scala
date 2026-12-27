@@ -13,22 +13,30 @@ import scala.util.control.NonFatal
 
 /** Links the page to one script. Reuse one instance: its first link is slow. */
 final class PageLinker:
-  private given ExecutionContext = ExecutionContext.global
+  private given ExecutionContext = PageLinker.endingOn { error =>
+    System.err.println(
+      s"[marcel dev] linking the page failed with $error. " +
+        "More memory may help, for example: MARCEL_CLI_HEAP=2g marcel dev"
+    )
+    sys.exit(1)
+  }
 
   private val linker = StandardImpl.clearableLinker(PageLinker.Config)
   private val libraries: IRFileCache.Cache = StandardImpl.irFileCache().newCache
 
-  /** Writes the script to `<directory>/main.js`. */
+  /** Writes the script to a file in `directory`, which it answers. */
   def link(classpath: List[Path], directory: Path): Either[String, Path] =
     val errors = LinkerErrors()
     val linked = for
       (containers, _) <- PathIRContainer.fromClasspath(classpath)
       files <- libraries.cached(containers)
-      _ <- linker.link(files, Nil, PathOutputDirectory(directory), errors)
-    yield directory.resolve("main.js")
+      report <- linker.link(files, Nil, PathOutputDirectory(directory), errors)
+    yield report.publicModules.headOption
+      .map(module => directory.resolve(module.jsFileName))
+      .toRight(PageLinker.NoExport)
     try
       val _ = Files.createDirectories(directory)
-      Right(Await.result(linked, Duration.Inf))
+      Await.result(linked, Duration.Inf)
     catch
       case NonFatal(error) =>
         // A linker that failed half way must not be reused.
@@ -36,6 +44,18 @@ final class PageLinker:
         Left((errors.messages :+ Option(error.getMessage).getOrElse(error.toString)).mkString("\n"))
 
 object PageLinker:
+  private val NoExport =
+    "The page exports nothing. js/App.scala needs an object with @JSExportTopLevel."
+
+  // A Future whose body throws a fatal error never completes.
+  private[dev] def endingOn(end: Throwable => Unit): ExecutionContext =
+    ExecutionContext.fromExecutor(task =>
+      ExecutionContext.global.execute { () =>
+        try task.run()
+        catch case error if !NonFatal(error) => end(error)
+      }
+    )
+
   private[dev] val Config: StandardConfig = StandardConfig()
     .withSemantics(Semantics.Defaults)
     .withESFeatures(_.withESVersion(ESVersion.ES2018))

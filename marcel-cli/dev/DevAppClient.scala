@@ -18,7 +18,11 @@ object DevAccount:
 final class DevAppClient(url: String, client: HttpClient):
   import DevAppClient.*
 
-  def isAnswering: Boolean = send(request("")).isDefined
+  /** The state that whatever answers at the address serves. */
+  def servedState: Option[DevState] =
+    send(request(ReloadScript.StatePath)).flatMap(response =>
+      decode[DevState](response.body).toOption
+    )
 
   /** Creates the first administrator when the app waits for one; true when it did. */
   def createFirstAdmin(bootstrapToken: String): Boolean =

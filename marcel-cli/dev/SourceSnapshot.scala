@@ -51,7 +51,6 @@ final case class SourceSnapshot(files: List[SourceFile]):
   def fingerprintOf(part: BuildPart): Fingerprint =
     Fingerprint.of(files.filter(file => part.reads(file.path)))
 
-  /** The files the server reads only at startup. */
   def startupFingerprint: Fingerprint =
     Fingerprint.of(
       files.filter(file =>

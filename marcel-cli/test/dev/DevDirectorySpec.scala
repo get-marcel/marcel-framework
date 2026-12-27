@@ -58,6 +58,9 @@ class DevDirectorySpec extends FunSuite:
       Files.setLastModifiedTime(announcement, FileTime.from(Instant.now().minusSeconds(60)))
       assert(!dev.isStarting, "a later process with the same id is another one")
       Files.writeString(announcement, s"${script.pid}\n")
+      dev.deleteStartingMark()
+      assert(!dev.isStarting, "a run that holds the app is no longer starting")
+      Files.writeString(announcement, s"${script.pid}\n")
       val _ = script.destroyForcibly().waitFor()
       assert(!dev.isStarting)
     finally

@@ -13,7 +13,7 @@ enum DevStatus:
   def exitCode: Int = this match
     case Ready(_, _, _) => 0
     case Failed(_, _) => 3
-    case NotRunning => 4
+    case NotRunning => 7
 
   override def toString: String = this match
     case NotRunning => "marcel dev is not running for this app. Start it with: marcel dev"
@@ -40,18 +40,23 @@ object DevStatus:
     val startDeadline = System.nanoTime() + StartMillis * 1000000L
 
     def current(): Option[DevStatus] =
+      // A run holds the app before it stops being a starting one.
+      val isStarting = directory.isStarting
       if directory.isRunning then
         directory
           .readState()
           .filter(_.sources == SourceSnapshot.read(workspace).fingerprint)
           .flatMap(of(_, directory.hasDevAccount))
-      else Option.when(!directory.isStarting && System.nanoTime() > startDeadline)(NotRunning)
+      else Option.when(!isStarting && System.nanoTime() > startDeadline)(NotRunning)
 
     @tailrec
-    def poll(): DevStatus = current() match
-      case Some(status) => status
-      case None =>
-        Thread.sleep(PollMillis)
-        poll()
+    def poll(): DevStatus =
+      Thread.sleep(PollMillis)
+      current() match
+        case Some(status) => status
+        case None => poll()
 
-    poll()
+    current().getOrElse {
+      System.err.println("Waiting for marcel dev. A first build can take minutes.")
+      poll()
+    }

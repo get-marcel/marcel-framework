@@ -32,10 +32,14 @@ compile, the page shows the errors and the last working version keeps running.
 
 `marcel dev status`, in another terminal, waits until `marcel dev` has started and
 every saved file is handled, then prints the app's address or what failed. It exits
-with 0 when the app runs the saved code, 3 when that code fails, and 4 when
+with 0 when the app runs the saved code, 3 when that code fails, and 7 when
 `marcel dev` is not running. It is the command for a coding agent and for scripts.
-`marcel dev` itself exits with 5 when the app is already running, 6 when the port is
-in use, and 1 when it cannot start for another reason.
+`marcel dev` itself exits with 5 when the app is already running and 6 when the port
+is in use. Both exit with 4 for a wrong option and 1 when they cannot run for
+another reason, such as a folder that is not an app.
+
+If `marcel dev` stops because it has too little memory to link the page, give it
+more than the default of 1 GB: `MARCEL_CLI_HEAP=2g marcel dev`.
 
 The data, the uploads and the server's log stay in `data/dev/`, which Git ignores.
 To start over, stop `marcel dev` and delete that folder. An app with a login gets

@@ -67,13 +67,19 @@ object Main:
       AppSnapshotCommand.run(workspace) match
         case Right(snapshot) => Outcome.Snapshot(snapshot)
         case Left(failure) => Outcome.Report(failure, ReportSubject.Snapshot)
-    case Command.AppDev(workspace, port) => Outcome.Refusal(runDevServer(workspace, port))
-    case Command.AppDevStatus(workspace) => Outcome.Development(DevStatus.await(workspace))
+    case Command.AppDev(workspace, port) =>
+      inApp(workspace)(Outcome.Refusal(runDevServer(workspace, port)))
+    case Command.AppDevStatus(workspace) =>
+      inApp(workspace)(Outcome.Development(DevStatus.await(workspace)))
     case Command.I18n(workspace, _, mode, scope) =>
       Outcome.Report(
         I18nCommand.run(workspace, I18nOptions(mode = mode, scope = scope), translatorTransport),
         ReportSubject.Translations
       )
+
+  private def inApp(workspace: WorkspaceLayout)(outcome: => Outcome): Outcome =
+    if workspace.hasProject then outcome
+    else Outcome.Refusal(DevRefusal.NotAnApp(workspace.root))
 
   private def runDevServer(workspace: WorkspaceLayout, port: Int): DevRefusal =
     CliEnv.sdkRoot().fold(DevRefusal.NotPrepared) { sdkRoot =>
@@ -140,12 +146,13 @@ marcel dev runs the app on this machine, without Docker, until it is stopped. On
 every save it rebuilds what changed, restarts the server if it has to and reloads
 the open pages. A build that fails leaves the last working version running. The
 data stays in data/dev/; delete that folder, with marcel dev stopped, to start over.
-It exits with 5 when the app is already running, 6 when the port is in use and 1
-when it cannot start for another reason.
+It exits with 5 when the app is already running, 6 when the port is in use, 4 for a
+wrong option and 1 when it cannot start for another reason.
 
 marcel dev status waits until marcel dev has started and handled every saved file,
 then prints the app's address or what failed. It exits with 0 when the app runs the
-saved code, 3 when that code fails and 4 when marcel dev is not running.
+saved code, 3 when that code fails, 7 when marcel dev is not running, 4 for a wrong
+option and 1 when the folder is not an app.
 
 marcel i18n check reports translation coverage and never writes; marcel i18n
 translate reconciles the catalogs and fills them through the translator."""

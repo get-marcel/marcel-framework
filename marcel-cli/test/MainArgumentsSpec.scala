@@ -162,6 +162,17 @@ class MainArgumentsSpec extends FunSuite:
     assertEquals(parse("app", "dev", "--json").left.toOption, Some("Unknown option: --json"))
   }
 
+  test("marcel dev and its status refuse a folder that is not an app") {
+    val folder = WorkspaceLayout(Files.createTempDirectory("marcel-not-an-app"))
+    List(Command.AppDev(folder, 8080), Command.AppDevStatus(folder)).foreach { command =>
+      assertEquals(Main.run(command).exitCode, 1)
+      assertEquals(
+        Main.run(command).render(isJson = false),
+        s"${folder.root} is not a Marcel app: it has no project.scala"
+      )
+    }
+  }
+
   test("the old command names are gone") {
     List(
       List("validate-contract"),

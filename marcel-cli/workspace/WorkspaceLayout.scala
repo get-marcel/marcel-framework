@@ -24,7 +24,9 @@ final case class WorkspaceLayout private (root: Path):
   def resolve(relativePath: String): Path = root.resolve(relativePath)
 
   /** A file under the root as the report names it, with `/` separators. */
-  def relativePath(file: Path): String = root.relativize(file).iterator.asScala.mkString("/")
+  def relativePath(file: Path): String = WorkspaceLayout.relativePath(root, file)
+
+  def hasProject: Boolean = Files.isRegularFile(resolve(ProjectFile))
 
   def appContract: Path = resolve(AppContractFile)
 
@@ -98,6 +100,10 @@ object WorkspaceLayout:
   def webFile(name: String): String = s"$WebDirectory/$name"
 
   def appCatalogFile(locale: Locale): String = webFile(s"i18n/${locale.tag}.json")
+
+  /** `file` as seen from `directory`, with `/` separators. */
+  def relativePath(directory: Path, file: Path): String =
+    directory.relativize(file).iterator.asScala.mkString("/")
 
   /** Every regular file under the directory, sorted by path; none if absent. A file removed during
     * the call may be missing, and never makes it fail.

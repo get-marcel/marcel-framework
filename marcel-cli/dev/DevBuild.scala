@@ -10,15 +10,15 @@ import java.nio.file.{Files, Path}
 import java.util.concurrent.{Callable, Executors, Future}
 import scala.util.Using
 
-final case class Built[A](sources: Fingerprint, output: A)
+final case class BuiltPart[A](sources: Fingerprint, output: A)
 
 final case class BuiltApp(serverClasspath: List[Path], pageScript: Path, stylesheet: Path)
 
 /** The newest build of each part, reused while its sources stay the same. */
 final case class BuiltParts(
-    server: Option[Built[List[Path]]] = None,
-    page: Option[Built[Path]] = None,
-    style: Option[Built[Path]] = None
+    server: Option[BuiltPart[List[Path]]] = None,
+    page: Option[BuiltPart[Path]] = None,
+    style: Option[BuiltPart[Path]] = None
 )
 
 /** Rebuilds only the parts whose sources changed. */
@@ -35,14 +35,14 @@ final class DevBuild(
       previous: BuiltParts
   ): (BuiltParts, Either[NonEmptyList[DevProblem], BuiltApp]) =
     Using.resource(Executors.newVirtualThreadPerTaskExecutor()) { executor =>
-      def start[A](part: BuildPart, built: Option[Built[A]])(
+      def start[A](part: BuildPart, built: Option[BuiltPart[A]])(
           build: => Either[DevProblem, A]
-      ): Future[Either[DevProblem, Built[A]]] =
+      ): Future[Either[DevProblem, BuiltPart[A]]] =
         val sources = snapshot.fingerprintOf(part)
-        val task: Callable[Either[DevProblem, Built[A]]] = () =>
+        val task: Callable[Either[DevProblem, BuiltPart[A]]] = () =>
           built
             .filter(_.sources == sources)
-            .fold(build.map(Built(sources, _)))(Right(_))
+            .fold(build.map(BuiltPart(sources, _)))(Right(_))
         executor.submit(task)
       val buildingServer = start(BuildPart.Server, previous.server)(compileServer())
       val buildingPage = start(BuildPart.Page, previous.page)(buildPage())
@@ -93,9 +93,12 @@ final class DevBuild(
       .left
       .map {
         case ScalaCliCompiler.Failure.SourcesRejected(log) =>
-          DevProblem(step, CompilerLog.findings(log))
-        case ScalaCliCompiler.Failure.DestinationUnavailable(reason) => DevProblem(step, reason)
-        case ScalaCliCompiler.Failure.CompilerUnavailable(reason) => DevProblem(step, reason)
+          val blamed = if CompilerLog.blamesSource(log) then step else DevStep.RunBuild
+          DevProblem(blamed, CompilerLog.findings(log))
+        case ScalaCliCompiler.Failure.DestinationUnavailable(reason) =>
+          DevProblem(DevStep.RunBuild, reason)
+        case ScalaCliCompiler.Failure.CompilerUnavailable(reason) =>
+          DevProblem(DevStep.RunBuild, reason)
       }
 
   private def buildStyle(): Either[DevProblem, Path] =
@@ -112,11 +115,11 @@ final class DevBuild(
     ).directory(workspace.root.toFile).redirectErrorStream(true).start()
     process.getOutputStream.close()
     val log = String(process.getInputStream.readAllBytes(), StandardCharsets.UTF_8)
-    Either.cond(
-      process.waitFor() == 0,
-      output,
-      DevProblem(DevStep.BuildStyle, CompilerLog.findings(log))
-    )
+    process.waitFor() match
+      case 0 => Right(output)
+      case DevBuild.TailwindRejects =>
+        Left(DevProblem(DevStep.BuildStyle, CompilerLog.findings(log)))
+      case _ => Left(DevProblem(DevStep.RunBuild, CompilerLog.findings(log)))
 
   /** Deletes the server classes that `app`, the one running, does not use. */
   def deleteUnused(app: BuiltApp): Unit =
@@ -131,3 +134,7 @@ final class DevBuild(
 
   private def freshDirectory(name: String): Path =
     Files.createTempDirectory(Files.createDirectories(directory.build), s"$name-")
+
+object DevBuild:
+  // Any other code comes from the script or its download.
+  private val TailwindRejects = 1

@@ -57,11 +57,15 @@ final class DevDirectory(workspace: WorkspaceLayout):
       false
     }
 
-  /** Whether `infra/app-sdk/dev.sh`, which wrote its process id, still prepares or runs the app. */
+  /** Whether a run that does not hold the app yet is on its way to it. */
   def isStarting: Boolean =
+    try isStartingProcessAlive()
+    catch case _: NoSuchFileException => false
+
+  // `infra/app-sdk/dev.sh` writes its process id and then becomes the CLI.
+  private def isStartingProcessAlive(): Boolean =
     val starting = for
-      text <- Option.when(Files.exists(startingFile))(Files.readString(startingFile))
-      pid <- text.trim.toLongOption
+      pid <- Files.readString(startingFile).trim.toLongOption
       process <- ProcessHandle.of(pid).toScala
       startedAt <- process.info.startInstant.toScala
       writtenAt = Files.getLastModifiedTime(startingFile).toInstant
@@ -69,6 +73,9 @@ final class DevDirectory(workspace: WorkspaceLayout):
       if process.isAlive && startedAt.isBefore(writtenAt.plus(ClockTolerance))
     yield process
     starting.isDefined
+
+  def deleteStartingMark(): Unit =
+    val _ = Files.deleteIfExists(startingFile)
 
   def readState(): Option[DevState] =
     try workspace.read(stateFile).flatMap(text => decode[DevState](text).toOption)

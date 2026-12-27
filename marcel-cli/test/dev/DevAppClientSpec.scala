@@ -1,6 +1,7 @@
 package marcel.cli.dev
 
 import com.sun.net.httpserver.HttpServer
+import io.circe.syntax.*
 import munit.FunSuite
 
 import java.net.http.HttpClient
@@ -10,8 +11,9 @@ import java.util.concurrent.atomic.AtomicReference
 
 class DevAppClientSpec extends FunSuite:
 
-  /** The bootstrap body that an app answering `status` receives during `check`. */
-  private def withApp(status: String)(check: DevAppClient => Unit): Option[String] =
+  private def bootstrapBodySentTo(answerOfApp: String)(
+      check: DevAppClient => Unit
+  ): Option[String] =
     val received = AtomicReference(Option.empty[String])
     val server = HttpServer.create(InetSocketAddress(InetAddress.getLoopbackAddress, 0), 0)
     server.createContext(
@@ -20,7 +22,7 @@ class DevAppClientSpec extends FunSuite:
         val body = String(exchange.getRequestBody.readAllBytes(), StandardCharsets.UTF_8)
         if exchange.getRequestURI.getPath == "/__marcel/auth/bootstrap" then
           received.set(Some(body))
-        val answer = status.getBytes(StandardCharsets.UTF_8)
+        val answer = answerOfApp.getBytes(StandardCharsets.UTF_8)
         exchange.sendResponseHeaders(200, answer.length)
         exchange.getResponseBody.write(answer)
         exchange.close()
@@ -34,9 +36,9 @@ class DevAppClientSpec extends FunSuite:
     received.get
 
   test("an app that waits for its first administrator gets the development account") {
-    val received = withApp("""{"needsFirstAdmin":true,"emailEnabled":true}""") { client =>
-      assert(client.isAnswering)
-      assert(client.createFirstAdmin("token"))
+    val received = bootstrapBodySentTo("""{"needsFirstAdmin":true,"emailEnabled":true}""") {
+      client =>
+        assert(client.createFirstAdmin("token"))
     }
     assertEquals(
       received,
@@ -49,13 +51,24 @@ class DevAppClientSpec extends FunSuite:
       """{"needsFirstAdmin":true,"emailEnabled":false}""",
       """{"needsFirstAdmin":false,"emailEnabled":true}"""
     ).foreach { status =>
-      assertEquals(withApp(status)(client => assert(!client.createFirstAdmin("token"))), None)
+      assertEquals(
+        bootstrapBodySentTo(status)(client => assert(!client.createFirstAdmin("token"))),
+        None
+      )
     }
   }
 
-  test("an app that is not listening does not answer") {
+  test("the served state is read back, and another server has none") {
+    val state = DevState("http://localhost:1/", "log", Fingerprint.of(Nil), None, DevOutcome.Ready)
+    val _ = bootstrapBodySentTo(state.asJson.noSpaces)(client =>
+      assertEquals(client.servedState, Some(state))
+    )
+    val _ = bootstrapBodySentTo("<html></html>")(client => assertEquals(client.servedState, None))
+  }
+
+  test("an app that is not listening serves no state") {
     val port = ServerSocket(0)
     val url = s"http://localhost:${port.getLocalPort}/"
     port.close()
-    assert(!DevAppClient(url, HttpClient.newHttpClient()).isAnswering)
+    assertEquals(DevAppClient(url, HttpClient.newHttpClient()).servedState, None)
   }

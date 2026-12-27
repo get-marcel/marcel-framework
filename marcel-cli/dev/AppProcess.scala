@@ -61,6 +61,7 @@ object AppProcess:
   private val KeptLines = 60
   // Open pages keep connections that a clean stop waits for.
   private val StopMillis = 1000L
+  private val KillMillis = 2000L
   private val MainClass = "marcel.server.AppRunner"
 
   // The open page asks for the state every second.
@@ -69,12 +70,16 @@ object AppProcess:
   /** Asks the app to stop and soon kills it; its log on disk survives both. */
   def stop(app: ProcessHandle): Unit =
     val _ = app.destroy()
+    if !hasExited(app, StopMillis) then
+      val _ = app.destroyForcibly()
+      // Without an init process, a container keeps a killed app listed.
+      val _ = hasExited(app, KillMillis)
+
+  private def hasExited(app: ProcessHandle, limitMillis: Long): Boolean =
     try
-      val _ = app.onExit().get(StopMillis, TimeUnit.MILLISECONDS)
-    catch
-      case _: TimeoutException =>
-        val _ = app.destroyForcibly()
-        val _ = app.onExit().get()
+      val _ = app.onExit().get(limitMillis, TimeUnit.MILLISECONDS)
+      true
+    catch case _: TimeoutException => false
 
   def start(launch: AppLaunch): AppProcess =
     val builder = ProcessBuilder(

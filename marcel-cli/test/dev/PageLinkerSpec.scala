@@ -5,8 +5,22 @@ import org.scalajs.ir.ScalaJSVersions
 import org.scalajs.linker.interface.{ESVersion, ModuleKind}
 
 import java.nio.file.{Files, Path}
+import java.util.concurrent.{CompletableFuture, TimeUnit}
+import scala.concurrent.duration.Duration
+import scala.concurrent.{Await, Future}
 
 class PageLinkerSpec extends FunSuite:
+
+  test("a fatal error in a linking task is handed over instead of lost") {
+    val received = CompletableFuture[Throwable]()
+    val context = PageLinker.endingOn(error =>
+      val _ = received.complete(error)
+    )
+    val fatal = OutOfMemoryError("no heap left")
+    val _ = Future(throw fatal)(using context)
+    assertEquals(received.get(10, TimeUnit.SECONDS), fatal)
+    assertEquals(Await.result(Future("linked")(using context), Duration(10, "s")), "linked")
+  }
 
   private val directives: Map[String, String] =
     Files

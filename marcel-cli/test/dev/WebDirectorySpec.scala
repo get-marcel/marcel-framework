@@ -1,5 +1,6 @@
 package marcel.cli.dev
 
+import marcel.cli.compile.ScalaCliCompiler
 import marcel.cli.workspace.WorkspaceLayout
 import munit.FunSuite
 
@@ -29,6 +30,21 @@ class WebDirectorySpec extends FunSuite:
     assertEquals(root.read("served/app.js"), Some("built"))
     assertEquals(root.read(s"served/${ReloadScript.StatePath}"), Some("state"))
     assert(Files.notExists(root.resolve("served/removed.html")))
+  }
+
+  test("a file replaces a folder of the same name, and a folder a file") {
+    val root = WorkspaceLayout(Files.createTempDirectory("marcel-dev-web"))
+    def sync() = WebDirectory.sync(root.resolve("web"), Map.empty, root.resolve("served"))
+    root.write("web/logo/large/mark.svg", "in a folder")
+    sync()
+    ScalaCliCompiler.cleanupBestEffort(root.resolve("web/logo"))
+    root.write("web/logo", "a file")
+    sync()
+    assertEquals(root.read("served/logo"), Some("a file"))
+    Files.delete(root.resolve("web/logo"))
+    root.write("web/logo/mark.svg", "in a folder again")
+    sync()
+    assertEquals(root.read("served/logo/mark.svg"), Some("in a folder again"))
   }
 
   test("a source removed while it is copied is left out") {

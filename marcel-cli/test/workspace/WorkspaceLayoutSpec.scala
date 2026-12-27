@@ -132,6 +132,20 @@ class WorkspaceLayoutSpec extends FunSuite:
       editor.join()
   }
 
+  test("an app is a folder with a project file") {
+    val workspace = freshWorkspace()
+    assert(!workspace.hasProject)
+    workspace.write("project.scala", "")
+    assert(workspace.hasProject)
+  }
+
+  test("a relative path starts below its directory") {
+    assertEquals(
+      WorkspaceLayout.relativePath(Path.of("/app/web"), Path.of("/app/web/img/logo.svg")),
+      "img/logo.svg"
+    )
+  }
+
   test("an absent directory has no files") {
     assertEquals(WorkspaceLayout.filesUnder(freshWorkspace().resolve("missing")), Nil)
   }
