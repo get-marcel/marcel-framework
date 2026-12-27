@@ -4,6 +4,7 @@ import marcel.core.*
 import marcel.evolution.*
 import marcel.handlers.*
 import marcel.policy.*
+import marcel.routes.PublicPages
 import marcel.rules.*
 import marcel.runtime.RecentCommands
 import marcel.runtime.files.StoredFileSweep
@@ -106,6 +107,7 @@ final case class RuntimeOptions[AuthContext, CPorts, EPorts](
     startJobWorker: Boolean = true,
     locales: marcel.i18n.Locales = marcel.i18n.Locales.frameworkDefault,
     sourceCopy: marcel.i18n.CopyCatalog = marcel.i18n.CopyCatalog.empty,
+    publicPages: PublicPages = PublicPages.none,
     i18n: marcel.i18n.I18nCatalogs = marcel.i18n.I18nCatalogs.sourceOnly(
       marcel.i18n.Locales.frameworkDefault
     )

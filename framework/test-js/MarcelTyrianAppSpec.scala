@@ -505,6 +505,7 @@ class MarcelTyrianAppSpec extends FunSuite:
       pendingProtectedPage = None,
       pendingRoute = None,
       bootUrl = "https://app.test/",
+      tabTitle = None,
       pageEpoch = pageEpoch,
       notFound = notFound,
       error = error,
@@ -698,7 +699,8 @@ class MarcelTyrianAppSpec extends FunSuite:
   private final case class BrowserNavigation(
       pushedUrls: List[String],
       assignedUrls: List[String],
-      replacedUrls: List[String]
+      replacedUrls: List[String],
+      documentTitle: Option[String]
   )
 
   private def executeWithBrowserNavigation(
@@ -724,22 +726,26 @@ class MarcelTyrianAppSpec extends FunSuite:
     location.updateDynamic("replace")(
       ((url: String) => replacedUrls = replacedUrls :+ url): js.Function1[String, Unit]
     )
+    val document = documentWithoutMetadata(s"https://app.test$basePath")
     IO {
       val globalThis = js.Dynamic.global.globalThis
       val previousWindow = globalThis.selectDynamic("window")
       globalThis.updateDynamic("window")(
-        js.Dynamic.literal(
-          history = history,
-          location = location,
-          document = documentWithoutMetadata(s"https://app.test$basePath")
-        )
+        js.Dynamic.literal(history = history, location = location, document = document)
       )
       previousWindow
     }.flatMap: previousWindow =>
       CmdHelper
         .cmdToTaskList(cmd)
         .sequence_
-        .map(_ => BrowserNavigation(pushedUrls, assignedUrls, replacedUrls))
+        .map(_ =>
+          BrowserNavigation(
+            pushedUrls,
+            assignedUrls,
+            replacedUrls,
+            document.title.asInstanceOf[js.UndefOr[String]].toOption
+          )
+        )
         .guarantee(IO(js.Dynamic.global.globalThis.updateDynamic("window")(previousWindow)))
 
   private def routeAt(
@@ -2307,6 +2313,26 @@ class MarcelTyrianAppSpec extends FunSuite:
       app.reached.collect { case entry: Reached.InitPage => entry },
       List(Reached.InitPage(Page.Profile(ProfileModel("overview"))))
     )
+
+  test("opening a public page shows its title in the tab, and leaving it shows the app's"):
+    val app = new TestApp():
+      override def publicPages: PublicPages = PublicPages(
+        DescribedPage("/rooms" / arg[String] / arg[String])((room, player) =>
+          PageInfo(s"$room for $player", "A room")
+        )
+      )
+    val home = model(actor = Some(ada))
+      .copy(tabTitle = Some(TabTitle("App", "App", TitleOrigin.Served("/"))))
+    val (room, opened) = app.update(home)(Msg.Page(0, PageMsg.GoToRoom))
+    val (_, left) = app.update(room.copy(page = home.page))(
+      Msg.Page(room.pageEpoch, PageMsg.SetGreeting("hi"))
+    )
+    val (_, stayed) = app.update(home)(Msg.Page(0, PageMsg.SetGreeting("hi")))
+
+    List(opened, left, stayed)
+      .traverse(executeWithBrowserNavigation("/", _).map(_.documentTitle))
+      .map(titles => assertEquals(titles, List(Some("room-9 for player-2"), Some("App"), None)))
+      .unsafeToFuture()
 
   test("NativePage navigation loads the framework page from a root-hosted app"):
     val app = new TestApp()

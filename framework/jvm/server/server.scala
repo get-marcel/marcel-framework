@@ -829,7 +829,8 @@ object MarcelServer:
       i18n: I18nCatalogs = I18nCatalogs.empty(
         marcel.i18n.Locales.frameworkDefault
       ),
-      servedIndex: ServedIndex
+      servedIndex: ServedIndex,
+      publicSite: Option[PublicSite] = None
   ): HttpRoutes[IO] =
     val dependencies = RouteDependencies(
       runtime,
@@ -846,6 +847,7 @@ object MarcelServer:
       presence,
       i18n,
       servedIndex,
+      publicSite,
       WebhookGetHandshake(runtime)
     )
     contractRoutes(dependencies) <+>
@@ -859,6 +861,7 @@ object MarcelServer:
       supervisorControlRoutes(dependencies) <+>
       clientErrorRoutes(dependencies) <+>
       adminJobActionRoutes(dependencies) <+>
+      publicSiteRoutes(dependencies) <+>
       pageNavigationRoutes(dependencies)
 
   private final case class RouteDependencies[A](
@@ -876,6 +879,7 @@ object MarcelServer:
       presence: Option[PresenceChannel],
       i18n: I18nCatalogs,
       servedIndex: ServedIndex,
+      publicSite: Option[PublicSite],
       handshakeWebhook: WebhookGetHandshake
   ):
     val authorizedProjection =
@@ -940,7 +944,7 @@ object MarcelServer:
     import dependencies.*
     HttpRoutes.of[IO] {
 
-      case req @ GET -> Root => indexPage(req, dependencies)
+      case req @ GET -> Root => indexPage(req, publicPage(req, dependencies), dependencies)
 
       case req @ GET -> Root / "__marcel" / "i18n" =>
         revalidated(
@@ -995,30 +999,106 @@ object MarcelServer:
 
   // Keep last: it answers every HTML GET that no earlier route matched.
   private def pageNavigationRoutes[A](dependencies: RouteDependencies[A]): HttpRoutes[IO] =
-    HttpRoutes.of[IO] {
-      case req @ GET -> path if isPageNavigation(req) && !Routes.isServerPath(path.renderString) =>
-        indexPage(req, dependencies)
+    Kleisli { req =>
+      val page = publicPage(req, dependencies)
+      val isAnswered = req.method == Method.GET &&
+        !Routes.isServerPath(req.pathInfo.renderString) &&
+        (HtmlAcceptance.of(req) match
+          case HtmlAcceptance.Named => true
+          case HtmlAcceptance.Unnamed => page.isDefined
+          case HtmlAcceptance.Refused => false)
+      if isAnswered then OptionT.liftF(indexPage(req, page, dependencies)) else OptionT.none
     }
 
-  private def isPageNavigation(req: Request[IO]): Boolean =
-    req.headers
-      .get[Accept]
-      .exists(
-        _.values.exists(accepted =>
-          accepted.qValue.isAcceptable && (accepted.mediaRange match
-            case mediaType: MediaType => mediaType.mainType == "text" && mediaType.subType == "html"
-            case _ => false)
-        )
-      )
+  private def publicPage(
+      req: Request[IO],
+      dependencies: RouteDependencies[?]
+  ): Option[PublicSite#Page] =
+    dependencies.publicSite.flatMap(_.pageAt(req.uri.path.renderString))
 
-  private def indexPage[A](req: Request[IO], dependencies: RouteDependencies[A]): IO[Response[IO]] =
+  private def publicSiteRoutes[A](dependencies: RouteDependencies[A]): HttpRoutes[IO] =
+    dependencies.publicSite.fold(HttpRoutes.empty[IO])(site =>
+      val xml = `Content-Type`(MediaType.application.xml, Charset.`UTF-8`)
+      HttpRoutes.of[IO] {
+        case req @ GET -> Root / "robots.txt" =>
+          revalidated(
+            req,
+            RevisedBody.of(site.robots),
+            `Content-Type`(MediaType.text.plain, Charset.`UTF-8`)
+          )
+
+        case req @ GET -> Root / "sitemap.xml" =>
+          anonymousRows(dependencies).flatMap(rows =>
+            revalidated(req, RevisedBody.of(site.sitemap(rows)), xml)
+          )
+
+        case req @ GET -> Root / PublicSite.PartNumber(number) =>
+          anonymousRows(dependencies).flatMap(rows =>
+            site
+              .sitemapPart(number, rows)
+              .fold(NotFound())(part => revalidated(req, RevisedBody.of(part), xml))
+          )
+      }
+    )
+
+  private def anonymousRows[A](dependencies: RouteDependencies[A]): IO[ViewerRows[A]] =
+    import dependencies.*
+    runtime.currentDb.map(readPolicy.viewerRows(None, _, appDefs))
+
+  private enum HtmlAcceptance:
+    case Named
+    // Link preview robots often accept anything, or do not say.
+    case Unnamed
+    case Refused
+
+  private object HtmlAcceptance:
+    def of(req: Request[IO]): HtmlAcceptance =
+      req.headers.get[Accept].map(_.values.toList) match
+        case None => Unnamed
+        case Some(accepted) =>
+          val (named, others) = accepted.partition(_.mediaRange match
+            case mediaType: MediaType =>
+              mediaType.mainType == "text" && mediaType.subType == "html"
+            case _ => false)
+          if named.exists(_.qValue.isAcceptable) then Named
+          else if named.isEmpty && others.exists(other =>
+              other.qValue.isAcceptable && other.mediaRange.satisfiedBy(MediaType.text.html)
+            )
+          then Unnamed
+          else Refused
+
+  private def indexPage[A](
+      req: Request[IO],
+      page: Option[PublicSite#Page],
+      dependencies: RouteDependencies[A]
+  ): IO[Response[IO]] =
     import dependencies.*
     servedIndex
       .page(LocaleResolution.resolve(req, i18n.locales))
       .flatMap(
-        _.fold(NotFound())(page =>
-          revalidated(req, page, `Content-Type`(MediaType.text.html, Charset.`UTF-8`))
+        _.fold(NotFound())(index =>
+          page
+            .fold(IO.pure(index))(describedIndex(req, index, _, dependencies))
+            .flatMap(
+              revalidated(req, _, `Content-Type`(MediaType.text.html, Charset.`UTF-8`))
+            )
         )
+      )
+
+  private def describedIndex[A](
+      req: Request[IO],
+      index: RevisedBody,
+      page: PublicSite#Page,
+      dependencies: RouteDependencies[A]
+  ): IO[RevisedBody] =
+    import dependencies.*
+    anonymousRows(dependencies)
+      .map(rows => RevisedBody.of(page.writeInto(index.body, rows, requestMessages(req, i18n))))
+      // A read policy or a description that throws must not fail the page.
+      .handleErrorWith(error =>
+        MarcelLog
+          .line(runtime.name, s"public page ${page.path} served without its description: $error")
+          .as(index)
       )
 
   private def synchronizedRoutes[A](dependencies: RouteDependencies[A]): HttpRoutes[IO] =
@@ -2917,7 +2997,8 @@ object MarcelServer:
                       opts.presenceTimeout,
                       Some(presenceChannel),
                       i18nCatalogs,
-                      servedIndex
+                      servedIndex,
+                      PublicSite.of(opts.publicPages, opts.appPublicUrl)
                     )
                 )
               )

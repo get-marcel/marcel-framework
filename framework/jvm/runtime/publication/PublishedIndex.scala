@@ -96,7 +96,7 @@ object PublishedIndex:
     val _ = document.head().prependElement("base").attr("href", publicUrl.basePath)
     document.outerHtml()
 
-  private def parse(index: String): Document =
+  private[publication] def parse(index: String): Document =
     val document = Jsoup.parse(index)
     document.outputSettings().prettyPrint(false)
     document

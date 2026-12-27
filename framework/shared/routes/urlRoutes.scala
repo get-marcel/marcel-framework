@@ -162,9 +162,40 @@ object PageCase:
   @publicInBinary private[marcel] def apply(entry: RouteEntry[Any]): PageCase =
     entry.caseIdentity
 
+private[marcel] final class UrlPattern(val segments: List[UrlSeg]):
+  def holes: List[UrlHole[Any, Any]] =
+    segments.collect { case UrlSeg.Hole(hole) => hole.asInstanceOf[UrlHole[Any, Any]] }
+
+  /** Takes [[Routes.splitPath]] segments; `None` for another shape. */
+  def parse(urlSegments: List[String]): Option[List[Any]] =
+    if urlSegments.lengthCompare(segments.length) != 0 then None
+    else
+      segments
+        .zip(urlSegments)
+        .foldLeft(Option(Vector.empty[Any])) {
+          case (None, _) => None
+          case (Some(parsed), (UrlSeg.Lit(literal), segment)) =>
+            Option.when(PercentEncoding.decode(segment).contains(literal))(parsed)
+          case (Some(parsed), (UrlSeg.Hole(hole), segment)) =>
+            hole.parseOut(segment).map(parsed :+ _)
+        }
+        .map(_.toList)
+
+  def render(params: List[Any]): String =
+    val (rendered, _) = segments.foldLeft((Vector.empty[String], params)) {
+      case ((done, remaining), UrlSeg.Lit(literal)) =>
+        (done :+ PercentEncoding.encode(literal), remaining)
+      case ((done, param :: remaining), UrlSeg.Hole(hole)) =>
+        (done :+ hole.asInstanceOf[UrlHole[Any, Any]].show(param), remaining)
+      case (_, UrlSeg.Hole(_)) =>
+        throw new IllegalArgumentException("fewer URL params than route holes")
+    }
+    if rendered.isEmpty then "/" else rendered.mkString("/", "/", "")
+
 sealed abstract class RouteEntry[+P] private[marcel] (
     private[marcel] val pathSegments: List[UrlSeg]
 ):
+  private val pattern = UrlPattern(pathSegments)
   protected def pageFrom(params: List[Any]): P
   protected def fallbackFrom(params: List[Any]): Option[P]
 
@@ -175,46 +206,22 @@ sealed abstract class RouteEntry[+P] private[marcel] (
   private[marcel] final def matchSegments(
       segments: List[String]
   ): Option[RawDb => RouteOutcome[P]] =
-    parseSegments(segments).map(params =>
-      db =>
-        hydrate(params, db) match
-          case Some(builderArguments) => RouteOutcome.Ok(pageFrom(builderArguments))
-          case None => RouteOutcome.Missing(fallbackFrom(params))
-    )
+    pattern
+      .parse(segments)
+      .map(params =>
+        db =>
+          hydrate(params, db) match
+            case Some(builderArguments) => RouteOutcome.Ok(pageFrom(builderArguments))
+            case None => RouteOutcome.Missing(fallbackFrom(params))
+      )
 
   private[marcel] final def entityMiss(params: List[Any], db: RawDb): Option[Option[P]] =
-    Option.unless(holes.zip(params).forall(_.stillPresent(_, db)))(fallbackFrom(params))
+    Option.unless(pattern.holes.zip(params).forall(_.stillPresent(_, db)))(fallbackFrom(params))
 
-  private[marcel] final def renderPath(params: List[Any]): String =
-    val (rendered, _) = pathSegments.foldLeft((Vector.empty[String], params)) {
-      case ((done, remaining), UrlSeg.Lit(literal)) =>
-        (done :+ PercentEncoding.encode(literal), remaining)
-      case ((done, param :: remaining), UrlSeg.Hole(hole)) =>
-        (done :+ hole.asInstanceOf[UrlHole[Any, Any]].show(param), remaining)
-      case (_, UrlSeg.Hole(_)) =>
-        throw new IllegalArgumentException("fewer URL params than route holes")
-    }
-    if rendered.isEmpty then "/" else rendered.mkString("/", "/", "")
-
-  private def holes: List[UrlHole[Any, Any]] =
-    pathSegments.collect { case UrlSeg.Hole(hole) => hole.asInstanceOf[UrlHole[Any, Any]] }
-
-  private def parseSegments(segments: List[String]): Option[List[Any]] =
-    if segments.lengthCompare(pathSegments.length) != 0 then None
-    else
-      pathSegments
-        .zip(segments)
-        .foldLeft(Option(Vector.empty[Any])) {
-          case (None, _) => None
-          case (Some(parsed), (UrlSeg.Lit(literal), segment)) =>
-            Option.when(PercentEncoding.decode(segment).contains(literal))(parsed)
-          case (Some(parsed), (UrlSeg.Hole(hole), segment)) =>
-            hole.parseOut(segment).map(parsed :+ _)
-        }
-        .map(_.toList)
+  private[marcel] final def renderPath(params: List[Any]): String = pattern.render(params)
 
   private def hydrate(params: List[Any], db: RawDb): Option[List[Any]] =
-    holes
+    pattern.holes
       .zip(params)
       .foldLeft(Option(Vector.empty[Any])) {
         case (None, _) => None

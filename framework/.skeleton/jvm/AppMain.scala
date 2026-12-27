@@ -31,6 +31,8 @@ object AppMain extends MarcelApp[Schema, AuthContext, CommandPorts, Ports, Empty
     */
   override def copy: marcel.i18n.CopyCatalog = Copy.definitions
 
+  override def publicPages: marcel.routes.PublicPages = AppPublicPages.all
+
   /** Sync ports a command handler calls inline; tests fake them (tests skill). */
   override val commandPorts: CommandPorts = CommandPorts()
 

@@ -114,7 +114,8 @@ imports.
   imports `sttp.tapir`, so it stays out of every Scala.js bundle.
 - **App server paths:** routes that only the framework's own clients and a supervisor call live
   under `/__marcel/`. Only the `/auth/<page>` HTML pages, `/webhooks/<name>` and `/assets/**` live
-  outside it, because people and providers open those URLs.
+  outside it, because people and providers open those URLs, and so do `robots.txt` and the sitemap
+  files, which crawlers look for at the app's base.
   `framework/test/ReservedNamespacesSpec.scala` enforces both rules.
 - **App-served contract endpoints** (endpoints a supervisor calls on an app): each is a Tapir
   endpoint beside its route (`auth/BootstrapContract.scala`, `SchemaContract.scala`,

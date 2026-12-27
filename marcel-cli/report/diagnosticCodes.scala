@@ -111,6 +111,7 @@ enum InspectionCode(val severity: Severity = Severity.Error) extends DiagnosticC
   case ContractSurfaceOutsideShared, DirectIoInHandler
   case EffectCallAsyncBoundary, EffectPortReceiverBypass, FrontendBoundaryViolation
   case FrontendHatchLeak, FrontendHatchPublicMember, FrontendStringUrl, ProductionCapabilityBoundary
+  case PublicPageRouteMismatch, PublicPagesNotConnected, PublicPagesUnreadable
   case ReservedFrameworkResource, SharedSourceOnOnePlatform
   case DirectDomainWriteOutsideService extends InspectionCode(Severity.Warning)
 

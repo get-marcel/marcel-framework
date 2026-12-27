@@ -132,6 +132,7 @@ private[cli] enum FrameworkMarker(val fullName: String, val isScalaJsOnly: Boole
   case RequestPort extends FrameworkMarker("marcel.interop.RequestPort", isScalaJsOnly = true)
   case SubscriptionPort
       extends FrameworkMarker("marcel.interop.SubscriptionPort", isScalaJsOnly = true)
+  case MarcelTyrianApp extends FrameworkMarker("marcel.shell.MarcelTyrianApp", isScalaJsOnly = true)
 
 private[cli] object FrameworkMarker:
   /** The handlers an operation spec is linked to. */
@@ -140,6 +141,8 @@ private[cli] object FrameworkMarker:
 
   /** The framework bases an escape-hatch object extends. */
   val hatchBases: Set[FrameworkMarker] = Set(Widget, RequestPort, SubscriptionPort)
+
+  val entryPointBases: Set[FrameworkMarker] = Set(MarcelApp, MarcelTyrianApp)
 
 // Conformance tests check these member forms against the framework TASTy.
 object FrameworkTypes:
@@ -440,6 +443,19 @@ object FrameworkTypes:
   val RouteStaticForms: Set[String] = memberForms(RouteModule, "static")
 
   val RouteApplyForms: Set[String] = memberForms(RouteForClass, "apply")
+
+  // TASTy keeps each table entry as `Routes.tableEntry(route, requiresLogin)`.
+  val RoutesTableEntryForms: Set[String] = memberForms(RoutesModule, "tableEntry")
+
+  val PublicPagesForms: Set[String] =
+    memberForms(marcel.routes.PublicPages.getClass.getName, "apply")
+  val DescribedPageForms: Set[String] =
+    memberForms(marcel.routes.DescribedPage.getClass.getName, "apply")
+  val UndescribedPageForms: Set[String] =
+    memberForms(marcel.routes.UndescribedPage.getClass.getName, "apply")
+
+  // Overriding this member connects the declaration to an app entry point.
+  val PublicPagesMember: String = "publicPages"
 
   val RoutesEntries: FrameworkParameter = parameterOf(RoutesModule, "typed", "entries")
   val RouteStaticPath: FrameworkParameter = parameterOf(RouteModule, "static", "path")

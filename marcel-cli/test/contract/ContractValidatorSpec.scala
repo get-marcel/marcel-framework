@@ -964,7 +964,11 @@ object Unrelated
       Files.readString(workspace.resolve("js/pages/MarcelContractPendingPages.scala"))
     val testSource = Files.readString(workspace.resolve("test/MarcelContractPendingSpec.scala"))
     assert(pageSource.contains("object OrdersPage:"))
-    assert(pageSource.contains("Contract route to wire in js/AppRoutes.scala: /orders"))
+    assert(
+      pageSource.contains(
+        "Contract route to wire in shared/AppPaths.scala and js/AppRoutes.scala: /orders"
+      )
+    )
     assert(testSource.contains("contract-ref: orders-page"))
     assert(testSource.contains("class OrdersPageContractTestPending extends FunSuite"))
     assert(
@@ -1275,10 +1279,13 @@ object Unrelated
           "val handlers: CreateTicketHandler.type *: EmptyTuple = CreateTicketHandler *: EmptyTuple"
         )
     }
+    rewrite("shared/AppPaths.scala")(
+      _ + "  transparent inline def tickets = \"/tickets\"\n"
+    )
     rewrite("js/AppRoutes.scala")(
       _.replace(
-        "Route.static[Page.Home](\"/\")(Page.Home(HomePage.init))",
-        "Route.static[Page.Home](\"/\")(Page.Home(HomePage.init)),\n    Route.static[Page.Tickets](\"/tickets\")(Page.Tickets(TicketsPage.init))"
+        "Route.static[Page.Home](AppPaths.home)(Page.Home(HomePage.init))",
+        "Route.static[Page.Home](AppPaths.home)(Page.Home(HomePage.init)),\n    Route.static[Page.Tickets](AppPaths.tickets)(Page.Tickets(TicketsPage.init))"
       )
     )
     rewrite("js/App.scala") { source =>

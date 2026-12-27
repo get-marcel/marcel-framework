@@ -236,9 +236,12 @@ Order:
    with `NavLink(..., currentUrl)` per entry. See `frontend-tyrian` skill
    for the full pattern (route DSL, links, lift extensions,
    page-as-sum-type rules, warnings).
-10. **`js/AppRoutes.scala`** — add each page's entry to `AppRoutes.table`
+10. **`shared/AppPaths.scala`** and **`js/AppRoutes.scala`** — write each
+    page's address in `AppPaths` and add its entry to `AppRoutes.table`
     (shape and order: `frontend-tyrian`, Navigation links). Pages link with
-    `Link(AppRoutes.table.urlFor[Page.X](...))`.
+    `Link(AppRoutes.table.urlFor[Page.X](...))`. Describe the pages meant for
+    people outside the app in **`shared/AppPublicPages.scala`** (same skill,
+    Public pages).
 11. **`js/pages/<XxxPage>.scala`** — one file per main entity. The
     skeleton's `HomePage.scala` shows the canonical shape (Model, Msg,
     init, update, view) — copy and adapt. Pages get `db: Db`

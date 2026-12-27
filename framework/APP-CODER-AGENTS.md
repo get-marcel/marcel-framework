@@ -311,6 +311,10 @@ Changing page identity is always explicit through
 `PageEffect.Navigate(AppRoutes.table.urlFor[Page.ItemDetail](ref))`; returning a `Page` from an
 update or confirmation does not compile.
 
+Page addresses live in `shared/AppPaths.scala`. Pages meant for people outside the app also get a
+title, description and image in `shared/AppPublicPages.scala`, which feeds search engines, link
+previews and the browser tab (`frontend-tyrian`, "Public pages").
+
 Links and navigation come from `AppRoutes.table.urlFor[Page.X](...)` (`js/AppRoutes.scala`): pages
 link with `Link(...)`, menus in `viewApp` mark the page shown with `NavLink(..., currentUrl)`, and
 `update` opens a page with `PageEffect.Navigate(...)`. Full rules: `frontend-tyrian`, "Navigation

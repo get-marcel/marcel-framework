@@ -193,7 +193,10 @@ class FrameworkTypesConformanceSuite extends FunSuite:
 
     // Route and table builders must retain their extracted symbol names.
     (FrameworkTypes.RoutesTableForms ++ FrameworkTypes.RouteStaticForms ++
-      FrameworkTypes.RouteApplyForms)
+      FrameworkTypes.RouteApplyForms ++ FrameworkTypes.RoutesTableEntryForms ++
+      FrameworkTypes.PublicPagesForms ++ FrameworkTypes.DescribedPageForms ++
+      FrameworkTypes.UndescribedPageForms +
+      s"${FrameworkMarker.MarcelApp.fullName}.${FrameworkTypes.PublicPagesMember}")
       .map(normalize)
       .foreach { name =>
         assert(

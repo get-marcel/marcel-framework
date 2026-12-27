@@ -9,7 +9,4 @@ private[marcel] object StoredFileRoute:
   val ServedPath: String = s"/$Mount/$ContentSegment"
 
   def contentUrl(mount: String, path: String): String =
-    path
-      .split("/", -1)
-      .map(PercentEncoding.encode)
-      .mkString(s"${mount.stripSuffix("/")}/$ContentSegment", "/", "")
+    s"${mount.stripSuffix("/")}/$ContentSegment${PercentEncoding.encodePath(path)}"

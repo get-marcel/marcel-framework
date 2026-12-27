@@ -545,11 +545,17 @@ Every link to a page of this app comes from the route table. The table is
 and each entry names its case (`Route[Page.OrderDetail](...)`). `App.routes`
 only hands it to the shell; call `urlFor` on `AppRoutes.table`.
 
-- An entry is `Route.static[Page.Orders]("/orders")(page)` or
-  `Route[Page.OrderDetail](pattern)(build)(extract)`, where `extract`
+- Write each address in `shared/AppPaths.scala` as a `transparent inline def`,
+  such as `transparent inline def orderDetail = "/orders" / arg[RefTo[Order]]`,
+  and pass it to the route (`Route[Page.OrderDetail](AppPaths.orderDetail)`).
+  The compiler checks the table through it; a `val` or a plain `inline def`
+  does not compile there. Public pages use the same address (Public pages:
+  title, link preview and search).
+- An entry is `Route.static[Page.Orders](AppPaths.orders)(page)` or
+  `Route[Page.OrderDetail](address)(build)(extract)`, where `extract`
   (`_.orderId`) reads the URL params back from the case. A case without
   fields is named by its singleton type:
-  `Route.static[Page.About.type]("/about")(Page.About)`, and likewise
+  `Route.static[Page.About.type](AppPaths.about)(Page.About)`, and likewise
   `urlFor[Page.About.type]` and `pageCase[Page.About.type]`.
 - A URL opens the first route it matches, so list a literal route before a
   parameterized one that could match it (`/orders/new` before
@@ -640,15 +646,21 @@ object ShopPages:
     case OrderDetail(orderId: String, model: Unit) extends Page[Unit], PublicPage
     case Account(model: Unit) extends Page[Unit], AuthedPage
 
+// An app writes these in shared/AppPaths.scala.
+object ShopPaths:
+  transparent inline def orders = "/orders"
+  transparent inline def orderDetail = "/orders" / arg[String]
+  transparent inline def account = "/account"
+
 object ShopRoutes:
   import ShopPages.Page
 
   val table = Routes[Page[Any]](
-    Route.static[Page.Orders]("/orders")(Page.Orders(())),
-    Route[Page.OrderDetail]("/orders" / arg[String])(orderId =>
+    Route.static[Page.Orders](ShopPaths.orders)(Page.Orders(())),
+    Route[Page.OrderDetail](ShopPaths.orderDetail)(orderId =>
       Page.OrderDetail(orderId, ())
     )(_.orderId),
-    Route.static[Page.Account]("/account")(Page.Account(()))
+    Route.static[Page.Account](ShopPaths.account)(Page.Account(()))
   )
 
 object ShopMenu:
@@ -696,6 +708,93 @@ object OrdersPage:
 
 Unknown URLs land on the framework 404 (or the page from the table's
 `.onUnmatched`).
+
+### Public pages: title, link preview and search
+
+`shared/AppPublicPages.scala` lists the pages meant for people outside the
+app, each with its title, description and optional image. From that one
+declaration the server fills in the HTML a search engine or a link preview
+reads, serves `sitemap.xml` and `robots.txt`, and the browser tab follows the
+page's title. An app with no public pages leaves the list empty.
+
+Both entry points use the declaration through
+`override def publicPages: marcel.routes.PublicPages = AppPublicPages.all`. A
+new app already has this line in the `AppMain` object of `jvm/AppMain.scala`
+and in the `App` object of `js/App.scala`; an older app adds it to both.
+
+<!-- compile-check -->
+```scala
+import java.time.Instant
+import marcel.entity.*
+import marcel.routes.*
+
+case class Recipe(
+    id: RefTo[Recipe],
+    createdAt: Instant,
+    updatedAt: Instant,
+    name: String,
+    summary: String,
+    photo: Option[StoredFileRef]
+) extends Entity[Recipe] derives MarcelCodec, MarcelEntity
+object Recipe extends MarcelEntityCompanion[Recipe]
+
+object RecipePaths:
+  transparent inline def home = "/"
+  transparent inline def newRecipe = "/recipes/new"
+  transparent inline def recipe = "/recipes" / arg[RefTo[Recipe]]
+
+object RecipePublicPages:
+  val all: PublicPages = PublicPages(
+    DescribedPage(RecipePaths.home)(
+      PageInfo(
+        title = "Family recipes",
+        description = "Recipes tested at home.",
+        image = Some(PageImage.Asset("share.png"))
+      )
+    ),
+    UndescribedPage(RecipePaths.newRecipe),
+    DescribedPage(RecipePaths.recipe)(recipe =>
+      PageInfo(
+        title = recipe.name,
+        description = recipe.summary,
+        image = recipe.photo.map(PageImage.Stored(_))
+      )
+    )
+  )
+```
+
+- The function receives the row for `arg[RefTo[E]]` and for `entity[E]`, and
+  the value itself for any other param. It is pure and sees nothing else, so
+  put what the title needs on that entity.
+- A URL belongs to the first address in the list that fits it, as in the route
+  table. `/recipes/new` also fits `/recipes/:id`, so it is listed first, here
+  with `UndescribedPage(address)`: that page keeps the title of
+  `web/index.html`.
+- `marcel app verify` compares the list with `AppRoutes.table`.
+  `PUBLIC_PAGE_ROUTE_MISMATCH` names an address without a route, a page that
+  requires login, an address listed twice or after one that takes its URLs, or
+  a route whose URLs a described address would take.
+  `PUBLIC_PAGES_UNREADABLE` means an entry is not written in place inside
+  `PublicPages(...)`, and `PUBLIC_PAGES_NOT_CONNECTED` that `AppMain` or `App`
+  lacks the line above.
+- The app's own sentences come from `Copy`: `title = Message(Copy.homeTitle)`.
+- The server reads the row as an anonymous visitor. A row the read policy
+  hides from that visitor gives no title, stays out of the sitemap and tells
+  search engines to skip the URL, so a page meant for the public needs a read
+  rule that lets anyone see its rows.
+- Whether a page opens without signing in is still its `PublicPage` or
+  `AuthedPage` tier. List only `PublicPage` cases here.
+- The sitemap lists fixed pages and pages whose only param is a `RefTo` or an
+  `entity`. Other pages get their title and preview but are not listed.
+- Crawlers read `robots.txt` only at the root of a domain. An app served under
+  a longer path needs its `sitemap.xml` submitted to the search engine by hand.
+- `web/index.html` keeps the app's own title, description and image. Pages
+  outside the list show them.
+- An image is `PageImage.Asset("share.png")` for `web/assets/share.png`,
+  `PageImage.Stored(ref)` for an uploaded file anyone may read, or
+  `PageImage.External(url)`.
+- Only the title, description and image are in the HTML the server sends. The
+  page's content is still drawn by the browser.
 
 ### Framework pages
 

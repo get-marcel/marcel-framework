@@ -1,0 +1,374 @@
+package marcel.test
+
+import cats.effect.{IO, Resource}
+import cats.syntax.all.*
+import io.circe.Encoder
+import io.circe.syntax.*
+import marcel.appaccess.DeclaredAccess
+import marcel.auth.{AuthConfig, AuthMiddleware, JwtCodec}
+import marcel.boot.*
+import marcel.core.*
+import marcel.effects.CommandPortRegistry
+import marcel.entity.{StoredFileRef, User}
+import marcel.i18n.Messages
+import marcel.policy.*
+import marcel.read.TypedDb
+import marcel.routes.*
+import marcel.runtime.*
+import marcel.runtime.publication.{PageHead, ServedIndex}
+import marcel.runtime.store.EventStore
+import marcel.schema.*
+import marcel.server.*
+import marcel.sync.SyncBootstrapRequest
+import marcel.values.{Email, UrlString}
+import munit.CatsEffectSuite
+import org.http4s.*
+import org.http4s.circe.CirceEntityCodec.circeEntityEncoder
+import org.http4s.headers.{Accept, `Content-Type`}
+import org.http4s.implicits.*
+import org.http4s.server.websocket.WebSocketBuilder2
+import org.jsoup.Jsoup
+import org.jsoup.nodes.Document
+import org.jsoup.parser.Parser
+
+import java.nio.file.Files as JFiles
+import java.time.Instant
+import scala.concurrent.duration.*
+import scala.jdk.CollectionConverters.*
+
+class PublicSiteRoutesSpec extends CatsEffectSuite:
+  import PublicPagesFixture.*
+
+  private val publicUrl = AppPublicUrl.parse("https://cook.example/apps/book/").get
+
+  private object RecipePolicy extends ReadPolicy[Any]:
+    type AuthContext = Boolean
+    def buildAuthContext(actor: Option[User])(using db: TypedDb[Any]): Boolean = actor.isDefined
+    def rules: ReadRules[Any, Boolean] = ReadRules.unsafePartial[Any, Boolean](
+      ReadRuleEntry.of(
+        ReadRule.unsafeOpaque[Any, Boolean, Recipe](Invalidation.selfRowOnly, true)((row, access) =>
+          if row.summary == "broken rule" then sys.error("bug")
+          else row.summary != "secret" || access.authContext
+        )
+      )
+    )
+
+  private def viewerRows(recipes: Recipe*): ViewerRows[Boolean] =
+    RecipePolicy.viewerRows(
+      None,
+      TypedDb.detached[Any](rowsOf(recipes*)),
+      Map(entityDef.name -> entityDef)
+    )
+
+  private def site(declared: PublicPages = pages): PublicSite =
+    PublicSite.of(declared, publicUrl).get
+
+  private def pageAt(site: PublicSite, path: String, recipes: Recipe*): Document =
+    val index = "<head><title>Cookbook</title></head>"
+    Jsoup.parse(site.pageAt(path).get.writeInto(index, viewerRows(recipes*), Messages.source))
+
+  test("a head comes only from rows an anonymous visitor may read"):
+    val readable = pageAt(site(), "/recipes/r1", recipe("r1", "Bread"))
+    assertEquals(readable.title, "Bread")
+    assertEquals(content(readable, "meta[name=description]"), List("Quick"))
+    assertEquals(
+      content(readable, "meta[property=og:url]"),
+      List("https://cook.example/apps/book/recipes/r1")
+    )
+    assertEquals(content(readable, "meta[property=og:image], meta[name=robots]"), Nil)
+    List(
+      pageAt(site(), "/recipes/r1", recipe("r1", "Bread", "secret")),
+      pageAt(site(), "/recipes/r1")
+    ).foreach { unlisted =>
+      assertEquals(unlisted.title, "Cookbook")
+      assertEquals(content(unlisted, "meta[name=robots]"), List("noindex"))
+      assertEquals(content(unlisted, "meta[name=description]"), Nil)
+    }
+
+  test("every kind of image gets an absolute URL"):
+    def imageUrls(image: PageImage): List[String] =
+      val declared = site(PublicPages(DescribedPage("/")(PageInfo("T", "D", Some(image)))))
+      content(pageAt(declared, "/"), "meta[property=og:image]")
+    assertEquals(
+      List(
+        PageImage.Asset("share.png"),
+        PageImage.Asset("/previews/my photo.png"),
+        PageImage.Stored(StoredFileRef.fromKey("covers/a b.png").fold(fail(_), identity)),
+        PageImage.External(UrlString("https://cdn.example/x.png"))
+      ).flatMap(imageUrls),
+      List(
+        "https://cook.example/apps/book/assets/share.png",
+        "https://cook.example/apps/book/assets/previews/my%20photo.png",
+        "https://cook.example/apps/book/__marcel/files/content/covers/a%20b.png",
+        "https://cdn.example/x.png"
+      )
+    )
+
+  private def locations(xml: String): List[String] =
+    Jsoup.parse(xml, "", Parser.xmlParser()).select("loc").asScala.map(_.text).toList
+
+  test("the sitemap lists fixed pages and readable rows, never the others"):
+    val xml = site().sitemap(
+      viewerRows(recipe("r2", "Soup"), recipe("r1", "Bread"), recipe("r3", "Mine", "secret"))
+    )
+    assert(
+      xml.contains("""<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">"""),
+      xml
+    )
+    assertEquals(
+      locations(xml),
+      List("", "recipes/r1", "recipes/r2", "shown/r1", "shown/r2")
+        .map("https://cook.example/apps/book/" + _)
+    )
+
+  test("a sitemap past 50,000 URLs becomes an index of parts"):
+    val many = site(
+      PublicPages(DescribedPage(Paths.recipe)(recipe => PageInfo(recipe.name, recipe.summary)))
+    )
+    val rows = viewerRows((0 to 50000).map(n => recipe(s"r$n", "Bread"))*)
+    assertEquals(
+      locations(many.sitemap(rows)),
+      List(1, 2).map(n => s"https://cook.example/apps/book/sitemap-$n.xml")
+    )
+    assertEquals(
+      List(0, 1, 2, 3).map(many.sitemapPart(_, rows).map(locations(_).size)),
+      List(None, Some(50000), Some(1), None)
+    )
+    assertEquals(site().sitemapPart(1, viewerRows()), None)
+
+  test("only a part's exact file name names a part"):
+    assertEquals(
+      List("sitemap-2.xml", "sitemap-02.xml", "sitemap-x.xml", "sitemap.xml").map(
+        PublicSite.PartNumber.unapply
+      ),
+      List(Some(2), None, None, None)
+    )
+
+  private val secret = Array.fill[Byte](64)(7)
+  private val cook = User(
+    RefTo("01970000-0000-7000-8000-000000000001"),
+    Instant.EPOCH,
+    Instant.EPOCH,
+    Email.unsafe("cook@example.com"),
+    true,
+    PermissionScopes.empty
+  )
+  private def created(recipe: Recipe): Event =
+    Event.EntityCreated(
+      EventEnvelope(EventId(recipe.id.value), Instant.EPOCH, TxnId("seed")),
+      entityDef.name,
+      recipe.id.toRef,
+      recipe.asJson.asObject.get.toMap,
+      Version(1)
+    )
+
+  private def app(declared: PublicPages, recipes: Recipe*): Resource[IO, HttpApp[IO]] =
+    for
+      logPath <- Resource.eval(IO(JFiles.createTempFile("public-site-spec-", ".db")))
+      authConfig = AuthConfig(secret = secret)
+      _ <- Resource.eval(
+        EventStore
+          .open(logPath)
+          .use(_.append(AppAccessFixtures.memberEvents(cook) ++ recipes.map(created)).void)
+      )
+      webDir <- Resource.eval(IO.blocking {
+        val webDir = JFiles.createTempDirectory("public-site-spec-web-")
+        val _ = JFiles.writeString(
+          webDir.resolve("index.html"),
+          """<!doctype html><html><head><title>Cookbook</title>
+            |<meta name="description" content="App"><meta property="og:image" content="/old.png">
+            |</head><body><script src="app.js"></script></body></html>""".stripMargin
+        )
+        webDir
+      })
+      runtime <- Runtime.create(
+        RuntimeOptions[Boolean, Unit, Unit](
+          appPublicUrl = publicUrl,
+          commandPorts = CommandPortRegistry(()),
+          readPolicy = RecipePolicy,
+          authContextEncoder = Encoder.encodeBoolean,
+          authConfig = authConfig,
+          dbPath = logPath,
+          entities = List(entityDef),
+          ports = ()
+        )
+      )
+      ws <- Resource.eval(WebSocketBuilder2[IO])
+    yield AuthMiddleware(authConfig, runtime.currentDb)(
+      MarcelServer.routes(
+        runtime,
+        SchemaDoc(entities = Nil, commands = Nil, secrets = Nil, crons = Nil),
+        RecipePolicy,
+        Encoder.encodeBoolean,
+        Map(entityDef.name -> entityDef),
+        access = DeclaredAccess.inviteOnly,
+        scopeRegistry = ScopeRegistry.empty,
+        adminJobsEnabled = false,
+        webDir = fs2.io.file.Path.fromNioPath(webDir),
+        ws = ws,
+        servedIndex = ServedIndex.Source(webDir, publicUrl),
+        publicSite = PublicSite.of(declared, publicUrl)
+      )
+    ).orNotFound
+
+  private def get(app: HttpApp[IO], uri: Uri, accept: Option[String] = None) =
+    val request = accept
+      .map(raw => Accept.parse(raw).toOption.get)
+      .fold(Request[IO](Method.GET, uri))(Request[IO](Method.GET, uri).putHeaders(_))
+    app.run(request).flatMap(response => response.bodyText.compile.string.map(response.status -> _))
+
+  private def content(document: Document, selector: String): List[String] =
+    document.select(selector).asScala.map(_.attr("content")).toList
+
+  test("a public page answers preview robots with its own head"):
+    app(pages).use { app =>
+      for
+        bare <- get(app, uri"/years/2026?utm=x")
+        anything <- get(app, uri"/years/2026", Some("*/*"))
+        json <- get(app, uri"/years/2026", Some("application/json"))
+        refused <- get(app, uri"/years/2026", Some("text/html;q=0, */*"))
+        undeclared <- get(app, uri"/other", Some("*/*"))
+      yield
+        assertEquals(bare._1, Status.Ok)
+        assertEquals(anything._2, bare._2)
+        assertEquals(
+          List(json, refused, undeclared).map(_._1),
+          List.fill(3)(Status.NotFound)
+        )
+        val document = Jsoup.parse(bare._2)
+        assertEquals(document.title, "Year 2026")
+        assertEquals(content(document, "meta[name=description]"), List("Recipes of a year"))
+        assertEquals(content(document, "meta[property=og:title]"), List("Year 2026"))
+        assertEquals(
+          content(document, "meta[property=og:description]"),
+          List("Recipes of a year")
+        )
+        val url = "https://cook.example/apps/book/years/2026"
+        assertEquals(content(document, "meta[property=og:url]"), List(url))
+        assertEquals(document.select("link[rel=canonical]").attr("href"), url)
+        assertEquals(content(document, "meta[property=og:image]"), List("/old.png"))
+        assertEquals(content(document, s"meta[name=${AppTitle.MetaName}]"), List("Cookbook"))
+        assertEquals(content(document, "meta[name=robots]"), Nil)
+    }
+
+  test("pages and sitemap show a signed-in reader only what an anonymous visitor may read"):
+    val open = recipe("01980000-0000-7000-8000-000000000001", "Bread")
+    val hidden = recipe("01980000-0000-7000-8000-000000000002", "Mine", "secret")
+    def asCook(request: Request[IO]): Request[IO] =
+      val token = JwtCodec.sign(secret, cook.id, Instant.now(), 1.hour)
+      request.addCookie(AuthMiddleware.SessionCookieName, token)
+    app(pages, open, hidden).use { app =>
+      def body(request: Request[IO]): IO[String] =
+        app.run(request).flatMap(_.bodyText.compile.string)
+      def page(path: String): Request[IO] = Request(Method.GET, Uri.unsafeFromString(path))
+      val rows = Request[IO](Method.POST, uri"/__marcel/db?sync=2")
+        .withEntity(SyncBootstrapRequest(Set.empty, None, Set.empty).asJson)
+      for
+        readable <- List(rows, asCook(rows)).traverse(body)
+        titles <- List(open, hidden)
+          .map(row => page(s"/recipes/${row.id.value}"))
+          .flatMap(request => List(request, asCook(request)))
+          .traverse(body(_).map(html => Jsoup.parse(html).title))
+        sitemaps <- List(page("/sitemap.xml"), asCook(page("/sitemap.xml"))).traverse(body)
+      yield
+        assertEquals(readable.map(_.contains(hidden.name)), List(false, true))
+        assertEquals(titles, List("Bread", "Bread", "Cookbook", "Cookbook"))
+        assertEquals(
+          sitemaps.map(locations),
+          List.fill(2)(
+            List("", s"recipes/${open.id.value}", s"shown/${open.id.value}")
+              .map("https://cook.example/apps/book/" + _)
+          )
+        )
+    }
+
+  test("an undescribed sibling of a described page answers as if it were not declared"):
+    val declared = PublicPages(
+      UndescribedPage("/recipes/new"),
+      DescribedPage(Paths.recipe)(recipe => PageInfo(recipe.name, recipe.summary))
+    )
+    app(declared).use { app =>
+      for
+        robot <- get(app, uri"/recipes/new", Some("*/*"))
+        browser <- get(app, uri"/recipes/new", Some("text/html"))
+        plain <- get(app, uri"/other", Some("text/html"))
+      yield
+        assertEquals(robot._1, Status.NotFound)
+        assertEquals(browser, plain)
+        assertEquals(browser._1, Status.Ok)
+    }
+
+  test("a public page without its row loads the app and asks not to be listed"):
+    app(pages).use { app =>
+      get(app, uri"/recipes/gone").map { (status, body) =>
+        val document = Jsoup.parse(body)
+        assertEquals(status, Status.Ok)
+        assertEquals(document.title, "Cookbook")
+        assertEquals(content(document, "meta[name=robots]"), List("noindex"))
+      }
+    }
+
+  test("a page whose data function throws still loads the app"):
+    val broken = PublicPages(DescribedPage("/broken")(sys.error("bug")))
+    app(broken).use { app =>
+      get(app, uri"/broken", Some("text/html")).map { (status, body) =>
+        assertEquals((status, Jsoup.parse(body).title), (Status.Ok, "Cookbook"))
+      }
+    }
+
+  test("a page whose row the read policy cannot check still loads the app"):
+    val unchecked = recipe("01980000-0000-7000-8000-000000000001", "Bread", "broken rule")
+    app(pages, unchecked).use { app =>
+      get(app, Uri.unsafeFromString(s"/recipes/${unchecked.id.value}"), Some("text/html")).map {
+        (status, body) =>
+          assertEquals((status, Jsoup.parse(body).title), (Status.Ok, "Cookbook"))
+      }
+    }
+
+  test("robots.txt names the sitemap; an app without public pages serves neither"):
+    for
+      served <- app(pages).use(app =>
+        for
+          robots <- get(app, uri"/robots.txt")
+          sitemap <- app.run(Request[IO](Method.GET, uri"/sitemap.xml"))
+          xml <- sitemap.bodyText.compile.string
+          part <- get(app, uri"/sitemap-1.xml")
+        yield
+          assertEquals(
+            robots,
+            Status.Ok ->
+              "User-agent: *\nAllow: /\n\nSitemap: https://cook.example/apps/book/sitemap.xml\n"
+          )
+          assertEquals(
+            sitemap.headers.get[`Content-Type`].map(_.mediaType),
+            Some(MediaType.application.xml)
+          )
+          assertEquals(locations(xml), List("https://cook.example/apps/book/"))
+          assertEquals(part._1, Status.NotFound)
+      )
+      _ <- app(PublicPages.none).use(app =>
+        for
+          robots <- get(app, uri"/robots.txt")
+          sitemap <- get(app, uri"/sitemap.xml")
+          home <- get(app, uri"/")
+        yield
+          assertEquals(List(robots, sitemap).map(_._1), List.fill(2)(Status.NotFound))
+          assertEquals(content(Jsoup.parse(home._2), "meta[property=og:title]"), Nil)
+      )
+    yield served
+
+  test("a page image replaces every image tag of the index"):
+    val index =
+      """<head><title>App</title><meta property="og:image" content="/old.png">
+        |<meta property="og:image:width" content="10"><meta name="twitter:title" content="Old">
+        |<meta property="og:site_name" content="Site"></head>""".stripMargin
+    val document = Jsoup.parse(
+      PageHead(None, None, "https://a.example/", Some("https://a.example/new.png"))
+        .writeInto(index)
+    )
+    assertEquals(content(document, "meta[property^=og:image]"), List("https://a.example/new.png"))
+    assertEquals(content(document, "meta[name=twitter:card]"), List("summary_large_image"))
+    assertEquals(content(document, "meta[name=twitter:title]"), Nil)
+    assertEquals(content(document, "meta[property=og:site_name]"), List("Site"))
+    assertEquals(content(document, "meta[property=og:title]"), List("App"))
+    assertEquals(content(document, "meta[property=og:description]"), Nil)
