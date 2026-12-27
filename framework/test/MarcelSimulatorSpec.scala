@@ -668,6 +668,7 @@ class SimulatorStorageIsolationSpec extends SalonScenarioSuite:
   import marcel.core.{Event, EventId}
   import marcel.entity.StoredFileRef
   import marcel.runtime.store.{
+    EntityTableStore,
     EventStore,
     Precondition,
     RetryDeadline,
@@ -711,6 +712,8 @@ class SimulatorStorageIsolationSpec extends SalonScenarioSuite:
     private[marcel] def readPage(afterSeq: Long, limit: Int): IO[List[(Long, Event)]] =
       reached("an injected event store")
     def replaceAllWith(events: Stream[IO, Event]): IO[Unit] = reached("an injected event store")
+    private[marcel] def entityTables: EntityTableStore =
+      throw AssertionError("an injected event store is forbidden")
 
   private object ForbiddenShipper extends Shipper:
     def ship(firstSeq: Long, lastSeq: Long, events: List[Event]): IO[Unit] =

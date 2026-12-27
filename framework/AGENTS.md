@@ -223,7 +223,14 @@ Application state has one canonical logical source: the append-only event histor
 - **Development without the S3 bucket:** local SQLite is canonical. The `events` table is append-only
   on the live path, uses WAL and `synchronous=FULL`, and commits a multi-event batch atomically.
 - **Projection:** in-memory state is a pure fold of the event history. Boot folds the log in pages
-  and never holds it whole in memory; no copy of the state is written to disk.
+  and never holds it whole in memory.
+- **Entity tables:** the SQLite file also holds one table per durable entity (`EntityTables`), a
+  disposable copy of the published state that no read uses yet. A commit reaches its tables when it
+  is published, so with S3 they never hold a row S3 lacks. Boot applies the events after their
+  position, or rebuilds them when the framework version, the schema or the declared migrations
+  changed. Bump `EntityTables.FormatVersion` when the layout of the tables changes. Without S3 the
+  runtime compares them with memory at boot, where a difference rebuilds them, and at close, where
+  it fails; so every test that runs a runtime checks them.
 
 - **Stored uploads:** an upload under `marcel-uploads/` is referenced only while an entity's
   `FieldDef.File` field in current state holds its key; nothing else protects it. Once a day by the

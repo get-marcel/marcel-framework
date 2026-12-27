@@ -42,6 +42,8 @@ import marcel.runtime.store.{
   AcquireOutcome,
   AwsS3Ops,
   CandidateEventStore,
+  EntityTables,
+  EntityTableStore,
   EventStore,
   EventStoreLog,
   Head,
@@ -1082,7 +1084,7 @@ object Runtime:
       appName: Option[String],
       entities: List[EntityDef[?]]
   ): IO[Unit] =
-    EntitySchemaCheck.check(entities) match
+    EntitySchemaCheck.check(entities) ++ EntityTables.nameClashes(entities) match
       case Nil => IO.unit
       case errors =>
         val rendered = errors.map(error => s"  - $error").mkString("\n")
@@ -1378,11 +1380,46 @@ object Runtime:
     )
     Option.when(needsFirstAdmin)(MarcelLog.line(opts.name, warning)).getOrElse(IO.unit)
 
+  /** Without S3 the log is local, so a developer can change what an old event means under an
+    * unchanged stamp, for instance by editing a migration. The comparison finds it.
+    */
+  private def catchUpEntityTables(
+      appName: Option[String],
+      tables: EntityTables,
+      state: CommittedState,
+      isLogLocal: Boolean,
+      store: EntityTableStore
+  ): IO[Unit] =
+    store.catchUp(tables, state).flatMap {
+      case EntityTableStore.CaughtUp.Followed(_) if isLogLocal =>
+        store.compare(tables, state).flatMap {
+          case EntityTableStore.Comparison.Equal => IO.unit
+          case difference =>
+            MarcelLog.line(appName, s"boot: rebuilding the entity tables: $difference") *>
+              store.rebuild(tables, state)
+        }
+      case _ => IO.unit
+    }
+
+  // A failed or canceled publication leaves the two at different positions.
+  private def requireEqualEntityTables(
+      tables: EntityTables,
+      published: IO[PublishedState],
+      store: EntityTableStore
+  ): IO[Unit] =
+    published.flatMap(current => store.compare(tables, current.state)).flatMap {
+      case EntityTableStore.Comparison.Different(difference) =>
+        IO.raiseError(IllegalStateException(s"entity tables: $difference"))
+      case EntityTableStore.Comparison.Equal | EntityTableStore.Comparison.AtAnotherPosition =>
+        IO.unit
+    }
+
   private def publishDurableCommit(
       activeJobsRef: CatsRef[
         IO,
         (Map[RefTo[TrackedJob], TrackedJob], EventId, Long)
       ],
+      recordRows: Commit => IO[Unit],
       publish: Commit => IO[PublishedCommit],
       durableCursor: CatsRef[IO, EventId],
       commit: Commit
@@ -1395,6 +1432,7 @@ object Runtime:
       }
       .flatMap(IO.fromEither)
     updateActiveJobs *>
+      recordRows(commit) *>
       durableCursor.set(commit.cursor) *>
       publish(commit)
 
@@ -1494,6 +1532,7 @@ object Runtime:
     val webhooks = webhookCatalog(opts)
     val work = workCatalog(opts)
     val registry: MigrationRegistry = MigrationRegistry.fromMigrations(opts.migrations)
+    val tables = EntityTables.of(mergedEntities, opts.migrations, FrameworkVersion.embedded)
     // Reverse-ref index for cascade-on-delete enforcement. Built once at boot from the merged
     // entity set; every write path reuses it. Cheap (one Map[EntityName, List[Referrer]]).
     val refIndex = Cascade.buildIndex(defs)
@@ -1680,6 +1719,22 @@ object Runtime:
             s"duration_ms=${(validationT1 - reconciliationT1).toMillis}"
         )
       )
+      _ <- Resource.eval(
+        catchUpEntityTables(
+          opts.name,
+          tables,
+          reconciled,
+          isLogLocal = s3State.isEmpty,
+          store.entityTables
+        )
+      )
+      tablesT1 <- Resource.eval(IO.monotonic)
+      _ <- Resource.eval(
+        MarcelLog.line(
+          opts.name,
+          s"boot-timing: phase=entity-tables duration_ms=${(tablesT1 - validationT1).toMillis}"
+        )
+      )
       initialEventCount <- Resource.eval(
         bootWrites(replayed.state.cursor, store).map(replayed.eventCount + _.size)
       )
@@ -1732,9 +1787,22 @@ object Runtime:
           }
           .flatTap(published => topic.publish1(published).void)
       writePoison <- Resource.eval(RuntimeWritePoison.create(opts.fatalWriteSignal))
+      // Before the ship queue, so that it runs after the last publication.
+      _ <- Resource.onFinalize(
+        IO.whenA(s3State.isEmpty)(
+          requireEqualEntityTables(tables, publishedRef.get, store.entityTables)
+        )
+      )
       shipQueue <- ShipQueue.start(
         opts.shipperOverride.orElse(s3State.map(_.shipper)).getOrElse(Shipper.noop),
-        onDurable = commit => publishDurableCommit(activeJobsRef, publish, durableCursor, commit),
+        onDurable = commit =>
+          publishDurableCommit(
+            activeJobsRef,
+            store.entityTables.record(tables, _),
+            publish,
+            durableCursor,
+            commit
+          ),
         sharedPoison = Some(writePoison),
         // Background poison must acquire the same writer lock as local appends.
         poisonFromBackground = Some(error => lock.permit.use(_ => writePoison.trip(error))),
@@ -1803,7 +1871,7 @@ object Runtime:
         MarcelLog.line(
           opts.name,
           s"boot-timing: phase=post-replay-index-and-worker " +
-            s"duration_ms=${(workerT1 - validationT1).toMillis}"
+            s"duration_ms=${(workerT1 - tablesT1).toMillis}"
         )
       )
       runtimeT1 <- Resource.eval(IO.monotonic)
