@@ -3016,10 +3016,10 @@ object MarcelServer:
       )
     yield server
 
-  /** Outermost HTTP layers: optional CORS and the security headers every response carries. The
-    * policy itself (defaults and their env overrides) is parsed at the boundary — see
-    * [[HttpSecurityEnv]] — and always passed in explicitly, so this layer has no ambient-env
-    * behavior of its own.
+  /** Outermost HTTP layers: optional CORS, [[ResponseCompression]] and the security headers every
+    * response carries. The policy itself (defaults and their env overrides) is parsed at the
+    * boundary — see [[HttpSecurityEnv]] — and always passed in explicitly, so this layer has no
+    * ambient-env behavior of its own.
     */
   private[marcel] def secureApp(
       inner: HttpRoutes[IO],
@@ -3037,7 +3037,7 @@ object MarcelServer:
         case error => IO.raiseError(error)
       }
     }
-    base.map(
+    ResponseCompression(base).map(
       _.putHeaders(
         "Content-Security-Policy" -> csp,
         "X-Content-Type-Options" -> "nosniff",
