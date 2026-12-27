@@ -12,8 +12,16 @@ import scala.language.implicitConversions
 type RowFilter[Row] = RowColumns[Row] => RowTerm[Row, Boolean]
 
 object RowFilter:
-  private[marcel] def term[Row](filter: RowFilter[Row]): RowTerm[Row, Boolean] =
-    filter(RowColumns[Row]())
+  private[marcel] def condition[Row](filter: RowFilter[Row]): RowCondition[Row] =
+    val term = filter(RowColumns[Row]())
+    RowCondition(term.valueIn, term.sql)
+
+/** A written [[RowFilter]]: the test of a row in memory, and the same test in a kyo-sql query. */
+final class RowCondition[Row] private[read] (
+    private[marcel] val isMet: Row => Boolean,
+    private[marcel] val sql: Sql.Term[Boolean]
+):
+  private[marcel] def apply(row: Row): Boolean = isMet(row)
 
 /** The fields of the case class `Row`, each as a [[RowTerm]] of its type. */
 final class RowColumns[Row] private[read] extends Selectable:
@@ -44,11 +52,9 @@ object RowColumns:
   * [[UnsupportedOperationException]] when the filter is written.
   */
 final class RowTerm[Row, V] private[read] (
-    private[marcel] val valueIn: Row => V,
-    private[marcel] val sql: Sql.Term[V]
+    private[read] val valueIn: Row => V,
+    private[read] val sql: Sql.Term[V]
 ):
-  private[marcel] def apply(row: Row): V = valueIn(row)
-
   @targetName("isEqualTo")
   def ==[Other](other: Other)(using equality: RowEquality[V, Other]): RowTerm[Row, Boolean] =
     RowTerm(row => (valueIn(row): Any) == other, equality.sql(sql, other))

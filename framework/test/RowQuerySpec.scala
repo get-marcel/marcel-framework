@@ -564,7 +564,10 @@ class RowQuerySpec extends FunSuite:
   filters.foreach { case Sameness(name, expected, filter) =>
     database.test(s"the same rows in Scala, in memory and in SQLite: $name") { connection =>
       val expectedIds = rows.filter(expected).map(_.id.value).sorted
-      assertEquals(rows.filter(RowFilter.term(filter).valueIn).map(_.id.value).sorted, expectedIds)
+      assertEquals(
+        rows.filter(RowFilter.condition(filter).isMet).map(_.id.value).sorted,
+        expectedIds
+      )
       assertEquals(selected(connection, filter).sorted, expectedIds)
     }
   }

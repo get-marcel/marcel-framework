@@ -25,7 +25,7 @@ object RowQuery:
       tableName = entity.name.value,
       columnNames = Chunk.from(entity.fields.keys.toList.sorted)
     )
-    val rendered = table.where(_ => RowFilter.term(filter).sql).render(dialect)
+    val rendered = table.where(_ => RowFilter.condition(filter).sql).render(dialect)
     RowQuery(
       rendered.onlySql.getOrElse(sys.error("kyo-sql rendered no SQLite statement")),
       rendered.params.toList.map(bound =>

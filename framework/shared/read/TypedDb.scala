@@ -48,12 +48,12 @@ final class EntityView[A] @publicInBinary private[marcel] (
     * of [[RowTerm]]. Any other test is a compile error; write it as `all.filter(...)`.
     */
   def where(filter: RowFilter[A]): List[A] =
-    db.where(ed)(RowFilter.term(filter).valueIn).map(_.value)
+    db.where(ed)(RowFilter.condition(filter).isMet).map(_.value)
 
   def count: Int = db.all(ed).size
 
   /** How many instances satisfy `filter`, a condition as in [[where]]. */
-  def count(filter: RowFilter[A]): Int = db.count(ed)(RowFilter.term(filter).valueIn)
+  def count(filter: RowFilter[A]): Int = db.count(ed)(RowFilter.condition(filter).isMet)
 
   /** Total handler-friendly lookup: returns the typed value or a `OperationError.Reference`.
     *
@@ -117,7 +117,7 @@ final class EntityView[A] @publicInBinary private[marcel] (
   def firstOrReject(code: String, reason: Message)(
       filter: RowFilter[A]
   ): Either[OperationError, A] =
-    db.firstOrReject(ed, code, reason)(RowFilter.term(filter).valueIn).map(_.value)
+    db.firstOrReject(ed, code, reason)(RowFilter.condition(filter).isMet).map(_.value)
 
   /** Reverse-ref lookup: every instance of this entity whose ref field `selector` points at
     * `target`. This is the O(1) inverse-index form of the back-ref scan

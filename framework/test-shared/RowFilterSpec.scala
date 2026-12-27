@@ -16,7 +16,7 @@ class RowFilterSpec extends FunSuite:
   import RowFilterSpec.*
 
   private def keeps(row: Visit)(filter: RowFilter[Visit]): Boolean =
-    RowFilter.term(filter).valueIn(row)
+    RowFilter.condition(filter)(row)
 
   test("a filter reads the fields of the row it tests"):
     assert(keeps(visit.copy(guests = 3))(_.guests > 2))
@@ -24,7 +24,7 @@ class RowFilterSpec extends FunSuite:
     assert(keeps(visit)(row => row.name.startsWith("An") && !row.isConfirmed))
 
   test("a filter applies to rows one after the other"):
-    val isLarge = RowFilter.term[Visit](_.guests > 2).valueIn
+    val isLarge = RowFilter.condition[Visit](_.guests > 2).isMet
     assertEquals(
       List(1, 3, 2, 5).map(guests => visit.copy(guests = guests)).filter(isLarge).map(_.guests),
       List(3, 5)
@@ -96,7 +96,7 @@ class RowFilterSpec extends FunSuite:
       row => if row.name.equals("Ana") then row.isConfirmed else !row.isConfirmed,
       row => if Set[Any]("Ana").contains(row.name) then row.isConfirmed else !row.isConfirmed
     ).foreach: filter =>
-      val error = intercept[UnsupportedOperationException](RowFilter.term(filter))
+      val error = intercept[UnsupportedOperationException](RowFilter.condition(filter))
       assert(error.getMessage.contains("uses a field as a plain value"), error.getMessage)
 
   test("a plain Boolean is refused with what to write"):
