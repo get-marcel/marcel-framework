@@ -77,6 +77,9 @@ private[marcel] object LiveQueryRuntime:
         rendered
       finally state = state.copy(openPass = None)
 
+  /** Prototype: the keys the last pass read that hold no answer yet. */
+  def unansweredReads: Set[LiveQueryKey] = state.lastPassKeys.filterNot(state.liveValues.contains)
+
   def read[R](key: LiveQueryKey, decoder: Decoder[R]): Option[R] =
     val held = if state.omittedWhileWatched(key) then None else state.liveValues.get(key)
     val (answer, unavailability) = held match

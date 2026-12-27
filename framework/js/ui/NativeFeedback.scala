@@ -345,7 +345,8 @@ private[ui] object NativeFeedback:
 
   // Node has no registry, so its markup stays an inert tag.
   def hasRegistry: Boolean =
-    js.typeOf(js.Dynamic.global.window) != "undefined" &&
+    ImperativeWidget.isBrowser &&
+      js.typeOf(js.Dynamic.global.window) != "undefined" &&
       !js.isUndefined(dom.window.customElements)
 
 private[ui] final class NativeAcceptanceWidget extends ImperativeWidget[String, Unit]:

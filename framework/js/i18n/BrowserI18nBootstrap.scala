@@ -1,12 +1,13 @@
 package marcel.i18n
 
+import marcel.interop.ImperativeWidget
 import marcel.sync.ContentRevision
 import org.scalajs.dom.window
 import scala.scalajs.js
 
 private[marcel] object BrowserI18nBootstrap:
   def read: Option[I18nBootstrap] =
-    if js.typeOf(js.Dynamic.global.window) == "undefined" ||
+    if !ImperativeWidget.isBrowser || js.typeOf(js.Dynamic.global.window) == "undefined" ||
       js.typeOf(js.Dynamic.global.window.document) == "undefined"
     then None
     else

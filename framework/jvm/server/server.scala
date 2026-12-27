@@ -1079,11 +1079,34 @@ object MarcelServer:
         _.fold(NotFound())(index =>
           page
             .fold(IO.pure(index))(describedIndex(req, index, _, dependencies))
+            .flatMap(withServerHtml(req, _, dependencies))
             .flatMap(
               revalidated(req, _, `Content-Type`(MediaType.text.html, Charset.`UTF-8`))
             )
         )
       )
+
+  private def withServerHtml[A](
+      req: Request[IO],
+      index: RevisedBody,
+      dependencies: RouteDependencies[A]
+  ): IO[RevisedBody] =
+    import dependencies.*
+    ServerPages.load.fold(IO.pure(index))(pages =>
+      runtime.publishedState
+        .map(state =>
+          RevisedBody.of(
+            pages.writeInto(
+              index.body,
+              req.uri.path.renderString.stripPrefix("/"),
+              readPolicy.viewerRows(None, state.db, appDefs),
+              requestMessages(req, i18n),
+              key => runtime.runLiveQuery(key, None, state.db).toOption
+            )
+          )
+        )
+        .handleErrorWith(error => IO(error.printStackTrace()).as(index))
+    )
 
   private def describedIndex[A](
       req: Request[IO],

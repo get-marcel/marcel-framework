@@ -143,6 +143,9 @@ private[marcel] final class WidgetCodecs[Props, WidgetEvent](
   def encodeEvent(widgetEvent: WidgetEvent): Json = eventCodec(widgetEvent)
 
 object ImperativeWidget:
+  // Prototype: these classes also run on the server's JVM.
+  private[marcel] val isBrowser: Boolean = System.getProperty("java.vm.name") == "Scala.js"
+
   private[marcel] val PropsAttribute = "props"
   private[marcel] val EventName = "marcel-widget-event"
 
@@ -168,7 +171,7 @@ object ImperativeWidget:
     dom.window.customElements.define(tagName.value, constructor)
 
 abstract class Widget[W <: ImperativeWidget[?, ?]](using
-    constructorTag: js.ConstructorTag[W],
+    constructorTag: => js.ConstructorTag[W],
     propsData: WidgetData[Widget.PropsOf[W]],
     eventData: WidgetData[Widget.EventOf[W]]
 ):
@@ -208,7 +211,7 @@ abstract class Widget[W <: ImperativeWidget[?, ?]](using
         throw IllegalStateException(s"<${tag.value}> event does not decode: ${failure.getMessage}")
 
   private def ensureRegistered(): Unit =
-    if !isRegistered then
+    if !isRegistered && ImperativeWidget.isBrowser then
       ImperativeWidget.define(tag, constructorTag.constructor)
       isRegistered = true
 

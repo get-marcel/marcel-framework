@@ -1,11 +1,14 @@
 package marcel.ui
 
+import marcel.native.ServerClassMerge
+
 import scala.scalajs.js
 import scala.scalajs.js.annotation.JSGlobal
 
 /** Requires the framework UI runtime before evaluating component views. */
 private[ui] object ClassNames:
-  def apply(classes: String): String = TailwindMerge.merge(classes)
+  def apply(classes: String): String =
+    ServerClassMerge.merge.fold(TailwindMerge.merge(classes))(_(classes))
 
 @js.native
 @JSGlobal("MarcelTailwindMerge")

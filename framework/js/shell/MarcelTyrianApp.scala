@@ -1608,6 +1608,101 @@ abstract class MarcelTyrianApp[Page[+_], PageMsg, AppState, AppMsg, S, AuthConte
   private def renderView(
       model: Model[AppPage, AppState, AuthContext]
   ): Html[Msg[PageMsg, AppMsg, AuthContext, AppPage]] =
+    if !isServerPage || !model.sessionLifecycle.isActive then renderClient(model)
+    else if !gateOpen(model) then holdServerPage
+    else
+      // Reading records what is missing, so the sync asks for it while we hold.
+      var view: Html[Msg[PageMsg, AppMsg, AuthContext, AppPage]] = holdServerPage
+      val isPending = SliceRuntime.isPendingAfter { view = renderClient(model) }
+      if isPending || LiveQueryRuntime.unansweredReads.nonEmpty then holdServerPage else view
+
+  private def isServerPage: Boolean =
+    window.document.querySelector(s"[${ServerHtml.AdoptAttribute}]") != null
+
+  // The patched virtual DOM leaves the server's page alone while it sees this.
+  private def holdServerPage: Html[Nothing] = div(attribute(ServerHtml.HoldAttribute, ""))()
+
+  /** Prototype: the page at `pagePath` as an anonymous visitor sees it, or `None` when that page
+    * needs a sign-in or does not exist. Runs on the server's JVM.
+    */
+  private[marcel] def serverHtml(
+      pagePath: String,
+      rows: RawDb,
+      viewer: AuthorizedViewer[Any],
+      messages: Messages,
+      answer: LiveQueryKey => Option[Json]
+  ): Option[String] = I18n.synchronized {
+    I18n.installSource(copy)
+    I18n.install(messages)
+    val db = CommittedState(rows, EventId("0"), None).db.as[S]
+    val authContext = viewer.authContext.asInstanceOf[AuthContext]
+    routes
+      .matchUrlWithRoot(pagePath, initialPage)
+      .toOption
+      .filterNot(_.requiresLogin)
+      .flatMap(_.resolve(rows).toOption)
+      .map { page =>
+        def content = viewPublic(
+          page.asInstanceOf[AppPage & PublicPage],
+          initialAppState,
+          db,
+          Viewer.Anonymous,
+          authContext
+        ).map(AppViewMsg.Page(_))
+        def framed = viewApp(
+          initialAppState,
+          db,
+          Viewer.Anonymous,
+          authContext,
+          routes.destinationOf(page),
+          content
+        )
+        val session = ClientSync.SessionGeneration(0)
+        @scala.annotation.tailrec
+        def answered(
+            values: Map[LiveQueryKey, ClientSync.LiveValue],
+            passesLeft: Int
+        ): Html[AppViewMsg[PageMsg, AppMsg]] =
+          LiveQueryRuntime.reset(session)
+          LiveQueryRuntime.sync(session, Set.empty, values)
+          val view = LiveQueryRuntime.pass(framed)
+          val found = LiveQueryRuntime.unansweredReads.toList
+            .flatMap(key => answer(key).map(key -> ClientSync.LiveValue.Ready(_)))
+          if found.isEmpty || passesLeft == 0 then view
+          else answered(values ++ found, passesLeft - 1)
+        val toaster = Toaster[AppViewMsg[PageMsg, AppMsg]](
+          Nil,
+          _ => throw IllegalStateException("the server delivers no events"),
+          toasterSide
+        )
+        ServerHtml.root(
+          shellFrame(Html.empty, Nil, Html.empty, answered(Map.empty, passesLeft = 3), toaster)
+        )
+      }
+  }
+
+  // Fixed slots keep the page's child index, so overlays never recreate it.
+  private def shellFrame[M](
+      connecting: Html[M],
+      notice: List[Elem[M]],
+      banner: Html[M],
+      page: Html[M],
+      toaster: Html[M]
+  ): Html[M] =
+    div(
+      connecting,
+      div(_class := "sr-only", attribute("role", "status"), attribute("aria-atomic", "true"))(
+        notice*
+      )
+        .setKey("marcel-connection-status"),
+      banner,
+      page,
+      toaster
+    )
+
+  private def renderClient(
+      model: Model[AppPage, AppState, AuthContext]
+  ): Html[Msg[PageMsg, AppMsg, AuthContext, AppPage]] =
     val status = model.status
     val historical = Option
       .when(
@@ -1681,13 +1776,9 @@ abstract class MarcelTyrianApp[Page[+_], PageMsg, AppState, AppMsg, S, AuthConte
       case SessionLifecycle.Active(ConnectionNotice.Starting | ConnectionNotice.Quiet) |
           SessionLifecycle.Exiting =>
         None
-    // Fixed slots keep the page's child index, so overlays never recreate it.
-    div(
+    shellFrame(
       connecting,
-      div(_class := "sr-only", attribute("role", "status"), attribute("aria-atomic", "true"))(
-        notice.toList*
-      )
-        .setKey("marcel-connection-status"),
+      notice.toList,
       banner,
       page,
       Toaster[Msg[PageMsg, AppMsg, AuthContext, AppPage]](

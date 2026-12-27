@@ -46,7 +46,16 @@ private[marcel] object SliceRuntime:
 
   def covered(key: CoveringKey.Slice): Boolean = covers.covers(key)
 
+  // Prototype: whether a page read found its rows still on the way.
+  private var hasPendingReads = false
+
+  def isPendingAfter(pageView: => Unit): Boolean =
+    hasPendingReads = false
+    pageView
+    hasPendingReads
+
   def recordMiss(key: CoveringKey): Unit =
+    hasPendingReads = true
     if !asked(key) && !misses(key) then recordForDrain(misses += key)
 
   /** Makes `listener` the only listener; it is called when a miss or an unavailable history arrives
