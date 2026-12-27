@@ -11,11 +11,14 @@ Done when no filter has one of the forms below, and the app compiles and its
 tests pass.
 
 1. **A field used as text.** `row.title == s"${row.code}!"`, or `+` with a field
-   of the row, throws when the filter runs. Move the whole test to
+   of the row, throws when the filter is written. Move the whole test to
    `db.<entity>.all.filter(...)`; in a read rule, to
    `ReadPredicate.auth((row, _) => ...)`.
-2. **An `if` whose test reads the row.** `if ids.contains(row.id) then a else b`
-   always takes the `else` branch. Write
+2. **A field looked up in a collection** in the test of an `if` or beside `==`,
+   with `contains` or `indexOf`. It throws when the filter is written, except
+   for a field first bound to a name, as in
+   `row.note.exists(note => if notes.contains(note) then ...)`, which never
+   matches. Write `if ids.contains(row.id) then a else b` as
    `(row.id.in(ids) && a) || (!row.id.in(ids) && b)`.
 3. **A value that changes between rows or commits,** such as `Instant.now()` or
    a mutable variable. In `where`, `count` and `firstOrReject` it is read once

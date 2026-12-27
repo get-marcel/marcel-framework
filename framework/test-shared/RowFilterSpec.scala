@@ -94,10 +94,25 @@ class RowFilterSpec extends FunSuite:
       row => row.name == s"${row.guests} guests",
       row => row.name == "A" + row.guests,
       row => if row.name.equals("Ana") then row.isConfirmed else !row.isConfirmed,
-      row => if Set[Any]("Ana").contains(row.name) then row.isConfirmed else !row.isConfirmed
+      row => if Set[Any]("Ana").contains(row.name) then row.isConfirmed else !row.isConfirmed,
+      row => if List("Ana").contains(row.name) then row.isConfirmed else !row.isConfirmed,
+      row => row.isConfirmed == Option("Ana").contains(row.name),
+      row => row.guests == List("Ana").indexOf(row.name)
     ).foreach: filter =>
       val error = intercept[UnsupportedOperationException](RowFilter.condition(filter))
       assert(error.getMessage.contains("uses a field as a plain value"), error.getMessage)
+
+  test("a filter may read a field more than once, or decide outside which field it reads"):
+    def isWanted(byGuests: Boolean): RowFilter[Visit] =
+      row => if byGuests then row.guests > 1 && row.guests < 9 else row.isConfirmed
+    assert(keeps(visit.copy(guests = 3))(isWanted(byGuests = true)))
+    assert(!keeps(visit.copy(guests = 3))(isWanted(byGuests = false)))
+
+  test("an enum without an EnumCodec is refused with what it needs"):
+    refused(
+      typeCheckErrors("(_.mood == RowFilterSpec.Mood.Calm): RowFilter[RowFilterSpec.Visit]"),
+      "needs `derives EnumCodec`"
+    )
 
   test("a plain Boolean is refused with what to write"):
     List(
@@ -152,6 +167,7 @@ object RowFilterSpec:
     isConfirmed = false,
     opensAt = LocalTime.NOON,
     priority = Priority.Low,
+    mood = Mood.Calm,
     hostId = None,
     email = None,
     position = origin,
@@ -163,6 +179,9 @@ object RowFilterSpec:
   enum Priority derives EnumCodec:
     case Low, High
 
+  enum Mood:
+    case Calm, Lively
+
   final case class Position(x: Int, y: Int)
 
   final case class Visit(
@@ -171,6 +190,7 @@ object RowFilterSpec:
       isConfirmed: Boolean,
       opensAt: LocalTime,
       priority: Priority,
+      mood: Mood,
       hostId: Option[RefTo[Host]],
       email: Option[Email],
       position: Position,

@@ -28,7 +28,7 @@ import scala.deriving.Mirror
   *   case Admin, Member, Guest
   *
   * object Role:
-  *   given Codec[Role] = EnumCodec.byName(Role.values)
+  *   given EnumCodec[Role] = EnumCodec.byName(Role.values)
   * }}}
   *
   * `EnumCodec[E]` extends `Codec[E]`, so wherever circe summons a `Codec[E]` (e.g. inside a

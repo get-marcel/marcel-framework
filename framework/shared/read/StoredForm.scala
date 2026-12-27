@@ -15,7 +15,8 @@ import scala.annotation.implicitNotFound
   * Booleans, dates and times, refs, enums of plain cases and the framework's primitives.
   */
 @implicitNotFound(
-  "${V} is not stored as one value, so a database filter cannot compare it. Filter in memory with " +
+  "${V} is not known to be stored as one value, so a database filter cannot compare it. An enum " +
+    "needs `derives EnumCodec` or a `given EnumCodec[...]`. Otherwise, filter in memory with " +
     "`.all.filter(...)`; in a read rule, write `ReadPredicate.auth((row, _) => ...)`"
 )
 sealed trait StoredForm[V]:

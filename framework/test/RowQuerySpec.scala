@@ -151,10 +151,9 @@ class RowQuerySpec extends FunSuite:
   private val insideMillisecond = noon.plusNanos(500_000)
   private val people = Set(owner, RefTo[User]("user-2"))
 
-  // expected is the plain Scala test that decides which rows must match.
   private final case class Sameness(
       name: String,
-      expected: Task => Boolean,
+      matchesInScala: Task => Boolean,
       filter: RowFilter[Task]
   )
 
@@ -561,9 +560,9 @@ class RowQuerySpec extends FunSuite:
     )
   )
 
-  filters.foreach { case Sameness(name, expected, filter) =>
+  filters.foreach { case Sameness(name, matchesInScala, filter) =>
     database.test(s"the same rows in Scala, in memory and in SQLite: $name") { connection =>
-      val expectedIds = rows.filter(expected).map(_.id.value).sorted
+      val expectedIds = rows.filter(matchesInScala).map(_.id.value).sorted
       assertEquals(
         rows.filter(RowFilter.condition(filter).isMet).map(_.id.value).sorted,
         expectedIds

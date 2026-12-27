@@ -45,7 +45,7 @@ final class EntityView[A] @publicInBinary private[marcel] (
   def findByRef(ref: Ref): Option[A] = db.find(ed, ref)
 
   /** The instances that satisfy `filter`, a condition on stored fields written with the operations
-    * of [[RowTerm]]. Any other test is a compile error; write it as `all.filter(...)`.
+    * of [[RowTerm]]. Write any other test as `all.filter(...)`.
     */
   def where(filter: RowFilter[A]): List[A] =
     db.where(ed)(RowFilter.condition(filter).isMet).map(_.value)

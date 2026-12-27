@@ -9,7 +9,7 @@ import scala.util.NotGiven
 @implicitNotFound(
   "A database filter cannot compare a field of type ${V} with ${Other}. Compare it with a value " +
     "of its own type: `_.ownerId.contains(id)` for an optional field, `_.note.isEmpty` for an " +
-    "absent one. For anything else, filter in memory with `.all.filter(...)`; in a read rule, " +
+    "absent one. An enum needs `derives EnumCodec` or a `given EnumCodec[...]`. For anything else, filter in memory with `.all.filter(...)`; in a read rule, " +
     "write `ReadPredicate.auth((row, _) => ...)`"
 )
 sealed abstract class RowEquality[V, Other]:

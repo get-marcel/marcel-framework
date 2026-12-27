@@ -274,8 +274,8 @@ class DayClosedHandler extends DomainEventHandler[DayClosed]("day_closed"):
 
   def handle(event: DayClosed, ctx: EventCtx, ports: Ports)(using db: Db, cap: IdempotentWriteEffect) =
     val day  = AppTime.today()                      // computed at FIRE time, not at boot
-    val done = db.bookings.where(b =>
-      b.status == BookingStatus.Confirmed && AppTime.toLocal(b.period.end).toLocalDate == day)
+    val done = db.bookings.where(_.status == BookingStatus.Confirmed)
+      .filter(b => AppTime.toLocal(b.period.end).toLocalDate == day)
     Right(done.map(b => Booking.complete.draft(b.id)))   // auto-complete the day's bookings
 
 // emit from anywhere: DayClosed().produced

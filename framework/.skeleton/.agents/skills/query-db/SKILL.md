@@ -79,10 +79,9 @@ like Scala:
   duration;
 - `&&`, `||` and `!`.
 
-Almost anything else is a compile error. Two mistakes compile. A field used as
-text, `s"${item.title}!"`, throws when the filter is written. A field looked up
-in a list as the test of an `if`, `if ids.contains(item.id) then ...`, is always
-false: never read `item` in the test of an `if`. What to write instead:
+Almost anything else is a compile error. A field used as a plain value, in
+`s"${item.title}!"` or in `if ids.contains(item.id) then ...`, compiles and
+throws when the filter is written. What to write instead:
 
 | Does not compile | Write |
 | --- | --- |
