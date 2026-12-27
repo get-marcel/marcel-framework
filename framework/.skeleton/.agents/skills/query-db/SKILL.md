@@ -90,27 +90,36 @@ Almost anything else is a compile error. What to write instead:
 | `db.checklistItems.where(isOpen)`, with `def isOpen(item: ChecklistItem)` | `val isOpen: RowFilter[ChecklistItem] = !_.isDone`, with `import marcel.read.RowFilter` |
 | a method of the entity, `toLowerCase`, arithmetic, two fields compared, a list or nested case class | `db.checklistItems.all.filter(...)`, which decodes every row; in a read rule, `ReadPredicate.auth((row, _) => ...)` |
 
+Every query is a method of its aggregate's Repository, which handlers, live
+queries and pages all call (`db-aggregates` skill):
+
 <!-- compile-check -->
 ```scala
+// shared/repositories/ExpenseRepository.scala
 import marcel.read.RowFilter
 
-def openItemsSince(checklistId: RefTo[Checklist], since: Instant)(using
-    db: Db
-): List[ChecklistItem] =
-  db.checklistItems.where(item =>
-    item.checklistId == checklistId && !item.isDone && item.createdAt.isAfter(since)
-  )
+/** Root aggregate: Expense. The approver is a User, an independent root. */
+object ExpenseRepository:
+  private val isOpen: RowFilter[Expense] =
+    _.status.in(List(ExpenseStatus.Draft, ExpenseStatus.Submitted))
 
-def itemsOfAll(checklists: List[Checklist], onlyDone: Boolean)(using db: Db): List[ChecklistItem] =
-  val ofChecklists: RowFilter[ChecklistItem] = _.checklistId.in(checklists.map(_.id))
-  if onlyDone then db.checklistItems.where(item => ofChecklists(item) && item.isDone)
-  else db.checklistItems.where(ofChecklists)
+  def open(using db: Db): List[Expense] = db.expenses.where(isOpen)
 
-def completedSince(since: Instant)(using db: Db): List[Checklist] =
-  db.checklists.where(_.completedAt.exists(_.isAfter(since)))
+  def openWithoutApprover(using db: Db): List[Expense] =
+    db.expenses.where(expense => isOpen(expense) && expense.approverId.isEmpty)
 
-def itemsTitledLike(search: String)(using db: Db): List[ChecklistItem] =
-  db.checklistItems.all.filter(_.title.toLowerCase.contains(search.toLowerCase))
+  def awaiting(approverId: RefTo[User], since: Instant)(using db: Db): List[Expense] =
+    db.expenses.where(expense =>
+      expense.approverId.contains(approverId) &&
+        expense.status == ExpenseStatus.Submitted && expense.createdAt.isAfter(since)
+    )
+
+  def costingAtLeast(minimum: MoneyCents["USD"])(using db: Db): List[Expense] =
+    db.expenses.where(_.amountCents.value >= minimum.value)
+
+  /** Ignores case, which a filter cannot, so it tests the rows in memory. */
+  def titledLike(search: String)(using db: Db): List[Expense] =
+    db.expenses.all.filter(_.title.toLowerCase.contains(search.toLowerCase))
 ```
 
 The lambda runs once to build the query, not once for every row, so three
@@ -240,20 +249,18 @@ unstable across mutations (e.g., when the optimistic overlay swaps a
 `local:<reqId>:0` ref for the real UUIDv7 ref the server returns) — without
 a stable order, every add would flicker.
 
-**To override**, sort explicitly on the result:
+**To override**, sort explicitly on the result, in the Repository method:
 
 <!-- compile-check -->
 ```scala
-def itemsNewestFirst(using db: Db): List[ChecklistItem] =
-  db.checklistItems.all.sortBy(_.createdAt)(using Ordering[Instant].reverse)
+/** Root aggregate: Report. */
+object ReportRepository:
+  def newestFirst(using db: Db): List[Report] =
+    db.reports.all.sortBy(_.createdAt)(using Ordering[Instant].reverse)
 
-def itemsAlphabetical(using db: Db): List[ChecklistItem] =
-  db.checklistItems.all.sortBy(_.title)
+  def alphabetical(using db: Db): List[Report] =
+    db.reports.all.sortBy(_.title)
 
-def itemsOpenFirst(checklistId: RefTo[Checklist])(using db: Db): List[ChecklistItem] =
-  db.checklistItems
-    .where(_.checklistId == checklistId)
-    .sortBy(item => (item.isDone, item.createdAt))(using
-      Ordering.Tuple2(using Ordering.Boolean, Ordering[Instant].reverse)
-    )
+  def pendingAlphabetical(using db: Db): List[Report] =
+    db.reports.where(_.generatedAt.isEmpty).sortBy(_.title)
 ```

@@ -70,6 +70,13 @@ val stripeWebhookSecret = Secret("STRIPE_WEBHOOK_SECRET", "Stripe webhook signin
 
 <!-- compile-check -->
 ```scala
+// shared/repositories/BillingInvoiceRepository.scala
+/** Root aggregate: BillingInvoice. */
+object BillingInvoiceRepository:
+  def ofStripeInvoice(stripeInvoiceId: String)(using db: Db): Option[BillingInvoice] =
+    db.billingInvoices.where(_.stripeInvoiceId == stripeInvoiceId).headOption
+
+// jvm/Webhooks.scala
 object StripeWebhook extends AppWebhook("stripe"):
   def verify = WebhookVerifier.stripe(AppSecrets.stripeWebhookSecret)
 
@@ -82,9 +89,10 @@ object StripeWebhook extends AppWebhook("stripe"):
         case Some("invoice.paid") =>
           val stripeInvoiceId =
             payload.hcursor.downField("data").downField("object").get[String]("id").toOption
-          db.billingInvoices
-            .where(_.stripeInvoiceId.in(stripeInvoiceId))
+          stripeInvoiceId
+            .flatMap(BillingInvoiceRepository.ofStripeInvoice)
             .map(_.update(_.copy(isPaid = true)).draft)
+            .toList
         case _ =>
           Nil
     }

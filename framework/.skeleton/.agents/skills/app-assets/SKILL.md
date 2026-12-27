@@ -67,14 +67,20 @@ definition (`i18n` skill):
 
 <!-- compile-check -->
 ```scala
+// shared/repositories/ProfileRepository.scala
+/** Root aggregate: Profile, one per user. */
+object ProfileRepository:
+  def ofUser(ownerId: RefTo[User])(using db: Db): Option[Profile] =
+    db.profiles.where(_.ownerId == ownerId).headOption
+
 // jvm/Handlers.scala
 object SetAvatarHandler extends Handler(SetAvatarCommand):
   def handle(args: SetAvatarCommand, actor: User, ports: CommandPorts)(using
       db: Db
   ): Either[OperationError, List[EventDraft]] =
-    for profile <- db.profiles.firstOrReject("PROFILE_NOT_FOUND", Copy.profileNotFound)(
-        _.ownerId == actor.id
-      )
+    for profile <- ProfileRepository
+        .ofUser(actor.id)
+        .toRight(OperationError.Form("PROFILE_NOT_FOUND", Copy.profileNotFound))
     yield
       val avatar = StoredFileRef.upload(args.picture)
       List(avatar.draft, profile.update(_.copy(avatar = Some(avatar.file))).draft)
