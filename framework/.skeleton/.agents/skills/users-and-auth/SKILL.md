@@ -164,11 +164,17 @@ object CreateMyProfileCommand extends Authed[CreateMyProfileCommand]:
   def validate(args: CreateMyProfileCommand, db: Db, clock: Clock) = Nil
   def optimisticHint(args: CreateMyProfileCommand, db: Db) = Nil
 
+// shared/repositories/UserProfileRepository.scala
+/** Root aggregate: UserProfile, one per user. */
+object UserProfileRepository:
+  def ofUser(userId: RefTo[User])(using db: Db): Option[UserProfile] =
+    db.userProfiles.where(_.userId == userId).headOption
+
 // jvm/Handlers.scala
 object CreateMyProfileHandler extends Handler(CreateMyProfileCommand):
   def handle(args: CreateMyProfileCommand, actor: User, ports: CommandPorts)(using db: Db) =
     // Idempotent: if profile already exists, no-op.
-    db.userProfiles.where(_.userId == actor.id).headOption match
+    UserProfileRepository.ofUser(actor.id) match
       case Some(_) => Right(Nil)
       case None =>
         Right(List(

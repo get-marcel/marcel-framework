@@ -51,6 +51,10 @@ object EpochMillis:
   private[marcel] def storable(instant: Instant): Instant =
     Instant.ofEpochMilli(instant.toEpochMilli)
 
+  /** Whether the stored form keeps `instant` exactly. */
+  private[marcel] def isStorable(instant: Instant): Boolean =
+    !instant.isBefore(Earliest) && !instant.isAfter(Latest) && storable(instant) == instant
+
   /** `base` moved by `by`, saturating at [[Earliest]] and [[Latest]]. */
   private[marcel] def plusSaturating(base: Instant, by: FiniteDuration): Instant =
     val baseMillis = base.toEpochMilli

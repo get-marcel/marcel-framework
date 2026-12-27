@@ -3,6 +3,7 @@ package marcel.policy
 import marcel.core.*
 import marcel.entity.*
 import marcel.forms.FormPath
+import marcel.read.{RowCondition, RowFilter}
 
 /** Closed predicate AST for row visibility — the blessed way to write read rules.
   *
@@ -56,7 +57,7 @@ object ReadPredicate:
   final case class Authenticated[S, AC, A]() extends ReadPredicate[S, AC, A]
   final case class SameUser[S, AC, A](field: String, userOf: A => RefTo[User])
       extends ReadPredicate[S, AC, A]
-  final case class Where[S, AC, A](f: A => Boolean) extends ReadPredicate[S, AC, A]
+  final case class Where[S, AC, A](condition: RowCondition[A]) extends ReadPredicate[S, AC, A]
   final case class Auth[S, AC, A](f: (A, AC) => Boolean) extends ReadPredicate[S, AC, A]
   final case class HasScope[S, AC, A](scope: PermissionScope) extends ReadPredicate[S, AC, A]
   final case class ViaRef[S, AC, A, B](
@@ -91,9 +92,12 @@ object ReadPredicate:
     SameUser(FormPath.select(userOf).name, userOf)
 
   /** Row-local condition — may read only the row itself (`_.published`, `_.status == Open`). Never
-    * causes staleness: the row is always a candidate when it changes.
+    * causes staleness: the row is always a candidate when it changes. The condition compares stored
+    * fields with the operations of [[RowTerm]]; [[auth]] takes any other test of the row. A value
+    * from outside the row is read once, when the rule is built.
     */
-  def where[S, AC, A](f: A => Boolean): ReadPredicate[S, AC, A] = Where(f)
+  def where[S, AC, A](filter: RowFilter[A]): ReadPredicate[S, AC, A] =
+    Where(RowFilter.condition(filter))
 
   /** Row + precomputed viewer facts. `AuthContext` is rebuilt and value-compared on every commit,
     * so facts read here are always correctly invalidated. This is where reverse joins belong

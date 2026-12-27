@@ -20,10 +20,10 @@ trait PartialEntityViewPlatform:
 
     def all: List[A] = view.asFull.all
 
-    def where(p: A => Boolean): List[A] = view.asFull.where(p)
+    def where(filter: RowFilter[A]): List[A] = view.asFull.where(filter)
 
     def count: Int = view.asFull.count
-    def count(p: A => Boolean): Int = view.asFull.count(p)
+    def count(filter: RowFilter[A]): Int = view.asFull.count(filter)
 
     def findByRef(ref: Ref): Option[A] = view.asFull.findByRef(ref)
 
@@ -54,9 +54,9 @@ trait PartialEntityViewPlatform:
       view.asFull.requireExists(ref, err)
 
     def firstOrReject(code: String, reason: CopyText[EmptyTuple])(
-        p: A => Boolean
+        filter: RowFilter[A]
     ): Either[OperationError, A] =
-      view.asFull.firstOrReject(code, reason)(p)
+      view.asFull.firstOrReject(code, reason)(filter)
 
 trait EntityViewPlatform:
 

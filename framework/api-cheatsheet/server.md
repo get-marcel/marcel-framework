@@ -200,9 +200,9 @@ final class EntityView[A] private[marcel] (...):
   def all: List[A]
   def find(ref: RefTo[A]): Option[A]
   def findByRef(ref: Ref): Option[A]
-  def where(p: A => Boolean): List[A]
+  def where(filter: RowFilter[A]): List[A]
   def count: Int
-  def count(p: A => Boolean): Int
+  def count(filter: RowFilter[A]): Int
   def findOrReject(ref: RefTo[A], code: String): Either[OperationError, A]
   def findOrReject(
       ref: RefTo[A],
@@ -225,10 +225,10 @@ final class EntityView[A] private[marcel] (...):
   def requireExists(ref: RefTo[A], err: => OperationError): Either[OperationError, Unit]
   def requireExistsByRef(ref: Ref, err: => OperationError): Either[OperationError, Unit]
   def firstOrReject(code: String, reason: CopyText[EmptyTuple])(
-      p: A => Boolean
+      filter: RowFilter[A]
   ): Either[OperationError, A]
   def firstOrReject(code: String, reason: Message)(
-      p: A => Boolean
+      filter: RowFilter[A]
   ): Either[OperationError, A]
   inline def referencing[T](inline selector: A => RefTo[T], target: RefTo[T]): List[A]
   inline def referencing[T](inline selector: A => Option[RefTo[T]], target: RefTo[T]): List[A]
@@ -248,6 +248,49 @@ type HasHistory[A] = NotGiven[A <:< (TrackedJob | TrackedEffect)]
 enum DbBasis:
   case At private[marcel] (cursor: EventId)
   case Detached
+```
+
+## `framework/shared/read/RowTerm.scala`
+_RowFilter — what a `where` filter can say about a row's columns_
+
+```scala
+package marcel.read
+
+type RowFilter[Row] = RowColumns[Row] => RowTerm[Row, Boolean]
+final class RowTerm[Row, V] private[read] (...):
+  def ==[Other](other: Other)(using equality: RowEquality[V, Other]): RowTerm[Row, Boolean]
+  def !=[Other](other: Other)(using RowEquality[V, Other]): RowTerm[Row, Boolean]
+object RowTerm:
+  given [Row, V]: CanEqual[RowTerm[Row, V], RowTerm[Row, V]]
+  extension [Row](left: Condition[Row])
+    def &&(right: Condition[Row]): Condition[Row]
+    def ||(right: Condition[Row]): Condition[Row]
+    def unary_! : Condition[Row]
+  extension [Row, V](term: RowTerm[Row, V])
+    def in(values: Iterable[V])(using form: StoredForm[V]): Condition[Row]
+    def <(bound: V)(using NumberForm[V]): Condition[Row]
+    def <=(bound: V)(using NumberForm[V]): Condition[Row]
+    def >(bound: V)(using NumberForm[V]): Condition[Row]
+    def >=(bound: V)(using NumberForm[V]): Condition[Row]
+    def isBefore(bound: V)(using TimeForm[V]): Condition[Row]
+    def isAfter(bound: V)(using TimeForm[V]): Condition[Row]
+  extension [Row, V, Raw](term: RowTerm[Row, V])(using form: PrimitiveForm[V, Raw])
+    def value: RowTerm[Row, Raw]
+  extension [Row, V](term: RowTerm[Row, V])(using form: DurationForm[V])
+    def millis: RowTerm[Row, Long]
+  extension [Row](term: RowTerm[Row, String])
+    def startsWith(prefix: String): Condition[Row]
+    def endsWith(suffix: String): Condition[Row]
+    def contains(part: String): Condition[Row]
+    def isEmpty: Condition[Row]
+    def nonEmpty: Condition[Row]
+  extension [Row, V](term: RowTerm[Row, Option[V]])
+    def isEmpty: Condition[Row]
+    def isDefined: Condition[Row]
+    def nonEmpty: Condition[Row]
+    def contains(value: V)(using RowEquality[V, V]): Condition[Row]
+    def exists(test: RowTerm[Row, V] => Condition[Row]): Condition[Row]
+    def forall(test: RowTerm[Row, V] => Condition[Row]): Condition[Row]
 ```
 
 ## `framework/shared/read/Slice.scala`
@@ -291,9 +334,9 @@ trait PartialEntityViewPlatform:
     def asFull: EntityView[A]
     def readHistory(ref: RefTo[A])(using HasHistory[A]): List[HistoryEntry[A]]
     def all: List[A]
-    def where(p: A => Boolean): List[A]
+    def where(filter: RowFilter[A]): List[A]
     def count: Int
-    def count(p: A => Boolean): Int
+    def count(filter: RowFilter[A]): Int
     def findByRef(ref: Ref): Option[A]
     def findOrReject(ref: RefTo[A], code: String): Either[OperationError, A]
     def findOrReject(
@@ -310,7 +353,7 @@ trait PartialEntityViewPlatform:
     def findOrReject(ref: RefTo[A], err: => OperationError): Either[OperationError, A]
     def requireExists(ref: RefTo[A], err: => OperationError): Either[OperationError, Unit]
     def firstOrReject(code: String, reason: CopyText[EmptyTuple])(
-        p: A => Boolean
+        filter: RowFilter[A]
     ): Either[OperationError, A]
 trait EntityViewPlatform:
   extension [A](view: EntityView[A])

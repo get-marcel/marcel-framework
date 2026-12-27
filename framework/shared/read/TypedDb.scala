@@ -44,10 +44,16 @@ final class EntityView[A] @publicInBinary private[marcel] (
     */
   def findByRef(ref: Ref): Option[A] = db.find(ed, ref)
 
-  def where(p: A => Boolean): List[A] = db.where(ed)(p).map(_.value)
+  /** The instances that satisfy `filter`, a condition on stored fields written with the operations
+    * of [[RowTerm]]. Write any other test as `all.filter(...)`.
+    */
+  def where(filter: RowFilter[A]): List[A] =
+    db.where(ed)(RowFilter.condition(filter).isMet).map(_.value)
 
   def count: Int = db.all(ed).size
-  def count(p: A => Boolean): Int = db.count(ed)(p)
+
+  /** How many instances satisfy `filter`, a condition as in [[where]]. */
+  def count(filter: RowFilter[A]): Int = db.count(ed)(RowFilter.condition(filter).isMet)
 
   /** Total handler-friendly lookup: returns the typed value or a `OperationError.Reference`.
     *
@@ -102,15 +108,16 @@ final class EntityView[A] @publicInBinary private[marcel] (
   def requireExistsByRef(ref: Ref, err: => OperationError): Either[OperationError, Unit] =
     if findByRef(ref).isDefined then Right(()) else Left(err)
 
+  /** The first instance that satisfies `filter`, a condition as in [[where]]. */
   def firstOrReject(code: String, reason: CopyText[EmptyTuple])(
-      p: A => Boolean
+      filter: RowFilter[A]
   ): Either[OperationError, A] =
-    firstOrReject(code, Message(reason))(p)
+    firstOrReject(code, Message(reason))(filter)
 
   def firstOrReject(code: String, reason: Message)(
-      p: A => Boolean
+      filter: RowFilter[A]
   ): Either[OperationError, A] =
-    db.firstOrReject(ed, code, reason)(p).map(_.value)
+    db.firstOrReject(ed, code, reason)(RowFilter.condition(filter).isMet).map(_.value)
 
   /** Reverse-ref lookup: every instance of this entity whose ref field `selector` points at
     * `target`. This is the O(1) inverse-index form of the back-ref scan
