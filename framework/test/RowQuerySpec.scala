@@ -4,7 +4,8 @@ import marcel.codec.{EnumCodec, MarcelCodec}
 import marcel.core.*
 import marcel.entity.*
 import marcel.read.{CommittedState, RowFilter, StoredScalar, TypedDb}
-import marcel.runtime.store.{EntityTableStore, EntityTables, RowQuery}
+import marcel.runtime.db.{EntityTableRepo, EntityTables}
+import marcel.runtime.store.RowQuery
 import marcel.values.{Email, MoneyCents, PositiveDuration, PositiveInt, YearWeek}
 
 import cats.effect.IO
@@ -94,9 +95,11 @@ class RowQuerySpec extends FunSuite:
         Ref(row.hcursor.get[String]("id").fold(throw _, identity)) -> row.asObject.get.toMap
       }.toMap
       val state = CommittedState(Map(task.name -> stored), EventId("last"), None)
+      val tables = EntityTables.of(List(task), Nil, None)
       Mutex[IO]
-        .map(EntityTableStore.over(connection, _, _ => IO.pure(None)))
-        .flatMap(_.rebuild(EntityTables.of(List(task), Nil, None), state))
+        .map(EntityTableRepo.over(tables, connection, _, _ => IO.pure(None)))
+        .flatMap(_.catchUp(state))
+        .void
         .unsafeRunSync()
       connection
     ,

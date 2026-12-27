@@ -37,13 +37,12 @@ import marcel.jobs.*
 import marcel.policy.*
 import marcel.read.*
 import marcel.rules.*
+import marcel.runtime.db.EntityTables
 import marcel.runtime.files.{StoredFileSweep, StoredFileUploads}
 import marcel.runtime.store.{
   AcquireOutcome,
   AwsS3Ops,
   CandidateEventStore,
-  EntityTables,
-  EntityTableStore,
   EventStore,
   EventStoreLog,
   Head,
@@ -1380,40 +1379,6 @@ object Runtime:
     )
     Option.when(needsFirstAdmin)(MarcelLog.line(opts.name, warning)).getOrElse(IO.unit)
 
-  /** Without S3 the log is local, so a developer can change what an old event means under an
-    * unchanged stamp, for instance by editing a migration. The comparison finds it.
-    */
-  private def catchUpEntityTables(
-      appName: Option[String],
-      tables: EntityTables,
-      state: CommittedState,
-      isLogLocal: Boolean,
-      store: EntityTableStore
-  ): IO[Unit] =
-    store.catchUp(tables, state).flatMap {
-      case EntityTableStore.CaughtUp.Followed(_) if isLogLocal =>
-        store.compare(tables, state).flatMap {
-          case EntityTableStore.Comparison.Equal => IO.unit
-          case difference =>
-            MarcelLog.line(appName, s"boot: rebuilding the entity tables: $difference") *>
-              store.rebuild(tables, state)
-        }
-      case _ => IO.unit
-    }
-
-  // A failed or canceled publication leaves the two at different positions.
-  private def requireEqualEntityTables(
-      tables: EntityTables,
-      published: IO[PublishedState],
-      store: EntityTableStore
-  ): IO[Unit] =
-    published.flatMap(current => store.compare(tables, current.state)).flatMap {
-      case EntityTableStore.Comparison.Different(difference) =>
-        IO.raiseError(IllegalStateException(s"entity tables: $difference"))
-      case EntityTableStore.Comparison.Equal | EntityTableStore.Comparison.AtAnotherPosition =>
-        IO.unit
-    }
-
   private def publishDurableCommit(
       activeJobsRef: CatsRef[
         IO,
@@ -1719,13 +1684,11 @@ object Runtime:
             s"duration_ms=${(validationT1 - reconciliationT1).toMillis}"
         )
       )
-      _ <- Resource.eval(
-        catchUpEntityTables(
-          opts.name,
-          tables,
+      tableCopy <- Resource.eval(
+        EntityTableCopy.start(
+          store.entityTables(tables),
           reconciled,
-          isLogLocal = s3State.isEmpty,
-          store.entityTables
+          MarcelLog.line(opts.name, _)
         )
       )
       tablesT1 <- Resource.eval(IO.monotonic)
@@ -1789,16 +1752,14 @@ object Runtime:
       writePoison <- Resource.eval(RuntimeWritePoison.create(opts.fatalWriteSignal))
       // Before the ship queue, so that it runs after the last publication.
       _ <- Resource.onFinalize(
-        IO.whenA(s3State.isEmpty)(
-          requireEqualEntityTables(tables, publishedRef.get, store.entityTables)
-        )
+        IO.whenA(s3State.isEmpty)(publishedRef.get.flatMap(p => tableCopy.requireEqual(p.state)))
       )
       shipQueue <- ShipQueue.start(
         opts.shipperOverride.orElse(s3State.map(_.shipper)).getOrElse(Shipper.noop),
         onDurable = commit =>
           publishDurableCommit(
             activeJobsRef,
-            store.entityTables.record(tables, _),
+            tableCopy.record,
             publish,
             durableCursor,
             commit

@@ -2,6 +2,7 @@ package marcel.runtime.store
 
 import marcel.core.EntityDef
 import marcel.read.{RowColumns, RowFilter, StoredScalar}
+import marcel.runtime.db.EntityTable
 
 import kyo.internal.sqlite.SqliteDialect
 import kyo.{Chunk, Maybe, Record, Sql}

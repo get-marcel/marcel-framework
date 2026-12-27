@@ -10,7 +10,8 @@ import marcel.policy.*
 import marcel.read.*
 import marcel.runtime.*
 import marcel.runtime.store.*
-import marcel.runtime.store.EntityTableStore.{CaughtUp, Comparison}
+import marcel.runtime.db.*
+import marcel.runtime.db.EntityTableRepo.{CaughtUp, Comparison, Difference}
 import marcel.server.{AppPublicUrl, FrameworkVersion}
 import marcel.values.MoneyCents
 import marcel.write.Projection
@@ -27,8 +28,8 @@ import java.time.{Instant, LocalDate, LocalTime}
 import scala.concurrent.duration.*
 import scala.util.Using
 
-class EntityTableStoreSpec extends CatsEffectSuite:
-  import EntityTableStoreSpec.*
+class EntityTableRepoSpec extends CatsEffectSuite:
+  import EntityTableRepoSpec.*
 
   private val entities = marcel.entity.Schema.entitiesOf[Schema]
   private val defs = Runtime.entityDefsByName(entities)
@@ -54,12 +55,16 @@ class EntityTableStoreSpec extends CatsEffectSuite:
 
   private val start = CommittedState.start(None)
 
-  /** Appends one commit to the log and records it in the tables. */
-  private def commit(store: EventStore, state: CommittedState, events: Event*): IO[CommittedState] =
+  private def appendAndRecord(
+      store: EventStore,
+      state: CommittedState,
+      events: Event*
+  ): IO[CommittedState] =
     val next = after(state, events.toList)
     store.append(events.toList) *>
-      store.entityTables
-        .record(tables, Commit.between(events.toList, state, next))
+      store
+        .entityTables(tables)
+        .record(Commit.between(events.toList, state, next))
         .as(next)
 
   private def query(path: Path, sql: String): List[List[Any]] =
@@ -79,8 +84,8 @@ class EntityTableStoreSpec extends CatsEffectSuite:
     for
       path <- freshPath
       _ <- EventStore.open(path).use { store =>
-        store.entityTables.catchUp(tables, start) *>
-          commit(
+        store.entityTables(tables).catchUp(start) *>
+          appendAndRecord(
             store,
             start,
             createdRoom(
@@ -120,15 +125,19 @@ class EntityTableStoreSpec extends CatsEffectSuite:
       path <- freshPath
       state <- EventStore.open(path).use { store =>
         for
-          _ <- store.entityTables.catchUp(tables, start)
-          created <- commit(store, start, createdRoom("e1", "r1"), createdRoom("e2", "r2"))
-          changed <- commit(store, created, changedRoom("e3", "r1", "note" -> "new".asJson))
-          deleted <- commit(
+          _ <- store.entityTables(tables).catchUp(start)
+          created <- appendAndRecord(store, start, createdRoom("e1", "r1"), createdRoom("e2", "r2"))
+          changed <- appendAndRecord(
+            store,
+            created,
+            changedRoom("e3", "r1", "note" -> "new".asJson)
+          )
+          deleted <- appendAndRecord(
             store,
             changed,
             Event.EntityDeleted(envelope("e4"), room, Ref("r2"), Version(1))
           )
-          compared <- store.entityTables.compare(tables, deleted)
+          compared <- store.entityTables(tables).compare(deleted)
           _ = assertEquals(compared, Comparison.Equal)
           unrecorded = List(
             createdRoom("e5", "r3"),
@@ -138,7 +147,7 @@ class EntityTableStoreSpec extends CatsEffectSuite:
         yield after(deleted, unrecorded)
       }
       reopened <- EventStore.open(path).use { store =>
-        store.entityTables.catchUp(tables, state).product(store.entityTables.compare(tables, state))
+        store.entityTables(tables).catchUp(state).product(store.entityTables(tables).compare(state))
       }
     yield
       assertEquals(reopened, (CaughtUp.Followed(1), Comparison.Equal))
@@ -152,17 +161,17 @@ class EntityTableStoreSpec extends CatsEffectSuite:
       path <- freshPath
       caughtUp <- EventStore.open(path).use { store =>
         for
-          _ <- store.entityTables.catchUp(tables, start)
-          state <- commit(store, start, createdRoom("e1", "r1"))
+          _ <- store.entityTables(tables).catchUp(start)
+          state <- appendAndRecord(store, start, createdRoom("e1", "r1"))
           newVersion = tablesOf(entities, version = "1.0.1")
-          upgraded <- store.entityTables.catchUp(newVersion, state)
+          upgraded <- store.entityTables(newVersion).catchUp(state)
           roomsOnly = tablesOf(entities.filter(_.name == room), version = "1.0.1")
-          reduced <- store.entityTables.catchUp(roomsOnly, state)
-          compared <- store.entityTables.compare(roomsOnly, state)
+          reduced <- store.entityTables(roomsOnly).catchUp(state)
+          compared <- store.entityTables(roomsOnly).compare(state)
         yield (upgraded, reduced, compared)
       }
     yield
-      assertEquals(caughtUp, (CaughtUp.Rebuilt, CaughtUp.Rebuilt, Comparison.Equal))
+      assertEquals(caughtUp, (CaughtUp.Built, CaughtUp.Built, Comparison.Equal))
       assertEquals(
         query(path, "SELECT name FROM sqlite_schema WHERE type = 'table' AND name LIKE 'entity%'"),
         List(List[Any]("entity_room"))
@@ -174,23 +183,23 @@ class EntityTableStoreSpec extends CatsEffectSuite:
       path <- freshPath
       result <- EventStore.open(path).use { store =>
         for
-          _ <- store.entityTables.catchUp(tables, start)
-          _ <- commit(store, start, createdRoom("local", "lost"))
+          _ <- store.entityTables(tables).catchUp(start)
+          _ <- appendAndRecord(store, start, createdRoom("local", "lost"))
           _ <- store.replaceAllWith(fs2.Stream.emits(canonical))
           state = after(start, canonical)
-          caughtUp <- store.entityTables.catchUp(tables, state)
-          compared <- store.entityTables.compare(tables, state)
+          caughtUp <- store.entityTables(tables).catchUp(state)
+          compared <- store.entityTables(tables).compare(state)
         yield (caughtUp, compared)
       }
-    yield assertEquals(result, (CaughtUp.Rebuilt, Comparison.Equal))
+    yield assertEquals(result, (CaughtUp.Built, Comparison.Equal))
 
   test("a comparison names the row and the column, or the missing row"):
     for
       path <- freshPath
       differences <- EventStore.open(path).use { store =>
         for
-          _ <- store.entityTables.catchUp(tables, start)
-          state <- commit(store, start, createdRoom("e1", "r1"))
+          _ <- store.entityTables(tables).catchUp(start)
+          state <- appendAndRecord(store, start, createdRoom("e1", "r1"))
           changed = after(state, List(changedRoom("e2", "r1", "note" -> "x".asJson)))
           more = after(state, List(createdRoom("e2", "r2")))
           results <- List(
@@ -198,16 +207,16 @@ class EntityTableStoreSpec extends CatsEffectSuite:
             state.copy(rows = more.rows),
             state.copy(rows = Map.empty),
             changed
-          ).traverse(store.entityTables.compare(tables, _))
+          ).traverse(store.entityTables(tables).compare(_))
         yield results
       }
     yield assertEquals(
       differences,
       List(
-        Comparison.Different("entity_room/r1.note differs from the state"),
-        Comparison.Different("entity_room has 1 rows, expected 2"),
-        Comparison.Different("entity_room/r1 is not in the state"),
-        Comparison.AtAnotherPosition
+        Comparison.Different(Difference.Column(room, Ref("r1"), "note")),
+        Comparison.Different(Difference.RowCount(room, stored = 1, expected = 2)),
+        Comparison.Different(Difference.UnexpectedRow(room, Ref("r1"))),
+        Comparison.AtAnotherPosition(Some(EventId("e1")))
       )
     )
 
@@ -330,7 +339,6 @@ class EntityTableStoreSpec extends CatsEffectSuite:
         runtime.append(newRoom(Some("fresh"))) *> runtime.state
       }
       stored = query(path, "SELECT note, kind FROM entity_room ORDER BY note")
-      // A later boot, and a rebuild from nothing, read the same rows.
       _ <- Runtime.create(migrated).use_
       _ <- IO.blocking(execute(path, "DROP TABLE published_position"))
       _ <- Runtime.create(migrated).use_
@@ -381,14 +389,60 @@ class EntityTableStoreSpec extends CatsEffectSuite:
             IO.blocking(execute(path, "UPDATE entity_room SET note = 'altered'"))
         )
         .attempt
-    yield assert(closed.left.exists(_.getMessage.contains(".note differs from the state")), closed)
+    yield assert(closed.left.exists(_.getMessage.contains("Column(room,")), closed)
+
+  test("a commit is refused by tables that lack an earlier one"):
+    for
+      path <- freshPath
+      result <- EventStore.open(path).use { store =>
+        for
+          _ <- store.entityTables(tables).catchUp(start)
+          skipped = after(start, List(createdRoom("e1", "r1")))
+          attempted <- appendAndRecord(store, skipped, createdRoom("e2", "r2")).attempt
+          compared <- store.entityTables(tables).compare(start)
+        yield (attempted.isLeft, compared)
+      }
+    yield assertEquals(result, (true, Comparison.Equal))
+
+  test("a table that cannot be written fails no command, and the close reports it"):
+    for
+      path <- freshPath
+      written <- Deferred[IO, Int]
+      closed <- Runtime
+        .create(options(path))
+        .use(runtime =>
+          IO.blocking(execute(path, "DROP TABLE entity_room")) *>
+            runtime.append(newRoom(Some("first"))) *>
+            runtime.append(newRoom(Some("second"))) *>
+            runtime.state.flatMap(state => written.complete(state(room).size)).void
+        )
+        .attempt
+      _ <- written.get.assertEquals(2)
+      _ = assert(closed.left.exists(_.getMessage.contains("AtAnotherPosition")), closed)
+      _ <- Runtime.create(options(path)).use_
+    yield assertEquals(
+      query(path, "SELECT note FROM entity_room ORDER BY note"),
+      List(List[Any]("first"), List[Any]("second"))
+    )
+
+  test("the planner has statistics for the entity tables, and none for the log"):
+    for
+      path <- freshPath
+      _ <- EventStore.open(path).use { store =>
+        val events = List(createdRoom("e1", "r1"), createdRoom("e2", "r2"))
+        store.append(events) *> store.entityTables(tables).catchUp(after(start, events))
+      }
+    yield assertEquals(
+      query(path, "SELECT DISTINCT tbl FROM sqlite_stat1"),
+      List(List[Any]("entity_room"))
+    )
 
   private def execute(path: Path, sql: String): Unit =
     Using.resource(DriverManager.getConnection(s"jdbc:sqlite:$path")) { connection =>
       Using.resource(connection.createStatement())(_.execute(sql): Unit)
     }
 
-object EntityTableStoreSpec:
+object EntityTableRepoSpec:
   enum Kind derives EnumCodec:
     case Single, Suite
 

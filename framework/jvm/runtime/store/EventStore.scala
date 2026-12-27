@@ -1,6 +1,7 @@
 package marcel.runtime.store
 
 import marcel.runtime.*
+import marcel.runtime.db.{EntityTableRepo, EntityTables}
 
 import cats.effect.std.{Dispatcher, Mutex}
 import cats.effect.{IO, Outcome, Resource}
@@ -101,7 +102,7 @@ trait EventStore:
   def replaceAllWith(events: Stream[IO, Event]): IO[Unit]
 
   /** The tables of current state kept in this store's file, beside the log. */
-  private[marcel] def entityTables: EntityTableStore
+  private[marcel] def entityTables(tables: EntityTables): EntityTableRepo
 
 /** The store's log for positioned dbs. Blocks the calling thread. */
 private[marcel] final class EventStoreLog(
@@ -145,8 +146,8 @@ object EventStore:
       commandMutex <- Resource.eval(Mutex[IO])
     yield new EventStore:
 
-      private[marcel] val entityTables: EntityTableStore =
-        EntityTableStore.over(tableWriter, writeMutex, changedAfter)
+      private[marcel] def entityTables(tables: EntityTables): EntityTableRepo =
+        EntityTableRepo.over(tables, tableWriter, writeMutex, changedAfter)
 
       private def changedAfter(cursor: EventId): IO[Option[Set[RowKey]]] =
         val position =

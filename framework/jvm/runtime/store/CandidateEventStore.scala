@@ -1,6 +1,7 @@
 package marcel.runtime.store
 
 import marcel.runtime.*
+import marcel.runtime.db.{EntityTableRepo, EntityTables}
 
 import marcel.core.*
 import marcel.read.CommittedState
@@ -147,12 +148,9 @@ private[marcel] object CandidateEventStore:
 
     def replaceAllWith(events: Stream[IO, Event]): IO[Unit] = withStore(_.replaceAllWith(events))
 
-    private[marcel] val entityTables: EntityTableStore = new EntityTableStore:
-      def catchUp(tables: EntityTables, state: CommittedState): IO[EntityTableStore.CaughtUp] =
-        withStore(_.entityTables.catchUp(tables, state))
-      def rebuild(tables: EntityTables, state: CommittedState): IO[Unit] =
-        withStore(_.entityTables.rebuild(tables, state))
-      def record(tables: EntityTables, commit: Commit): IO[Unit] =
-        withStore(_.entityTables.record(tables, commit))
-      def compare(tables: EntityTables, state: CommittedState): IO[EntityTableStore.Comparison] =
-        withStore(_.entityTables.compare(tables, state))
+    private[marcel] def entityTables(tables: EntityTables): EntityTableRepo = new EntityTableRepo:
+      def catchUp(state: CommittedState): IO[EntityTableRepo.CaughtUp] =
+        withStore(_.entityTables(tables).catchUp(state))
+      def record(commit: Commit): IO[Unit] = withStore(_.entityTables(tables).record(commit))
+      def compare(state: CommittedState): IO[EntityTableRepo.Comparison] =
+        withStore(_.entityTables(tables).compare(state))

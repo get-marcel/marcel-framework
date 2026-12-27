@@ -1,4 +1,4 @@
-package marcel.runtime.store
+package marcel.runtime.db
 
 import marcel.core.*
 import marcel.policy.RowKey
@@ -12,37 +12,44 @@ import cats.syntax.all.*
 import java.sql.{Connection, PreparedStatement, ResultSet}
 import scala.util.Using
 
-/** The entity tables in the event store's file: a copy of the published state, never its source.
-  * Each write moves the rows and the log position they reflect in one transaction, so a crash
-  * leaves tables that are behind the log, never tables that disagree with it.
+/** The entity tables beside the log in the event store's file: a disposable copy of the state the
+  * runtime publishes. Rows and the log position they reflect move in one transaction.
   */
-private[marcel] trait EntityTableStore:
-  /** Brings the tables to `state`, a prefix of this log. It reads only the events after the tables'
-    * own position, unless the tables have another stamp or a position the log lacks.
+private[marcel] trait EntityTableRepo:
+  /** Makes the tables equal to `state`, which holds the whole log. It writes only the rows changed
+    * after the tables' own position when their stamp, that position and the other rows allow it.
     */
-  def catchUp(tables: EntityTables, state: CommittedState): IO[EntityTableStore.CaughtUp]
+  def catchUp(state: CommittedState): IO[EntityTableRepo.CaughtUp]
 
-  /** Replaces every table with the rows of `state`. */
-  def rebuild(tables: EntityTables, state: CommittedState): IO[Unit]
+  /** Applies a commit to tables at its base cursor, and raises when they are at another one. */
+  def record(commit: Commit): IO[Unit]
 
-  /** Applies a published commit that the log holds. */
-  def record(tables: EntityTables, commit: Commit): IO[Unit]
+  def compare(state: CommittedState): IO[EntityTableRepo.Comparison]
 
-  def compare(tables: EntityTables, state: CommittedState): IO[EntityTableStore.Comparison]
-
-private[marcel] object EntityTableStore:
+private[marcel] object EntityTableRepo:
   enum CaughtUp:
-    case Rebuilt
+    /** The tables were missing, or had another stamp or a position the log lacks. */
+    case Built
     case Followed(rowCount: Int)
+
+    /** The tables held something the log no longer means, as after an edited migration. */
+    case Repaired(difference: Difference)
+
+    /** The tables could not be read or written, for instance because one was missing. */
+    case Replaced(error: Throwable)
 
   enum Comparison:
     case Equal
+    case Different(difference: Difference)
 
-    /** `firstDifference` names the row and the column, never their values. */
-    case Different(firstDifference: String)
+    /** `cursor` is None when the tables are missing or have another stamp. */
+    case AtAnotherPosition(cursor: Option[EventId])
 
-    /** The tables reflect another position of the log, or have another stamp. */
-    case AtAnotherPosition
+  /** The first difference found. It carries no value of a record. */
+  enum Difference:
+    case Column(entity: EntityName, ref: Ref, column: String)
+    case UnexpectedRow(entity: EntityName, ref: Ref)
+    case RowCount(entity: EntityName, stored: Int, expected: Int)
 
   private val PositionTable = "published_position"
   private val RowsPerTransaction = 5_000
@@ -53,26 +60,37 @@ private[marcel] object EntityTableStore:
     * does not hold. `connection` has autocommit off, and `writes` guards the store's writers.
     */
   def over(
+      tables: EntityTables,
       connection: Connection,
       writes: Mutex[IO],
       changedAfter: EventId => IO[Option[Set[RowKey]]]
-  ): EntityTableStore = new EntityTableStore:
+  ): EntityTableRepo = new EntityTableRepo:
 
-    def catchUp(tables: EntityTables, state: CommittedState): IO[CaughtUp] =
-      val followed =
-        for
-          position <- transaction(readPosition())
-          changed <- position
-            .filter(_.stamp == tables.stamp)
-            .flatTraverse(current => changedAfter(current.cursor))
-          _ <- changed.traverse_(keys => transaction(writeRows(tables, state, keys)))
-        yield changed.map(_.size)
-      followed.flatMap {
-        case Some(rowCount) => analyze(tables).as(CaughtUp.Followed(rowCount))
-        case None => rebuild(tables, state).as(CaughtUp.Rebuilt)
+    def catchUp(state: CommittedState): IO[CaughtUp] =
+      followAndVerify(state)
+        .handleError(CaughtUp.Replaced(_))
+        .flatTap {
+          case CaughtUp.Followed(_) => analyze
+          case CaughtUp.Built | CaughtUp.Repaired(_) | CaughtUp.Replaced(_) => rebuild(state)
+        }
+
+    private def followAndVerify(state: CommittedState): IO[CaughtUp] =
+      follow(state).flatMap {
+        case None => IO.pure(CaughtUp.Built)
+        case Some(rowCount) =>
+          transaction(firstDifference(state))
+            .map(_.fold(CaughtUp.Followed(rowCount))(CaughtUp.Repaired(_)))
       }
 
-    def rebuild(tables: EntityTables, state: CommittedState): IO[Unit] =
+    private def follow(state: CommittedState): IO[Option[Int]] =
+      for
+        position <- transaction(readPosition())
+        base = position.filter(_.stamp == tables.stamp).map(_.cursor)
+        changed <- base.flatTraverse(cursor => changedAfter(cursor).map(_.map(cursor -> _)))
+        _ <- changed.traverse_((cursor, keys) => transaction(writeRows(cursor, state, keys)))
+      yield changed.map(_._2.size)
+
+    private def rebuild(state: CommittedState): IO[Unit] =
       transaction {
         // Dropping the position first makes an interrupted rebuild start over.
         execute(s"DROP TABLE IF EXISTS $PositionTable")
@@ -86,7 +104,7 @@ private[marcel] object EntityTableStore:
             .traverse_(rows => transaction(upsert(table, rows)))
         } *>
         transaction(tables.tables.flatMap(_.createIndexes).foreach(execute)) *>
-        analyze(tables) *>
+        analyze *>
         transaction {
           execute(s"CREATE TABLE $PositionTable (stamp TEXT NOT NULL, cursor TEXT NOT NULL)")
           Using.resource(connection.prepareStatement(s"INSERT INTO $PositionTable VALUES (?, ?)")) {
@@ -97,20 +115,20 @@ private[marcel] object EntityTableStore:
           }
         }
 
-    def record(tables: EntityTables, commit: Commit): IO[Unit] =
-      transaction(
-        writeRows(tables, commit.afterState, commit.events.flatMap(Projection.changedRows).toSet)
-      )
+    def record(commit: Commit): IO[Unit] =
+      val changed = commit.events.flatMap(Projection.changedRows).toSet
+      transaction(writeRows(commit.baseCursor, commit.afterState, changed))
 
-    def compare(tables: EntityTables, state: CommittedState): IO[Comparison] =
+    def compare(state: CommittedState): IO[Comparison] =
       transaction {
-        if readPosition().contains(Position(tables.stamp, state.cursor)) then
-          tables.tables.iterator
-            .flatMap(tableDifference(_, state))
-            .nextOption()
-            .fold(Comparison.Equal)(Comparison.Different(_))
-        else Comparison.AtAnotherPosition
+        readPosition().filter(_.stamp == tables.stamp).map(_.cursor) match
+          case Some(state.cursor) =>
+            firstDifference(state).fold(Comparison.Equal)(Comparison.Different(_))
+          case other => Comparison.AtAnotherPosition(other)
       }
+
+    private def firstDifference(state: CommittedState): Option[Difference] =
+      tables.tables.iterator.flatMap(tableDifference(_, state)).nextOption()
 
     // An uncommitted statement would otherwise join the next transaction.
     private def transaction[A](body: => A): IO[A] =
@@ -126,7 +144,7 @@ private[marcel] object EntityTableStore:
       )
 
     // PRAGMA optimize would also change the query plans of the event log.
-    private def analyze(tables: EntityTables): IO[Unit] =
+    private def analyze: IO[Unit] =
       transaction {
         execute("PRAGMA analysis_limit=1000")
         tables.tables.foreach(table => execute(table.analyze))
@@ -144,20 +162,27 @@ private[marcel] object EntityTableStore:
     private def execute(sql: String): Unit =
       Using.resource(connection.createStatement())(_.execute(sql): Unit)
 
-    private def writeRows(tables: EntityTables, state: CommittedState, keys: Set[RowKey]): Unit =
+    private def writeRows(base: EventId, state: CommittedState, keys: Set[RowKey]): Unit =
+      moveCursor(base, state.cursor)
       keys.groupBy(_.entity).foreach { (entity, changed) =>
         tables.tableOf(entity).foreach { table =>
           val rows = rowsOf(state, table)
-          val (present, absent) = changed.toList.map(_.ref).partition(rows.contains)
-          upsert(table, present.map(ref => ref -> rows(ref)))
-          delete(table, absent)
+          val (storedRefs, deletedRefs) = changed.toList.map(_.ref).partition(rows.contains)
+          upsert(table, storedRefs.map(ref => ref -> rows(ref)))
+          delete(table, deletedRefs)
         }
       }
-      Using.resource(connection.prepareStatement(s"UPDATE $PositionTable SET cursor = ?")) {
-        update =>
-          update.setString(1, state.cursor.value)
-          update.executeUpdate(): Unit
+
+    private def moveCursor(from: EventId, to: EventId): Unit =
+      val sql = s"UPDATE $PositionTable SET cursor = ? WHERE cursor = ? AND stamp = ?"
+      val movedCount = Using.resource(connection.prepareStatement(sql)) { update =>
+        update.setString(1, to.value)
+        update.setString(2, from.value)
+        update.setString(3, tables.stamp)
+        update.executeUpdate()
       }
+      if movedCount != 1 then
+        throw IllegalStateException(s"the entity tables are not at event '${from.value}'")
 
     private def upsert(table: EntityTable, rows: Iterable[(Ref, EntityInstance)]): Unit =
       if rows.nonEmpty then
@@ -185,17 +210,17 @@ private[marcel] object EntityTableStore:
           s"substr(name, 1, ${EntityTable.NamePrefix.length}) = '${EntityTable.NamePrefix}'"
       )(_.map(_.getString(1)).toList)
 
-    private def tableDifference(table: EntityTable, state: CommittedState): Option[String] =
+    private def tableDifference(table: EntityTable, state: CommittedState): Option[Difference] =
       val expected = rowsOf(state, table)
       val refIndex = table.columns.indexOf(table.refColumn)
       select(table.selectAll) { rows =>
         val (rowCount, firstDifference) =
-          rows.foldLeft((0, Option.empty[String])) { case ((count, found), row) =>
+          rows.foldLeft((0, Option.empty[Difference])) { case ((count, found), row) =>
             (count + 1, found.orElse(rowDifference(table, expected, refIndex, readRow(table, row))))
           }
         firstDifference.orElse(
           Option.when(rowCount != expected.size)(
-            s"${table.name} has $rowCount rows, expected ${expected.size}"
+            Difference.RowCount(table.entity, rowCount, expected.size)
           )
         )
       }
@@ -215,20 +240,17 @@ private[marcel] object EntityTableStore:
       expected: Map[Ref, EntityInstance],
       refIndex: Int,
       stored: List[Option[StoredScalar]]
-  ): Option[String] =
-    stored(refIndex) match
-      case Some(StoredScalar.Text(id)) =>
-        expected.get(Ref(id)) match
-          case None => Some(s"${table.name}/$id is not in the state")
-          case Some(instance) =>
-            table.columns
-              .lazyZip(stored)
-              .lazyZip(table.row(Ref(id), instance))
-              .collectFirst {
-                case (column, found, wanted) if found != wanted =>
-                  s"${table.name}/$id.$column differs from the state"
-              }
-      case other => Some(s"${table.name} has the row id $other")
+  ): Option[Difference] =
+    val ref = stored(refIndex) match
+      case Some(StoredScalar.Text(id)) => Ref(id)
+      case other => sys.error(s"${table.name} has the row id $other")
+    expected.get(ref) match
+      case None => Some(Difference.UnexpectedRow(table.entity, ref))
+      case Some(instance) =>
+        table.columns.lazyZip(stored).lazyZip(table.row(ref, instance)).collectFirst {
+          case (column, found, wanted) if found != wanted =>
+            Difference.Column(table.entity, ref, column)
+        }
 
   private def readRow(table: EntityTable, row: ResultSet): List[Option[StoredScalar]] =
     table.columns.indices.toList.map(index =>
