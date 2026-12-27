@@ -677,10 +677,7 @@ private[marcel] object AuthorizedProjection:
   ): (DbRows, Boolean, Option[Instant]) =
     key match
       case CoveringKey.ByRef(entity, field, ref) =>
-        val rows = viewerRows.matching(
-          entity,
-          _.get(field).flatMap(_.asString).contains(ref.value)
-        )
+        val rows = viewerRows.referencing(entity, field, ref)
         (if rows.isEmpty then Map.empty else Map(entity -> rows), false, None)
       case CoveringKey.Row(entity, ref) =>
         viewerRows.row(RowKey(entity, ref)) match

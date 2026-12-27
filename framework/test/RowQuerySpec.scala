@@ -4,8 +4,7 @@ import marcel.codec.{EnumCodec, MarcelCodec}
 import marcel.core.*
 import marcel.entity.*
 import marcel.read.{CommittedState, RowFilter, StoredScalar, TypedDb}
-import marcel.runtime.db.{EntityTableRepo, EntityTables}
-import marcel.runtime.store.RowQuery
+import marcel.runtime.db.{EntityTable, EntityTableRepo, EntityTables, RowQuery}
 import marcel.values.{Email, MoneyCents, PositiveDuration, PositiveInt, YearWeek}
 
 import cats.effect.IO
@@ -107,7 +106,7 @@ class RowQuerySpec extends FunSuite:
   )
 
   private def selected(connection: Connection, filter: RowFilter[Task]): List[String] =
-    val query = RowQuery.select(task, filter)
+    val query = RowQuery.select(EntityTable(task), RowFilter.condition(filter))
     Using.resource(connection.prepareStatement(query.sql)) { statement =>
       query.parameters.zipWithIndex.foreach { (parameter, index) =>
         parameter match
@@ -552,17 +551,19 @@ class RowQuerySpec extends FunSuite:
   }
 
   test("values reach SQLite as parameters, never as SQL text"):
-    val query = RowQuery.select(task, _.title == "x' OR 1=1 --")
+    val query =
+      RowQuery.select(EntityTable(task), RowFilter.condition[Task](_.title == "x' OR 1=1 --"))
     assert(!query.sql.contains("OR 1=1"), query.sql)
     assertEquals(query.parameters, List(StoredScalar.Text("x' OR 1=1 --")))
 
   test("a filter of another entity does not compile"):
-    val errors = typeCheckErrors("RowQuery.select(task, (_.isActive): RowFilter[User])")
+    val errors = typeCheckErrors("RowFilter.condition[Task]((_.isActive): RowFilter[User])")
     assertEquals(errors.size, 1, errors.map(_.message))
     assert(errors.head.message.contains("marcel.entity.User"), errors.head.message)
 
   database.test("an equality test uses the index of its field"): connection =>
-    val query = RowQuery.select(task, _.ownerId.contains(owner))
+    val query =
+      RowQuery.select(EntityTable(task), RowFilter.condition[Task](_.ownerId.contains(owner)))
     val plan = Using.resource(connection.prepareStatement(s"EXPLAIN QUERY PLAN ${query.sql}")):
       statement =>
         statement.setString(1, owner.value)

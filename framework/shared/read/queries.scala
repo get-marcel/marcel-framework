@@ -73,35 +73,48 @@ private[marcel] def decodeFound[A](ed: EntityDef[A], ref: Ref, row: EntityInstan
       )
       None
 
+// Decoded rows of a large table would take the memory the table saves.
+private val MaxDecodedRowsHeld = 1_000
+
+private def isTooLargeToHold(rows: Map[Ref, EntityInstance]): Boolean = rows match
+  case indexed: IndexedRows => indexed.size > MaxDecodedRowsHeld
+  case _ => false
+
+/** The rows that decode, by creation time and then ref. */
+private def decodeSorted[A](
+    ed: EntityDef[A],
+    rows: Iterable[(Ref, EntityInstance)]
+): List[EntityRecord[A]] =
+  given Decoder[A] = ed.decoder
+  rows.toList
+    .map { case (ref, inst) => (ref, inst, EntityTimestamps.decodeOrThrow(inst)) }
+    .sortBy { case (ref, _, timestamps) =>
+      (timestamps.createdAt.getOrElse(Instant.EPOCH), ref.value)
+    }
+    .flatMap { case (ref, inst, timestamps) =>
+      decodeInstance(inst) match
+        case Right(v) =>
+          Some(
+            EntityRecord(
+              ref,
+              v,
+              createdAt = timestamps.createdAt.getOrElse(Instant.EPOCH),
+              updatedAt = timestamps.updatedAt.getOrElse(Instant.EPOCH)
+            )
+          )
+        case Left(failure) =>
+          QueryDiagnostics.report(
+            s"Db.all[${ed.name.value}]: decode failed for ref=${ref.value}: " +
+              failure.toString
+          )
+          None
+    }
+
 extension (db: RawDb)
   def all[A](ed: EntityDef[A]): List[EntityRecord[A]] =
-    given Decoder[A] = ed.decoder
     val rows = db.getOrElse(ed.name, Map.empty)
-    DecodedAllCache.getOrCompute(ed.name, ed, rows) {
-      rows.toList
-        .map { case (ref, inst) => (ref, inst, EntityTimestamps.decodeOrThrow(inst)) }
-        .sortBy { case (ref, _, timestamps) =>
-          (timestamps.createdAt.getOrElse(Instant.EPOCH), ref.value)
-        }
-        .flatMap { case (ref, inst, timestamps) =>
-          decodeInstance(inst) match
-            case Right(v) =>
-              Some(
-                EntityRecord(
-                  ref,
-                  v,
-                  createdAt = timestamps.createdAt.getOrElse(Instant.EPOCH),
-                  updatedAt = timestamps.updatedAt.getOrElse(Instant.EPOCH)
-                )
-              )
-            case Left(failure) =>
-              QueryDiagnostics.report(
-                s"Db.all[${ed.name.value}]: decode failed for ref=${ref.value}: " +
-                  failure.toString
-              )
-              None
-        }
-    }
+    if isTooLargeToHold(rows) then decodeSorted(ed, rows)
+    else DecodedAllCache.getOrCompute(ed.name, ed, rows)(decodeSorted(ed, rows))
 
   /** `all` re-keyed by ref, memoized per snapshot via [[DecodedByRefCache]]. O(k) hit resolution
     * for the reverse-ref index without per-ref decode; shares the actual decode work with `all`.
@@ -123,6 +136,31 @@ extension (db: RawDb)
 
   def where[A](ed: EntityDef[A])(p: A => Boolean): List[EntityRecord[A]] =
     all(ed).filter(e => p(e.value))
+
+  /** The rows that meet `condition`, in the order of [[all]]. */
+  private[marcel] def meeting[A](
+      ed: EntityDef[A],
+      condition: RowCondition[A]
+  ): List[EntityRecord[A]] =
+    db.getOrElse(ed.name, Map.empty) match
+      case indexed: IndexedRows =>
+        decodeSorted(ed, indexed.candidates(condition)).filter(row => condition.isMet(row.value))
+      case _ => where(ed)(condition.isMet)
+
+  /** The rows whose reference `field` points at `target`, in the order of [[all]]. */
+  private[marcel] def referencing[A](
+      ed: EntityDef[A],
+      field: String,
+      target: Ref
+  ): List[EntityRecord[A]] =
+    db.getOrElse(ed.name, Map.empty) match
+      case indexed: IndexedRows => decodeSorted(ed, indexed.referencing(field, target))
+      case scanned =>
+        val hits = ReverseRefIndex.lookup(ed, scanned, field, target)
+        if hits.isEmpty then Nil
+        else
+          val byRef = allByRef(ed)
+          hits.flatMap(byRef.get)
 
   def count[A](ed: EntityDef[A])(p: A => Boolean = (_: A) => true): Int =
     all(ed).count(e => p(e.value))

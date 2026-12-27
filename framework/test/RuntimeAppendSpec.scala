@@ -786,10 +786,10 @@ class RuntimeAppendSpec extends CatsEffectSuite:
           )
           _ <- rt.appendBatch(List(EventDraft.EntityDeleted(EntityName("member"), memberRef)))
           db <- rt.state
-        yield db
+        yield rowsInMemory(db)
       }
       // Replay never expands; the log already holds the cascaded delete.
-      stateAfterReplay <- Runtime.create(makeOpts(logPath)).use(_.state)
+      stateAfterReplay <- Runtime.create(makeOpts(logPath)).use(_.state.map(rowsInMemory))
       logEvents <- EventStore.readAll(logPath)
     yield
       assertEquals(stateAfterReplay, stateAfterDelete, "replay must reach the same state")

@@ -228,6 +228,7 @@ class EntityTableRepoSpec extends CatsEffectSuite:
       EntityTable(MarcelEntity.of[Visit]).createIndexes,
       List(
         """CREATE INDEX "entity_visit.roomId+startsOn" ON "entity_visit" ("roomId", "startsOn")""",
+        """CREATE INDEX "entity_visit._unique_0" ON "entity_visit" ("_unique_0")""",
         """CREATE INDEX "entity_visit.createdAt" ON "entity_visit" ("createdAt")""",
         """CREATE INDEX "entity_visit.startsOn" ON "entity_visit" ("startsOn")"""
       )
@@ -237,10 +238,14 @@ class EntityTableRepoSpec extends CatsEffectSuite:
     val raw = EntityDef[Json](EntityName("events"), Map("name" -> FieldDef.Str(required = true)))
     val table = EntityTable(raw)
     assertEquals(table.name, "entity_events")
-    assertEquals(table.columns, List("_ref", "name"))
+    assertEquals(table.columns, List("_ref", "name", "_row"))
     assertEquals(
       table.row(Ref("x"), Map("name" -> "a".asJson)),
-      List(Some(StoredScalar.Text("x")), Some(StoredScalar.Text("a")))
+      List(
+        Some(StoredScalar.Text("x")),
+        Some(StoredScalar.Text("a")),
+        Some(StoredScalar.Text("""{"name":"a"}"""))
+      )
     )
 
   test("names that differ only in letter case are refused at boot"):
@@ -335,15 +340,15 @@ class EntityTableRepoSpec extends CatsEffectSuite:
       path <- freshPath
       _ <- EventStore.appendTo(path)(legacy)
       migrated = options(path).copy(migrations = List(LabelsToNotes))
-      comparison <- Runtime.create(migrated).use { runtime =>
-        runtime.append(newRoom(Some("fresh"))) *> runtime.state
+      roomCount <- Runtime.create(migrated).use { runtime =>
+        runtime.append(newRoom(Some("fresh"))) *> runtime.state.map(_(room).size)
       }
       stored = query(path, "SELECT note, kind FROM entity_room ORDER BY note")
       _ <- Runtime.create(migrated).use_
       _ <- IO.blocking(execute(path, "DROP TABLE published_position"))
       _ <- Runtime.create(migrated).use_
     yield
-      assertEquals(comparison(room).size, 3)
+      assertEquals(roomCount, 3)
       assertEquals(
         stored,
         List(
@@ -404,26 +409,27 @@ class EntityTableRepoSpec extends CatsEffectSuite:
       }
     yield assertEquals(result, (true, Comparison.Equal))
 
-  test("a table that cannot be written fails no command, and the close reports it"):
+  private val refuseRooms =
+    "CREATE TRIGGER refuse BEFORE INSERT ON entity_room BEGIN SELECT RAISE(ABORT, 'refused'); END"
+
+  test("a table that cannot be written stops the writer, and the next boot rebuilds the tables"):
     for
       path <- freshPath
-      written <- Deferred[IO, Int]
-      closed <- Runtime
+      attempts <- Runtime
         .create(options(path))
         .use(runtime =>
-          IO.blocking(execute(path, "DROP TABLE entity_room")) *>
-            runtime.append(newRoom(Some("first"))) *>
-            runtime.append(newRoom(Some("second"))) *>
-            runtime.state.flatMap(state => written.complete(state(room).size)).void
+          runtime.append(newRoom(Some("first"))) *>
+            IO.blocking(execute(path, refuseRooms)) *>
+            runtime.append(newRoom(Some("second"))).attempt.replicateA(2)
         )
         .attempt
-      _ <- written.get.assertEquals(2)
-      _ = assert(closed.left.exists(_.getMessage.contains("AtAnotherPosition")), closed)
       _ <- Runtime.create(options(path)).use_
-    yield assertEquals(
-      query(path, "SELECT note FROM entity_room ORDER BY note"),
-      List(List[Any]("first"), List[Any]("second"))
-    )
+    yield
+      assert(attempts.fold(_ => true, _.forall(_.isLeft)), attempts)
+      assertEquals(
+        query(path, "SELECT note FROM entity_room ORDER BY note"),
+        List(List[Any]("first"), List[Any]("second"))
+      )
 
   test("the planner has statistics for the entity tables, and none for the log"):
     for

@@ -16,7 +16,15 @@ import marcel.core.{
 }
 import marcel.entity.User
 import marcel.macros.ReadRulesMacro
-import marcel.read.{CommittedState, EntityChange, HasHistory, HistoryEntry, SliceOne, TypedDb}
+import marcel.read.{
+  CommittedState,
+  EntityChange,
+  HasHistory,
+  HistoryEntry,
+  IndexedRows,
+  SliceOne,
+  TypedDb
+}
 import marcel.forms.FormPath
 import marcel.sync.AuthorizedViewer
 import marcel.write.Projection
@@ -81,7 +89,7 @@ final class ReadDependency[A](
       afterRows: Map[Ref, EntityInstance],
       decoder: io.circe.Decoder[A]
   ): Set[Ref] =
-    DependencyPath.matchingRefs(targetRefs, beforeRows, afterRows, decoder, refsOf)
+    DependencyPath.matchingRefs(targetRefs, beforeRows, afterRows, decoder, None, refsOf)
 
 /** One reverse-walk step of a `DependencyPath` beyond the first: rows of `source` whose `refsOf`
   * points at an affected ref of the next entity in the path promote their own refs into the
@@ -90,6 +98,7 @@ final class ReadDependency[A](
   */
 final class DependencyHop[X] private[marcel] (
     private[marcel] val source: EntityDef[X],
+    private[marcel] val field: Option[String],
     private[marcel] val refsOf: X => Iterable[Ref],
     private[marcel] val target: EntityName
 ):
@@ -103,6 +112,7 @@ final class DependencyHop[X] private[marcel] (
       before.getOrElse(source.name, Map.empty),
       after.getOrElse(source.name, Map.empty),
       source.decoder,
+      field.filter(source.isReference),
       refsOf
     )
 
@@ -112,8 +122,12 @@ final class DependencyHop[X] private[marcel] (
   * walking the hops in reverse from the touched target refs back to source-entity refs. The walk
   * over-approximates (it scans before ∪ after rows of each intermediate entity), which is safe:
   * candidates are fully re-evaluated by the rule afterwards.
+  *
+  * `headField` names the one field `headRefsOf` reads, when it is known: its index then finds the
+  * rows.
   */
 final class DependencyPath[A] private[marcel] (
+    private[marcel] val headField: Option[String],
     private[marcel] val headRefsOf: A => Iterable[Ref],
     private[marcel] val headTarget: EntityName,
     private[marcel] val tail: List[DependencyHop[?]]
@@ -142,31 +156,34 @@ final class DependencyPath[A] private[marcel] (
         before.getOrElse(source.name, Map.empty),
         after.getOrElse(source.name, Map.empty),
         source.decoder,
+        headField.filter(source.isReference),
         headRefsOf
       )
 
 object DependencyPath:
   /** Single-hop path: the rule's entity holds a ref field pointing straight at `targetName`. */
   def direct[A](targetName: EntityName, refsOf: A => Iterable[Ref]): DependencyPath[A] =
-    new DependencyPath(refsOf, targetName, Nil)
+    new DependencyPath(None, refsOf, targetName, Nil)
 
   private[marcel] def matchingRefs[X](
       targetRefs: Set[Ref],
       beforeRows: Map[Ref, EntityInstance],
       afterRows: Map[Ref, EntityInstance],
       decoder: io.circe.Decoder[X],
+      field: Option[String],
       refsOf: X => Iterable[Ref]
   ): Set[Ref] =
+    def pointsAtTarget(row: EntityInstance): Boolean =
+      decoder.decodeJson(Json.fromFields(row)).exists(refsOf(_).exists(targetRefs.contains))
+    def matching(rows: Map[Ref, EntityInstance]): Set[Ref] = (field, rows) match
+      case (Some(name), indexed: IndexedRows) =>
+        targetRefs.flatMap(target => indexed.referencing(name, target).map(_._1))
+      case _ => rows.iterator.collect { case (ref, row) if pointsAtTarget(row) => ref }.toSet
     if targetRefs.isEmpty then Set.empty
     else
-      (beforeRows.keySet ++ afterRows.keySet).filter { sourceRef =>
-        val rowOpt = afterRows.get(sourceRef).orElse(beforeRows.get(sourceRef))
-        rowOpt.exists { row =>
-          decoder.decodeJson(Json.fromFields(row)).toOption.exists { decoded =>
-            refsOf(decoded).exists(targetRefs.contains)
-          }
-        }
-      }.toSet
+      val kept = matching(afterRows)
+      if beforeRows eq afterRows then kept
+      else kept ++ matching(beforeRows).filterNot(afterRows.contains)
 
 final class ReadRule[S, AuthContext, A] private[marcel] (
     val access: AccessRule[S, AuthContext, A, Any],

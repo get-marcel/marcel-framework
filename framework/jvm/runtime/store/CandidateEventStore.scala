@@ -1,7 +1,7 @@
 package marcel.runtime.store
 
 import marcel.runtime.*
-import marcel.runtime.db.{EntityTableRepo, EntityTables}
+import marcel.runtime.db.{EntityTableRepo, EntityTables, TableReads}
 
 import marcel.core.*
 import marcel.read.CommittedState
@@ -43,6 +43,9 @@ private[marcel] object CandidateEventStore:
         case Stage.CandidateClosed | Stage.Moved => IO.unit
       })
       swapLock <- Resource.eval(Semaphore[IO](ConcurrentReaders))
+      openReads = currentStore(stage).map(_.tableReads)
+      tableReads = TableReads.Switched()
+      _ <- Resource.eval(tableReads.replaceWith(openReads))
     yield
       def advance(current: Stage): IO[Unit] = current match
         case Stage.Candidate(opened) =>
@@ -58,16 +61,18 @@ private[marcel] object CandidateEventStore:
         Resource.make(swapLock.acquireN(ConcurrentReaders))(_ =>
           swapLock.releaseN(ConcurrentReaders)
         )
-      val replaceCanonical = exclusive.surround(stage.get.flatMap(advance).attempt.flatMap {
-        case Right(()) => IO.pure(Right(()))
-        case Left(error) =>
-          stage.get.map {
-            case Stage.Candidate(_) | Stage.CandidateClosed =>
-              Left(PromotionFailure.NotWritten(error))
-            case Stage.Moved | Stage.Canonical(_) => Left(PromotionFailure.OutcomeUnknown(error))
-          }
-      })
-      new CandidateEventStore(Delegating(stage, swapLock), replaceCanonical)
+      val replaceCanonical = exclusive.surround(
+        tableReads.replaceWith(stage.get.flatMap(advance) *> openReads).attempt.flatMap {
+          case Right(()) => IO.pure(Right(()))
+          case Left(error) =>
+            stage.get.map {
+              case Stage.Candidate(_) | Stage.CandidateClosed =>
+                Left(PromotionFailure.NotWritten(error))
+              case Stage.Moved | Stage.Canonical(_) => Left(PromotionFailure.OutcomeUnknown(error))
+            }
+        }
+      )
+      new CandidateEventStore(Delegating(stage, swapLock, tableReads), replaceCanonical)
 
   private val ConcurrentReaders = Long.MaxValue
 
@@ -114,14 +119,20 @@ private[marcel] object CandidateEventStore:
   private def sqliteFiles(path: Path): List[Path] =
     List("", "-wal", "-shm").map(suffix => path.resolveSibling(s"${path.getFileName}$suffix"))
 
-  private final class Delegating(stage: Ref[IO, Stage], swapLock: Semaphore[IO]) extends EventStore:
+  private def currentStore(stage: Ref[IO, Stage]): IO[EventStore] = stage.get.flatMap {
+    case Stage.Candidate(opened) => IO.pure(opened.store)
+    case Stage.Canonical(opened) => IO.pure(opened.store)
+    case Stage.CandidateClosed | Stage.Moved =>
+      IO.raiseError(IllegalStateException("the event store failed to become canonical"))
+  }
+
+  private final class Delegating(
+      stage: Ref[IO, Stage],
+      swapLock: Semaphore[IO],
+      private[marcel] val tableReads: TableReads
+  ) extends EventStore:
     private def withStore[A](read: EventStore => IO[A]): IO[A] =
-      swapLock.permit.surround(stage.get.flatMap {
-        case Stage.Candidate(opened) => read(opened.store)
-        case Stage.Canonical(opened) => read(opened.store)
-        case Stage.CandidateClosed | Stage.Moved =>
-          IO.raiseError(IllegalStateException("the event store failed to become canonical"))
-      })
+      swapLock.permit.surround(currentStore(stage).flatMap(read))
 
     def readAll: IO[List[Event]] = withStore(_.readAll)
 

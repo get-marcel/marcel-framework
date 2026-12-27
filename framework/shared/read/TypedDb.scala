@@ -4,7 +4,6 @@ import marcel.core.{EntityDef, EntityName, Event, EventId, OperationError, RawDb
 import marcel.effects.TrackedEffect
 import marcel.jobs.TrackedJob
 import marcel.macros.{ReverseRefMacro, TypedDbMacro}
-import marcel.write.ReverseRefIndex
 
 import marcel.platform.*
 import marcel.i18n.{CopyText, Message}
@@ -48,12 +47,14 @@ final class EntityView[A] @publicInBinary private[marcel] (
     * of [[RowTerm]]. Write any other test as `all.filter(...)`.
     */
   def where(filter: RowFilter[A]): List[A] =
-    db.where(ed)(RowFilter.condition(filter).isMet).map(_.value)
+    db.meeting(ed, RowFilter.condition(filter)).map(_.value)
 
-  def count: Int = db.all(ed).size
+  def count: Int = db.getOrElse(ed.name, Map.empty) match
+    case indexed: IndexedRows => indexed.size
+    case _ => db.all(ed).size
 
   /** How many instances satisfy `filter`, a condition as in [[where]]. */
-  def count(filter: RowFilter[A]): Int = db.count(ed)(RowFilter.condition(filter).isMet)
+  def count(filter: RowFilter[A]): Int = where(filter).size
 
   /** Total handler-friendly lookup: returns the typed value or a `OperationError.Reference`.
     *
@@ -117,14 +118,12 @@ final class EntityView[A] @publicInBinary private[marcel] (
   def firstOrReject(code: String, reason: Message)(
       filter: RowFilter[A]
   ): Either[OperationError, A] =
-    db.firstOrReject(ed, code, reason)(RowFilter.condition(filter).isMet).map(_.value)
+    where(filter).headOption.toRight(OperationError.Form(code, reason))
 
   /** Reverse-ref lookup: every instance of this entity whose ref field `selector` points at
-    * `target`. This is the O(1) inverse-index form of the back-ref scan
-    * `db.<label>.where(_.xId.contains(target))` / `.where(_.xId == target)` — same observable
-    * results (same rows, same `RawDb.all` ordering, dangling/undecodable rows dropped), backed by
-    * [[ReverseRefIndex]] so a hot snapshot is indexed once and every field/target lookup after is a
-    * map hit plus O(k) resolution of the k referrers.
+    * `target`, with the rows and the order of `where(_.xId == target)`. It visits only the rows it
+    * returns: through the field's index on the server, and through [[marcel.write.ReverseRefIndex]]
+    * for rows held in memory.
     *
     * The selector is a direct field access (`_.chatId`) lifted to the literal field name at compile
     * time; it typechecks that the field belongs to this entity and that its ref target matches the
@@ -146,16 +145,10 @@ final class EntityView[A] @publicInBinary private[marcel] (
 
   /** String-field form of [[referencing]] — the escape hatch for code that has only the field name
     * (generic helpers, tests). Prefer the selector overloads, which carry the compile-time target
-    * check. Hits resolve through the memoized by-ref map (`RawDb.allByRef`), so a hot snapshot pays
-    * zero decodes here — O(k) map lookups for k referrers. Undecodable rows are dropped, exactly as
-    * the equivalent `.where(...)` scan would drop them.
+    * check. Undecodable rows are dropped, as `where` drops them.
     */
   def referencingByField(fieldName: String, target: Ref): List[A] =
-    val hits = ReverseRefIndex.lookup(ed, db.getOrElse(ed.name, Map.empty), fieldName, target)
-    if hits.isEmpty then Nil
-    else
-      val byRef = db.allByRef(ed)
-      hits.flatMap(byRef.get).map(_.value)
+    db.referencing(ed, fieldName, target).map(_.value)
 
   /** The record's committed history, oldest first; `Absent` when it has no entry; throws
     * [[HistoryReadException]] where the db cannot answer (see [[HistoryReadFailure]]). On the JVM

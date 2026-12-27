@@ -1,6 +1,7 @@
 package marcel.entity
 
 import marcel.core.*
+import marcel.read.IndexedRows
 import marcel.write.*
 
 import cats.data.NonEmptyList
@@ -224,6 +225,7 @@ object Cascade:
   ): List[Ref] =
     state.get(fromEntity) match
       case None => Nil
+      case Some(indexed: IndexedRows) => indexed.referencing(fieldName, targetRef).map(_._1)
       case Some(instances) =>
         instances.iterator.collect {
           case (ref, inst) if inst.get(fieldName).flatMap(_.asString).contains(targetRef.value) =>

@@ -15,7 +15,7 @@ private[marcel] final case class EntityTables private (tables: List[EntityTable]
 
 private[marcel] object EntityTables:
   // Bump when the columns or the indexes derived from one schema change.
-  private val FormatVersion = 1
+  private val FormatVersion = 2
 
   def of(
       entities: List[EntityDef[?]],
