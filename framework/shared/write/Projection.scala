@@ -663,8 +663,7 @@ object Projection:
       else attempt
     }
 
-  /** Folds `events` onto `initial`, as [[projectAll]] does onto an empty state. */
-  def projectFrom(
+  private[marcel] def projectFrom(
       initial: RawDb,
       events: List[Event],
       defs: Map[EntityName, EntityDef[?]],

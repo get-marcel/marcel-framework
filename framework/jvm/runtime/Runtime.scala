@@ -1593,7 +1593,7 @@ object Runtime:
         assertNoMissingMigrations(replayed.state.rows, opts.migrations)
       )
       writer = store
-      // Releases before 0.3.0 left every row here, password hashes included.
+      // A leftover snapshot.json can hold password hashes, so never keep it.
       _ <- Resource.eval(
         IO.blocking(Files.deleteIfExists(opts.dbPath.resolveSibling("snapshot.json"))).void
       )

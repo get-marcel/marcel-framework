@@ -175,108 +175,106 @@ class S3EventLogSpec extends CatsEffectSuite:
     assert(!lease.isSameTenure(lease.copy(epoch = 4L)))
     assert(!lease.isSameTenure(lease.copy(holder = "B")))
 
-  test("chooseChain: cross-epoch partial handoff concatenates the longest gap-free chain"):
-    // A (epoch 1) shipped 1..2 and 3..5 durably; B (epoch 2) continued at 6..7.
-    val segs = List(
-      S3EventLog.SegMeta(1, 1, 2, "a/1/seg-1-2.ndjson"),
-      S3EventLog.SegMeta(1, 3, 5, "a/1/seg-3-5.ndjson"),
-      S3EventLog.SegMeta(2, 6, 7, "a/2/seg-6-7.ndjson")
-    )
-    assertEquals(S3EventLog.chooseChain(segs, headSeq = 7).map(_.lastSeq), List(2L, 5L, 7L))
+  private def segment(epoch: Long, firstSeq: Long, lastSeq: Long): S3EventLog.SegMeta =
+    S3EventLog.SegMeta(epoch, firstSeq, lastSeq, s"a/$epoch/seg-$firstSeq-$lastSeq.ndjson")
 
-  test("chooseChain: a gap truncates the chain"):
-    val segs = List(
-      S3EventLog.SegMeta(1, 1, 2, "k1"),
-      S3EventLog.SegMeta(1, 5, 6, "k2") // gap at 3..4
-    )
-    assertEquals(S3EventLog.chooseChain(segs, headSeq = 6).map(_.lastSeq), List(2L))
+  // Each link as (epoch, first seq read, last seq).
+  private def chainOf(segments: S3EventLog.SegMeta*): List[(Long, Long, Long)] =
+    S3EventLog
+      .chooseChain(segments.toList)
+      .map(link => (link.segment.epoch, link.readFrom, link.segment.lastSeq))
 
-  test("chooseChain: on an overlapping firstSeq the HIGHER epoch wins (post-fence authority)"):
-    // A (epoch 1) shipped 3..5 then was fenced; B (epoch 2) re-did 3..3 and continued 4..4, 5..5.
-    val segs = List(
-      S3EventLog.SegMeta(1, 1, 2, "a/1/seg-1-2.ndjson"),
-      S3EventLog.SegMeta(1, 3, 5, "a/1/seg-3-5.ndjson"),
-      S3EventLog.SegMeta(2, 3, 3, "a/2/seg-3-3.ndjson"),
-      S3EventLog.SegMeta(2, 4, 4, "a/2/seg-4-4.ndjson"),
-      S3EventLog.SegMeta(2, 5, 5, "a/2/seg-5-5.ndjson")
-    )
-    val chain = S3EventLog.chooseChain(segs, headSeq = 5)
+  test("chooseChain: a log with no segments has no chain"):
+    assertEquals(chainOf(), Nil)
+
+  test("chooseChain: segments of several epochs join into one chain, listed in any order"):
     assertEquals(
-      chain.map(s => (s.epoch, s.firstSeq, s.lastSeq)),
+      chainOf(segment(2, 6, 7), segment(1, 3, 5), segment(1, 1, 2)),
+      List((1L, 1L, 2L), (1L, 3L, 5L), (2L, 6L, 7L))
+    )
+
+  test("chooseChain: a seq no segment covers ends the chain"):
+    assertEquals(chainOf(segment(1, 1, 2), segment(1, 5, 6)), List((1L, 1L, 2L)))
+    assertEquals(
+      chainOf(segment(1, 1, 4), segment(2, 2, 3), segment(1, 6, 9), segment(2, 6, 6)),
+      List((1L, 1L, 4L)),
+      "an overlap before the gap does not bridge it"
+    )
+
+  test("chooseChain: the newer epoch wins over a segment a fenced writer never committed"):
+    assertEquals(
+      chainOf(
+        segment(1, 1, 2),
+        segment(1, 3, 5),
+        segment(2, 3, 3),
+        segment(2, 4, 4),
+        segment(2, 5, 5)
+      ),
       List((1L, 1L, 2L), (2L, 3L, 3L), (2L, 4L, 4L), (2L, 5L, 5L))
     )
 
-  test("chooseChain: same epoch, longer span wins (merged segment beats the small sources)"):
-    // A merged seg-1-4 (epoch 1) sits alongside the small seg-1-2/3-3/4-4 it repacks (also epoch 1).
-    // The tie-break must prefer the longer span at firstSeq 1 so a crash mid-delete never opens a gap.
-    val segs = List(
-      S3EventLog.SegMeta(1, 1, 2, "a/1/seg-1-2.ndjson"),
-      S3EventLog.SegMeta(1, 3, 3, "a/1/seg-3-3.ndjson"),
-      S3EventLog.SegMeta(1, 4, 4, "a/1/seg-4-4.ndjson"),
-      S3EventLog.SegMeta(1, 1, 4, "a/1/seg-1-4.ndjson") // the merged repack
+  test("chooseChain: within an epoch, a merged segment hides the sources a crash left"):
+    assertEquals(
+      chainOf(segment(1, 1, 2), segment(1, 3, 3), segment(1, 4, 4), segment(1, 1, 4)),
+      List((1L, 1L, 4L))
     )
     assertEquals(
-      S3EventLog.chooseChain(segs, headSeq = 4).map(s => (s.firstSeq, s.lastSeq)),
-      List((1L, 4L)),
-      "the merged segment is chosen; the small sources are ignored while still present"
+      chainOf(
+        segment(1, 1, 2),
+        segment(1, 3, 3),
+        segment(1, 4, 5),
+        segment(1, 6, 6),
+        segment(2, 3, 5)
+      ),
+      List((1L, 1L, 2L), (2L, 3L, 5L), (1L, 6L, 6L))
     )
 
-  test("chooseChain: a merged segment inside the chain hides the sources a crash left"):
-    val segs = List(
-      S3EventLog.SegMeta(1, 1, 2, "a/1/seg-1-2.ndjson"),
-      S3EventLog.SegMeta(1, 3, 3, "a/1/seg-3-3.ndjson"),
-      S3EventLog.SegMeta(1, 4, 5, "a/1/seg-4-5.ndjson"),
-      S3EventLog.SegMeta(1, 6, 6, "a/1/seg-6-6.ndjson"),
-      S3EventLog.SegMeta(2, 3, 5, "a/2/seg-3-5.ndjson")
+  test("chooseChain: a segment that spans the next seq is read from its middle"):
+    assertEquals(
+      chainOf(segment(1, 1, 905), segment(2, 901, 906), segment(1, 907, 907)),
+      List((1L, 1L, 905L), (2L, 906L, 906L), (1L, 907L, 907L))
     )
     assertEquals(
-      S3EventLog.chooseChain(segs, headSeq = 6).map(_.key),
-      List("a/1/seg-1-2.ndjson", "a/2/seg-3-5.ndjson", "a/1/seg-6-6.ndjson")
+      chainOf(segment(1, 1, 6), segment(1, 7, 7), segment(2, 1, 2)),
+      List((2L, 1L, 2L), (1L, 3L, 6L), (1L, 7L, 7L))
     )
 
-  test("chooseChain: an older segment that leads to HEAD beats a newer one that ends at a gap"):
-    val segs = List(
-      S3EventLog.SegMeta(1, 1, 6, "a/1/seg-1-6.ndjson"),
-      S3EventLog.SegMeta(1, 7, 7, "a/1/seg-7-7.ndjson"),
-      S3EventLog.SegMeta(2, 1, 2, "a/2/seg-1-2.ndjson")
-    )
+  test("chooseChain: of the segments that hold the next seq, the newest epoch wins"):
     assertEquals(
-      S3EventLog.chooseChain(segs, headSeq = 7).map(_.key),
-      List("a/1/seg-1-6.ndjson", "a/1/seg-7-7.ndjson")
-    )
-    assertEquals(
-      S3EventLog.chooseChain(segs, headSeq = 8).map(_.key),
-      List("a/2/seg-1-2.ndjson"),
-      "with no path to HEAD, the newer epoch wins"
+      chainOf(segment(4, 1, 5), segment(1, 1, 9), segment(3, 4, 7), segment(2, 5, 8)),
+      List((4L, 1L, 5L), (3L, 6L, 7L), (2L, 8L, 8L), (1L, 9L, 9L))
     )
 
-  test("chooseChain: a long log with two ways past every seq is read in one pass"):
+  test("chooseChain: a merge wins over a longer segment its epoch never committed"):
+    assertEquals(
+      chainOf(segment(1, 1, 11), segment(1, 9, 13), segment(2, 1, 8), segment(2, 12, 14)),
+      List((2L, 1L, 8L), (1L, 9L, 11L), (2L, 12L, 14L))
+    )
+
+  test("chooseChain: 300,000 overlapping segments make one chain"):
     val pairs = 100_000
-    val segs = (1 to 2 * pairs by 2).toList.flatMap(first =>
-      List(
-        S3EventLog.SegMeta(1, first, first + 1, s"pair-$first"),
-        S3EventLog.SegMeta(2, first, first, s"single-$first"),
-        S3EventLog.SegMeta(2, first + 1, first + 1, s"single-${first + 1}")
-      )
+    val segments = (1 to 2 * pairs by 2).toList.flatMap(first =>
+      List(segment(1, first, first + 1), segment(2, first, first), segment(2, first + 1, first + 1))
     )
-    val chain = S3EventLog.chooseChain(segs, headSeq = 2L * pairs)
-    assertEquals(chain.map(_.epoch).distinct, List(2L))
-    assertEquals(chain.map(_.firstSeq), (1L to 2L * pairs).toList)
+    assertEquals(chainOf(segments*), (1L to 2L * pairs).toList.map(seq => (2L, seq, seq)))
+    val nested = (1 to 300_000).toList.map(seq => segment(seq, seq, 300_000))
+    assertEquals(chainOf(nested*), List((1L, 1L, 300_000L)))
 
-  test("planCompaction: below minSegments → no group; else the prefix under the kept tail"):
-    val chain = (1 to 10).toList.map(i => S3EventLog.SegMeta(1, i.toLong, i.toLong, s"seg-$i"))
-    assertEquals(S3EventLog.planCompaction(chain, minSegments = 20, keepTail = 4), Nil)
-    val plan = S3EventLog.planCompaction(chain, minSegments = 3, keepTail = 4)
-    // keepTail=4 leaves segments 7..10 untouched; the compactible prefix is 1..6.
-    assertEquals(plan.map(_.map(_.firstSeq)), List(List(1L, 2L, 3L, 4L, 5L, 6L)))
-
-  private def plannedSpans(maxEvents: Int, minSegments: Int)(
+  private def plannedSpans(maxEvents: Int, minSegments: Int, keepTail: Int = 0)(
       spans: (Long, Long)*
   ): List[List[(Long, Long)]] =
-    val chain = spans.toList.map((first, last) => S3EventLog.SegMeta(1, first, last, s"seg-$first"))
+    val chain = S3EventLog.chooseChain(spans.toList.map((first, last) => segment(1, first, last)))
     S3EventLog
-      .planCompaction(chain, minSegments, keepTail = 0, maxEvents)
-      .map(_.map(segment => (segment.firstSeq, segment.lastSeq)))
+      .planCompaction(chain, minSegments, keepTail, maxEvents)
+      .map(_.toList.map(source => (source.firstSeq, source.lastSeq)))
+
+  test("planCompaction: minSegments counts the whole chain under the kept tail"):
+    val spans = List((1L, 2L), (3L, 4L), (5L, 5L), (6L, 6L), (7L, 7L), (8L, 8L))
+    assertEquals(plannedSpans(maxEvents = 4, minSegments = 5, keepTail = 2)(spans*), Nil)
+    assertEquals(
+      plannedSpans(maxEvents = 4, minSegments = 4, keepTail = 2)(spans*),
+      List(List((1L, 2L), (3L, 4L)), List((5L, 5L), (6L, 6L)))
+    )
 
   test("planCompaction: every group holds at most maxEvents events"):
     assertEquals(
@@ -291,10 +289,16 @@ class S3EventLogSpec extends CatsEffectSuite:
     )
     assertEquals(plannedSpans(maxEvents = 4, minSegments = 2)((1, 9), (10, 13), (14, 14)), Nil)
 
-  test("planCompaction: a group below minSegments is passed over for a later one"):
+  test("planCompaction: a segment read from its middle is never merged"):
     assertEquals(
-      plannedSpans(maxEvents = 4, minSegments = 3)((1, 2), (3, 4), (5, 5), (6, 6), (7, 8), (9, 9)),
-      List(List((5L, 5L), (6L, 6L), (7L, 8L)))
+      plannedSpans(maxEvents = 100, minSegments = 2)(
+        (1, 1),
+        (2, 3),
+        (3, 6),
+        (7, 7),
+        (8, 8)
+      ),
+      List(List((1L, 1L), (2L, 3L)), List((7L, 7L), (8L, 8L)))
     )
 
   // lease / fence
@@ -672,14 +676,75 @@ class S3EventLogSpec extends CatsEffectSuite:
       segments <- ops.list(uuid).map(_.filter(_.contains("seg-")))
       read <- log.readContiguousTail(uuid)
     yield
-      assertEquals(
-        newerCompaction.left.map(_.getMessage),
-        Left(s"[s3-event-log] vanished segment $uuid/1/seg-3-3.ndjson")
-      )
+      val vanished =
+        List(3, 4).map(i => s"[s3-event-log] vanished segment $uuid/1/seg-$i-$i.ndjson")
+      assert(newerCompaction.left.exists(error => vanished.contains(error.getMessage)))
       assertEquals(
         segments,
         List("1/seg-1-6", "1/seg-7-7", "1/seg-8-8", "2/seg-1-2").map(s => s"$uuid/$s.ndjson")
       )
+      assertEquals(read, events)
+
+  test("the log stays whole when an older writer's merge ends inside a newer writer's one"):
+    for
+      (log, ops, events) <- singleEventLog(12)
+      _ <- log.claimHead(uuid, epoch = 2, durableTailSeq = 12)
+      singles = (firstSeq: Int, lastSeq: Int) =>
+        (firstSeq to lastSeq).toList.map(i => s"$uuid/1/seg-$i-$i.ndjson")
+      _ <- log.seedSegment(uuid, 1, 1, 4, events.take(4)) *> ops.deleteAll(singles(1, 4))
+      // The older writer read events 1 to 7 before the newer merges.
+      merged <- log
+        .compact(uuid, IO.pure(2), minSegments = 2, keepTail = 2, maxEvents = 4)
+        .compile
+        .toList
+      _ <- log.seedSegment(uuid, 1, 1, 7, events.take(7))
+      _ <- ops.deleteAll(s"$uuid/1/seg-1-4.ndjson" :: singles(5, 7))
+      segments <- ops.list(uuid).map(_.filter(_.contains("seg-")))
+      read <- log.readContiguousTail(uuid)
+      again <- log
+        .compact(uuid, IO.pure(2), minSegments = 2, keepTail = 0, maxEvents = 4)
+        .compile
+        .toList
+      readAgain <- log.readContiguousTail(uuid)
+    yield
+      assertEquals(
+        merged.map(_.mergedKey),
+        List(s"$uuid/2/seg-5-8.ndjson", s"$uuid/2/seg-9-10.ndjson")
+      )
+      assertEquals(
+        segments,
+        List("1/seg-1-7", "1/seg-11-11", "1/seg-12-12", "2/seg-5-8", "2/seg-9-10")
+          .map(s => s"$uuid/$s.ndjson")
+      )
+      assertEquals(read, events)
+      assertEquals(again.map(_.mergedKey), List(s"$uuid/2/seg-9-12.ndjson"))
+      assertEquals(readAgain, events)
+
+  test("repeated boots with nothing new to merge rewrite nothing"):
+    val events = (1 to 200).toList.map(i => evt(f"019ecc8f-c1cd-7fc2-ace1-$i%012d"))
+    for
+      (log, ops) <- freshLog
+      _ <- events
+        .grouped(5)
+        .toList
+        .zipWithIndex
+        .traverse((batch, index) => log.seedSegment(uuid, 1, index * 5L + 1, index * 5L + 5, batch))
+      _ <- coverWithHead(log, 200)
+      boot = (epoch: Long) =>
+        log.claimHead(uuid, epoch, durableTailSeq = 0) *>
+          log.compact(uuid, IO.pure(epoch), maxEvents = 12).compile.toList
+      first <- boot(2)
+      segments <- ops.list(uuid)
+      later <- List(3L, 4L).traverse(boot)
+      segmentsAfter <- ops.list(uuid)
+      read <- log.readContiguousTail(uuid)
+    yield
+      assertEquals(
+        first.map(o => (o.firstSeq, o.lastSeq, o.segmentsCompacted)),
+        (1L to 171L by 10L).toList.map(firstSeq => (firstSeq, firstSeq + 9, 2))
+      )
+      assertEquals(later, List(Nil, Nil))
+      assertEquals(segmentsAfter, segments)
       assertEquals(read, events)
 
   test("compact merges every group from one listing"):

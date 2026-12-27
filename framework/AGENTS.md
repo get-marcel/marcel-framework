@@ -232,10 +232,12 @@ Application state has one canonical logical source: the append-only event histor
   file deleted. The sweep runs only in the writer of an app with a file field, after a boot that
   replayed up to the S3 HEAD, on per-app storage.
 
-One qualification is important: current S3 recovery selects the longest contiguous surviving
-segment chain and can stop at a gap. It does not yet have an immutable manifest/digest chain that
-proves the canonical history is complete. Silent gap truncation must be replaced with loud
-corruption failure before the strongest durability claim is justified.
+One qualification is important: S3 recovery reads the segments HEAD covers in seq order. Merges can
+leave segments that overlap, so it picks the next one among all that hold the next seq: the newest
+epoch, then the earliest start, then the longest reach. It skips the events of that segment it
+already read, and stops at the first seq no segment holds. It does not yet have an immutable
+manifest/digest chain that proves the canonical history is complete. Silent gap truncation must be
+replaced with loud corruption failure before the strongest durability claim is justified.
 
 ## Versioning (`version.txt`) + publishing + app upgrades
 

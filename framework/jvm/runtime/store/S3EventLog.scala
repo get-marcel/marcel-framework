@@ -2,6 +2,7 @@ package marcel.runtime.store
 
 import marcel.runtime.*
 
+import cats.data.NonEmptyList
 import cats.effect.{IO, Resource}
 import cats.effect.syntax.all.*
 import cats.syntax.all.*
@@ -28,6 +29,7 @@ import software.amazon.awssdk.services.s3.S3Client
 import java.io.{BufferedReader, ByteArrayInputStream, InputStreamReader}
 import java.nio.charset.StandardCharsets.UTF_8
 import scala.annotation.tailrec
+import scala.collection.immutable.TreeSet
 import scala.concurrent.duration.*
 import scala.jdk.CollectionConverters.*
 import scala.jdk.DurationConverters.*
@@ -194,25 +196,38 @@ object S3EventLog:
       case SegRe(e, f, l) => Some(SegMeta(e.toLong, f.toLong, l.toLong, key))
       case _ => None
 
-  // Overlaps prefer a path to HEAD, then newer epochs, then longer spans.
-  private[marcel] def chooseChain(segs: List[SegMeta], headSeq: Long): List[SegMeta] =
-    if segs.isEmpty then Nil
-    else
-      val startsReachingHead = segs
-        .sortBy(-_.firstSeq)
-        .foldLeft(Set(headSeq + 1))((starts, segment) =>
-          if starts(segment.lastSeq + 1) then starts + segment.firstSeq else starts
-        )
-      val byFirst: Map[Long, List[SegMeta]] = segs.groupBy(_.firstSeq)
-      val start = segs.map(_.firstSeq).min
-      @tailrec
-      def walk(expected: Long, acc: List[SegMeta]): List[SegMeta] =
-        byFirst.get(expected) match
-          case None => acc.reverse
-          case Some(cands) =>
-            val chosen = cands.maxBy(s => (startsReachingHead(s.lastSeq + 1), s.epoch, s.lastSeq))
-            walk(chosen.lastSeq + 1, chosen :: acc)
-      walk(start, Nil)
+  /** `segment` as the chain reads it: from `readFrom` to its end. */
+  private[marcel] final case class ChainLink(segment: SegMeta, readFrom: Long):
+    def skippedEvents: Long = readFrom - segment.firstSeq
+    def isReadWhole: Boolean = skippedEvents == 0
+
+  // In one epoch, a later start can be a segment its writer never committed.
+  private val byAuthority: Ordering[SegMeta] =
+    Ordering.by(segment => (segment.epoch, -segment.firstSeq, segment.lastSeq))
+
+  // A late merge can delete the segment at a boundary, but never a seq's cover.
+  private[marcel] def chooseChain(segments: List[SegMeta]): List[ChainLink] =
+    @tailrec
+    def walk(
+        expected: Long,
+        upcoming: List[SegMeta],
+        started: TreeSet[SegMeta],
+        chain: List[ChainLink]
+    ): List[ChainLink] =
+      upcoming match
+        case next :: rest if next.firstSeq <= expected =>
+          walk(expected, rest, started + next, chain)
+        case _ =>
+          started.lastOption match
+            case None => chain.reverse
+            case Some(newest) if newest.lastSeq < expected =>
+              walk(expected, upcoming, started - newest, chain)
+            case Some(newest) =>
+              walk(newest.lastSeq + 1, upcoming, started, ChainLink(newest, expected) :: chain)
+    val ordered = segments.sortBy(_.firstSeq)
+    ordered.headOption.fold(Nil)(first =>
+      walk(first.firstSeq, ordered, TreeSet.empty(using byAuthority), Nil)
+    )
 
   final case class CompactionOutcome(
       firstSeq: Long,
@@ -229,23 +244,30 @@ object S3EventLog:
   private[marcel] val DefaultCompactionMaxEvents = 1_000
 
   private[marcel] def planCompaction(
-      chain: List[SegMeta],
+      chain: List[ChainLink],
       minSegments: Int,
       keepTail: Int,
       maxEvents: Int = DefaultCompactionMaxEvents
-  ): List[List[SegMeta]] =
-    val minGroupSize = math.max(minSegments, 2)
+  ): List[NonEmptyList[SegMeta]] =
     @tailrec
-    def collectGroups(segments: List[SegMeta], groups: List[List[SegMeta]]): List[List[SegMeta]] =
-      segments match
+    def collectGroups(
+        links: List[ChainLink],
+        groups: List[NonEmptyList[SegMeta]]
+    ): List[NonEmptyList[SegMeta]] =
+      links match
         case Nil => groups.reverse
-        case first :: _ =>
-          val group = segments.takeWhile(_.lastSeq - first.firstSeq + 1 <= maxEvents)
-          collectGroups(
-            segments.drop(math.max(group.size, 1)),
-            if group.size >= minGroupSize then group :: groups else groups
+        case first :: rest =>
+          val joined = rest.takeWhile(next =>
+            first.isReadWhole && next.isReadWhole &&
+              next.segment.lastSeq - first.segment.firstSeq + 1 <= maxEvents
           )
-    collectGroups(chain.dropRight(math.max(keepTail, 0)), Nil)
+          collectGroups(
+            rest.drop(joined.size),
+            if joined.isEmpty then groups
+            else NonEmptyList(first, joined).map(_.segment) :: groups
+          )
+    val compactible = chain.dropRight(math.max(keepTail, 0))
+    if compactible.size < minSegments then Nil else collectGroups(compactible, Nil)
 
   private val SegmentReadAttemptTimeout = 2.minutes
 
@@ -515,28 +537,22 @@ final class S3EventLog private (
   def canonicalEvents(uuid: String): Stream[IO, Event] =
     Stream
       .evalSeq(canonicalChain(uuid))
-      .parEvalMap(segmentReadConcurrency)(getSegmentBody)
-      .flatMap(decodeSegment)
-
-  /** [[canonicalEvents]], all in memory at once. */
-  def readContiguousTail(uuid: String): IO[List[Event]] =
-    canonicalEvents(uuid).compile.toList
+      .parEvalMap(segmentReadConcurrency)(link => getSegmentBody(link.segment).tupleLeft(link))
+      .flatMap((link, body) => decodeSegment(body, link.skippedEvents))
 
   private def readCanonicalHead(uuid: String): IO[Option[Head]] =
     readHead(uuid).flatMap(orRaise("GET", headKey(uuid)))
 
   // Read HEAD before listing: a segment HEAD covers was PUT before HEAD moved.
-  private def canonicalChain(uuid: String, attemptsLeft: Int = 5): IO[List[SegMeta]] =
+  private def canonicalChain(uuid: String, attemptsLeft: Int = 5): IO[List[ChainLink]] =
     readCanonicalHead(uuid).flatMap { head =>
       calls.control.list(appPrefix(uuid)).flatMap { keys =>
         val segments = keys.flatMap(parseSegKey)
         head match
           case Some(canonicalHead) =>
-            val chain = chooseChain(
-              segments.filter(_.lastSeq <= canonicalHead.lastSeq),
-              canonicalHead.lastSeq
-            )
-            if chain.lastOption.fold(0L)(_.lastSeq) == canonicalHead.lastSeq then IO.pure(chain)
+            val chain = chooseChain(segments.filter(_.lastSeq <= canonicalHead.lastSeq))
+            if chain.lastOption.fold(0L)(_.segment.lastSeq) == canonicalHead.lastSeq then
+              IO.pure(chain)
             else
               // A short chain under an unchanged HEAD is a log HEAD ran ahead of.
               readCanonicalHead(uuid).flatMap {
@@ -558,8 +574,8 @@ final class S3EventLog private (
     }
 
   // Parallel reads preserve chain order so event order stays stable.
-  private def getSegmentBodiesInOrder(chain: List[SegMeta]): IO[List[Array[Byte]]] =
-    chain.parTraverseN(segmentReadConcurrency)(getSegmentBody)
+  private def getSegmentBodiesInOrder(segments: NonEmptyList[SegMeta]): IO[List[Array[Byte]]] =
+    segments.toList.parTraverseN(segmentReadConcurrency)(getSegmentBody)
 
   private def getSegmentBody(segment: SegMeta): IO[Array[Byte]] =
     calls.segmentReads.get(segment.key).flatMap(orRaise("GET", segment.key)).flatMap {
@@ -569,13 +585,14 @@ final class S3EventLog private (
     }
 
   // One segment can hold a whole log, so decode by page.
-  private def decodeSegment(bytes: Array[Byte]): Stream[IO, Event] =
+  private def decodeSegment(bytes: Array[Byte], skippedEvents: Long): Stream[IO, Event] =
     Stream
       .suspend {
         val lines = BufferedReader(InputStreamReader(ByteArrayInputStream(bytes), UTF_8)).lines()
         Stream.fromIterator[IO](lines.iterator().asScala, EventStore.ReplayPageSize)
       }
       .filter(_.nonEmpty)
+      .drop(skippedEvents)
       .evalMapChunk(line => IO.fromEither(decode[Event](line)))
 
   private def concatSegments(bodies: List[Array[Byte]]): Array[Byte] =
@@ -602,7 +619,7 @@ final class S3EventLog private (
     Stream
       .evalSeq(canonicalChain(uuid).map(planCompaction(_, minSegments, keepTail, maxEvents)))
       .evalMap { group =>
-        // HEAD is read last: a fenced writer must not merge a later log.
+        // This can go stale during a merge; chooseChain covers late merges.
         (writerEpoch, readCanonicalHead(uuid)).flatMapN { (epoch, head) =>
           val isFenced = head.exists(_.epoch > epoch)
           Option.unless(isFenced)(mergeGroup(uuid, epoch, group)).sequence
@@ -614,7 +631,7 @@ final class S3EventLog private (
   private def mergeGroup(
       uuid: String,
       epoch: Long,
-      group: List[SegMeta]
+      group: NonEmptyList[SegMeta]
   ): IO[CompactionOutcome] =
     val firstSeq = group.head.firstSeq
     val lastSeq = group.last.lastSeq
