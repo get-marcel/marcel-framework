@@ -28,6 +28,12 @@ coursier_repositories() {
 use_framework_repository() {
   local kind="$1" scratch="$2" repository="${MARCEL_FRAMEWORK_REPOSITORY:-}"
   local framework_version="$FRAMEWORK_SCRIPTS_DIR/framework-version.sh"
+  # The packed SDK's repository was verified when it was packed.
+  local is_packed="${MARCEL_FRAMEWORK_REPOSITORY_IS_PACKED:-false}"
+  if [ "$is_packed" != true ] && ! command -v unzip >/dev/null; then
+    echo "unzip is not installed, and publishing the framework needs it" >&2
+    return 1
+  fi
   if [ -z "$repository" ] && [ "$kind" = "--dev" ]; then
     bash "$framework_version" publish --dev --local >&2 || return 1
     return 0
@@ -38,7 +44,9 @@ use_framework_repository() {
     *) echo "framework repository must be an absolute path: $repository" >&2; return 1 ;;
   esac
   mkdir -p "$repository" || return 1
-  bash "$framework_version" publish "$kind" "$repository" >&2 || return 1
+  if [ "$is_packed" != true ]; then
+    bash "$framework_version" publish "$kind" "$repository" >&2 || return 1
+  fi
   COURSIER_REPOSITORIES="$(coursier_repositories "$repository")"
   export COURSIER_REPOSITORIES
 }

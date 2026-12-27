@@ -23,14 +23,12 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: the README installs this version
+      - name: the README names this version
         if: github.ref == 'refs/heads/main'
         run: |
           version="$(cat framework/version.txt)"
-          for text in "**$version**" "/download/v$version/marcel-sdk-$version.tar.gz"; do
-            grep -qF "$text" README.md \
-              || { echo "::error file=README.md::The README does not contain $text, which framework/version.txt requires."; exit 1; }
-          done
+          grep -qF "**$version**" README.md \
+            || { echo "::error file=README.md::The README does not contain **$version**, which framework/version.txt requires."; exit 1; }
 
       - uses: ./.github/actions/setup-scala-build
 
@@ -45,31 +43,53 @@ jobs:
           retention-days: 7
 
   try:
-    name: create and open an app without the repository
+    name: create and open an app without the repository (${{ matrix.os }})
     needs: build
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
     steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          sparse-checkout: install.sh
+          sparse-checkout-cone-mode: false
+
       - uses: actions/download-artifact@v8
         with:
           name: marcel-sdk
 
-      # The oldest Java the README accepts, and the current scala-cli.
-      - uses: coursier/setup-action@v3
+      # The oldest Java the README accepts.
+      - uses: actions/setup-java@v5
         with:
-          jvm: temurin:25
-          apps: scala-cli
+          distribution: temurin
+          java-version: 25
 
-      - name: create, build and open an app
+      # A plain Linux has no unzip, and macOS protects its own.
+      - name: remove unzip
+        if: runner.os == 'Linux'
+        run: sudo rm -f "$(command -v unzip)"
+
+      - name: install, create and build an app
         run: |
-          tar -xzf marcel-sdk-*.tar.gz
-          export PATH="$PWD/marcel-sdk:$PATH"
+          MARCEL_SDK_URL="file://$(echo "$PWD"/marcel-sdk-*.tar.gz)" /bin/bash < install.sh
+          export PATH="$HOME/.marcel/sdk:$PATH"
           marcel new my-app
           cd my-app
-          marcel build --image my-app
+          marcel build
+
+      # GitHub's macOS runners have no Docker.
+      - name: open the app
+        if: runner.os == 'Linux'
+        working-directory: my-app
+        run: |
+          "$HOME/.marcel/sdk/marcel" build --image my-app
           docker run -d --name my-app -p 8080:8080 -v my-app:/data \
             -e MARCEL_APP_NAME=my-app -e MARCEL_APP_PUBLIC_URL=http://localhost:8080/ \
-            -e MARCEL_AUTH_SECRET="$(openssl rand -base64 32)" my-app
+            -e MARCEL_AUTH_SECRET="$(head -c 32 /dev/urandom | base64)" my-app
           curl -fsS --retry 30 --retry-delay 1 --retry-all-errors -o /dev/null \
             http://localhost:8080/ || { docker logs my-app; exit 1; }
 

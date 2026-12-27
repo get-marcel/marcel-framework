@@ -299,7 +299,8 @@ only when the app is rebuilt.
   set) the framework is published into that file repository, or into the caller's scratch
   directory when none is set, and `COURSIER_REPOSITORIES` becomes
   `ivy2Local|central|file://<repository>`. `MARCEL_FRAMEWORK_VERSION_KIND` picks `--release` or
-  `--dev` (the default).
+  `--dev` (the default). The packed SDK sets `MARCEL_FRAMEWORK_REPOSITORY_IS_PACKED=true`, which
+  uses its repository as it is.
 
 ## Touching User / auth
 
