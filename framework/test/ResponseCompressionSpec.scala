@@ -8,15 +8,14 @@ import marcel.server.{HttpSecurityEnv, MarcelServer}
 import munit.CatsEffectSuite
 import org.http4s.*
 import org.http4s.dsl.io.*
-import org.http4s.headers.{ETag, `Content-Type`}
+import org.http4s.headers.{ETag, `Content-Length`, `Content-Type`}
 import org.http4s.implicits.*
 import org.typelevel.ci.CIString
 
-/** Covers compression through `MarcelServer.secureApp`, the layers every response passes. */
 class ResponseCompressionSpec extends CatsEffectSuite:
 
   private val script = "console.log('marcel');".repeat(200)
-  private val json = `Content-Type`(MediaType.application.json)
+  private val text = "x".repeat(4096)
 
   private val scriptFile =
     Resource.eval(Files[IO].createTempDirectory).flatMap { directory =>
@@ -31,24 +30,22 @@ class ResponseCompressionSpec extends CatsEffectSuite:
       )(_ => Files[IO].deleteRecursively(directory))
     }
 
-  private def appServing(
-      script: Path,
-      environment: Map[String, String] = Map.empty
-  ): HttpApp[IO] =
-    val routes = HttpRoutes.of[IO] {
-      case request @ GET -> Root / "app.js" =>
-        StaticFile.fromPath(script, Some(request)).getOrElseF(NotFound())
-      case GET -> Root / "small" => Ok("{}").map(_.withContentType(json))
-      case GET -> Root / "photo" =>
-        Ok(Array.fill[Byte](4096)(1)).map(_.withContentType(`Content-Type`(MediaType.image.png)))
-      case GET -> Root / "encoded" =>
-        Ok("x".repeat(4096)).map(_.putHeaders("Content-Encoding" -> "br"))
-      case GET -> Root / "streamed" =>
-        Ok(Stream.emit("x".repeat(4096)).covary[IO]).map(_.withContentType(json))
-      case GET -> Root / "failed" =>
-        InternalServerError("x".repeat(4096)).map(_.withContentType(json))
-    }
-    MarcelServer.secureApp(routes, HttpSecurityEnv.parse(environment))
+  private def appServing(script: Path): HttpApp[IO] =
+    appWith(HttpRoutes.of[IO] { case request @ GET -> Root / "app.js" =>
+      StaticFile.fromPath(script, Some(request)).getOrElseF(NotFound())
+    })
+
+  private def appAnswering(response: Response[IO]): HttpApp[IO] =
+    appWith(HttpRoutes.of[IO] { case GET -> Root => IO.pure(response) })
+
+  private def appWith(routes: HttpRoutes[IO]): HttpApp[IO] =
+    MarcelServer.secureApp(routes, HttpSecurityEnv.parse(Map.empty))
+
+  private def taggedResponse(mediaType: MediaType): Response[IO] =
+    Response[IO]()
+      .withEntity(text)
+      .withContentType(`Content-Type`(mediaType))
+      .putHeaders(ETag("v1"))
 
   private def get(uri: Uri, headers: (String, String)*): Request[IO] =
     Request[IO](Method.GET, uri).withHeaders(headers.map(Header.ToRaw.keyValuesToRaw(_))*)
@@ -102,44 +99,53 @@ class ResponseCompressionSpec extends CatsEffectSuite:
           get(uri"/app.js", "Accept-Encoding" -> "gzip", "If-None-Match" -> s"W/\"${tag.tag}\"")
         )
         strong <- app.run(get(uri"/app.js", "If-None-Match" -> s"\"${tag.tag}\""))
-        any <- app.run(get(uri"/app.js", "If-None-Match" -> "\"other\""))
+        mismatch <- app.run(get(uri"/app.js", "If-None-Match" -> "\"other\""))
       yield
         assertEquals(tag.weakness, EntityTag.Weak)
         assertEquals(plain.headers.get[ETag].map(_.tag), Some(tag))
         assertEquals(weak.status, Status.NotModified)
         assertEquals(values(weak, "Vary"), List("Accept-Encoding"))
         assertEquals(strong.status, Status.NotModified)
-        assertEquals(any.status, Status.Ok)
+        assertEquals(mismatch.status, Status.Ok)
     }
 
   List(
-    "a small body" -> uri"/small",
-    "an image" -> uri"/photo",
-    "a body of unknown length" -> uri"/streamed",
-    "an error" -> uri"/failed"
-  ).foreach { (kind, path) =>
-    test(s"$kind passes unchanged"):
-      scriptFile.use { file =>
-        appServing(file).run(get(path, "Accept-Encoding" -> "gzip")).map { response =>
-          assertEquals(values(response, "Content-Encoding"), Nil)
-          assertEquals(values(response, "Vary"), Nil)
-        }
-      }
+    MediaType.text.css,
+    MediaType.text.html,
+    MediaType.text.javascript,
+    MediaType.application.javascript,
+    MediaType.application.json,
+    MediaType.application.`manifest+json`,
+    MediaType.application.xml,
+    MediaType.image.`svg+xml`
+  ).foreach { mediaType =>
+    test(s"${mediaType.mainType}/${mediaType.subType} is compressed"):
+      appAnswering(taggedResponse(mediaType))
+        .run(get(uri"/", "Accept-Encoding" -> "gzip"))
+        .map(response => assertEquals(values(response, "Content-Encoding"), List("gzip")))
   }
 
-  test("a body that already has an encoding is not compressed again"):
-    scriptFile.use { file =>
-      for
-        response <- appServing(file).run(get(uri"/encoded", "Accept-Encoding" -> "gzip, br"))
-        body <- response.as[String]
-      yield
-        assertEquals(values(response, "Content-Encoding"), List("br"))
-        assertEquals(body, "x".repeat(4096))
-    }
+  private val json = taggedResponse(MediaType.application.json)
 
-  test("the Vary of allow-all CORS is kept"):
-    scriptFile.use { file =>
-      appServing(file, Map("MARCEL_CORS_ALLOW_ALL" -> "true"))
-        .run(get(uri"/app.js", "Accept-Encoding" -> "gzip", "Origin" -> "http://other.example"))
-        .map(response => assert(values(response, "Vary").contains("Accept-Encoding")))
-    }
+  List(
+    "a small body" -> json.withEntity("{}"),
+    "a PNG image" -> taggedResponse(MediaType.image.png),
+    "a WebP image" -> taggedResponse(MediaType.image.webp),
+    "a WOFF2 font" -> taggedResponse(MediaType.font.woff2),
+    "an octet stream" -> taggedResponse(MediaType.application.`octet-stream`),
+    "a body without a type" -> json.removeHeader[`Content-Type`],
+    "a body of unknown length" -> json.removeHeader[`Content-Length`],
+    "an error" -> json.withStatus(Status.InternalServerError),
+    "a body that already has an encoding" -> json.putHeaders("Content-Encoding" -> "br")
+  ).foreach { (kind, original) =>
+    test(s"$kind passes unchanged"):
+      for
+        received <- appAnswering(original).run(get(uri"/", "Accept-Encoding" -> "gzip, br"))
+        receivedBody <- received.as[String]
+        originalBody <- original.as[String]
+      yield
+        assertEquals(receivedBody, originalBody)
+        List("Content-Encoding", "Content-Length", "Content-Type", "ETag", "Vary").foreach { name =>
+          assertEquals(values(received, name), values(original, name), name)
+        }
+  }

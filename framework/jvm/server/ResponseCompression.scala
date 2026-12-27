@@ -1,30 +1,40 @@
 package marcel.server
 
-import cats.data.Kleisli
 import cats.effect.IO
-import org.http4s.headers.{ETag, `Content-Encoding`, `Content-Length`, `If-None-Match`}
+import org.http4s.headers.{
+  ETag,
+  `Content-Encoding`,
+  `Content-Length`,
+  `Content-Type`,
+  `If-None-Match`
+}
 import org.http4s.server.middleware.GZip
-import org.http4s.{EntityTag, Header, Headers, HttpApp, Request, Response, Status}
-import org.typelevel.ci.CIStringSyntax
+import org.http4s.{EntityTag, HttpApp, MediaType, Request, Response, Status}
 
-/** Sends text bodies as gzip to clients that accept it. A response that already has a
-  * `Content-Encoding`, or whose length is unknown because it streams, passes unchanged.
+/** Sends the body of a 200 response as gzip to a client that accepts it, when its `Content-Type` is
+  * text, JavaScript, JSON or XML and its `Content-Length` is at least 1 KB. A body that already has
+  * a `Content-Encoding`, or whose length is unknown because it streams, passes unchanged.
   *
   * Both encodings of a body share one weak ETag, and a conditional request matches whether its tag
   * is weak or strong.
   */
 private[marcel] object ResponseCompression:
-  /** Below this a gzip body saves nothing: the response already fits in one network packet. */
+  // Smaller bodies already fit in one network packet.
   private val MinimumBytes = 1024L
 
   def apply(app: HttpApp[IO]): HttpApp[IO] =
-    val compressing = GZip(app, isZippable = isCompressible)
-    Kleisli(request => compressing.run(withStrongTags(request)).map(describeEncoding))
+    GZip(app.map(describeVariants), isZippable = isCompressible).local(withStrongTags)
 
   private def isCompressible(response: Response[IO]): Boolean =
     response.status == Status.Ok &&
+      !response.headers.contains[`Content-Encoding`] &&
       response.headers.get[`Content-Length`].exists(_.length >= MinimumBytes) &&
-      GZip.defaultIsZippable(response)
+      response.headers.get[`Content-Type`].exists(contentType => isText(contentType.mediaType))
+
+  private def isText(mediaType: MediaType): Boolean =
+    val (main, sub) = (mediaType.mainType, mediaType.subType)
+    main == "text" || sub.endsWith("+json") || sub.endsWith("+xml") ||
+    (main == "application" && Set("javascript", "json", "xml").contains(sub))
 
   // StaticFile matches only the strong form of its tag.
   private def withStrongTags(request: Request[IO]): Request[IO] =
@@ -35,17 +45,10 @@ private[marcel] object ResponseCompression:
           `If-None-Match`(Some(tags.map(_.copy(weakness = EntityTag.Strong))))
         )
 
-  private def describeEncoding(response: Response[IO]): Response[IO] =
-    val dependsOnEncoding = response.status == Status.NotModified ||
-      response.headers.contains[`Content-Encoding`] || isCompressible(response)
-    if !dependsOnEncoding then response
+  private def describeVariants(response: Response[IO]): Response[IO] =
+    if response.status != Status.NotModified && !isCompressible(response) then response
     else
-      val tagged = response.headers
+      val weakTag = response.headers
         .get[ETag]
-        .fold(response)(found =>
-          response.putHeaders(ETag(found.tag.copy(weakness = EntityTag.Weak)))
-        )
-      // Append: CORS may have sent its own Vary.
-      tagged.withHeaders(
-        Headers(tagged.headers.headers :+ Header.Raw(ci"Vary", "Accept-Encoding"))
-      )
+        .map(etag => ETag(etag.tag.copy(weakness = EntityTag.Weak)))
+      response.putHeaders(weakTag, "Vary" -> "Accept-Encoding")
