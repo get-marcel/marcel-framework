@@ -372,9 +372,9 @@ For a main entity:
 2. **Wire the page in `js/App.scala`**: add the `Page.<E>` case with its
    `model` field and auth tier (`extends Page[<E>Page.Model], PublicPage`
    or `extends Page[<E>Page.Model], AuthedPage` — most entity pages are authed), the matching
-   `PageMsg.<E>` case, the entry in `AppRoutes.table` in
-   `js/AppRoutes.scala` (shape: `frontend-tyrian`, Navigation links —
-   forgetting it is a compile error), links to the page as
+   `PageMsg.<E>` case, the address in `shared/AppPaths.scala` and the entry in
+   `AppRoutes.table` in `js/AppRoutes.scala` (shape: `frontend-tyrian`,
+   Navigation links — forgetting it is a compile error), links to the page as
    `Link(AppRoutes.table.urlFor[Page.ItemDetail](item.id))`,
    the `lift` extension block,
    and the view/update arms in the tier's dispatch

@@ -42,6 +42,7 @@ abstract class MarcelTyrianApp[Page[+_], PageMsg, AppState, AppMsg, S, AuthConte
   ): Html[AppViewMsg[PageMsg, AppMsg]] = …
   def copy: marcel.i18n.CopyCatalog = …
   def routes: Routes[Page[Any], ? <: Tuple]
+  def publicPages: PublicPages = …
   def readPolicy: ReadPolicy.Aux[S, AuthContext]
   def invariants: InvariantSet
   def pageTiers: PageTiers[Page[Any]]
@@ -169,6 +170,7 @@ object MarcelTyrianApp:
       pendingProtectedPage: Option[Page],
       pendingRoute: Option[String],
       bootUrl: String,
+      tabTitle: Option[TabTitle],
       pageEpoch: Int,
       notFound: Option[String],
       error: Option[String],
@@ -379,6 +381,50 @@ final class Routes[Page, Entries <: Tuple] private[marcel] (...):
   def entityGuard(page: Page, db: RawDb): Option[Either[String, Page]]
 object Routes:
   transparent inline def apply[Page](inline entries: RouteEntry[Page]*): Routes[Page, ?]
+```
+
+## `framework/shared/routes/PublicPages.scala`
+_PublicPages / DescribedPage / PageInfo / PageImage — title, link preview and sitemap of public pages (shared/AppPublicPages.scala)_
+
+```scala
+package marcel.routes
+
+type PageText = String | Message
+enum PageImage:
+  case Asset(path: String)
+  case Stored(file: StoredFileRef)
+  case External(url: UrlString)
+final case class PageInfo(
+    title: PageText,
+    description: PageText,
+    image: Option[PageImage] = None
+)
+sealed trait PageSubject[O, T]
+object PageSubject:
+  given namedRow[E](using entityDef: EntityDef[E]): PageSubject[RefTo[E], E] with
+final class DescribedPage private (...)
+object DescribedPage:
+  def apply(path: String)(info: => PageInfo): DescribedPage
+  def apply[I, O, T](address: Pattern1[I, O])(using
+      subject: PageSubject[O, T]
+  )(
+      info: T => PageInfo
+  ): DescribedPage
+  def apply[I1, O1, T1, I2, O2, T2](address: Pattern2[I1, O1, I2, O2])(using
+      first: PageSubject[O1, T1],
+      second: PageSubject[O2, T2]
+  )(info: (T1, T2) => PageInfo): DescribedPage
+  def apply[I1, O1, T1, I2, O2, T2, I3, O3, T3](
+      address: Pattern3[I1, O1, I2, O2, I3, O3]
+  )(using
+      first: PageSubject[O1, T1],
+      second: PageSubject[O2, T2],
+      third: PageSubject[O3, T3]
+  )(info: (T1, T2, T3) => PageInfo): DescribedPage
+final class PublicPages private (...)
+object PublicPages:
+  val none: PublicPages
+  def apply(pages: DescribedPage*): PublicPages
 ```
 
 ## `framework/js/page/ActionHandle.scala`

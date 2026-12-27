@@ -91,11 +91,15 @@ its singleton type: <code>Route.static[Page.About.type]("/about")(Page.About)</c
 </p>
 
 <figure class="code">
-<figcaption>js/AppRoutes.scala</figcaption>
-<pre><code class="scala">object AppRoutes:
+<figcaption>shared/AppPaths.scala and js/AppRoutes.scala</figcaption>
+<pre><code class="scala">object AppPaths:
+  transparent inline def book = "/"
+  transparent inline def admin = "/admin" / arg[RefTo[Account]]
+
+object AppRoutes:
   val table = Routes[Page[Any]](
-    Route.static[Page.Book]("/")(Page.Book(BookPage.init)),
-    Route[Page.Admin]("/admin" / arg[RefTo[Account]])(accountId =&gt;
+    Route.static[Page.Book](AppPaths.book)(Page.Book(BookPage.init)),
+    Route[Page.Admin](AppPaths.admin)(accountId =&gt;
       Page.Admin(accountId, AdminPage.init(accountId))
     )(_.accountId)
   )
@@ -129,6 +133,15 @@ a checkout URL a command returned. The UI kit's link components take the same va
 <code>SidebarMenuSubLink</code> a page link plus <code>currentUrl</code>, active like <code>NavLink</code>.
 Their button forms (<code>BreadcrumbButton</code>, <code>PaginationButton</code>,
 <code>SidebarMenuSubButton</code>) send a message that stays on the page.
+</p>
+
+<p>
+Pages meant for people outside the app are also listed in <code>shared/AppPublicPages.scala</code>,
+with a title, a description and an optional image computed from the row the URL names. The server
+reads that row as an anonymous visitor and writes the result into the HTML, so search engines and
+link previews get it without running JavaScript; it also serves <code>sitemap.xml</code> and
+<code>robots.txt</code> from the same list. The browser changes the tab title from the same
+declaration as pages change. The content of the page is still drawn by the browser.
 </p>
 
 <p>

@@ -574,7 +574,7 @@ object ${value.ref} extends $spec:
     // Keep the route note outside the managed block so refresh preserves it.
     pendingBlock(
       value.ref,
-      s"""// Contract route to wire in js/AppRoutes.scala: ${value.route}.
+      s"""// Contract route to wire in shared/AppPaths.scala and js/AppRoutes.scala: ${value.route}.
 ${ManagedComments.useCaseBlock(value, contract)}
 object ${value.ref}:
   case class Model()

@@ -125,6 +125,11 @@ abstract class MarcelTyrianApp[Page[+_], PageMsg, AppState, AppMsg, S, AuthConte
   /** Always `AppRoutes.table`; links come from `AppRoutes.table.urlFor`. */
   def routes: Routes[AppPage, ? <: Tuple]
 
+  /** The same declaration `AppMain` hands the server. The browser tab shows a public page's title
+    * while that page is open, and the title of `web/index.html` on every other page.
+    */
+  def publicPages: PublicPages = PublicPages.none
+
   /** Shared declaration used by command checks; the server supplies its current context. */
   def readPolicy: ReadPolicy.Aux[S, AuthContext]
 
@@ -908,6 +913,7 @@ abstract class MarcelTyrianApp[Page[+_], PageMsg, AppState, AppMsg, S, AuthConte
       pendingProtectedPage = None,
       pendingRoute = None,
       bootUrl = bootUrl,
+      tabTitle = Option.when(!publicPages.isEmpty)(TabTitle.atBoot),
       pageEpoch = 0,
       notFound = None,
       error = None,
@@ -967,13 +973,13 @@ abstract class MarcelTyrianApp[Page[+_], PageMsg, AppState, AppMsg, S, AuthConte
     msg =>
       try
         val (next, command) = shellUpdate(model)(msg)
-        (
+        val (titled, showTitle) = retitle(
           recordConnectionNotice(
             discardAbandonedCommands(next),
             ConnectionObservation.ShellUpdated
-          ),
-          command
+          )
         )
+        (titled, showTitle.fold(command)(Cmd.Batch(command, _)))
       catch
         case failure: Throwable =>
           reportClientError(
@@ -981,6 +987,26 @@ abstract class MarcelTyrianApp[Page[+_], PageMsg, AppState, AppMsg, S, AuthConte
             stackOf(failure)
           )
           (model.copy(error = Some(t(FrameworkCopy.updateThrew))), Cmd.None)
+
+  private def retitle(
+      model: Model[AppPage, AppState, AuthContext]
+  ): (Model[AppPage, AppState, AuthContext], Option[Cmd[IO, Nothing]]) =
+    val isPageKnown = gateOpen(model) && (model.notFound.isDefined || isPageContentVisible(model))
+    model.tabTitle.filter(_ => isPageKnown) match
+      case None => (model, None)
+      case Some(shown) =>
+        val next = shown.on(
+          Routes.pathOf(routes.shownUrl(model.page, model.notFound)),
+          if model.notFound.isDefined then PublicPages.none else publicPages,
+          confirmedRows(model),
+          I18n.current
+        )
+        (
+          model.copy(tabTitle = Some(next)),
+          Option.when(next.text != shown.text)(
+            Cmd.SideEffect(IO(org.scalajs.dom.window.document.title = next.text))
+          )
+        )
 
   private def failRecovery(
       model: Model[AppPage, AppState, AuthContext],
@@ -2447,6 +2473,8 @@ object MarcelTyrianApp:
       pendingRoute: Option[String],
       /** The document URL after the boot rewrite; the shell never reloads it. */
       bootUrl: String,
+      /** `None` when the app declares no public page, so the title never changes. */
+      tabTitle: Option[TabTitle],
       /** Bumped per navigation; page messages from older epochs are dropped. */
       pageEpoch: Int,
       notFound: Option[String],

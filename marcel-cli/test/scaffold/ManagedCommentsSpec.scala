@@ -443,7 +443,11 @@ class ManagedCommentsSpec extends FunSuite:
       )
     )
     // Keep the route note above the managed block for refresh anchoring.
-    assert(page.contains("// Contract route to wire in js/AppRoutes.scala: /pedidos."))
+    assert(
+      page.contains(
+        "// Contract route to wire in shared/AppPaths.scala and js/AppRoutes.scala: /pedidos."
+      )
+    )
   }
 
   test("temporal rule: the scaffolded block survives a refresh byte for byte") {

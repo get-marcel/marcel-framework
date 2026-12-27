@@ -336,8 +336,9 @@ Subcases may nest one level only.
   no effects. An `external-query` already in the contract that only reads app data is valid.
 - `navigation`: page `ref`, exact `route`, `access`, entity IDs in `shows`, command use-case IDs in
   `triggers`, external-query and live-query use-case IDs in `uses`; no args/result/effects. Include typed route
-  holes using the Scala builder parameter name, for example
-  `Route[Page.Order]("/orders" / arg[String])(orderId => ...)(_.orderId)` in `js/AppRoutes.scala`
+  holes using the Scala builder parameter name, for example the address
+  `"/orders" / arg[String]` in `shared/AppPaths.scala` with
+  `Route[Page.Order](AppPaths.order)(orderId => ...)(_.orderId)` in `js/AppRoutes.scala`
   is `/orders/:orderId`. These three lists are enforced edges, not documentation:
   `marcel app verify` fails when the page does not instantiate a dispatch handle
   (`.form`/`.action`) for every command in `triggers`, does not consume every query in `uses`

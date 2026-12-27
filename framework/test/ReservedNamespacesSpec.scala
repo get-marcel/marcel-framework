@@ -22,6 +22,9 @@ class ReservedNamespacesSpec extends FunSuite:
   private val dslRoute = """(?:GET|POST|PUT|PATCH|DELETE) -> Root\s*/\s*"([^"]+)"""".r
   private val prefixRoute = """renderString\.startsWith\("/([^"/]+)/""".r
 
+  /** Crawlers look for these at the app's base, whatever the app routes. */
+  private val crawlerFiles = Set("robots.txt", "sitemap.xml")
+
   private def firstSegment(path: String): String = Routes.splitPath(path).head
 
   private def sourceMatches(pattern: Regex): Set[String] =
@@ -46,10 +49,10 @@ class ReservedNamespacesSpec extends FunSuite:
       handlerNamespaces ++ sourceMatches(prefixRoute) ++
         AuthPageAsset.values.map(asset => firstSegment(asset.requestPath)) +
         firstSegment(StoredFileRoute.Mount) + ShellAsset.Directory
-    assertEquals(served, ReservedNamespace.values.map(_.segment).toSet)
+    assertEquals(served, ReservedNamespace.values.map(_.segment).toSet ++ crawlerFiles)
 
-  test("only auth pages, webhook handlers and app assets live outside /__marcel"):
-    assertEquals(handlerNamespaces, Set("__marcel", "webhooks"))
+  test("only auth pages, webhook handlers, app assets and crawler files live outside /__marcel"):
+    assertEquals(handlerNamespaces, Set("__marcel", "webhooks") ++ crawlerFiles)
     assertEquals(sourceMatches(prefixRoute), Set("assets"))
     assertEquals(
       AuthPageAsset.values.toList.groupMapReduce(_.context)(asset =>

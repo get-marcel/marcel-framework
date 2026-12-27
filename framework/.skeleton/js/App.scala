@@ -51,6 +51,8 @@ object App extends MarcelTyrianApp[App.Page, App.PageMsg, Unit, Nothing, Schema,
 
   def routes = AppRoutes.table
 
+  override def publicPages: marcel.routes.PublicPages = AppPublicPages.all
+
   // `viewer` says whether someone is logged in; pass it down so pages can adapt
   // ("Sign in" vs "My account") and use `CommandSpec.canRun(args, viewer.actor, db, authContext)`
   // for button visibility/disabled states.

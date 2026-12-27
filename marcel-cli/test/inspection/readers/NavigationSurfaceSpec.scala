@@ -82,7 +82,7 @@ object AppShell:
       Page.OrderDetail(orderId, OrderDetailPage.init(orderId))
     ) { case Page.OrderDetail(orderId, _) => orderId },
     // Route.static("/comentada")(Page.Home(HomePage.init))
-    Route[Page.Row]("/linha" / entity[Game] / "n" / arg[Int])((game, n) =>
+    Route[Page.Row](AppPaths.row)((game, n) =>
       Page.Row(RefTo(game.id), n, RowPage.init(game, n))
     ) { case Page.Row(game, n, _) => (game, n) }
       .onMissing((game, n) => Page.Missing(MissingPage.init)),
@@ -93,8 +93,18 @@ object AppShell:
     Route[Page.Item]("/itens" / arg[String]) { val suffix = ""; id => Page.Item(id + suffix, ItemPage.init(id)) } {
       case Page.Item(id, _) => id
     },
-    Route.static[Page.Home]("/")(Page.Home(HomePage.init))
+    Route.static[Page.Home](AppPaths.home)(Page.Home(HomePage.init))
   )
+"""
+
+  private val pathsSource =
+    """package app
+
+import marcel.routes.*
+
+object AppPaths:
+  transparent inline def home = "/"
+  transparent inline def row = "/linha" / entity[Game] / "n" / arg[Int]
 """
 
   private val helperSource =
@@ -117,6 +127,7 @@ object RouteHelpers:
     AppWorkspace.inspect("marcel-navigation-surface", Platform.ScalaJs)(
       "shared/access.scala" -> AppWorkspace.accessStub,
       "shared/routes.scala" -> AppWorkspace.routesStub,
+      "shared/AppPaths.scala" -> pathsSource,
       "js/Helpers.scala" -> helperSource,
       "js/App.scala" -> appSource
     )

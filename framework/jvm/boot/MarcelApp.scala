@@ -5,6 +5,7 @@ import marcel.entity.SchemaEntities
 import marcel.evolution.*
 import marcel.handlers.*
 import marcel.policy.*
+import marcel.routes.PublicPages
 import marcel.rules.*
 import marcel.server.*
 import marcel.webhooks.*
@@ -235,6 +236,12 @@ trait MarcelApp[S, AuthContext, CPorts, EPorts, H <: Tuple](using
     */
   def copy: marcel.i18n.CopyCatalog = marcel.i18n.CopyCatalog.empty
 
+  /** The pages search engines and link previews may show, from `shared/AppPublicPages.scala`. The
+    * server puts each page's title, description and image in its HTML and serves `robots.txt` and
+    * `sitemap.xml`. With none declared, it does none of that.
+    */
+  def publicPages: PublicPages = PublicPages.none
+
   /** Runtime options assembled from the fields above plus the entity list summoned from the schema
     * type. `lazy val` so it's a stable concrete value — callers holding a `MarcelApp[?, ?, ?, ?]`
     * can read it without re-running the entities macro at an erased type.
@@ -292,6 +299,7 @@ trait MarcelApp[S, AuthContext, CPorts, EPorts, H <: Tuple](using
       presenceTimeout = presenceTimeout.max(15.seconds).min(5.minutes),
       locales = locales,
       sourceCopy = copy,
+      publicPages = publicPages,
       // For direct runs only: `AppRunner` replaces it with the env's backend.
       fileStorage = fileStorageRoot.map(root => marcel.effects.LocalFileStorage(root))
     )

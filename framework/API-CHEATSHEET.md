@@ -75,9 +75,9 @@ Declares: GroupKey, CompiledInvariant, InvariantEntry, InvariantSet, Invariant, 
 
 ## `framework/api-cheatsheet/pages.md`
 Page wiring: MarcelTyrianApp, PageModel, PageEffect, routes and links, handles, UI messages
-Sources: `js/shell/MarcelTyrianApp.scala`, `js/page/PageModel.scala`, `js/page/PageEffect.scala`, `js/page/Link.scala`, `js/platform/StoredFileRefPlatform.scala`, `js/page/DownloadFile.scala`, `shared/routes/urlRoutes.scala`, `js/page/ActionHandle.scala`, `js/page/QueryHandle.scala`, `js/page/Live.scala`, `js/page/ConfirmedCommand.scala`, `js/shell/AppViewMsg.scala`
+Sources: `js/shell/MarcelTyrianApp.scala`, `js/page/PageModel.scala`, `js/page/PageEffect.scala`, `js/page/Link.scala`, `js/platform/StoredFileRefPlatform.scala`, `js/page/DownloadFile.scala`, `shared/routes/urlRoutes.scala`, `shared/routes/PublicPages.scala`, `js/page/ActionHandle.scala`, `js/page/QueryHandle.scala`, `js/page/Live.scala`, `js/page/ConfirmedCommand.scala`, `js/shell/AppViewMsg.scala`
 Import: `import marcel.shell.*`, `import marcel.page.*`, `import marcel.entity.*`, `import marcel.routes.*`
-Declares: MarcelTyrianApp, PageModel, PageEffect, LinkTarget, NavigationTarget, Link, NavLink, TextMediaType, BinaryMediaType, DownloadContent, DownloadFile, UrlArg, HoleSpec, Pattern1, Pattern2, Pattern3, InternalUrl, PageCase, RouteEntry, Route, RouteFor, Route0, ParameterizedRoute, Route1, Route2, Route3, Routes, ActionHandle, QueryHandle, Live, ConfirmedCommand, AppViewMsg
+Declares: MarcelTyrianApp, PageModel, PageEffect, LinkTarget, NavigationTarget, Link, NavLink, TextMediaType, BinaryMediaType, DownloadContent, DownloadFile, UrlArg, HoleSpec, Pattern1, Pattern2, Pattern3, InternalUrl, PageCase, RouteEntry, Route, RouteFor, Route0, ParameterizedRoute, Route1, Route2, Route3, Routes, PageText, PageImage, PageInfo, PageSubject, DescribedPage, PublicPages, ActionHandle, QueryHandle, Live, ConfirmedCommand, AppViewMsg
 
 ## `framework/api-cheatsheet/ui.md`
 marcel.ui components: buttons, inputs, command palette, charts, layout

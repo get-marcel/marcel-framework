@@ -182,6 +182,7 @@ class AuthorizedClientViewSpec extends FunSuite:
       pendingProtectedPage = None,
       pendingRoute = None,
       bootUrl = "http://app.test/",
+      tabTitle = None,
       pageEpoch = 0,
       notFound = None,
       error = None,
