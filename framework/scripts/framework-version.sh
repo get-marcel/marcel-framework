@@ -9,7 +9,7 @@ IVY2_HOME="${MARCEL_IVY2_HOME:-$HOME/.ivy2}"
 VENDOR_DIR="$FRAMEWORK_DIR/vendor"
 
 # Paths, relative to framework/, whose content decides the framework version.
-INPUTS=(../project ../.jvmopts shared jvm js app-project vendor
+INPUTS=(../project ../.jvmopts shared jvm js views app-project vendor
   .skeleton/tailwind.config.js scripts/framework-version.sh)
 
 usage() {
@@ -134,7 +134,7 @@ local_publication_is_complete() {
   local -a jars
   jars=()
   while IFS= read -r jar; do jars+=("$jar"); done < <(published_jars --local "$version")
-  [ "${#jars[@]}" -eq 2 ] || return 1
+  [ "${#jars[@]}" -eq 3 ] || return 1
   for jar in "${jars[@]}"; do
     version_dir="$(dirname "$(dirname "$jar")")"
     [ -f "$version_dir/ivys/ivy.xml" ] || return 1
@@ -145,7 +145,7 @@ local_publication_is_complete() {
 
 repository_publication_is_complete() {
   local kind="$1" version="$2" repository="$3" artifact base
-  for artifact in marcel-framework_3 marcel-framework_sjs1_3; do
+  for artifact in marcel-framework_3 marcel-framework_sjs1_3 marcel-framework-views_3; do
     base="$repository/dev/marcel/$artifact/$version/$artifact-$version"
     [ -f "$base.pom" ] || return 1
     [ -f "$base.jar" ] || return 1
@@ -213,7 +213,7 @@ publish_framework() {
   MARCEL_SBT_BATCH=1 run_sbt frameworkPublish "$version" "$dir" "${publish_target[@]}" >&2
   jars=()
   while IFS= read -r jar; do jars+=("$jar"); done < <(published_jars "$destination" "$version")
-  [ "${#jars[@]}" -eq 2 ] || die "expected a jvm and a js jar for $version, found ${#jars[@]}"
+  [ "${#jars[@]}" -eq 3 ] || die "expected a jvm, a js and a views jar for $version, found ${#jars[@]}"
   for jar in "${jars[@]}"; do verify_jar "$kind" "$jar"; done
   echo "$version"
 }

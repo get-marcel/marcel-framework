@@ -6,14 +6,15 @@
   `web/theme-presets.css`) use its theme values.
 - `framework/jvm/resources/marcel-ui/runtime.js` bundles
   [tailwind-merge](https://github.com/dcastil/tailwind-merge) 2.6.0, which
-  contains code from [clsx](https://github.com/lukeed/clsx).
+  contains code from [clsx](https://github.com/lukeed/clsx). The `class-groups.json`
+  beside it and `framework/views/ClassMerge.scala` derive from tailwind-merge too.
 - `framework/vendor` holds builds of
   [scala-js-snabbdom](https://github.com/felipehummel/scala-js-snabbdom),
   Copyright 2022 buntec, under the
   [Apache License 2.0](https://www.apache.org/licenses/LICENSE-2.0). It is a port
-  of [Snabbdom](https://github.com/snabbdom/snabbdom). Version 0.4.1-marcel.1 is
-  modified by `framework/vendor/snabbdom-preserve-live-value.patch`. The license
-  text is in `LICENSES/Apache-2.0.txt`, in the repository and in the SDK.
+  of [Snabbdom](https://github.com/snabbdom/snabbdom). The versions named
+  0.4.1-marcel are modified by the patches in `framework/vendor`. The license text
+  is in `LICENSES/Apache-2.0.txt`, in the repository and in the SDK.
 - `THIRD-PARTY-LIBRARIES.txt`, under `META-INF/marcel-framework` in the framework
   jars, holds the notices of the Maven libraries.
 - In the source repository only, `.agents/skills/THIRD-PARTY-NOTICES.md` covers

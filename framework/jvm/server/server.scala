@@ -830,7 +830,8 @@ object MarcelServer:
         marcel.i18n.Locales.frameworkDefault
       ),
       servedIndex: ServedIndex,
-      publicSite: Option[PublicSite] = None
+      publicSite: Option[PublicSite] = None,
+      serverPages: Option[ServerPages] = None
   ): HttpRoutes[IO] =
     val dependencies = RouteDependencies(
       runtime,
@@ -848,6 +849,7 @@ object MarcelServer:
       i18n,
       servedIndex,
       publicSite,
+      serverPages,
       WebhookGetHandshake(runtime)
     )
     contractRoutes(dependencies) <+>
@@ -880,6 +882,7 @@ object MarcelServer:
       i18n: I18nCatalogs,
       servedIndex: ServedIndex,
       publicSite: Option[PublicSite],
+      serverPages: Option[ServerPages],
       handshakeWebhook: WebhookGetHandshake
   ):
     val authorizedProjection =
@@ -1078,34 +1081,34 @@ object MarcelServer:
       .flatMap(
         _.fold(NotFound())(index =>
           page
-            .fold(IO.pure(index))(describedIndex(req, index, _, dependencies))
-            .flatMap(withServerHtml(req, _, dependencies))
+            .fold(IO.pure(index))(publicIndex(req, index, _, dependencies))
             .flatMap(
               revalidated(req, _, `Content-Type`(MediaType.text.html, Charset.`UTF-8`))
             )
         )
       )
 
-  private def withServerHtml[A](
+  private def publicIndex[A](
       req: Request[IO],
       index: RevisedBody,
+      page: PublicSite#Page,
       dependencies: RouteDependencies[A]
   ): IO[RevisedBody] =
     import dependencies.*
-    ServerPages.load.fold(IO.pure(index))(pages =>
-      runtime.publishedState
-        .map(state =>
-          RevisedBody.of(
+    describedIndex(req, index, page, dependencies).flatMap(described =>
+      serverPages.fold(IO.pure(described))(pages =>
+        runtime.publishedState
+          .flatMap(state =>
             pages.writeInto(
-              index.body,
-              req.uri.path.renderString.stripPrefix("/"),
+              described.body,
+              page.path,
+              state,
               readPolicy.viewerRows(None, state.db, appDefs),
-              requestMessages(req, i18n),
-              key => runtime.runLiveQuery(key, None, state.db).toOption
+              requestMessages(req, i18n)
             )
           )
-        )
-        .handleErrorWith(error => IO(error.printStackTrace()).as(index))
+          .map(RevisedBody.of)
+      )
     )
 
   private def describedIndex[A](
@@ -2975,6 +2978,8 @@ object MarcelServer:
             s"duration_ms=${(emberT0 - runtimeT1).toMillis}"
         )
       )
+      publicSite = PublicSite.of(opts.publicPages, opts.appPublicUrl)
+      serverPages <- publicSite.fold(Resource.pure(None))(_ => ServerPages.packaged(opts.name))
       server <- EmberServerBuilder
         .default[IO]
         .withHost(host)
@@ -3021,7 +3026,8 @@ object MarcelServer:
                       Some(presenceChannel),
                       i18nCatalogs,
                       servedIndex,
-                      PublicSite.of(opts.publicPages, opts.appPublicUrl)
+                      publicSite,
+                      serverPages
                     )
                 )
               )

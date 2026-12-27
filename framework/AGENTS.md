@@ -149,6 +149,12 @@ imports.
   no DOM of its own. An app writes them under `js/widgets/` and `js/ports/`;
   everywhere else under `js/` sees only Scala values, which `marcel app
   verify` enforces (`marcel-cli/AGENTS.md`).
+- **`framework/views/`**: what replaces the browser on the server. The
+  `frameworkViews` module compiles it with all of `framework/js/` except
+  `js/platform/`, for the JVM, so the server can write a public page's HTML with
+  the app's own views (`docs/adr/0004-server-written-pages.md`). View code outside
+  `js/platform/` therefore compiles for both: ask `PageHost` before touching the
+  document, and keep state that one render changes in a `PageLocal`.
 - `framework/APP-CODER-AGENTS.md` — reference + skill router for the Coder.
   `framework/.skeleton/` — template copied to every new app, with
   `.agents/skills/` (auto-discovered skills).

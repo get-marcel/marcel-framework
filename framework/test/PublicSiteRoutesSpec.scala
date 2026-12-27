@@ -163,6 +163,13 @@ class PublicSiteRoutesSpec extends CatsEffectSuite:
     )
 
   private def app(declared: PublicPages, recipes: Recipe*): Resource[IO, HttpApp[IO]] =
+    appWith(None, declared, recipes*)
+
+  private def appWith(
+      views: Option[IO[PublicPageViews]],
+      declared: PublicPages,
+      recipes: Recipe*
+  ): Resource[IO, HttpApp[IO]] =
     for
       logPath <- Resource.eval(IO(JFiles.createTempFile("public-site-spec-", ".db")))
       authConfig = AuthConfig(secret = secret)
@@ -177,7 +184,7 @@ class PublicSiteRoutesSpec extends CatsEffectSuite:
           webDir.resolve("index.html"),
           """<!doctype html><html><head><title>Cookbook</title>
             |<meta name="description" content="App"><meta property="og:image" content="/old.png">
-            |</head><body><script src="app.js"></script></body></html>""".stripMargin
+            |</head><body><div id="root"></div><script src="app.js"></script></body></html>""".stripMargin
         )
         webDir
       })
@@ -194,6 +201,7 @@ class PublicSiteRoutesSpec extends CatsEffectSuite:
         )
       )
       ws <- Resource.eval(WebSocketBuilder2[IO])
+      serverPages <- views.traverse(ServerPages.of(None, _))
     yield AuthMiddleware(authConfig, runtime.currentDb)(
       MarcelServer.routes(
         runtime,
@@ -207,7 +215,8 @@ class PublicSiteRoutesSpec extends CatsEffectSuite:
         webDir = fs2.io.file.Path.fromNioPath(webDir),
         ws = ws,
         servedIndex = ServedIndex.Source(webDir, publicUrl),
-        publicSite = PublicSite.of(declared, publicUrl)
+        publicSite = PublicSite.of(declared, publicUrl),
+        serverPages = serverPages
       )
     ).orNotFound
 
@@ -324,6 +333,30 @@ class PublicSiteRoutesSpec extends CatsEffectSuite:
           assertEquals((status, Jsoup.parse(body).title), (Status.Ok, "Cookbook"))
       }
     }
+
+  private def rootAt(app: HttpApp[IO], path: String): IO[String] =
+    get(app, Uri.unsafeFromString(path), Some("text/html")).map { (status, body) =>
+      assertEquals(status, Status.Ok)
+      Jsoup.parse(body).select("body > div#root").text
+    }
+
+  test("a described page arrives with its content, from rows an anonymous visitor may read"):
+    val open = recipe("01980000-0000-7000-8000-000000000001", "Bread")
+    val hidden = recipe("01980000-0000-7000-8000-000000000002", "Mine", "secret")
+    appWith(Some(IO.pure(RecipeViews)), pages, open, hidden).use { app =>
+      List(s"/shown/${open.id.value}", s"/shown/${hidden.id.value}", "/years/2026", "/other")
+        .traverse(rootAt(app, _))
+        .assertEquals(List("Bread", "", "Year 2026", ""))
+    }
+
+  test("a page the server cannot write still loads the app"):
+    val unloadable = IO.raiseError[PublicPageViews](RuntimeException("no views"))
+    for
+      thrown <- appWith(Some(IO.pure(RecipeViews)), pages).use(app =>
+        List("/years/0", "/years/1", "/years/2", "/years/3").traverse(rootAt(app, _))
+      )
+      unloaded <- appWith(Some(unloadable), pages).use(rootAt(_, "/years/3"))
+    yield assertEquals((thrown, unloaded), (List("", "", "", "Year 3"), ""))
 
   test("robots.txt names the sitemap; an app without public pages serves neither"):
     for

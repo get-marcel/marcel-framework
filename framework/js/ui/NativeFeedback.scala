@@ -3,6 +3,7 @@ package marcel.ui
 import io.circe.{Codec, Decoder, Encoder}
 import marcel.interop.{ImperativeWidget, WidgetCodecs, WidgetData, WidgetTagName}
 import marcel.i18n.t
+import marcel.platform.PageHost
 import marcel.ui.Internal.{
   ValidatedControl,
   form,
@@ -328,7 +329,7 @@ private[ui] object NativeFeedback:
 
   // Tyrian patches the control, so the element must leave it in place.
   def around[M](control: Html[M], props: NativeFeedbackProps, isPeer: Boolean): Html[M] =
-    if hasRegistry then defined
+    if PageHost.hasElementRegistry then defined
     Tag(
       tag.value,
       List(
@@ -342,12 +343,6 @@ private[ui] object NativeFeedback:
   // customElements.define accepts each tag once.
   private lazy val defined: Unit =
     ImperativeWidget.define(tag, js.constructorOf[NativeFeedbackWidget])
-
-  // Node has no registry, so its markup stays an inert tag.
-  def hasRegistry: Boolean =
-    ImperativeWidget.isBrowser &&
-      js.typeOf(js.Dynamic.global.window) != "undefined" &&
-      !js.isUndefined(dom.window.customElements)
 
 private[ui] final class NativeAcceptanceWidget extends ImperativeWidget[String, Unit]:
   // A scheduled DOM callback can outlive the draft that armed it.
@@ -406,7 +401,7 @@ private[ui] object NativeAcceptance:
   ImperativeWidget.registerCodecs(tag, WidgetCodecs(getClass.getName, draftCodec, unitCodec))
 
   def watch[M](draft: String, onAccepted: => M): Html[M] =
-    if NativeFeedback.hasRegistry then defined
+    if PageHost.hasElementRegistry then defined
     Tag(
       tag.value,
       List(

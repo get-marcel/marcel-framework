@@ -21,9 +21,14 @@ lazy val frameworkJS = project
   .enablePlugins(ScalaJSPlugin)
   .settings(frameworkJsSettings)
 
+lazy val frameworkViews = project
+  .in(file("framework/views"))
+  .dependsOn(frameworkJVM)
+  .settings(frameworkViewsSettings)
+
 lazy val frameworkTests = project
   .in(file("framework/test"))
-  .dependsOn(frameworkJVM)
+  .dependsOn(frameworkJVM, frameworkViews)
   .settings(
     scalacOptions ++= strictOptions,
     flatLayout(
@@ -52,6 +57,8 @@ lazy val pageModelNavigationBrowser =
 lazy val nativeInputFeedbackBrowser =
   browserFixture("nativeInputFeedbackBrowser", "native-input-feedback-browser")
 
+lazy val serverPageBrowser = browserFixture("serverPageBrowser", "server-page-browser")
+
 lazy val scalaComplexity =
   project.in(file("scripts/complexity")).settings(scalaComplexitySettings)
 
@@ -79,11 +86,13 @@ lazy val root = project
   .aggregate(
     frameworkJVM,
     frameworkJS,
+    frameworkViews,
     frameworkTests,
     marcelCli,
     contractsGenerator,
     pageModelNavigationBrowser,
     nativeInputFeedbackBrowser,
+    serverPageBrowser,
     scalaComplexity,
     coverageReport,
     skillBlocks

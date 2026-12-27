@@ -319,7 +319,15 @@ jobs:
           "$marcel" new "$RUNNER_TEMP/fresh-app"
           # The image runs as another user and must still read this file.
           chmod 600 "$RUNNER_TEMP/fresh-app/web/i18n/pt-BR.json"
+          cp "$RUNNER_TEMP/fresh-app/shared/AppPublicPages.scala" "$RUNNER_TEMP/AppPublicPages.scala"
+          cat > "$RUNNER_TEMP/fresh-app/shared/AppPublicPages.scala" <<'EOF'
+          package app
+          import marcel.routes.*
+          object AppPublicPages:
+            val all: PublicPages = PublicPages(DescribedPage("/")(PageInfo("Home", "The first page")))
+          EOF
           "$marcel" build --workspace "$RUNNER_TEMP/fresh-app" --image fresh-app
+          cp "$RUNNER_TEMP/AppPublicPages.scala" "$RUNNER_TEMP/fresh-app/shared/AppPublicPages.scala"
           unzip -l "$RUNNER_TEMP/fresh-app/dist/app.jar" META-INF/marcel-framework/LICENSE
           test -s "$RUNNER_TEMP/fresh-app/dist/web/assets/third-party-libraries.txt"
           head -c 200 "$RUNNER_TEMP/fresh-app/dist/web/app.js" | grep -q FSL-1.1-ALv2
@@ -328,6 +336,8 @@ jobs:
             -e MARCEL_AUTH_SECRET="$(openssl rand -base64 32)" fresh-app
           curl -fsS --retry 30 --retry-delay 1 --retry-all-errors -o /dev/null \
             http://localhost:8080/ || { docker logs fresh-app; exit 1; }
+          curl -fsS -H 'Accept: text/html' http://localhost:8080/ | grep -c data-marcel-server-page \
+            || { docker logs fresh-app; exit 1; }
           curl -fsS http://localhost:8080/assets/third-party-libraries.txt | grep -c org.typelevel:cats-core
 
       - name: run the app with marcel dev and update it on a save

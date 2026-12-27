@@ -37,9 +37,10 @@ private[marcel] object AbortingPost:
         IO(new dom.AbortController()).flatMap { controller =>
           IO(js.timers.setTimeout(remaining.millis)(controller.abort()))
             .bracket(_ =>
-              IO.fromPromise(IO(fetch(url, request(json, controller.signal))))
+              IO.fromFuture(IO(fetch(url, request(json, controller.signal)).toFuture))
                 .flatMap(response =>
-                  IO.fromPromise(IO(response.text())).map(Reply.Answered(response.status, _))
+                  IO.fromFuture(IO(response.text().toFuture))
+                    .map(Reply.Answered(response.status, _))
                 )
             )(timer => IO(js.timers.clearTimeout(timer)))
             .attempt

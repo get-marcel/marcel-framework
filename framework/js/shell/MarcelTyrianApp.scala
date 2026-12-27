@@ -251,7 +251,7 @@ abstract class MarcelTyrianApp[Page[+_], PageMsg, AppState, AppMsg, S, AuthConte
   /** The live presence view for the current render — pages read `App.connections.isOnline(ref)`.
     * Backed by the shell model's `presenceOnline` set, mirrored into `PresenceRuntime` by
     * `displayDb` (the single page-facing gateway) before any page view/update runs, exactly as
-    * `SliceRuntime.sync` mirrors slice covering.
+    * `ClientSlices.sync` mirrors slice covering.
     */
   final def connections: Connections = new Connections(PresenceRuntime.current)
 
@@ -684,7 +684,7 @@ abstract class MarcelTyrianApp[Page[+_], PageMsg, AppState, AppMsg, S, AuthConte
     val sync = ClientSync
       .transition(model.sync, model.sync.session, ClientSync.Event.SessionChanged(identity))
       .state
-    SliceRuntime.reset(sync.session)
+    ClientSlices.reset(sync.session)
     LiveQueryRuntime.reset(sync.session)
     val reset = model.copy(
       sync = sync,
@@ -724,7 +724,7 @@ abstract class MarcelTyrianApp[Page[+_], PageMsg, AppState, AppMsg, S, AuthConte
       model: Model[AppPage, AppState, AuthContext],
       covers: CoverState
   ): Unit =
-    SliceRuntime.sync(model.sync, covers)
+    ClientSlices.sync(model.sync, covers)
     LiveQueryRuntime.sync(model.sync.session, model.sync.watchedKeys, model.sync.liveValues)
     PresenceRuntime.sync(model.presenceOnline)
 
@@ -924,7 +924,7 @@ abstract class MarcelTyrianApp[Page[+_], PageMsg, AppState, AppMsg, S, AuthConte
       i18nReady = openingI18n.isDefined,
       sessionLifecycle = SessionLifecycle.Active()
     )
-    SliceRuntime.reset(empty.sync.session)
+    ClientSlices.reset(empty.sync.session)
     LiveQueryRuntime.reset(empty.sync.session)
     val pageEntry = enterPage(empty, initialPage, navigation = None)
     val (connecting, initialNetwork) = interpretLinkEffects(pageEntry.model, link.effects)
@@ -1610,76 +1610,64 @@ abstract class MarcelTyrianApp[Page[+_], PageMsg, AppState, AppMsg, S, AuthConte
   ): Html[Msg[PageMsg, AppMsg, AuthContext, AppPage]] =
     if !isServerPage || !model.sessionLifecycle.isActive then renderClient(model)
     else if !gateOpen(model) then holdServerPage
-    else
-      // Reading records what is missing, so the sync asks for it while we hold.
-      var view: Html[Msg[PageMsg, AppMsg, AuthContext, AppPage]] = holdServerPage
-      val isPending = SliceRuntime.isPendingAfter { view = renderClient(model) }
-      if isPending || LiveQueryRuntime.unansweredReads.nonEmpty then holdServerPage else view
+    else ClientSlices.settled(renderClient(model)).getOrElse(holdServerPage)
 
   private def isServerPage: Boolean =
-    window.document.querySelector(s"[${ServerHtml.AdoptAttribute}]") != null
+    PageHost.hasDocument &&
+      window.document.querySelector(s"[${ServerHtml.AdoptAttribute}]") != null
 
-  // The patched virtual DOM leaves the server's page alone while it sees this.
   private def holdServerPage: Html[Nothing] = div(attribute(ServerHtml.HoldAttribute, ""))()
 
-  /** Prototype: the page at `pagePath` as an anonymous visitor sees it, or `None` when that page
-    * needs a sign-in or does not exist. Runs on the server's JVM.
+  /** The page at `pagePath` as an anonymous visitor first sees it, for the server to write. `None`
+    * when no such page exists, it needs a sign-in, or it reads a live query.
     */
-  private[marcel] def serverHtml(
+  private[marcel] def publicPageHtml(
       pagePath: String,
       rows: RawDb,
-      viewer: AuthorizedViewer[Any],
-      messages: Messages,
-      answer: LiveQueryKey => Option[Json]
-  ): Option[String] = I18n.synchronized {
+      visitor: AuthorizedViewer[?],
+      messages: Messages
+  ): Option[String] =
     I18n.installSource(copy)
     I18n.install(messages)
+    val session = ClientSync.SessionGeneration(0)
+    LiveQueryRuntime.reset(session)
     val db = CommittedState(rows, EventId("0"), None).db.as[S]
-    val authContext = viewer.authContext.asInstanceOf[AuthContext]
-    routes
-      .matchUrlWithRoot(pagePath, initialPage)
-      .toOption
-      .filterNot(_.requiresLogin)
-      .flatMap(_.resolve(rows).toOption)
-      .map { page =>
-        def content = viewPublic(
-          page.asInstanceOf[AppPage & PublicPage],
-          initialAppState,
-          db,
-          Viewer.Anonymous,
-          authContext
-        ).map(AppViewMsg.Page(_))
-        def framed = viewApp(
-          initialAppState,
-          db,
-          Viewer.Anonymous,
-          authContext,
-          routes.destinationOf(page),
-          content
-        )
-        val session = ClientSync.SessionGeneration(0)
-        @scala.annotation.tailrec
-        def answered(
-            values: Map[LiveQueryKey, ClientSync.LiveValue],
-            passesLeft: Int
-        ): Html[AppViewMsg[PageMsg, AppMsg]] =
-          LiveQueryRuntime.reset(session)
-          LiveQueryRuntime.sync(session, Set.empty, values)
-          val view = LiveQueryRuntime.pass(framed)
-          val found = LiveQueryRuntime.unansweredReads.toList
-            .flatMap(key => answer(key).map(key -> ClientSync.LiveValue.Ready(_)))
-          if found.isEmpty || passesLeft == 0 then view
-          else answered(values ++ found, passesLeft - 1)
-        val toaster = Toaster[AppViewMsg[PageMsg, AppMsg]](
-          Nil,
-          _ => throw IllegalStateException("the server delivers no events"),
-          toasterSide
-        )
-        ServerHtml.root(
-          shellFrame(Html.empty, Nil, Html.empty, answered(Map.empty, passesLeft = 3), toaster)
-        )
-      }
-  }
+    // The app's own AppMain and App name one AuthContext type.
+    val authContext = visitor.authContext.asInstanceOf[AuthContext]
+    for
+      matched <- routes.matchUrlWithRoot(pagePath, initialPage).toOption
+      if !matched.requiresLogin
+      page <- matched.resolve(rows).toOption
+      view = LiveQueryRuntime.pass(anonymousView(page, db, authContext))
+      if LiveQueryRuntime.lastReadKeys.isEmpty
+    yield ServerHtml.page(view)
+
+  private def anonymousView(
+      page: AppPage,
+      db: TypedDb[S],
+      authContext: AuthContext
+  ): Tag[AppViewMsg[PageMsg, AppMsg]] =
+    val content = viewPublic(
+      page.asInstanceOf[AppPage & PublicPage],
+      initialAppState,
+      db,
+      Viewer.Anonymous,
+      authContext
+    ).map(AppViewMsg.Page(_))
+    val framed = viewApp(
+      initialAppState,
+      db,
+      Viewer.Anonymous,
+      authContext,
+      routes.destinationOf(page),
+      content
+    )
+    val toaster = Toaster[AppViewMsg[PageMsg, AppMsg]](
+      Nil,
+      _ => throw IllegalStateException("the server delivers no browser events"),
+      toasterSide
+    )
+    shellFrame(connecting = Html.empty, notice = Nil, banner = Html.empty, framed, toaster)
 
   // Fixed slots keep the page's child index, so overlays never recreate it.
   private def shellFrame[M](
@@ -1688,17 +1676,13 @@ abstract class MarcelTyrianApp[Page[+_], PageMsg, AppState, AppMsg, S, AuthConte
       banner: Html[M],
       page: Html[M],
       toaster: Html[M]
-  ): Html[M] =
-    div(
-      connecting,
+  ): Tag[M] =
+    val status =
       div(_class := "sr-only", attribute("role", "status"), attribute("aria-atomic", "true"))(
         notice*
       )
-        .setKey("marcel-connection-status"),
-      banner,
-      page,
-      toaster
-    )
+        .setKey("marcel-connection-status")
+    Tag("div", Nil, List(connecting, status, banner, page, toaster))
 
   private def renderClient(
       model: Model[AppPage, AppState, AuthContext]
@@ -1977,10 +1961,10 @@ abstract class MarcelTyrianApp[Page[+_], PageMsg, AppState, AppMsg, S, AuthConte
       )(emit =>
         IO {
           val listener = () => emit(Right(Msg.Session(session, Msg.DrainPageReads())))
-          SliceRuntime.listen(listener)
+          ClientSlices.listen(listener)
           listener
         }
-      )(listener => IO(SliceRuntime.unlisten(listener)))
+      )(listener => IO(ClientSlices.unlisten(listener)))
     val appSub: Sub[IO, Msg[PageMsg, AppMsg, AuthContext, AppPage]] =
       if gateOpen(model) then
         recoverSubscriptionHook("appSubscriptions"):
@@ -2430,7 +2414,7 @@ abstract class MarcelTyrianApp[Page[+_], PageMsg, AppState, AppMsg, S, AuthConte
       session: ClientSync.SessionGeneration
   ): Cmd[IO, Msg[PageMsg, AppMsg, AuthContext, AppPage]] =
     Cmd.Run(
-      IO(SliceRuntime.drain(session)),
+      IO(ClientSlices.drain(session)),
       drained => Msg.Session(session, Msg.PageReadsDrained(drained.misses, drained.unavailable))
     )
 

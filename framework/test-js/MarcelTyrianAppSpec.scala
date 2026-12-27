@@ -23,7 +23,6 @@ import marcel.sync.*
 import marcel.values.*
 import marcel.runtime.db.SyncCacheRepo
 import marcel.page.*
-import marcel.platform.*
 import marcel.runtime.*
 import marcel.shell.*
 import marcel.sync.ClientSync.SocketAttempt
@@ -1587,7 +1586,7 @@ class MarcelTyrianAppSpec extends FunSuite:
       .find(_.id == s"page-read-misses/${current.sync.session.value}")
       .get
       .asInstanceOf[Sub.Observe[IO, Any, ShellMsg]]
-    IO(SliceRuntime.reset(current.sync.session)) *>
+    IO(ClientSlices.reset(current.sync.session)) *>
       observe.observable
         .flatMap(listen =>
           listen(_.toOption.flatMap(observe.toMsg).foreach(msg => received = received :+ msg))
@@ -5526,15 +5525,15 @@ class MarcelTyrianAppSpec extends FunSuite:
       for
         current <- IO(model(actor = Some(ada)))
         _ = app.view(current)
-        _ = SliceRuntime.recordMiss(oldKey)
+        _ = ClientSlices.recordMiss(oldKey)
         delivered <- browser.execute(app.update(current)(Msg.DrainPageReads())._2)
-        _ = SliceRuntime.recordMiss(oldKey)
+        _ = ClientSlices.recordMiss(oldKey)
         delayed = app.update(current)(Msg.DrainPageReads())._2
         _ = browser.setIdentity("replacement")
         reset = app.update(current)(Msg.IdentityChanged())._1
         recovered = receiveSnapshot(app, reset)._1
         _ = app.view(recovered)
-        _ = SliceRuntime.recordMiss(newKey)
+        _ = ClientSlices.recordMiss(newKey)
         stale <- browser.execute(delayed)
         ignored = (delivered ++ stale).foldLeft(recovered)((state, message) =>
           app.update(state)(message)._1
@@ -5557,14 +5556,14 @@ class MarcelTyrianAppSpec extends FunSuite:
     BootBrowser.run(Some("user-ada")): browser =>
       for
         current <- IO(model(actor = Some(ada)))
-        _ = SliceRuntime.reset(current.sync.session)
+        _ = ClientSlices.reset(current.sync.session)
         _ = assert(render(app.view(current)).contains("hello Pending"))
         delivered <- browser.execute(app.update(current)(Msg.DrainPageReads())._2)
         demanded = delivered.foldLeft(current)((state, message) => app.update(state)(message)._1)
       yield
         assertEquals(demanded.sync.desired, Set[CoveringKey](key))
         assert(render(app.view(demanded)).contains("hello Pending"))
-        assertEquals(SliceRuntime.drain(demanded.sync.session).misses, Nil)
+        assertEquals(ClientSlices.drain(demanded.sync.session).misses, Nil)
 
   test("a history the server could not read renders absent with one notice"):
     val subjectDef = summon[EntityDef[NavigationSubject]]
@@ -5601,7 +5600,7 @@ class MarcelTyrianAppSpec extends FunSuite:
     def notices(current: ShellModel) =
       current.toasts.filter(_.title == t(FrameworkCopy.pageReadUnavailable))
     val current = holding(model(actor = Some(ada)))
-    SliceRuntime.reset(current.sync.session)
+    ClientSlices.reset(current.sync.session)
     val shown = render(app.view(current))
     val scenario = for
       noticed <- drained(current)
@@ -5611,7 +5610,7 @@ class MarcelTyrianAppSpec extends FunSuite:
       assert(shown.contains(s"hello Absent ${SliceOne.Found(NonEmptyList.one(created))}"), shown)
       assertEquals(notices(noticed).size, 1)
       assertEquals(again.toasts, noticed.toasts)
-      assertEquals(SliceRuntime.drain(again.sync.session), SliceRuntime.Drained(Nil, Map.empty))
+      assertEquals(ClientSlices.drain(again.sync.session), ClientSlices.Drained(Nil, Map.empty))
     scenario.unsafeToFuture()
 
   test("a page read that misses while the socket backs off is fetched over HTTP"):
@@ -5661,7 +5660,7 @@ class MarcelTyrianAppSpec extends FunSuite:
     )
     observeMisses(app) { (current, received) =>
       for
-        _ <- IO(keys.foreach(SliceRuntime.recordMiss))
+        _ <- IO(keys.foreach(ClientSlices.recordMiss))
         drains = received()
         _ = assertEquals(drains, List(Msg.Session(current.sync.session, Msg.DrainPageReads())))
         demands <- CmdHelper
@@ -6036,7 +6035,7 @@ class MarcelTyrianAppSpec extends FunSuite:
         Reachability.Unreachable(ServerLink.Cause.BrowserOffline)
       )
     )
-    SliceRuntime.reset(cold.sync.session)
+    ClientSlices.reset(cold.sync.session)
     val covers = CoverState(
       Set(
         CoveringKey.Latest(definition.name, 1),

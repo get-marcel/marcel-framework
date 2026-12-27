@@ -4,6 +4,7 @@ import cats.effect.IO
 import cats.effect.unsafe.implicits.global
 import io.circe.parser.decode
 import io.circe.{Codec, Json}
+import marcel.platform.PageHost
 import marcel.runtime.*
 import org.scalajs.dom
 import tyrian.Html.{_class, attribute}
@@ -143,9 +144,6 @@ private[marcel] final class WidgetCodecs[Props, WidgetEvent](
   def encodeEvent(widgetEvent: WidgetEvent): Json = eventCodec(widgetEvent)
 
 object ImperativeWidget:
-  // Prototype: these classes also run on the server's JVM.
-  private[marcel] val isBrowser: Boolean = System.getProperty("java.vm.name") == "Scala.js"
-
   private[marcel] val PropsAttribute = "props"
   private[marcel] val EventName = "marcel-widget-event"
 
@@ -211,7 +209,7 @@ abstract class Widget[W <: ImperativeWidget[?, ?]](using
         throw IllegalStateException(s"<${tag.value}> event does not decode: ${failure.getMessage}")
 
   private def ensureRegistered(): Unit =
-    if !isRegistered && ImperativeWidget.isBrowser then
+    if !isRegistered && PageHost.hasElementRegistry then
       ImperativeWidget.define(tag, constructorTag.constructor)
       isRegistered = true
 

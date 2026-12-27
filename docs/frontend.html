@@ -141,7 +141,9 @@ with a title, a description and an optional image computed from the row the URL 
 reads that row as an anonymous visitor and writes the result into the HTML, so search engines and
 link previews get it without running JavaScript; it also serves <code>sitemap.xml</code> and
 <code>robots.txt</code> from the same list. The browser changes the tab title from the same
-declaration as pages change. The content of the page is still drawn by the browser.
+declaration as pages change. A published app also sends the content of
+these pages as HTML, drawn by the page's own view, and the browser takes that HTML over once the app
+has started. A page whose first view reads a live query is still drawn by the browser alone.
 <code>marcel app verify</code> refuses a listed address that has no route, that requires login, that
 an earlier address already takes, or that would also describe another route's URLs
 (<code>PUBLIC_PAGE_ROUTE_MISMATCH</code>).

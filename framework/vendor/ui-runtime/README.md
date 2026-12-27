@@ -6,7 +6,10 @@ colors and shadow colors remain independent. Named `animate-*` utilities replace
 other animation utilities.
 
 Run `npm ci && npm run build` here to regenerate the committed classic bundle at
-`../../jvm/resources/marcel-ui/runtime.js`. Installed `node_modules` are excluded
+`../../jvm/resources/marcel-ui/runtime.js`, and with it `class-groups.json` beside
+the bundle and `../../test/resources/class-merge-samples.json`. The server merges
+classes with `../../views/ClassMerge.scala`, which reads those groups;
+`ClassMergeSpec` compares it with what the bundle answers for the samples. Installed `node_modules` are excluded
 from framework identity. Application builds need no
 npm installation. CI runs `npm run check` against the pinned source.
 

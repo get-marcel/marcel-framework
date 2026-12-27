@@ -69,6 +69,10 @@ mkdir -p "$STAGE/data"
     --platform jvm --main-class marcel.server.AppRunner --assembly --preamble=false -o data/app.jar -f \
     --suppress-directives-in-multiple-files-warning )
 
+log "views for the server (public pages arrive with their HTML)"
+bash infra/package-views.sh "$STAGE" "$STAGE/data/app.jar" \
+  || log "WARNING: the views do not run on the server, so browsers draw every page"
+
 # Validate after assembly; the copy manifest lives inside the jar.
 log "i18n check (against the packaged jar)"
 MARCEL_CONTRACT_SCHEMA="$REPO/framework/contract/app-contract.schema.json" \

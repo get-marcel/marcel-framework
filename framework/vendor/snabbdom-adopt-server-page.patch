@@ -1,0 +1,190 @@
+diff --git a/snabbdom/src/main/scala/snabbdom/adopt.scala b/snabbdom/src/main/scala/snabbdom/adopt.scala
+new file mode 100644
+index 0000000..1f1c727
+--- /dev/null
++++ b/snabbdom/src/main/scala/snabbdom/adopt.scala
+@@ -0,0 +1,165 @@
++package snabbdom
++
++import org.scalajs.dom
++
++/** Pairs the HTML that a server wrote with the vnode that describes it, so the
++  * first patch changes only what differs. A node that does not match its vnode
++  * is described by its own markup, and the patch replaces it.
++  */
++private[snabbdom] object adopt {
++
++  private val AdoptAttribute = "data-marcel-server-page"
++  private val HoldAttribute = "data-marcel-hold"
++  private val AdoptedEvent = "marcel:page-adopted"
++
++  def isHeld(vnode: VNode): Boolean = vnode match {
++    case VNode.Element(_, data, _) => data.attrs.contains(HoldAttribute)
++    case _                         => false
++  }
++
++  def isServerPage(vnode: PatchedVNode): Boolean = vnode.node match {
++    case root: dom.Element => root.hasAttribute(AdoptAttribute)
++    case _                 => false
++  }
++
++  /** Runs `patch` on the server's page and gives back what the visitor entered
++    * while no listener could hear it.
++    */
++  def apply(root: dom.Node, vnode: VNode)(
++      patch: PatchedVNode => PatchedVNode
++  ): PatchedVNode = {
++    val entries = visitorEntries(root)
++    val patched = patch(paired(root, vnode))
++    entries.foreach(_.apply())
++    dom.document.dispatchEvent(new dom.Event(AdoptedEvent))
++    patched
++  }
++
++  private def paired(node: dom.Node, vnode: VNode): PatchedVNode =
++    (node, vnode) match {
++      case (text: dom.Text, _: VNode.Text) => PatchedVNode.Text(text.data, text)
++      case (elm: dom.Element, VNode.Element(sel, data, children))
++          if Selector.parse(sel).tag.equalsIgnoreCase(elm.tagName) =>
++        val rawHtml = data.props.get("innerHTML").filter(_ == elm.innerHTML)
++        val written = data.copy(
++          attrs = writtenAttributes(elm, sel, data),
++          props = rawHtml.map("innerHTML" -> _).toMap,
++          on = Map.empty
++        )
++        PatchedVNode.Element(sel, written, pairedChildren(elm, data, children), elm)
++      case _ => toVNode(node)
++    }
++
++  private def pairedChildren(
++      elm: dom.Element,
++      data: VNodeData,
++      children: List[VNode]
++  ): List[PatchedVNode] =
++    if (data.props.contains("innerHTML") || elm.localName == "textarea") Nil
++    else {
++      val nodes = childNodes(elm)
++      if (nodes.length == children.length)
++        nodes.zip(children).map { case (node, child) => paired(node, child) }
++      else {
++        dom.console.warn(
++          s"The server's <${elm.localName}> holds ${nodes.length} nodes and the view ${children.length}"
++        )
++        nodes.map(toVNode(_))
++      }
++    }
++
++  // The vnode sets the rest as properties, which the patch writes again.
++  private def writtenAttributes(
++      elm: dom.Element,
++      sel: String,
++      data: VNodeData
++  ): Map[String, AttrValue] = {
++    val selector = Selector.parse(sel)
++    val asProperty = data.props.keySet.map(_.toLowerCase).map {
++      case "classname" => "class"
++      case "htmlfor"   => "for"
++      case other       => other
++    }
++    (0 until elm.attributes.length)
++      .map(elm.attributes(_))
++      .collect {
++        case attr
++            if !asProperty(attr.name) &&
++              !(attr.name == "id" && selector.id.isDefined) &&
++              !(attr.name == "class" && selector.classes.isDefined) =>
++          attr.name -> AttrValue(attr.value)
++      }
++      .toMap
++  }
++
++  private def childNodes(elm: dom.Element): List[dom.Node] =
++    (0 until elm.childNodes.length).map(elm.childNodes(_)).toList.flatMap {
++      // Separates two texts that HTML would otherwise join.
++      case comment: dom.Comment if comment.data == "," =>
++        elm.removeChild(comment)
++        Nil
++      // Stands for a text that is empty.
++      case comment: dom.Comment if comment.data == "" =>
++        val empty = dom.document.createTextNode("")
++        elm.replaceChild(empty, comment)
++        List(empty)
++      case other => List(other)
++    }
++
++  private def visitorEntries(root: dom.Node): List[() => Unit] =
++    root
++      .asInstanceOf[dom.Element]
++      .querySelectorAll("input, textarea, select")
++      .toList
++      .flatMap {
++        case select: dom.HTMLSelectElement =>
++          val chosen = select.value
++          val written = select.options.find(_.defaultSelected).orElse(select.options.headOption)
++          Option.when(written.exists(_.value != chosen)) { () =>
++            select.value = chosen
++            fire(select, "input")
++            fire(select, "change")
++          }
++        case area: dom.HTMLTextAreaElement =>
++          val typed = area.value
++          Option.when(typed != area.defaultValue)(() => {
++            area.value = typed
++            fire(area, "input")
++          })
++        case input: dom.HTMLInputElement =>
++          input.`type` match {
++            // A script cannot choose files again; the browser keeps the choice.
++            case "file" =>
++              Option.when(input.files.length > 0)(() => fire(input, "change"))
++            // Choosing one radio is what clears the others.
++            case "radio" =>
++              Option.when(input.checked && !input.defaultChecked)(() =>
++                clickInto(input, isChecked = true)
++              )
++            case "checkbox" =>
++              val isChecked = input.checked
++              Option.when(isChecked != input.defaultChecked)(() =>
++                clickInto(input, isChecked)
++              )
++            case _ =>
++              val typed = input.value
++              Option.when(typed != input.defaultValue) { () =>
++                input.value = typed
++                fire(input, "input")
++              }
++          }
++        case _ => None
++      }
++
++  // The app hears a click only when it changes the control.
++  private def clickInto(input: dom.HTMLInputElement, isChecked: Boolean): Unit = {
++    input.checked = !isChecked
++    input.click()
++  }
++
++  private def fire(control: dom.Element, name: String): Unit = {
++    val _ = control.dispatchEvent(
++      new dom.Event(name, new dom.EventInit { bubbles = true })
++    )
++  }
++}
+diff --git a/snabbdom/src/main/scala/snabbdom/init.scala b/snabbdom/src/main/scala/snabbdom/init.scala
+index a615288..c75cccd 100644
+--- a/snabbdom/src/main/scala/snabbdom/init.scala
++++ b/snabbdom/src/main/scala/snabbdom/init.scala
+@@ -451,7 +451,13 @@ object init {
+ 
+     }
+ 
+-    def patch(oldVnode: PatchedVNode, vnode: VNode): PatchedVNode = {
++    def patch(oldVnode: PatchedVNode, vnode: VNode): PatchedVNode =
++      if (adopt.isHeld(vnode)) oldVnode
++      else if (adopt.isServerPage(oldVnode))
++        adopt(oldVnode.node, vnode)(patchAll(_, vnode))
++      else patchAll(oldVnode, vnode)
++
++    def patchAll(oldVnode: PatchedVNode, vnode: VNode): PatchedVNode = {
+ 
+       val insertedVNodeQueue: VNodeQueue =
+         mutable.ArrayBuffer.empty[PatchedVNode]

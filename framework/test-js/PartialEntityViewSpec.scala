@@ -8,11 +8,11 @@ import marcel.core.*
 import marcel.entity.*
 import marcel.read.*
 import marcel.sync.*
-import marcel.platform.*
+import marcel.runtime.*
 import munit.FunSuite
 
 /** Client-side contract of `@unbounded` entities: the narrowed `TypedDb` surface (slice accessors
-  * only — full scans don't compile), `Slice.Pending` vs `Ready` driven by the `SliceRuntime`
+  * only — full scans don't compile), `Slice.Pending` vs `Ready` driven by the `ClientSlices`
   * covering state, and miss recording for the shell's demand loop.
   */
 class PartialEntityViewSpec extends FunSuite:
@@ -59,20 +59,20 @@ class PartialEntityViewSpec extends FunSuite:
     TypedDb.detached[Schema](Map(postEntity -> posts.toMap))
 
   override def beforeEach(context: BeforeEach): Unit =
-    SliceRuntime.sync(unsynced, CoverState.empty)
-    val _ = SliceRuntime.drain(ClientSync.SessionGeneration(0)).misses
+    ClientSlices.sync(unsynced, CoverState.empty)
+    val _ = ClientSlices.drain(ClientSync.SessionGeneration(0)).misses
 
   test("uncovered slice reads answer Pending and record the miss"):
     val view = db(post("p1", topicA, "one", 1L))
     val slice = view.posts.referencing(_.topicId, topicA)
     assertEquals(slice, Slice.Pending)
     assertEquals(
-      SliceRuntime.drain(ClientSync.SessionGeneration(0)).misses,
+      ClientSlices.drain(ClientSync.SessionGeneration(0)).misses,
       List(CoveringKey.ByRef(postEntity, "topicId", topicA.toRef))
     )
 
   test("covered ByRef slice answers Ready with only the matching rows, createdAt ascending"):
-    SliceRuntime.sync(
+    ClientSlices.sync(
       unsynced,
       CoverState.empty
         .add(CoveringKey.ByRef(postEntity, "topicId", topicA.toRef), exhausted = false)
@@ -85,7 +85,7 @@ class PartialEntityViewSpec extends FunSuite:
     val slice = view.posts.referencing(_.topicId, topicA)
     assertEquals(slice.fold(List.empty[String])(_.map(_.body)), List("one", "two"))
     assertEquals(
-      SliceRuntime.drain(ClientSync.SessionGeneration(0)).misses,
+      ClientSlices.drain(ClientSync.SessionGeneration(0)).misses,
       Nil,
       "covered reads record no misses"
     )
@@ -96,7 +96,7 @@ class PartialEntityViewSpec extends FunSuite:
       post("p2", topicA, "two", 2L),
       post("p3", topicA, "three", 3L)
     )
-    SliceRuntime.sync(
+    ClientSlices.sync(
       unsynced,
       CoverState.empty.add(CoveringKey.Latest(postEntity, 10), exhausted = false)
     )
@@ -108,11 +108,11 @@ class PartialEntityViewSpec extends FunSuite:
     // Wider than covered, not exhausted → Pending + miss.
     assertEquals(view.posts.latest(20), Slice.Pending)
     assertEquals(
-      SliceRuntime.drain(ClientSync.SessionGeneration(0)).misses,
+      ClientSlices.drain(ClientSync.SessionGeneration(0)).misses,
       List(CoveringKey.Latest(postEntity, 20))
     )
     // Exhausted entity answers any window.
-    SliceRuntime.sync(
+    ClientSlices.sync(
       unsynced,
       CoverState.empty.add(CoveringKey.Latest(postEntity, 1), exhausted = true)
     )
@@ -123,7 +123,7 @@ class PartialEntityViewSpec extends FunSuite:
     val found = view.posts.find(RefTo[Post]("p1"))
     assertEquals(found.toOption.map(_.body), Some("one"))
     assertEquals(
-      SliceRuntime.drain(ClientSync.SessionGeneration(0)).misses,
+      ClientSlices.drain(ClientSync.SessionGeneration(0)).misses,
       List(CoveringKey.Row(postEntity, Ref("p1"))),
       "present-but-uncovered row subscribes in the background"
     )
@@ -131,7 +131,7 @@ class PartialEntityViewSpec extends FunSuite:
   test("find(ref): absent row is Pending until covered, Absent after"):
     val view = db()
     assertEquals(view.posts.find(RefTo[Post]("ghost")), SliceOne.Pending)
-    SliceRuntime.sync(
+    ClientSlices.sync(
       unsynced,
       CoverState.empty.add(CoveringKey.Row(postEntity, Ref("ghost")), exhausted = false)
     )
@@ -141,13 +141,13 @@ class PartialEntityViewSpec extends FunSuite:
     val view = db()
     assertEquals(view.posts.referencing(_.topicId, topicA), Slice.Pending)
     assertEquals(view.posts.referencing(_.topicId, topicA), Slice.Pending)
-    assertEquals(SliceRuntime.drain(ClientSync.SessionGeneration(0)).misses.size, 1)
+    assertEquals(ClientSlices.drain(ClientSync.SessionGeneration(0)).misses.size, 1)
 
   test("latest(n) clamps absurd windows to MaxLatestWindow"):
     val view = db()
     assertEquals(view.posts.latest(Int.MaxValue), Slice.Pending)
     assertEquals(
-      SliceRuntime.drain(ClientSync.SessionGeneration(0)).misses,
+      ClientSlices.drain(ClientSync.SessionGeneration(0)).misses,
       List(CoveringKey.Latest(postEntity, CoveringKey.MaxLatestWindow)),
       "the minted key (and thus the subscription) must carry the clamped window"
     )
