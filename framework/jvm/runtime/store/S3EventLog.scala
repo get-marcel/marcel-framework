@@ -40,7 +40,7 @@ enum S3Failure:
   /** No answer settles the request: it may have been applied. */
   case Inconclusive(error: Throwable)
 
-  /** 412 to a conditional request. */
+  /** 412 to a conditional request, or a HEAD that a later epoch owns. */
   case PreconditionFailed
 
   /** 409 to a conditional request: another conditional write to the key was in progress. */
@@ -475,7 +475,9 @@ final class S3EventLog private (
         decodeJson[HeadBody](bytes).map(body => Head(body.epoch, body.lastSeq, etag))
       }))
 
-  /** Moves HEAD to `epoch`, never lowering its seq below what it already covers. */
+  /** Moves HEAD to `epoch`, never lowering its seq below what it already covers. A HEAD of a later
+    * epoch stays as it is, and the claim fails with `PreconditionFailed`.
+    */
   def claimHead(uuid: String, epoch: Long, durableTailSeq: Long): IO[Either[S3Failure, Head]] =
     readHead(uuid).flatMap {
       case Left(failure) => IO.pure(Left(failure))
@@ -484,6 +486,7 @@ final class S3EventLog private (
         calls.control
           .put(headKey(uuid), jsonBytes(body), Precondition.IfAbsent)
           .map(_.map(etag => Head(epoch, durableTailSeq, etag)))
+      case Right(Some(prev)) if prev.epoch > epoch => IO.pure(Left(S3Failure.PreconditionFailed))
       case Right(Some(prev)) =>
         val body = HeadBody(epoch, math.max(prev.lastSeq, durableTailSeq))
         calls.control

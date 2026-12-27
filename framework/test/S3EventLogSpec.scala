@@ -408,6 +408,25 @@ class S3EventLogSpec extends CatsEffectSuite:
         )
       )
 
+  test("claimHead never takes HEAD back from a later epoch"):
+    val events = (1 to 4).toList.map(i => evt(s"event-$i"))
+    for
+      (log, _) <- freshLog
+      _ <- log.seedSegment(uuid, 1, 1, 2, events.take(2))
+      _ <- log.claimHead(uuid, epoch = 1, durableTailSeq = 2)
+      // Epoch 2 got the lease, then stalled past its expiry before claiming HEAD.
+      owned <- log.claimHead(uuid, epoch = 3, durableTailSeq = 0).map(_.toOption.get)
+      stale <- log.claimHead(uuid, epoch = 2, durableTailSeq = 0)
+      _ <- log.seedSegment(uuid, 3, 3, 4, events.drop(2))
+      committed <- log.advanceHead(uuid, owned, lastSeq = 4)
+      again <- log.claimHead(uuid, epoch = 3, durableTailSeq = 0)
+      read <- log.readContiguousTail(uuid)
+    yield
+      assertEquals(stale, Left(S3Failure.PreconditionFailed))
+      assertEquals(committed.map(head => (head.epoch, head.lastSeq)), Right((3L, 4L)))
+      assertEquals(again.map(head => (head.epoch, head.lastSeq)), Right((3L, 4L)))
+      assertEquals(read, events)
+
   // segments + read round-trip
 
   test("shipSegment is write-once: a repeat answers that the segment is already stored"):
