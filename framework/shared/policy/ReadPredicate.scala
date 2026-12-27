@@ -20,6 +20,10 @@ import marcel.forms.FormPath
   *     [[ReadPredicate.auth]];
   *   - row-side joins (task → its project) go through [[ReadPredicate.viaRef]] and friends.
   *
+  * A verdict must depend on nothing else: a session keeps no earlier verdict, so a `where` that
+  * reads the clock never tells a client that its row expired. Facts that change with time belong in
+  * the row, written by a temporal rule.
+  *
   * There is deliberately no combinator that exposes `ctx.db`. Genuinely irreducible logic uses
   * `ReadRule.unsafeOpaque`, which forces an explicit invalidation declaration.
   *
