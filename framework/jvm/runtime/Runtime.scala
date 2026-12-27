@@ -37,6 +37,7 @@ import marcel.jobs.*
 import marcel.policy.*
 import marcel.read.*
 import marcel.rules.*
+import marcel.runtime.db.EntityTables
 import marcel.runtime.files.{StoredFileSweep, StoredFileUploads}
 import marcel.runtime.store.{
   AcquireOutcome,
@@ -1082,7 +1083,7 @@ object Runtime:
       appName: Option[String],
       entities: List[EntityDef[?]]
   ): IO[Unit] =
-    EntitySchemaCheck.check(entities) match
+    EntitySchemaCheck.check(entities) ++ EntityTables.nameClashes(entities) match
       case Nil => IO.unit
       case errors =>
         val rendered = errors.map(error => s"  - $error").mkString("\n")
@@ -1383,6 +1384,7 @@ object Runtime:
         IO,
         (Map[RefTo[TrackedJob], TrackedJob], EventId, Long)
       ],
+      recordRows: Commit => IO[Unit],
       publish: Commit => IO[PublishedCommit],
       durableCursor: CatsRef[IO, EventId],
       commit: Commit
@@ -1395,6 +1397,7 @@ object Runtime:
       }
       .flatMap(IO.fromEither)
     updateActiveJobs *>
+      recordRows(commit) *>
       durableCursor.set(commit.cursor) *>
       publish(commit)
 
@@ -1494,6 +1497,7 @@ object Runtime:
     val webhooks = webhookCatalog(opts)
     val work = workCatalog(opts)
     val registry: MigrationRegistry = MigrationRegistry.fromMigrations(opts.migrations)
+    val tables = EntityTables.of(mergedEntities, opts.migrations, FrameworkVersion.embedded)
     // Reverse-ref index for cascade-on-delete enforcement. Built once at boot from the merged
     // entity set; every write path reuses it. Cheap (one Map[EntityName, List[Referrer]]).
     val refIndex = Cascade.buildIndex(defs)
@@ -1680,6 +1684,20 @@ object Runtime:
             s"duration_ms=${(validationT1 - reconciliationT1).toMillis}"
         )
       )
+      tableCopy <- Resource.eval(
+        EntityTableCopy.start(
+          store.entityTables(tables),
+          reconciled,
+          MarcelLog.line(opts.name, _)
+        )
+      )
+      tablesT1 <- Resource.eval(IO.monotonic)
+      _ <- Resource.eval(
+        MarcelLog.line(
+          opts.name,
+          s"boot-timing: phase=entity-tables duration_ms=${(tablesT1 - validationT1).toMillis}"
+        )
+      )
       initialEventCount <- Resource.eval(
         bootWrites(replayed.state.cursor, store).map(replayed.eventCount + _.size)
       )
@@ -1732,9 +1750,20 @@ object Runtime:
           }
           .flatTap(published => topic.publish1(published).void)
       writePoison <- Resource.eval(RuntimeWritePoison.create(opts.fatalWriteSignal))
+      // Before the ship queue, so that it runs after the last publication.
+      _ <- Resource.onFinalize(
+        IO.whenA(s3State.isEmpty)(publishedRef.get.flatMap(p => tableCopy.requireEqual(p.state)))
+      )
       shipQueue <- ShipQueue.start(
         opts.shipperOverride.orElse(s3State.map(_.shipper)).getOrElse(Shipper.noop),
-        onDurable = commit => publishDurableCommit(activeJobsRef, publish, durableCursor, commit),
+        onDurable = commit =>
+          publishDurableCommit(
+            activeJobsRef,
+            tableCopy.record,
+            publish,
+            durableCursor,
+            commit
+          ),
         sharedPoison = Some(writePoison),
         // Background poison must acquire the same writer lock as local appends.
         poisonFromBackground = Some(error => lock.permit.use(_ => writePoison.trip(error))),
@@ -1803,7 +1832,7 @@ object Runtime:
         MarcelLog.line(
           opts.name,
           s"boot-timing: phase=post-replay-index-and-worker " +
-            s"duration_ms=${(workerT1 - validationT1).toMillis}"
+            s"duration_ms=${(workerT1 - tablesT1).toMillis}"
         )
       )
       runtimeT1 <- Resource.eval(IO.monotonic)

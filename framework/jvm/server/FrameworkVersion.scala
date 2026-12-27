@@ -66,6 +66,9 @@ object FrameworkVersion:
       parse(rawVersion).toRight(s"not a framework version: '$rawVersion'")
     )
 
+  /** The version of the framework this process runs. */
+  lazy val embedded: Option[FrameworkVersion] = readEmbedded(getClass.getClassLoader)
+
   /** None where no framework jar is loaded; throws on a malformed resource. */
   def readEmbedded(loader: ClassLoader): Option[FrameworkVersion] =
     Option(loader.getResourceAsStream(ResourcePath)).map(parseResource)

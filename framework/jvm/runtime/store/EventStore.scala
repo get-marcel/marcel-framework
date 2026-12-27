@@ -1,15 +1,18 @@
 package marcel.runtime.store
 
 import marcel.runtime.*
+import marcel.runtime.db.{EntityTableRepo, EntityTables}
 
 import cats.effect.std.{Dispatcher, Mutex}
 import cats.effect.{IO, Outcome, Resource}
 import cats.syntax.either.*
+import cats.syntax.traverse.*
 import fs2.{Chunk, Stream}
 import io.circe.parser.decode
 import io.circe.syntax.*
 import marcel.core.*
 import marcel.evolution.*
+import marcel.policy.RowKey
 import marcel.read.*
 import marcel.write.*
 import marcel.codec.Codecs.given
@@ -39,15 +42,17 @@ trait EventStore:
 
   /** Folds the log in commit order, with one page in memory at a time. */
   private[marcel] final def foldAll[S](initial: S)(step: (S, Event) => S): IO[S] =
-    def foldAfter(seq: Long, state: S): IO[S] =
-      readPage(seq, EventStore.ReplayPageSize).flatMap { page =>
-        page.lastOption match
-          case None => IO.pure(state)
-          case Some((lastSeq, _)) =>
-            IO(page.foldLeft(state) { case (current, (_, event)) => step(current, event) })
-              .flatMap(foldAfter(lastSeq, _))
-      }
-    foldAfter(0L, initial)
+    foldAfter(0L, initial)(step)
+
+  /** Folds the events after `seq` in commit order, with one page in memory at a time. */
+  private[store] final def foldAfter[S](seq: Long, state: S)(step: (S, Event) => S): IO[S] =
+    readPage(seq, EventStore.ReplayPageSize).flatMap { page =>
+      page.lastOption match
+        case None => IO.pure(state)
+        case Some((lastSeq, _)) =>
+          IO(page.foldLeft(state) { case (current, (_, event)) => step(current, event) })
+            .flatMap(foldAfter(lastSeq, _)(step))
+    }
 
   /** Append a batch atomically. Durable (fsynced) when the IO completes. Returns the contiguous
     * `seq` range assigned to the batch — `Some((firstSeq, lastSeq))` — or `None` for an empty
@@ -96,6 +101,9 @@ trait EventStore:
     */
   def replaceAllWith(events: Stream[IO, Event]): IO[Unit]
 
+  /** The tables of current state kept in this store's file, beside the log. */
+  private[marcel] def entityTables(tables: EntityTables): EntityTableRepo
+
 /** The store's log for positioned dbs. Blocks the calling thread. */
 private[marcel] final class EventStoreLog(
     store: EventStore,
@@ -130,11 +138,24 @@ object EventStore:
       historyReader <- connection(path, readOnly = true)
       // Command lookups run under the runtime's writer lock.
       commandReader <- connection(path, readOnly = true)
+      tableWriter <- connection(path, readOnly = false)
+      _ <- Resource.eval(IO.blocking(prepareTableWriter(tableWriter)))
       writeMutex <- Resource.eval(Mutex[IO])
       readMutex <- Resource.eval(Mutex[IO])
       historyMutex <- Resource.eval(Mutex[IO])
       commandMutex <- Resource.eval(Mutex[IO])
     yield new EventStore:
+
+      private[marcel] def entityTables(tables: EntityTables): EntityTableRepo =
+        EntityTableRepo.over(tables, tableWriter, writeMutex, changedAfter)
+
+      private def changedAfter(cursor: EventId): IO[Option[Set[RowKey]]] =
+        val position =
+          if cursor == EventId.logStart then IO.pure(Some(0L))
+          else readMutex.lock.surround(IO.blocking(seqOf(reader, cursor)))
+        position.flatMap(
+          _.traverse(foldAfter(_, Set.empty[RowKey])(_ ++ Projection.changedRows(_)))
+        )
 
       def readAll: IO[List[Event]] =
         readMutex.lock
@@ -444,6 +465,13 @@ object EventStore:
         conn
       }
     )(conn => IO.blocking(conn.close()))
+
+  // The log can rebuild the tables, so their commits skip the fsync.
+  private def prepareTableWriter(connection: Connection): Unit =
+    val statement = connection.createStatement()
+    try statement.execute("PRAGMA synchronous=NORMAL"): Unit
+    finally statement.close()
+    connection.setAutoCommit(false)
 
   private def initSchema(connection: Connection): Unit =
     val statement = connection.createStatement()

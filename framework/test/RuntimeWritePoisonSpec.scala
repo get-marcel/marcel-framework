@@ -12,6 +12,7 @@ import marcel.core.*
 import marcel.policy.*
 import marcel.read.*
 import marcel.runtime.*
+import marcel.runtime.db.EntityTables
 import marcel.runtime.store.{EventStore, Shipper}
 import marcel.server.*
 import marcel.jobs.*
@@ -87,6 +88,7 @@ class RuntimeWritePoisonSpec extends CatsEffectSuite:
           private[marcel] def readPage(afterSeq: Long, limit: Int) =
             durableStore.readPage(afterSeq, limit)
           def replaceAllWith(events: Stream[IO, Event]) = durableStore.replaceAllWith(events)
+          private[marcel] def entityTables(tables: EntityTables) = durableStore.entityTables(tables)
           def append(events: List[Event]) =
             durableStore.append(events).flatMap { range =>
               if failed.compareAndSet(false, true) then

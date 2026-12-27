@@ -1,8 +1,10 @@
 package marcel.runtime.store
 
 import marcel.runtime.*
+import marcel.runtime.db.{EntityTableRepo, EntityTables}
 
 import marcel.core.*
+import marcel.read.CommittedState
 
 import cats.effect.std.Semaphore
 import cats.effect.{IO, Ref, Resource}
@@ -145,3 +147,10 @@ private[marcel] object CandidateEventStore:
     ): IO[List[(Long, Event)]] = withStore(_.readAdminPage(durableCursor, query))
 
     def replaceAllWith(events: Stream[IO, Event]): IO[Unit] = withStore(_.replaceAllWith(events))
+
+    private[marcel] def entityTables(tables: EntityTables): EntityTableRepo = new EntityTableRepo:
+      def catchUp(state: CommittedState): IO[EntityTableRepo.CaughtUp] =
+        withStore(_.entityTables(tables).catchUp(state))
+      def record(commit: Commit): IO[Unit] = withStore(_.entityTables(tables).record(commit))
+      def compare(state: CommittedState): IO[EntityTableRepo.Comparison] =
+        withStore(_.entityTables(tables).compare(state))
