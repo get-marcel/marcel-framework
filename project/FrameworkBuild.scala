@@ -204,12 +204,7 @@ object FrameworkBuild:
     )
   )
 
-  /** The framework's views, compiled for the server so it can write a page's HTML.
-    *
-    * `framework/views` replaces what `framework/js/platform` does in the browser. The browser
-    * libraries come as their Scala.js artifacts, whose class files the JVM loads. The exclusions
-    * keep their Scala.js builds of what `frameworkJVM` already has off the classpath.
-    */
+  // Scala.js builds of frameworkJVM's libraries must stay off this classpath.
   val frameworkViewsSettings = Def.settings(
     commonFrameworkSettings,
     name := "marcel-framework-views",

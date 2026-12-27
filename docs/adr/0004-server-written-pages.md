@@ -41,10 +41,34 @@ pages meant for people outside the app. A live query has its own access rule and
 cost, so its pages stay with the browser until the server can answer it here.
 
 **The browser holds the server's page until it can draw the same one.** Drawing
-earlier would replace the content with a loading state. The vendored Snabbdom
-pairs the existing nodes with the first view, changes only what differs and
-gives the app what the visitor typed or ticked in the meantime.
-Until then the app cannot say that the server is unreachable.
+earlier would replace the content with a loading state. The shell therefore
+holds only the page's place in its view: what surrounds it, such as the notice
+that the server is unreachable, is live from the first render. Once the browser
+is synchronized, a read that takes longer than three seconds no longer holds the
+page, and its part shows as loading. A page the visitor has typed in waits for
+every read, since a loading state would drop the field with its text.
+
+The vendored Snabbdom pairs the held nodes with the first view of the page,
+changes only what differs, keeps what the visitor opened, closed or chose, and
+gives the app what they entered. Widgets mount after that, when the app already
+hears their events.
+
+**One state gives a response its rows and its content.** The anonymous rows of
+the last published state are kept for one second, because a read rule may look at
+the clock and change its answer without a commit. A page can therefore show a
+row for up to a second, plus the time its render takes, after such a rule hides
+it; a commit takes effect at once.
+
+**A visitor waits at most two seconds for the server's page.** Then the index
+goes out without it. Nothing stops a view that is still running, so while such
+views occupy half of the processors no other page is drawn, and the server says
+so in its log.
+
+**Raw HTML stays inside its element, and brings no scripts.** The server closes
+it the way the browser's `innerHTML` does, which never runs its scripts either.
+
+**An app that describes no page pays nothing.** Its build skips compiling the
+views a second time.
 
 **Class names merge from the same data.** The browser merges Tailwind classes
 with `tailwind-merge`. The server reads the groups exported from that library

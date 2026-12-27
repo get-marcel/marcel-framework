@@ -45,6 +45,7 @@ import marcel.ui.{
   ToastVariant
 }
 import org.scalajs.dom.{PageTransitionEvent, URL, VisibilityState, window}
+import snabbdom.ServerPage
 import tyrian.*
 import tyrian.Html.*
 import tyrian.http.*
@@ -1245,6 +1246,8 @@ abstract class MarcelTyrianApp[Page[+_], PageMsg, AppState, AppMsg, S, AuthConte
       val next = model.copy(i18nReady = true)
       settleEffect(initIfGateJustOpened(model, next))
 
+    case Msg.ServerPageOverdue() => (model.copy(isServerPageOverdue = true), Cmd.None)
+
     case Msg.ClearError() => (model.copy(error = None), Cmd.None)
 
     case Msg.DismissToast(id) =>
@@ -1605,39 +1608,129 @@ abstract class MarcelTyrianApp[Page[+_], PageMsg, AppState, AppMsg, S, AuthConte
         reportClientError(s"view threw: ${describeThrowable(t)}", stackOf(t))
         crashView
 
+  private def drawnPage(
+      model: Model[AppPage, AppState, AuthContext]
+  ): Html[Msg[PageMsg, AppMsg, AuthContext, AppPage]] =
+    val historical = Option
+      .when(
+        model.sessionLifecycle.isActive && !model.hasConfirmedView && model.i18nReady && !pageTiers
+          .isAuthed(model.page)
+      )(stagedCache(model).flatMap(SyncCacheProjection.anonymousPaint))
+      .flatten
+    if !gateOpen(model) && historical.isEmpty then loadingView
+    else
+      val db = historical.fold(displayDb(model)) { snapshot =>
+        syncViewRuntimes(model, snapshot.covers)
+        snapshot.db.as[S]
+      }
+      val authContext = historical.fold(authContextOf(model))(_.viewer.authContext)
+      val viewer = historical.fold(viewerOf(model))(_.viewer.pageViewer)
+      val currentUrl =
+        Option.when(model.notFound.isEmpty)(model.page).flatMap(routes.destinationOf)
+      def appView(
+          pageContent: Html[AppViewMsg[PageMsg, AppMsg]]
+      ): Html[AppViewMsg[PageMsg, AppMsg]] =
+        viewApp(model.appState, db, viewer, authContext, currentUrl, pageContent)
+      // Only a pass that calls the page's own view replaces the watched set.
+      val content: Html[AppViewMsg[PageMsg, AppMsg]] =
+        model.notFound match
+          case Some(unmatchedPath) =>
+            appView(NotFoundView.default(Routes.readablePath(unmatchedPath), initialPageUrl))
+          case None if pageTiers.isAuthed(model.page) =>
+            model.actor match
+              case Some(user) =>
+                LiveQueryRuntime.pass(
+                  appView(
+                    viewAuthed(
+                      model.page.asInstanceOf[AppPage & AuthedPage],
+                      model.appState,
+                      db,
+                      user,
+                      authContext
+                    ).map(AppViewMsg.Page(_))
+                  )
+                )
+              case None => appView(loadingView)
+          case None =>
+            LiveQueryRuntime.pass(
+              appView(
+                viewPublic(
+                  model.page.asInstanceOf[AppPage & PublicPage],
+                  model.appState,
+                  db,
+                  viewer,
+                  authContext
+                ).map(AppViewMsg.Page(_))
+              )
+            )
+      content.map {
+        case AppViewMsg.Page(pageMsg) => Msg.Page(model.pageEpoch, pageMsg)
+        case AppViewMsg.App(appMsg) => Msg.Session(model.sync.session, Msg.App(appMsg))
+      }
+
   private def renderView(
       model: Model[AppPage, AppState, AuthContext]
   ): Html[Msg[PageMsg, AppMsg, AuthContext, AppPage]] =
-    if !isServerPage || !model.sessionLifecycle.isActive then renderClient(model)
-    else if !gateOpen(model) then holdServerPage
-    else ClientSlices.settled(renderClient(model)).getOrElse(holdServerPage)
+    val status = model.status
+    val banner = status match
+      case ServerLink.Status.Unreachable(cause) => unreachableBanner(cause.banner)
+      case ServerLink.Status.Loading | ServerLink.Status.Live | ServerLink.Status.Reconnecting =>
+        model.error.fold(Html.empty)(message =>
+          div(_class := "fixed top-0 left-0 right-0 z-50")(errorBanner(message, Msg.ClearError()))
+        )
+    val connecting = status match
+      case ServerLink.Status.Loading | ServerLink.Status.Reconnecting => connectingToast
+      case ServerLink.Status.Live | ServerLink.Status.Unreachable(_) => Html.empty
+    val notice = model.sessionLifecycle match
+      case SessionLifecycle.Active(ConnectionNotice.Lost(message)) => Some(text(message))
+      case SessionLifecycle.Active(ConnectionNotice.Restored(message)) => Some(text(message))
+      case SessionLifecycle.Active(ConnectionNotice.Starting | ConnectionNotice.Quiet) |
+          SessionLifecycle.Exiting =>
+        None
+    shellFrame(
+      connecting,
+      notice.toList,
+      banner,
+      pageSlot(model),
+      Toaster[Msg[PageMsg, AppMsg, AuthContext, AppPage]](
+        toasts = model.toasts,
+        onDismiss = (id: ToastId) => Msg.DismissToast(id),
+        side = toasterSide
+      )
+    )
 
-  private def isServerPage: Boolean =
-    PageHost.hasDocument &&
-      window.document.querySelector(s"[${ServerHtml.AdoptAttribute}]") != null
+  private def pageSlot(
+      model: Model[AppPage, AppState, AuthContext]
+  ): Html[Msg[PageMsg, AppMsg, AuthContext, AppPage]] =
+    if !PageHost.isServerPage || !model.sessionLifecycle.isActive then drawnPage(model)
+    else if !gateOpen(model) then heldServerPage
+    else if model.isServerPageOverdue && !PageHost.hasVisitorEntries then drawnPage(model)
+    else ClientSlices.settled(drawnPage(model)).getOrElse(heldServerPage)
 
-  private def holdServerPage: Html[Nothing] = div(attribute(ServerHtml.HoldAttribute, ""))()
+  private val ServerPageWait = 3.seconds
+
+  private def heldServerPage: Html[Nothing] = div(attribute(ServerPage.HoldAttribute, ""))()
 
   /** The page at `pagePath` as an anonymous visitor first sees it, for the server to write. `None`
     * when no such page exists, it needs a sign-in, or it reads a live query.
     */
   private[marcel] def publicPageHtml(
       pagePath: String,
-      rows: RawDb,
-      visitor: AuthorizedViewer[?],
+      rows: ViewerRows[?],
       messages: Messages
   ): Option[String] =
     I18n.installSource(copy)
     I18n.install(messages)
     val session = ClientSync.SessionGeneration(0)
     LiveQueryRuntime.reset(session)
-    val db = CommittedState(rows, EventId("0"), None).db.as[S]
+    val readable = rows.ofEntities(_ => true)
+    val db = TypedDb.detached[S](readable)
     // The app's own AppMain and App name one AuthContext type.
-    val authContext = visitor.authContext.asInstanceOf[AuthContext]
+    val authContext = rows.viewer.authContext.asInstanceOf[AuthContext]
     for
       matched <- routes.matchUrlWithRoot(pagePath, initialPage).toOption
       if !matched.requiresLogin
-      page <- matched.resolve(rows).toOption
+      page <- matched.resolve(readable).toOption
       view = LiveQueryRuntime.pass(anonymousView(page, db, authContext))
       if LiveQueryRuntime.lastReadKeys.isEmpty
     yield ServerHtml.page(view)
@@ -1683,94 +1776,6 @@ abstract class MarcelTyrianApp[Page[+_], PageMsg, AppState, AppMsg, S, AuthConte
       )
         .setKey("marcel-connection-status")
     Tag("div", Nil, List(connecting, status, banner, page, toaster))
-
-  private def renderClient(
-      model: Model[AppPage, AppState, AuthContext]
-  ): Html[Msg[PageMsg, AppMsg, AuthContext, AppPage]] =
-    val status = model.status
-    val historical = Option
-      .when(
-        model.sessionLifecycle.isActive && !model.hasConfirmedView && model.i18nReady && !pageTiers
-          .isAuthed(model.page)
-      )(stagedCache(model).flatMap(SyncCacheProjection.anonymousPaint))
-      .flatten
-    val page: Html[Msg[PageMsg, AppMsg, AuthContext, AppPage]] =
-      if !gateOpen(model) && historical.isEmpty then loadingView
-      else
-        val db = historical.fold(displayDb(model)) { snapshot =>
-          syncViewRuntimes(model, snapshot.covers)
-          snapshot.db.as[S]
-        }
-        val authContext = historical.fold(authContextOf(model))(_.viewer.authContext)
-        val viewer = historical.fold(viewerOf(model))(_.viewer.pageViewer)
-        val currentUrl =
-          Option.when(model.notFound.isEmpty)(model.page).flatMap(routes.destinationOf)
-        def appView(
-            pageContent: Html[AppViewMsg[PageMsg, AppMsg]]
-        ): Html[AppViewMsg[PageMsg, AppMsg]] =
-          viewApp(model.appState, db, viewer, authContext, currentUrl, pageContent)
-        // Only a pass that calls the page's own view replaces the watched set.
-        val content: Html[AppViewMsg[PageMsg, AppMsg]] =
-          model.notFound match
-            case Some(unmatchedPath) =>
-              appView(NotFoundView.default(Routes.readablePath(unmatchedPath), initialPageUrl))
-            case None if pageTiers.isAuthed(model.page) =>
-              model.actor match
-                case Some(user) =>
-                  LiveQueryRuntime.pass(
-                    appView(
-                      viewAuthed(
-                        model.page.asInstanceOf[AppPage & AuthedPage],
-                        model.appState,
-                        db,
-                        user,
-                        authContext
-                      ).map(AppViewMsg.Page(_))
-                    )
-                  )
-                case None => appView(loadingView)
-            case None =>
-              LiveQueryRuntime.pass(
-                appView(
-                  viewPublic(
-                    model.page.asInstanceOf[AppPage & PublicPage],
-                    model.appState,
-                    db,
-                    viewer,
-                    authContext
-                  ).map(AppViewMsg.Page(_))
-                )
-              )
-        content.map {
-          case AppViewMsg.Page(pageMsg) => Msg.Page(model.pageEpoch, pageMsg)
-          case AppViewMsg.App(appMsg) => Msg.Session(model.sync.session, Msg.App(appMsg))
-        }
-    val banner = status match
-      case ServerLink.Status.Unreachable(cause) => unreachableBanner(cause.banner)
-      case ServerLink.Status.Loading | ServerLink.Status.Live | ServerLink.Status.Reconnecting =>
-        model.error.fold(Html.empty)(message =>
-          div(_class := "fixed top-0 left-0 right-0 z-50")(errorBanner(message, Msg.ClearError()))
-        )
-    val connecting = status match
-      case ServerLink.Status.Loading | ServerLink.Status.Reconnecting => connectingToast
-      case ServerLink.Status.Live | ServerLink.Status.Unreachable(_) => Html.empty
-    val notice = model.sessionLifecycle match
-      case SessionLifecycle.Active(ConnectionNotice.Lost(message)) => Some(text(message))
-      case SessionLifecycle.Active(ConnectionNotice.Restored(message)) => Some(text(message))
-      case SessionLifecycle.Active(ConnectionNotice.Starting | ConnectionNotice.Quiet) |
-          SessionLifecycle.Exiting =>
-        None
-    shellFrame(
-      connecting,
-      notice.toList,
-      banner,
-      page,
-      Toaster[Msg[PageMsg, AppMsg, AuthContext, AppPage]](
-        toasts = model.toasts,
-        onDismiss = (id: ToastId) => Msg.DismissToast(id),
-        side = toasterSide
-      )
-    )
 
   private def connectingToast: Html[Msg[PageMsg, AppMsg, AuthContext, AppPage]] =
     div(
@@ -1965,6 +1970,10 @@ abstract class MarcelTyrianApp[Page[+_], PageMsg, AppState, AppMsg, S, AuthConte
           listener
         }
       )(listener => IO(ClientSlices.unlisten(listener)))
+    val serverPageSub: Sub[IO, Msg[PageMsg, AppMsg, AuthContext, AppPage]] =
+      if PageHost.isServerPage && gateOpen(model) && !model.isServerPageOverdue then
+        Sub.timeout(ServerPageWait, Msg.ServerPageOverdue(), "server-page-wait")
+      else Sub.None
     val appSub: Sub[IO, Msg[PageMsg, AppMsg, AuthContext, AppPage]] =
       if gateOpen(model) then
         recoverSubscriptionHook("appSubscriptions"):
@@ -2010,6 +2019,7 @@ abstract class MarcelTyrianApp[Page[+_], PageMsg, AppState, AppMsg, S, AuthConte
         browserConnectivitySub,
         wakeSub,
         pageReadSub,
+        serverPageSub,
         appSub,
         pageSub
       )
@@ -2492,6 +2502,7 @@ object MarcelTyrianApp:
         evidence: ServerLink.Evidence,
         reason: String
     ) extends Msg[Nothing, Nothing, Nothing, P]
+    case ServerPageOverdue[P]() extends Msg[Nothing, Nothing, Nothing, P]
     case ClearError[P]() extends Msg[Nothing, Nothing, Nothing, P]
     case DismissToast[P](id: ToastId) extends Msg[Nothing, Nothing, Nothing, P]
     case Link[P](event: ServerLink.Event[WebSocket[IO]]) extends Msg[Nothing, Nothing, Nothing, P]
@@ -2568,7 +2579,9 @@ object MarcelTyrianApp:
       sessionLifecycle: SessionLifecycle,
       cache: CachePhase[AuthContext],
       socketCacheOffer: Option[(SocketAttempt, SyncCacheRecordV2[AuthContext])] = None,
-      outbox: CommandOutbox = CommandOutbox.empty
+      outbox: CommandOutbox = CommandOutbox.empty,
+      /** The page's reads outlasted the time that the server's page may wait for them. */
+      isServerPageOverdue: Boolean = false
   ):
     def optimistic: Option[Optimistic.State] = sync.optimistic
     def hasConfirmedView: Boolean = sync.confirmed.isDefined

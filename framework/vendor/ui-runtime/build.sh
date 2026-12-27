@@ -35,8 +35,7 @@ node_modules/.bin/esbuild index.ts --define:frameworkTheme="$THEME" --bundle --m
   --outfile="$OUTPUT/runtime.js"
 node class-groups.mjs "$THEME" "$OUTPUT/class-groups.json" "$OUTPUT/samples.json"
 
-# Installs a built file, or with --check compares the committed one with it.
-settle() {
+install_or_compare() {
   if [[ "$IS_CHECK" == false ]]; then
     cp "$1" "$2"
   elif ! cmp "$2" "$1"; then
@@ -44,6 +43,6 @@ settle() {
     exit 1
   fi
 }
-settle "$OUTPUT/runtime.js" "$RESOURCES/runtime.js"
-settle "$OUTPUT/class-groups.json" "$RESOURCES/class-groups.json"
-settle "$OUTPUT/samples.json" "$SAMPLES"
+install_or_compare "$OUTPUT/runtime.js" "$RESOURCES/runtime.js"
+install_or_compare "$OUTPUT/class-groups.json" "$RESOURCES/class-groups.json"
+install_or_compare "$OUTPUT/samples.json" "$SAMPLES"

@@ -17,7 +17,7 @@ object BrowserImports:
 
   extension (file: StoredFileRef)
     /** The app-relative URL that serves the file, such as an `img` `src`. */
-    def url: String = StoredFileRoute.contentUrl(StoredFileRoute.Mount, StoredFileRef.keyOf(file))
+    def url: String = StoredFileRoute.relativeUrl(file)
 
   /** The catalog installed when the call runs. Same eager-field rule as `t`. */
   inline given installedMessages: Messages = ${ ClientI18nMacro.messagesImpl }

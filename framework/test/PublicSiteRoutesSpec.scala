@@ -33,6 +33,8 @@ import org.jsoup.parser.Parser
 
 import java.nio.file.Files as JFiles
 import java.time.Instant
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.atomic.AtomicBoolean
 import scala.concurrent.duration.*
 import scala.jdk.CollectionConverters.*
 
@@ -41,6 +43,9 @@ class PublicSiteRoutesSpec extends CatsEffectSuite:
 
   private val publicUrl = AppPublicUrl.parse("https://cook.example/apps/book/").get
 
+  // What a read rule that compares with the clock would answer.
+  private val isOfferOver = AtomicBoolean(false)
+
   private object RecipePolicy extends ReadPolicy[Any]:
     type AuthContext = Boolean
     def buildAuthContext(actor: Option[User])(using db: TypedDb[Any]): Boolean = actor.isDefined
@@ -48,6 +53,7 @@ class PublicSiteRoutesSpec extends CatsEffectSuite:
       ReadRuleEntry.of(
         ReadRule.unsafeOpaque[Any, Boolean, Recipe](Invalidation.selfRowOnly, true)((row, access) =>
           if row.summary == "broken rule" then sys.error("bug")
+          else if row.summary == "timed" then !isOfferOver.get
           else row.summary != "secret" || access.authContext
         )
       )
@@ -170,6 +176,19 @@ class PublicSiteRoutesSpec extends CatsEffectSuite:
       declared: PublicPages,
       recipes: Recipe*
   ): Resource[IO, HttpApp[IO]] =
+    limitedApp(
+      ServerPages.Limits(answer = 30.seconds, rowsAge = 1.second),
+      views,
+      declared,
+      recipes*
+    )
+
+  private def limitedApp(
+      limits: ServerPages.Limits,
+      views: Option[IO[PublicPageViews]],
+      declared: PublicPages,
+      recipes: Recipe*
+  ): Resource[IO, HttpApp[IO]] =
     for
       logPath <- Resource.eval(IO(JFiles.createTempFile("public-site-spec-", ".db")))
       authConfig = AuthConfig(secret = secret)
@@ -201,7 +220,15 @@ class PublicSiteRoutesSpec extends CatsEffectSuite:
         )
       )
       ws <- Resource.eval(WebSocketBuilder2[IO])
-      serverPages <- views.traverse(ServerPages.of(None, _))
+      serverPages <- views.traverse(
+        ServerPages.of(
+          None,
+          _,
+          runtime.publishedState,
+          state => RecipePolicy.viewerRows(None, state.db, Map(entityDef.name -> entityDef)),
+          limits
+        )
+      )
     yield AuthMiddleware(authConfig, runtime.currentDb)(
       MarcelServer.routes(
         runtime,
@@ -357,6 +384,70 @@ class PublicSiteRoutesSpec extends CatsEffectSuite:
       )
       unloaded <- appWith(Some(unloadable), pages).use(rootAt(_, "/years/3"))
     yield assertEquals((thrown, unloaded), (List("", "", "", "Year 3"), ""))
+
+  test("rows whose rules were applied keep the answers of that moment"):
+    isOfferOver.set(false)
+    val rows = viewerRows(recipe("r1", "Bread", "timed"), recipe("r2", "Mine", "secret"))
+    val settled = rows.settled
+    isOfferOver.set(true)
+    val named = List(rows, settled).map(_.matching(entityDef.name, _ => true).keySet.map(_.value))
+    assertEquals(named, List(Set.empty, Set("r1")))
+
+  test("a row that time takes from anonymous visitors leaves the head and the content at once"):
+    val offer = recipe("01980000-0000-7000-8000-000000000001", "Bread", "timed")
+    def shown(rowsAge: FiniteDuration): IO[List[(String, List[String], String)]] =
+      limitedApp(
+        ServerPages.Limits(answer = 30.seconds, rowsAge),
+        Some(IO.pure(RecipeViews)),
+        pages,
+        offer
+      ).use { app =>
+        List(false, true).traverse(isOver =>
+          IO(isOfferOver.set(isOver)) *>
+            get(app, Uri.unsafeFromString(s"/shown/${offer.id.value}"), Some("text/html")).map {
+              (_, body) =>
+                val document = Jsoup.parse(body)
+                (
+                  document.title,
+                  content(document, "meta[name=robots]"),
+                  document.select("div#root").text
+                )
+            }
+        )
+      }
+    val open = ("Shown Bread", Nil, "Bread")
+    val over = ("Cookbook", List("noindex"), "")
+    for
+      aged <- shown(rowsAge = Duration.Zero)
+      held <- shown(rowsAge = 1.hour)
+    yield assertEquals((aged, held), (List(open, over), List(open, open)))
+
+  test("a view that does not end costs no visitor the page, and pages return when it does"):
+    val end = CountDownLatch(1)
+    val views = new PublicPageViews:
+      def html(path: String, rows: ViewerRows[?], messages: Messages): Option[String] =
+        if path == "/years/1" then end.await()
+        RecipeViews.html(path, rows, messages)
+    val renders = java.lang.Runtime.getRuntime.availableProcessors
+    limitedApp(
+      ServerPages.Limits(answer = 1.second, rowsAge = 1.second),
+      Some(IO.pure(views)),
+      pages
+    ).use { app =>
+      def afterwards(attempts: Int): IO[String] =
+        rootAt(app, "/years/3").flatMap(root =>
+          if root.nonEmpty || attempts == 0 then IO.pure(root)
+          else IO.sleep(100.millis) *> afterwards(attempts - 1)
+        )
+      for
+        stuck <- List.fill(renders)("/years/1").parTraverse(rootAt(app, _))
+        during <- rootAt(app, "/years/3").timed
+        _ <- IO(end.countDown())
+        after <- afterwards(attempts = 100)
+      yield
+        assertEquals((stuck.toSet, during._2, after), (Set(""), "", "Year 3"))
+        assert(during._1 < 1.second, during._1)
+    }
 
   test("robots.txt names the sitemap; an app without public pages serves neither"):
     for

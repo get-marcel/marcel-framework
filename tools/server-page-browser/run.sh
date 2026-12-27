@@ -9,7 +9,7 @@ trap 'rm -rf "$OUTPUT_DIR"' EXIT
 "$REPO_ROOT/scripts/sbt.sh" serverPageBrowser/fastLinkJS
 cp "$REPO_ROOT/framework/jvm/resources/marcel-ui/runtime.js" "$OUTPUT_DIR/ui-runtime.js"
 cp "$REPO_ROOT/target/server-page-browser/main.js" "$OUTPUT_DIR/fixture.js"
-cp "$FIXTURE_DIR/index.html" "$FIXTURE_DIR/driver.js" "$OUTPUT_DIR/"
+cp "$FIXTURE_DIR"/*.html "$FIXTURE_DIR"/*.js "$OUTPUT_DIR/"
 
 if [ -n "${CHROME_BIN:-}" ]; then
   CHROME="$CHROME_BIN"

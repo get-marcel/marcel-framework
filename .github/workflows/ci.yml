@@ -90,6 +90,10 @@ jobs:
       - name: test
         run: scripts/sbt.sh "${{ matrix.project }}/test"
 
+      - name: the browser takes over a page the server wrote
+        if: matrix.project == 'frameworkJS'
+        run: tools/server-page-browser/run.sh
+
   coverage:
     name: framework coverage
     runs-on: ubuntu-latest
@@ -336,7 +340,9 @@ jobs:
             -e MARCEL_AUTH_SECRET="$(openssl rand -base64 32)" fresh-app
           curl -fsS --retry 30 --retry-delay 1 --retry-all-errors -o /dev/null \
             http://localhost:8080/ || { docker logs fresh-app; exit 1; }
-          curl -fsS -H 'Accept: text/html' http://localhost:8080/ | grep -c data-marcel-server-page \
+          # A page is served without its HTML while the views load.
+          timeout 30 bash -c "until curl -fsS -H 'Accept: text/html' http://localhost:8080/ \
+            | grep -c data-marcel-server-page; do sleep 1; done" \
             || { docker logs fresh-app; exit 1; }
           curl -fsS http://localhost:8080/assets/third-party-libraries.txt | grep -c org.typelevel:cats-core
 

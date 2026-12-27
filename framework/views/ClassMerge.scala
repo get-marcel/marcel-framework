@@ -59,10 +59,9 @@ private[marcel] final class ClassMerge(groups: List[ClassMerge.Group]):
         case _ => None)
 
 private[marcel] object ClassMerge:
-  /** Browsers and the server read the same groups, from the framework's Tailwind theme. */
   val framework: String => String =
     val merge = ClassMerge(frameworkGroups)
-    // Component classes come from source, so few differ between renders.
+    // Bounded: an app may build class names from data.
     val merged = ConcurrentHashMap[String, String]()
     classes =>
       Option(merged.get(classes)).getOrElse {

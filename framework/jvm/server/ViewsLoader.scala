@@ -2,12 +2,7 @@ package marcel.server
 
 import scala.util.Using
 
-/** Loads the views the build put beside the server's classes, each under `ViewsLoader.Root`.
-  *
-  * An app may name a view and a server class alike, so the views have a loader of their own. What
-  * it does not hold comes from the server, so both sides share the app's entities and the
-  * framework.
-  */
+/** Loads classes under `ViewsLoader.Root` first, and everything else from the server. */
 private[marcel] final class ViewsLoader(server: ClassLoader) extends ClassLoader(server):
 
   override def loadClass(name: String, resolve: Boolean): Class[?] =

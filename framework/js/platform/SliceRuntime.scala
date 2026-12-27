@@ -5,7 +5,7 @@ import marcel.core.*
 import marcel.read.*
 import marcel.runtime.ClientSlices
 
-// The browser holds part of the rows, so a read may have to ask for more.
+// shared/ reads through this name; ClientSlices owns the state.
 private[marcel] object SliceRuntime:
   def covered(key: CoveringKey.Slice): Boolean = ClientSlices.covered(key)
   def recordMiss(key: CoveringKey): Unit = ClientSlices.recordMiss(key)

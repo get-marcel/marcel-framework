@@ -40,6 +40,9 @@ private[marcel] final case class ViewerRows[+A] private[policy] (
       .take(count)
       .toList
 
+  /** The same rows with every rule applied now, so that reads of it agree whenever they run. */
+  def settled: ViewerRows[A] = ViewerRows(ofEntities(_ => true), viewer)((_, _) => true)
+
   def ofEntities(isWanted: EntityName => Boolean): DbRows =
     committed.keysIterator
       .filter(isWanted)

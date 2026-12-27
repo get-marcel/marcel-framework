@@ -166,7 +166,8 @@ object ImperativeWidget:
 
   private[marcel] def define(tagName: WidgetTagName, constructor: js.Dynamic): Unit =
     constructor.updateDynamic("observedAttributes")(js.Array(PropsAttribute))
-    dom.window.customElements.define(tagName.value, constructor)
+    // Defining it mounts the elements on the page, which must have listeners.
+    PageHost.afterTakeover(dom.window.customElements.define(tagName.value, constructor))
 
 abstract class Widget[W <: ImperativeWidget[?, ?]](using
     constructorTag: => js.ConstructorTag[W],

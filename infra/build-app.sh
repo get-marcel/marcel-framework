@@ -70,8 +70,14 @@ mkdir -p "$STAGE/data"
     --suppress-directives-in-multiple-files-warning )
 
 log "views for the server (public pages arrive with their HTML)"
-bash infra/package-views.sh "$STAGE" "$STAGE/data/app.jar" \
-  || log "WARNING: the views do not run on the server, so browsers draw every page"
+views_status=0
+bash infra/package-views.sh "$STAGE" "$STAGE/data/app.jar" || views_status=$?
+case "$views_status" in
+  0) ;;
+  3) log "WARNING: the app's views do not compile for the server, so browsers draw every page" ;;
+  *) log "WARNING: adding the views failed (exit $views_status), which is not the app's fault;" \
+       "browsers draw every page" ;;
+esac
 
 # Validate after assembly; the copy manifest lives inside the jar.
 log "i18n check (against the packaged jar)"

@@ -14,7 +14,6 @@ import marcel.routes.*
 import marcel.rules.*
 import marcel.server.PublicPageViews
 import marcel.shell.{HandleScan, MarcelTyrianApp}
-import marcel.sync.AuthorizedViewer
 import munit.CatsEffectSuite
 import org.jsoup.Jsoup
 import tyrian.*
@@ -97,19 +96,20 @@ object RecipeViews extends PublicPageViews:
         message: Nothing
     ): (M, PageEffect[Nothing, Any, Boolean]) = message
 
-  def html(
-      path: String,
-      rows: RawDb,
-      visitor: AuthorizedViewer[?],
-      messages: Messages
-  ): Option[String] = App.publicPageHtml(path, rows, visitor, messages)
+  def html(path: String, rows: ViewerRows[?], messages: Messages): Option[String] =
+    App.publicPageHtml(path, rows, messages)
 
 class PublicPageHtmlSpec extends CatsEffectSuite:
   import PublicPagesFixture.*
 
   private def headingAt(path: String, recipes: Recipe*): Option[String] =
+    val rows = RecipeViews.App.readPolicy.viewerRows(
+      None,
+      TypedDb.detached[Any](rowsOf(recipes*)),
+      Map(entityDef.name -> entityDef)
+    )
     RecipeViews
-      .html(path, rowsOf(recipes*), AuthorizedViewer.of(None, false), Messages.source)
+      .html(path, rows, Messages.source)
       .map(Jsoup.parse(_).select("#root h1").text)
 
   test("a public page is written from its URL and the rows it is given"):

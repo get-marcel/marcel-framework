@@ -3,59 +3,76 @@ package marcel.server
 import cats.effect.{IO, Ref, Resource}
 import cats.effect.std.Semaphore
 import cats.syntax.all.*
-import marcel.core.RawDb
 import marcel.i18n.Messages
 import marcel.policy.ViewerRows
-import marcel.sync.AuthorizedViewer
 import marcel.runtime.{MarcelLog, PublishedState}
-import marcel.runtime.publication.PublishedIndex
 
+import scala.concurrent.duration.*
 import scala.util.control.NonFatal
 
-/** Writes public pages into the index, so a visitor reads them before the app's JavaScript runs.
-  *
-  * Every failure leaves the index as it was: the browser then draws the page by itself.
-  */
-private[marcel] final class ServerPages private[server] (
+/** Writes the content of public pages, so a visitor reads them before the app's JavaScript runs. */
+private[marcel] final class ServerPages private (
     appName: Option[String],
+    limits: ServerPages.Limits,
     views: IO[PublicPageViews],
-    renders: Semaphore[IO],
-    latest: Ref[IO, Option[ServerPages.Visible]],
-    logged: Ref[IO, Set[String]]
+    publishedState: IO[PublishedState],
+    anonymousRowsOf: PublishedState => ViewerRows[?],
+    renderPermits: Semaphore[IO],
+    overdueRenders: Ref[IO, Int],
+    latestRows: Ref[IO, Option[ServerPages.AnonymousRows]],
+    loggedFailures: Ref[IO, Set[String]]
 ):
   import ServerPages.*
 
-  /** `index` with the page at `path` in its root. `anonymousRows` are those of `state`. */
-  def writeInto(
-      index: String,
-      path: String,
-      state: PublishedState,
-      anonymousRows: => ViewerRows[?],
-      messages: Messages
-  ): IO[String] =
+  /** The page at `path`, or `None` when the browser has to draw it: also after any failure, and
+    * when `limits.answer` has passed.
+    */
+  def pageAt(path: String, messages: Messages): IO[Option[ServerPage]] =
     val written =
       for
         appViews <- views
-        visible <- visibleIn(state, anonymousRows)
-        page <- renders.permit.surround(
-          IO.blocking(attempt(appViews.html(path, visible.rows, visible.visitor, messages))).rethrow
-        )
-      yield page.flatMap(PublishedIndex.withRoot(index, _)).getOrElse(index)
-    written.handleErrorWith(logOnce(path, _).as(index))
+        anonymous <- currentRows
+        root <- rendered(appViews.html(path, anonymous.rows, messages))
+      yield root.map(ServerPage(_, anonymous.rows))
+    written
+      .timeoutTo(limits.answer, IO.raiseError(PageUnwritten(s"not ready in ${limits.answer}")))
+      .handleErrorWith(logOnce(path, _).as(None))
 
-  // Filtering every row is the slow part, and visits outnumber commits.
-  private def visibleIn(state: PublishedState, rows: => ViewerRows[?]): IO[Visible] =
-    latest.modify {
-      case current @ Some(visible) if visible.state eq state => current -> visible
-      case _ =>
-        val next = Visible(state, rows)
-        Some(next) -> next
-    }
+  // A read rule may read the clock, so the rows of one state also age.
+  private def currentRows: IO[AnonymousRows] =
+    (publishedState, IO.monotonic).flatMapN((state, now) =>
+      latestRows.modify {
+        case current @ Some(held) if (held.state eq state) && now - held.since < limits.rowsAge =>
+          current -> held
+        case _ =>
+          val next = AnonymousRows(state, now, anonymousRowsOf)
+          Some(next) -> next
+      }
+    )
+
+  // Nothing stops a running render: past its time it gives up its permit.
+  private def rendered[A](render: => A): IO[A] =
+    overdueRenders.get.flatMap(count =>
+      IO.raiseWhen(count >= MaxOverdueRenders)(
+        PageUnwritten(s"$count earlier renders have not ended")
+      )
+    ) *> renderPermits.permit.surround(
+      IO.uncancelable(poll =>
+        IO.blocking(attempt(render))
+          .rethrow
+          .start
+          .flatMap(running =>
+            poll(running.joinWithNever).onCancel(
+              overdueRenders.update(_ + 1) *>
+                running.join.guarantee(overdueRenders.update(_ - 1)).start.void
+            )
+          )
+      )
+    )
 
   private def logOnce(path: String, error: Throwable): IO[Unit] =
-    val stack = error.getStackTrace.take(10).mkString("\n  ")
-    val failure = s"$error\n  $stack"
-    logged
+    val failure = (error.toString :: error.getStackTrace.take(10).toList).mkString("\n  ")
+    loggedFailures
       .modify(known =>
         if known(failure) || known.size >= MaxLogged then known -> false
         else (known + failure) -> true
@@ -66,38 +83,71 @@ private[marcel] final class ServerPages private[server] (
           .whenA(_)
       )
 
+/** A page's root element, and the rows it shows. */
+private[marcel] final case class ServerPage(root: String, rows: ViewerRows[?])
+
 private[marcel] object ServerPages:
+  /** `answer` bounds what a visitor waits for the page, and `rowsAge` how long after a commit-free
+    * change of a read rule's answer a page may still show the old one.
+    */
+  final case class Limits(answer: FiniteDuration, rowsAge: FiniteDuration)
+
+  private val DefaultLimits = Limits(answer = 2.seconds, rowsAge = 1.second)
+
   private val MaxLogged = 100
 
-  private[server] final class Visible(val state: PublishedState, anonymousRows: => ViewerRows[?]):
-    private lazy val readable: ViewerRows[?] = anonymousRows
-    lazy val rows: RawDb = readable.ofEntities(_ => true)
-    def visitor: AuthorizedViewer[?] = readable.viewer
+  private val Processors = java.lang.Runtime.getRuntime.availableProcessors
+
+  // Leaves half of the machine to the rest of the server.
+  private val MaxOverdueRenders = (Processors / 2).max(1)
+
+  private final class AnonymousRows(
+      val state: PublishedState,
+      val since: FiniteDuration,
+      rowsOf: PublishedState => ViewerRows[?]
+  ):
+    lazy val rows: ViewerRows[?] = rowsOf(state).settled
 
   /** `None` when the build packaged no views. Loading them continues after this returns. */
-  def packaged(appName: Option[String]): Resource[IO, Option[ServerPages]] =
+  def packaged(
+      appName: Option[String],
+      publishedState: IO[PublishedState],
+      anonymousRowsOf: PublishedState => ViewerRows[?]
+  ): Resource[IO, Option[ServerPages]] =
     val server = getClass.getClassLoader
     Resource
       .eval(IO.blocking(ViewsLoader.isPackaged(server)))
       .flatMap(isPackaged =>
         Option
           .when(isPackaged)(IO.blocking(attempt(ViewsLoader.load(server))).rethrow)
-          .traverse(of(appName, _))
+          .traverse(of(appName, _, publishedState, anonymousRowsOf))
       )
 
   private[marcel] def of(
       appName: Option[String],
-      load: IO[PublicPageViews]
+      load: IO[PublicPageViews],
+      publishedState: IO[PublishedState],
+      anonymousRowsOf: PublishedState => ViewerRows[?],
+      limits: Limits = DefaultLimits
   ): Resource[IO, ServerPages] =
     for
       views <- Resource.eval(load.memoize)
-      renders <- Resource.eval(
-        Semaphore[IO](java.lang.Runtime.getRuntime.availableProcessors.toLong)
-      )
-      latest <- Resource.eval(Ref[IO].of(Option.empty[Visible]))
-      logged <- Resource.eval(Ref[IO].of(Set.empty[String]))
+      renderPermits <- Resource.eval(Semaphore[IO](Processors.toLong))
+      overdueRenders <- Resource.eval(Ref[IO].of(0))
+      latestRows <- Resource.eval(Ref[IO].of(Option.empty[AnonymousRows]))
+      loggedFailures <- Resource.eval(Ref[IO].of(Set.empty[String]))
       _ <- views.attempt.background
-    yield ServerPages(appName, views, renders, latest, logged)
+    yield ServerPages(
+      appName,
+      limits,
+      views,
+      publishedState,
+      anonymousRowsOf,
+      renderPermits,
+      overdueRenders,
+      latestRows,
+      loggedFailures
+    )
 
   // The runtime stops the process on errors that here only cost one page.
   private def attempt[A](body: => A): Either[Throwable, A] =
@@ -105,6 +155,10 @@ private[marcel] object ServerPages:
     catch
       case NonFatal(error) => Left(error)
       case error: (LinkageError | StackOverflowError) => Left(ViewsUnusable(error))
+
+  private final class PageUnwritten(reason: String)
+      extends RuntimeException(reason, null, false, false):
+    override def toString: String = getMessage
 
   private final class ViewsUnusable(cause: Throwable)
       extends RuntimeException(cause.toString, cause):

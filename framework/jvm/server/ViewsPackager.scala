@@ -2,8 +2,7 @@ package marcel.server
 
 import java.io.File
 import java.nio.file.{Files, Path}
-import java.util.zip.{ZipEntry, ZipFile, ZipInputStream, ZipOutputStream}
-import scala.collection.mutable
+import java.util.zip.{ZipEntry, ZipFile, ZipOutputStream}
 import scala.jdk.CollectionConverters.*
 import scala.util.Using
 
@@ -36,31 +35,27 @@ object ViewsPackager:
     Using.Manager { use =>
       val server = use(ZipFile(serverJar.toFile))
       val output = use(ZipOutputStream(Files.newOutputStream(target)))
-      val written = mutable.Set.empty[String]
-      def add(name: String, bytes: => Array[Byte]): Unit =
-        if written.add(name) then
-          output.putNextEntry(ZipEntry(name))
-          output.write(bytes)
-          output.closeEntry()
+      def entriesOf(jar: ZipFile): Iterator[(String, () => Array[Byte])] =
+        jar.entries.asScala
+          .filterNot(_.isDirectory)
+          .map(entry => entry.getName -> (() => jar.getInputStream(entry).readAllBytes()))
 
-      server.entries.asScala
-        .filterNot(entry => entry.isDirectory || entry.getName.startsWith(ViewsLoader.Root))
-        .foreach(entry => add(entry.getName, server.getInputStream(entry).readAllBytes()))
-      classFilesUnder(viewClasses)
-        .foreach(file =>
-          val name = viewClasses.relativize(file).asScala.mkString("/")
-          add(ViewsLoader.Root + name, Files.readAllBytes(file))
-        )
-      libraries
+      val serverEntries =
+        entriesOf(server).filterNot((name, _) => name.startsWith(ViewsLoader.Root))
+      val viewEntries = classFilesUnder(viewClasses).iterator.map(file =>
+        viewClasses.relativize(file).asScala.mkString("/") -> (() => Files.readAllBytes(file))
+      )
+      val libraryEntries = libraries.iterator
         .filter(library => Files.isRegularFile(library) && !Files.isSameFile(library, serverJar))
-        .foreach { library =>
-          val entries = use(ZipInputStream(Files.newInputStream(library)))
-          Iterator
-            .continually(entries.getNextEntry)
-            .takeWhile(_ != null)
-            .map(_.getName)
-            .filter(name => isClass(name) && server.getEntry(name) == null)
-            .foreach(name => add(ViewsLoader.Root + name, entries.readAllBytes()))
+        .flatMap(library => entriesOf(use(ZipFile(library.toFile))))
+        .filter((name, _) => isClass(name) && server.getEntry(name) == null)
+      (serverEntries ++ (viewEntries ++ libraryEntries).map((name, read) =>
+        (ViewsLoader.Root + name) -> read
+      )).distinctBy((name, _) => name)
+        .foreach { (name, read) =>
+          output.putNextEntry(ZipEntry(name))
+          output.write(read())
+          output.closeEntry()
         }
     }.get
 

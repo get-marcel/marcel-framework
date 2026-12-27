@@ -1,17 +1,13 @@
 package marcel.shell
 
+import marcel.platform.PageHost
+import snabbdom.ServerPage
 import tyrian.*
 
 import scala.collection.immutable.ListMap
 
 /** Writes a view as HTML that the browser's first render takes over instead of drawing again. */
 private[marcel] object ServerHtml:
-  /** Marks the root of a page the server wrote, until the browser takes it over. */
-  val AdoptAttribute = "data-marcel-server-page"
-
-  /** On a view's root, tells the virtual DOM to leave the server's page as it is. */
-  val HoldAttribute = "data-marcel-hold"
-
   // HTML cannot spell an empty text, nor where one text ends and the next starts.
   private val EmptyText = "<!---->"
   private val TextSeparator = "<!--,-->"
@@ -36,7 +32,7 @@ private[marcel] object ServerHtml:
 
   /** The page whose view is `view`, as the element that replaces the index's empty root. */
   def page(view: Tag[?]): String =
-    val marks = List(Attribute("id", "root"), Attribute(AdoptAttribute, ""))
+    val marks = List(Attribute("id", "root"), Attribute(ServerPage.RootAttribute, ""))
     val out = StringBuilder()
     write(view.copy(attributes = marks ++ view.attributes), out)
     out.toString
@@ -44,7 +40,8 @@ private[marcel] object ServerHtml:
   private def write(html: Html[?], out: StringBuilder): Unit = html match
     case RawTag(name, attributes, innerHtml, _) =>
       writeOpening(name, attributesOf(attributes), out)
-      val _ = out.append(innerHtml).append("</").append(name).append('>')
+      val _ =
+        out.append(PageHost.enclosedHtml(name, innerHtml)).append("</").append(name).append('>')
     case Tag(name, attributes, children, _) =>
       val written = attributesOf(attributes)
       name match

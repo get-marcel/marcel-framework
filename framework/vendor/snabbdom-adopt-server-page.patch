@@ -1,9 +1,40 @@
+diff --git a/snabbdom/src/main/scala/snabbdom/ServerPage.scala b/snabbdom/src/main/scala/snabbdom/ServerPage.scala
+new file mode 100644
+index 0000000..50f054a
+--- /dev/null
++++ b/snabbdom/src/main/scala/snabbdom/ServerPage.scala
+@@ -0,0 +1,25 @@
++package snabbdom
++
++import org.scalajs.dom
++
++/** What a server that writes a page and the view that takes it over agree on. */
++object ServerPage {
++
++  /** Marks the root of a page the server wrote, until its view takes all of it
++    * over.
++    */
++  final val RootAttribute = "data-marcel-server-page"
++
++  /** On a child of the root's view, leaves what the server wrote there as it is.
++    */
++  final val HoldAttribute = "data-marcel-hold"
++
++  /** Fired on the document when the view has taken over the whole page and its
++    * listeners are attached.
++    */
++  final val AdoptedEvent = "marcel:page-adopted"
++
++  /** Whether a control under `root` differs from what the server wrote. */
++  def hasVisitorEntries(root: dom.Element): Boolean =
++    adopt.visitorEntries(root).nonEmpty
++}
 diff --git a/snabbdom/src/main/scala/snabbdom/adopt.scala b/snabbdom/src/main/scala/snabbdom/adopt.scala
 new file mode 100644
-index 0000000..1f1c727
+index 0000000..ab67fd3
 --- /dev/null
 +++ b/snabbdom/src/main/scala/snabbdom/adopt.scala
-@@ -0,0 +1,165 @@
+@@ -0,0 +1,209 @@
 +package snabbdom
 +
 +import org.scalajs.dom
@@ -14,36 +45,65 @@ index 0000000..1f1c727
 +  */
 +private[snabbdom] object adopt {
 +
-+  private val AdoptAttribute = "data-marcel-server-page"
-+  private val HoldAttribute = "data-marcel-hold"
-+  private val AdoptedEvent = "marcel:page-adopted"
-+
-+  def isHeld(vnode: VNode): Boolean = vnode match {
-+    case VNode.Element(_, data, _) => data.attrs.contains(HoldAttribute)
-+    case _                         => false
-+  }
-+
 +  def isServerPage(vnode: PatchedVNode): Boolean = vnode.node match {
-+    case root: dom.Element => root.hasAttribute(AdoptAttribute)
++    case root: dom.Element => root.hasAttribute(ServerPage.RootAttribute)
 +    case _                 => false
 +  }
 +
-+  /** Runs `patch` on the server's page and gives back what the visitor entered
-+    * while no listener could hear it.
++  /** Runs `patch` on the server's page. Once `vnode` holds none of it, gives
++    * back what the visitor did while no listener could hear it.
 +    */
-+  def apply(root: dom.Node, vnode: VNode)(
++  def apply(oldVnode: PatchedVNode, vnode: VNode)(
 +      patch: PatchedVNode => PatchedVNode
-+  ): PatchedVNode = {
-+    val entries = visitorEntries(root)
-+    val patched = patch(paired(root, vnode))
-+    entries.foreach(_.apply())
-+    dom.document.dispatchEvent(new dom.Event(AdoptedEvent))
-+    patched
++  ): PatchedVNode =
++    if (childrenOf(vnode).exists(isHeld)) patch(described(oldVnode, vnode))
++    else {
++      val root = oldVnode.node.asInstanceOf[dom.Element]
++      val entries = visitorEntries(root) ++ visitorOpenings(root)
++      val patched = patch(described(oldVnode, vnode))
++      root.removeAttribute(ServerPage.RootAttribute)
++      entries.foreach(_.apply())
++      dom.document.dispatchEvent(new dom.Event(ServerPage.AdoptedEvent))
++      patched
++    }
++
++  private def isHeld(data: VNodeData): Boolean =
++    data.attrs.contains(ServerPage.HoldAttribute)
++
++  private def isHeld(vnode: VNode): Boolean = vnode match {
++    case VNode.Element(_, data, _) => isHeld(data)
++    case _                         => false
 +  }
++
++  private def isHeld(vnode: PatchedVNode): Boolean = vnode match {
++    case PatchedVNode.Element(_, data, _, _) => isHeld(data)
++    case _                                   => false
++  }
++
++  private def childrenOf(vnode: VNode): List[VNode] = vnode match {
++    case VNode.Element(_, _, children) => children
++    case _                             => Nil
++  }
++
++  private def described(oldVnode: PatchedVNode, vnode: VNode): PatchedVNode =
++    oldVnode match {
++      case PatchedVNode.Element(sel, data, children, elm)
++          if children.exists(isHeld) =>
++        val next = childrenOf(vnode)
++        val released = children.zipWithIndex.map {
++          case (child, index) if isHeld(child) =>
++            next.lift(index).fold(child)(paired(child.node, _))
++          case (child, _) => child
++        }
++        PatchedVNode.Element(sel, data, released, elm)
++      case _ => paired(oldVnode.node, vnode)
++    }
 +
 +  private def paired(node: dom.Node, vnode: VNode): PatchedVNode =
 +    (node, vnode) match {
 +      case (text: dom.Text, _: VNode.Text) => PatchedVNode.Text(text.data, text)
++      case (elm: dom.Element, VNode.Element(sel, data, _)) if isHeld(data) =>
++        PatchedVNode.Element(sel, data, Nil, elm)
 +      case (elm: dom.Element, VNode.Element(sel, data, children))
 +          if Selector.parse(sel).tag.equalsIgnoreCase(elm.tagName) =>
 +        val rawHtml = data.props.get("innerHTML").filter(_ == elm.innerHTML)
@@ -91,6 +151,7 @@ index 0000000..1f1c727
 +      .collect {
 +        case attr
 +            if !asProperty(attr.name) &&
++              attr.name != ServerPage.RootAttribute &&
 +              !(attr.name == "id" && selector.id.isDefined) &&
 +              !(attr.name == "class" && selector.classes.isDefined) =>
 +          attr.name -> AttrValue(attr.value)
@@ -112,17 +173,31 @@ index 0000000..1f1c727
 +      case other => List(other)
 +    }
 +
-+  private def visitorEntries(root: dom.Node): List[() => Unit] =
++  private def visitorOpenings(root: dom.Element): List[() => Unit] =
++    root.querySelectorAll("details").toList.map { details =>
++      val isOpen = details.hasAttribute("open")
++      () =>
++        if (details.hasAttribute("open") != isOpen) {
++          if (isOpen) details.setAttribute("open", "")
++          else details.removeAttribute("open")
++        }
++    }
++
++  def visitorEntries(root: dom.Element): List[() => Unit] =
 +    root
-+      .asInstanceOf[dom.Element]
 +      .querySelectorAll("input, textarea, select")
 +      .toList
 +      .flatMap {
 +        case select: dom.HTMLSelectElement =>
-+          val chosen = select.value
-+          val written = select.options.find(_.defaultSelected).orElse(select.options.headOption)
-+          Option.when(written.exists(_.value != chosen)) { () =>
-+            select.value = chosen
++          val options = select.options.toList
++          val chosen = options.filter(_.selected)
++          val marked = options.filter(_.defaultSelected)
++          val written =
++            if (select.multiple) marked
++            else marked.lastOption.orElse(options.find(!_.disabled)).toList
++          Option.when(chosen != written) { () =>
++            val values = chosen.map(_.value).toSet
++            select.options.foreach(option => option.selected = values(option.value))
 +            fire(select, "input")
 +            fire(select, "change")
 +          }
@@ -170,18 +245,17 @@ index 0000000..1f1c727
 +  }
 +}
 diff --git a/snabbdom/src/main/scala/snabbdom/init.scala b/snabbdom/src/main/scala/snabbdom/init.scala
-index a615288..c75cccd 100644
+index a615288..09ffa49 100644
 --- a/snabbdom/src/main/scala/snabbdom/init.scala
 +++ b/snabbdom/src/main/scala/snabbdom/init.scala
-@@ -451,7 +451,13 @@ object init {
+@@ -451,7 +451,12 @@ object init {
  
      }
  
 -    def patch(oldVnode: PatchedVNode, vnode: VNode): PatchedVNode = {
 +    def patch(oldVnode: PatchedVNode, vnode: VNode): PatchedVNode =
-+      if (adopt.isHeld(vnode)) oldVnode
-+      else if (adopt.isServerPage(oldVnode))
-+        adopt(oldVnode.node, vnode)(patchAll(_, vnode))
++      if (adopt.isServerPage(oldVnode))
++        adopt(oldVnode, vnode)(patchAll(_, vnode))
 +      else patchAll(oldVnode, vnode)
 +
 +    def patchAll(oldVnode: PatchedVNode, vnode: VNode): PatchedVNode = {

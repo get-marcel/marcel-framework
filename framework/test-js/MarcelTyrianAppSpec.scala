@@ -2192,6 +2192,19 @@ class MarcelTyrianAppSpec extends FunSuite:
     assert(findOf(next.page).isLoading)
     assertEquals(findOf(next.page).lastError, None)
 
+  test("the server writes what the first synchronized view draws"):
+    val rows =
+      DefaultsApp.readPolicy.viewerRows(None, TypedDb.detached[Any](Map.empty), Map.empty)
+    val written = DefaultsApp.publicPageHtml("/", rows, I18n.current)
+    inertSocket()
+      .map { socket =>
+        val synchronizedModel = streaming(model(), 1, socket).copy(appState = ())
+        DefaultsApp.view(synchronizedModel) match
+          case drawn: Tag[?] => assertEquals(written, Some(ServerHtml.page(drawn)))
+          case other => fail(s"expected the shell, got $other")
+      }
+      .unsafeToFuture()
+
   test("the unreachable banner renders in flow before the page with a cause-specific message"):
     val app = new TestApp()
     val current = model(page = Page.Home(HomeModel("welcome", AddNoteCommand.form)))

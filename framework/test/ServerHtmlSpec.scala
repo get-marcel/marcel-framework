@@ -35,6 +35,24 @@ class ServerHtmlSpec extends FunSuite:
     }
     assertEquals(nodes, List("text a", "comment ,", "text b", "comment ", "comment ", "span"))
 
+  test("raw HTML left open or closed too often stays inside its element"):
+    List(
+      "<b>one<!-- two" -> "<b>one<!-- two--></b>",
+      "one</div></div>two" -> "onetwo",
+      "<textarea>one" -> "<textarea>one</textarea>",
+      "<script>one()</script>two" -> "two",
+      "<plaintext>one" -> "",
+      "<em>a &amp; b</em>" -> "<em>a &amp; b</em>"
+    ).foreach { (raw, kept) =>
+      val root = written(div().innerHtml(raw), span("after"))
+      assertEquals(root.select("> div").html, kept)
+      assertEquals(root.select("> span").text, "after")
+    }
+
+  test("raw rows keep their cells in a table body"):
+    val root = written(table(tbody().innerHtml("<tr><td>1")))
+    assertEquals(root.select("tbody > tr > td").text, "1")
+
   test("a textarea holds its value after the line break that browsers drop"):
     val html = ServerHtml.page(tagOf(textarea(value := "\n<b>first</b>")()))
     assert(html.contains("<textarea>\n\n&lt;b&gt;first&lt;/b&gt;</textarea>"), html)

@@ -1,4 +1,4 @@
-// Writes what index.ts merges by as data, and merges for the server's copy to match.
+// ClassMerge.scala decodes this shape; change both together.
 import { build } from "esbuild";
 import { writeFileSync } from "node:fs";
 
@@ -48,7 +48,7 @@ const groups = Object.entries(config.classGroups).map(([id, definitions]) => ({
   postfixConflicts: config.conflictingClassGroupModifiers[id] ?? [],
 }));
 
-// One example of every part and validator, so the merges below reach each group.
+// Add an example here for every validator tailwind-merge gains.
 const examples = {
   isAny: ["anything", "red-500/50"],
   isLength: ["4", "1.5", "px", "full", "1/2"],
