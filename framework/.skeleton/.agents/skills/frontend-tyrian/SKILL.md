@@ -717,13 +717,10 @@ declaration the server fills in the HTML a search engine or a link preview
 reads, serves `sitemap.xml` and `robots.txt`, and the browser tab follows the
 page's title. An app with no public pages leaves the list empty.
 
-Both entry points use the declaration. A new app already has this line in the
-`AppMain` object of `jvm/AppMain.scala` and in the `App` object of
-`js/App.scala`; an older app adds it to both:
-
-```scala
-override def publicPages: marcel.routes.PublicPages = AppPublicPages.all
-```
+Both entry points use the declaration through
+`override def publicPages: marcel.routes.PublicPages = AppPublicPages.all`. A
+new app already has this line in the `AppMain` object of `jvm/AppMain.scala`
+and in the `App` object of `js/App.scala`; an older app adds it to both.
 
 <!-- compile-check -->
 ```scala
