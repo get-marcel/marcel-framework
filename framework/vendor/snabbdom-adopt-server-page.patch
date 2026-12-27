@@ -1,9 +1,9 @@
 diff --git a/snabbdom/src/main/scala/snabbdom/ServerPage.scala b/snabbdom/src/main/scala/snabbdom/ServerPage.scala
 new file mode 100644
-index 0000000..50f054a
+index 0000000..b2e9111
 --- /dev/null
 +++ b/snabbdom/src/main/scala/snabbdom/ServerPage.scala
-@@ -0,0 +1,25 @@
+@@ -0,0 +1,31 @@
 +package snabbdom
 +
 +import org.scalajs.dom
@@ -20,6 +20,12 @@ index 0000000..50f054a
 +    */
 +  final val HoldAttribute = "data-marcel-hold"
 +
++  /** The comment that stands for an empty text, which HTML cannot spell. */
++  final val EmptyTextMark = ""
++
++  /** The comment between two texts, which HTML would otherwise join. */
++  final val TextSeparatorMark = ","
++
 +  /** Fired on the document when the view has taken over the whole page and its
 +    * listeners are attached.
 +    */
@@ -31,10 +37,10 @@ index 0000000..50f054a
 +}
 diff --git a/snabbdom/src/main/scala/snabbdom/adopt.scala b/snabbdom/src/main/scala/snabbdom/adopt.scala
 new file mode 100644
-index 0000000..ab67fd3
+index 0000000..3b69ccd
 --- /dev/null
 +++ b/snabbdom/src/main/scala/snabbdom/adopt.scala
-@@ -0,0 +1,209 @@
+@@ -0,0 +1,227 @@
 +package snabbdom
 +
 +import org.scalajs.dom
@@ -121,7 +127,10 @@ index 0000000..ab67fd3
 +      data: VNodeData,
 +      children: List[VNode]
 +  ): List[PatchedVNode] =
-+    if (data.props.contains("innerHTML") || elm.localName == "textarea") Nil
++    if (
++      data.props.contains("innerHTML") ||
++      elm.localName == "textarea" && children.isEmpty
++    ) Nil
 +    else {
 +      val nodes = childNodes(elm)
 +      if (nodes.length == children.length)
@@ -161,12 +170,11 @@ index 0000000..ab67fd3
 +
 +  private def childNodes(elm: dom.Element): List[dom.Node] =
 +    (0 until elm.childNodes.length).map(elm.childNodes(_)).toList.flatMap {
-+      // Separates two texts that HTML would otherwise join.
-+      case comment: dom.Comment if comment.data == "," =>
++      case comment: dom.Comment
++          if comment.data == ServerPage.TextSeparatorMark =>
 +        elm.removeChild(comment)
 +        Nil
-+      // Stands for a text that is empty.
-+      case comment: dom.Comment if comment.data == "" =>
++      case comment: dom.Comment if comment.data == ServerPage.EmptyTextMark =>
 +        val empty = dom.document.createTextNode("")
 +        elm.replaceChild(empty, comment)
 +        List(empty)
@@ -189,23 +197,24 @@ index 0000000..ab67fd3
 +      .toList
 +      .flatMap {
 +        case select: dom.HTMLSelectElement =>
-+          val options = select.options.toList
-+          val chosen = options.filter(_.selected)
-+          val marked = options.filter(_.defaultSelected)
++          val chosen = select.options.toList.filter(_.selected).map(_.index)
 +          val written =
-+            if (select.multiple) marked
-+            else marked.lastOption.orElse(options.find(!_.disabled)).toList
-+          Option.when(chosen != written) { () =>
-+            val values = chosen.map(_.value).toSet
-+            select.options.foreach(option => option.selected = values(option.value))
-+            fire(select, "input")
-+            fire(select, "change")
++            untouched(select).options.toList.filter(_.selected).map(_.index)
++          Option.when(chosen != written) {
++            val values = chosen.map(select.options(_).value).toSet
++            () => {
++              select.options.foreach(option =>
++                option.selected = values(option.value)
++              )
++              fire(select, "input")
++              fire(select, "change")
++            }
 +          }
 +        case area: dom.HTMLTextAreaElement =>
 +          val typed = area.value
-+          Option.when(typed != area.defaultValue)(() => {
++          Option.when(typed != untouched(area).value)(() => {
 +            area.value = typed
-+            fire(area, "input")
++            fireTyped(area)
 +          })
 +        case input: dom.HTMLInputElement =>
 +          input.`type` match {
@@ -224,18 +233,33 @@ index 0000000..ab67fd3
 +              )
 +            case _ =>
 +              val typed = input.value
-+              Option.when(typed != input.defaultValue) { () =>
++              Option.when(typed != untouched(input).value)(() => {
 +                input.value = typed
-+                fire(input, "input")
-+              }
++                fireTyped(input)
++              })
 +          }
 +        case _ => None
 +      }
++
++  // The browser may show another value than the one that was written.
++  private def untouched[A <: dom.Element](control: A): A = {
++    val form =
++      dom.document.createElement("form").asInstanceOf[dom.HTMLFormElement]
++    val copy = control.cloneNode(true).asInstanceOf[A]
++    form.appendChild(copy)
++    form.reset()
++    copy
++  }
 +
 +  // The app hears a click only when it changes the control.
 +  private def clickInto(input: dom.HTMLInputElement, isChecked: Boolean): Unit = {
 +    input.checked = !isChecked
 +    input.click()
++  }
++
++  private def fireTyped(control: dom.Element): Unit = {
++    fire(control, "input")
++    if (dom.document.activeElement != control) fire(control, "change")
 +  }
 +
 +  private def fire(control: dom.Element, name: String): Unit = {

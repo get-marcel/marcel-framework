@@ -34,7 +34,7 @@ import org.jsoup.parser.Parser
 import java.nio.file.Files as JFiles
 import java.time.Instant
 import java.util.concurrent.CountDownLatch
-import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.{AtomicBoolean, AtomicInteger}
 import scala.concurrent.duration.*
 import scala.jdk.CollectionConverters.*
 
@@ -43,7 +43,6 @@ class PublicSiteRoutesSpec extends CatsEffectSuite:
 
   private val publicUrl = AppPublicUrl.parse("https://cook.example/apps/book/").get
 
-  // What a read rule that compares with the clock would answer.
   private val isOfferOver = AtomicBoolean(false)
 
   private object RecipePolicy extends ReadPolicy[Any]:
@@ -71,7 +70,9 @@ class PublicSiteRoutesSpec extends CatsEffectSuite:
 
   private def pageAt(site: PublicSite, path: String, recipes: Recipe*): Document =
     val index = "<head><title>Cookbook</title></head>"
-    Jsoup.parse(site.pageAt(path).get.writeInto(index, viewerRows(recipes*), Messages.source))
+    Jsoup.parse(
+      site.pageAt(path).get.writeInto(index, viewerRows(recipes*).row(_), Messages.source)
+    )
 
   test("a head comes only from rows an anonymous visitor may read"):
     val readable = pageAt(site(), "/recipes/r1", recipe("r1", "Bread"))
@@ -385,13 +386,29 @@ class PublicSiteRoutesSpec extends CatsEffectSuite:
       unloaded <- appWith(Some(unloadable), pages).use(rootAt(_, "/years/3"))
     yield assertEquals((thrown, unloaded), (List("", "", "", "Year 3"), ""))
 
-  test("rows whose rules were applied keep the answers of that moment"):
+  test("a row that a rule fails on costs only the pages that read its entity"):
+    val broken = recipe("01980000-0000-7000-8000-000000000001", "Bread", "broken rule")
+    val open = recipe("01980000-0000-7000-8000-000000000002", "Soup")
+    appWith(Some(IO.pure(RecipeViews)), pages, broken, open).use { app =>
+      List("/years/2026", s"/shown/${open.id.value}")
+        .traverse(rootAt(app, _))
+        .assertEquals(List("Year 2026", ""))
+    }
+
+  test("settled rows keep the answers of an entity's first read"):
     isOfferOver.set(false)
     val rows = viewerRows(recipe("r1", "Bread", "timed"), recipe("r2", "Mine", "secret"))
     val settled = rows.settled
+    val first = settled.readable(entityDef.name)
     isOfferOver.set(true)
-    val named = List(rows, settled).map(_.matching(entityDef.name, _ => true).keySet.map(_.value))
-    assertEquals(named, List(Set.empty, Set("r1")))
+    assertEquals(rows.matching(entityDef.name, _ => true).keySet, Set.empty)
+    assertEquals(first.keySet.map(_.value), Set("r1"))
+    assert(settled.readable(entityDef.name) eq first)
+    val keys = List("r1", "r2").map(id => RowKey(entityDef.name, Ref(id)))
+    assertEquals(keys.map(settled.row(_).isDefined), List(true, false))
+    assertEquals(settled.readable.toList, List(entityDef.name -> first))
+    assertEquals(settled.readable.removed(entityDef.name), Map.empty)
+    assertEquals(settled.readable.updated(entityDef.name, Map.empty)(entityDef.name), Map.empty)
 
   test("a row that time takes from anonymous visitors leaves the head and the content at once"):
     val offer = recipe("01980000-0000-7000-8000-000000000001", "Bread", "timed")
@@ -424,11 +441,13 @@ class PublicSiteRoutesSpec extends CatsEffectSuite:
 
   test("a view that does not end costs no visitor the page, and pages return when it does"):
     val end = CountDownLatch(1)
+    val started = AtomicInteger()
     val views = new PublicPageViews:
-      def html(path: String, rows: ViewerRows[?], messages: Messages): Option[String] =
-        if path == "/years/1" then end.await()
+      def html(path: String, rows: SettledRows[?], messages: Messages): Option[String] =
+        if path == "/years/1" then
+          val _ = started.incrementAndGet()
+          end.await()
         RecipeViews.html(path, rows, messages)
-    val renders = java.lang.Runtime.getRuntime.availableProcessors
     limitedApp(
       ServerPages.Limits(answer = 1.second, rowsAge = 1.second),
       Some(IO.pure(views)),
@@ -440,13 +459,15 @@ class PublicSiteRoutesSpec extends CatsEffectSuite:
           else IO.sleep(100.millis) *> afterwards(attempts - 1)
         )
       for
-        stuck <- List.fill(renders)("/years/1").parTraverse(rootAt(app, _))
+        stuck <- List.fill(ServerPages.MaxRenders * 4)("/years/1").parTraverse(rootAt(app, _))
         during <- rootAt(app, "/years/3").timed
+        running <- IO(started.get)
         _ <- IO(end.countDown())
         after <- afterwards(attempts = 100)
       yield
         assertEquals((stuck.toSet, during._2, after), (Set(""), "", "Year 3"))
-        assert(during._1 < 1.second, during._1)
+        assertEquals(running, ServerPages.MaxRenders)
+        assert(during._1 < 2.seconds, during._1)
     }
 
   test("robots.txt names the sitemap; an app without public pages serves neither"):

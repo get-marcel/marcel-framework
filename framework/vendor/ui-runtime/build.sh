@@ -33,7 +33,7 @@ node_modules/.bin/esbuild index.ts --define:frameworkTheme="$THEME" --bundle --m
   --footer:js='globalThis.MarcelTailwindMerge = MarcelTailwindMerge;' \
   --banner:js="$NOTICE" \
   --outfile="$OUTPUT/runtime.js"
-node class-groups.mjs "$THEME" "$OUTPUT/class-groups.json" "$OUTPUT/samples.json"
+node --experimental-strip-types class-groups.mts "$THEME" "$OUTPUT/class-groups.json" "$OUTPUT/samples.json"
 
 install_or_compare() {
   if [[ "$IS_CHECK" == false ]]; then

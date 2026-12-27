@@ -80,24 +80,10 @@ private[marcel] object ClassMerge:
       postfixConflicts: List[String]
   ) derives Decoder
 
-  private[views] enum Definition:
+  private[views] enum Definition derives Decoder:
     case Part(part: String)
     case Matching(validator: Validator)
     case Under(prefix: String, definitions: List[Definition])
-
-  private[views] object Definition:
-    given Decoder[Definition] = Decoder.instance(cursor =>
-      cursor
-        .get[String]("part")
-        .map(Part(_))
-        .orElse(cursor.get[Validator]("validator").map(Matching(_)))
-        .orElse(
-          for
-            prefix <- cursor.get[String]("prefix")
-            definitions <- cursor.get[List[Definition]]("definitions")
-          yield Under(prefix, definitions)
-        )
-    )
 
   private[views] def groupsFrom(json: String): List[Group] =
     decode[List[Group]](json).fold(

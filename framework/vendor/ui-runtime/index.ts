@@ -2,7 +2,6 @@ import { extendTailwindMerge, validators } from "tailwind-merge";
 
 declare const frameworkTheme: { fontSize: string[]; boxShadow: string[] };
 
-// class-groups.mjs reads it too, for the merge the server runs.
 export const extension = {
   extend: {
     classGroups: {

@@ -179,11 +179,6 @@ abstract class Widget[W <: ImperativeWidget[?, ?]](using
 
   final val tag: WidgetTagName = WidgetTagName.fromCompanionClassName(getClass.getName)
 
-  ImperativeWidget.registerCodecs(
-    tag,
-    WidgetCodecs(getClass.getName, propsData.codec, eventData.codec)
-  )
-
   // `apply` runs per render, but customElements.define accepts each tag once.
   private var isRegistered = false
 
@@ -211,6 +206,8 @@ abstract class Widget[W <: ImperativeWidget[?, ?]](using
 
   private def ensureRegistered(): Unit =
     if !isRegistered && PageHost.hasElementRegistry then
+      val codecs = WidgetCodecs(getClass.getName, propsData.codec, eventData.codec)
+      ImperativeWidget.registerCodecs(tag, codecs)
       ImperativeWidget.define(tag, constructorTag.constructor)
       isRegistered = true
 

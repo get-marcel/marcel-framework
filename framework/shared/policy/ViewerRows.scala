@@ -1,5 +1,6 @@
 package marcel.policy
 
+import cats.Eval
 import marcel.core.{DbRows, EntityInstance, EntityName, RawDb, Ref}
 import marcel.sync.AuthorizedViewer
 
@@ -40,8 +41,9 @@ private[marcel] final case class ViewerRows[+A] private[policy] (
       .take(count)
       .toList
 
-  /** The same rows with every rule applied now, so that reads of it agree whenever they run. */
-  def settled: ViewerRows[A] = ViewerRows(ofEntities(_ => true), viewer)((_, _) => true)
+  def settled: SettledRows[A] =
+    val entities = committed.transform((entity, _) => Eval.later(matching(entity, _ => true)))
+    SettledRows(RowsOnFirstRead(entities), viewer)
 
   def ofEntities(isWanted: EntityName => Boolean): DbRows =
     committed.keysIterator

@@ -81,9 +81,14 @@ private[marcel] object LiveQueryRuntime:
 
   def lastReadKeys: Set[LiveQueryKey] = state.lastPassKeys
 
+  /** Whether the last pass read a query that has no answer yet. */
+  def isAwaitingAnswer: Boolean = state.lastPassKeys.exists(heldValue(_).isEmpty)
+
+  private def heldValue(key: LiveQueryKey): Option[ClientSync.LiveValue] =
+    if state.omittedWhileWatched(key) then None else state.liveValues.get(key)
+
   def read[R](key: LiveQueryKey, decoder: Decoder[R]): Option[R] =
-    val held = if state.omittedWhileWatched(key) then None else state.liveValues.get(key)
-    val (answer, unavailability) = held match
+    val (answer, unavailability) = heldValue(key) match
       case None => (None, None)
       case Some(ClientSync.LiveValue.Ready(result)) =>
         decoder.decodeJson(result) match

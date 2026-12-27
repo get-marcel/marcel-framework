@@ -96,7 +96,7 @@ object RecipeViews extends PublicPageViews:
         message: Nothing
     ): (M, PageEffect[Nothing, Any, Boolean]) = message
 
-  def html(path: String, rows: ViewerRows[?], messages: Messages): Option[String] =
+  def html(path: String, rows: SettledRows[?], messages: Messages): Option[String] =
     App.publicPageHtml(path, rows, messages)
 
 class PublicPageHtmlSpec extends CatsEffectSuite:
@@ -109,7 +109,7 @@ class PublicPageHtmlSpec extends CatsEffectSuite:
       Map(entityDef.name -> entityDef)
     )
     RecipeViews
-      .html(path, rows, Messages.source)
+      .html(path, rows.settled, Messages.source)
       .map(Jsoup.parse(_).select("#root h1").text)
 
   test("a public page is written from its URL and the rows it is given"):

@@ -1,14 +1,15 @@
-// Stands in for the app's server. Each gate holds its answers until it opens.
-const gate = () => {
-  const { promise, resolve } = Promise.withResolvers();
+declare const ServerPageFixture: { rowsJson(): string };
+
+const gate = (): { opened: Promise<void>; open: () => void } => {
+  const { promise, resolve } = Promise.withResolvers<void>();
   return { opened: promise, open: resolve };
 };
 const gates = { rows: gate(), dish: gate() };
 const rows = JSON.parse(ServerPageFixture.rowsJson());
 
-window.fetch = async (input, init) => {
-  const url = String(input.url ?? input);
-  const answer = (body) => new Response(JSON.stringify(body), { status: 200 });
+window.fetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+  const url = input instanceof Request ? input.url : String(input);
+  const answer = (body: unknown): Response => new Response(JSON.stringify(body), { status: 200 });
   if (url.includes("__marcel/i18n")) return answer({ locale: "en", catalog: {} });
   if (!url.includes("__marcel/db")) return new Response("", { status: 404 });
   const { covers } = JSON.parse(await new Request(input, init).text());
@@ -26,9 +27,9 @@ window.fetch = async (input, init) => {
 };
 window.WebSocket = class {
   readyState = 0;
-  addEventListener() {}
-  removeEventListener() {}
-  close() {}
-};
+  addEventListener(): void {}
+  removeEventListener(): void {}
+  close(): void {}
+} as unknown as typeof WebSocket;
 
-document.write(sessionStorage.getItem("server-page"));
+document.write(sessionStorage.getItem("server-page") ?? "");

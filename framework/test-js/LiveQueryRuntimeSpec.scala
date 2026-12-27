@@ -65,6 +65,24 @@ class LiveQueryRuntimeSpec extends FunSuite:
       None
     )
 
+  test("a pass awaits an answer while a query it read has none"):
+    val answers = List(
+      Map(tuesday -> ready(3)),
+      Map(monday -> ready(3)),
+      Map(monday -> ClientSync.LiveValue.Denied),
+      Map(monday -> ClientSync.LiveValue.Failed(None))
+    )
+    LiveQueryRuntime.pass(())
+    assert(!LiveQueryRuntime.isAwaitingAnswer)
+    LiveQueryRuntime.pass(readKeys(monday))
+    assertEquals(
+      answers.map { liveValues =>
+        LiveQueryRuntime.sync(session, Set(monday), liveValues)
+        LiveQueryRuntime.isAwaitingAnswer
+      },
+      List(true, false, false, false)
+    )
+
   test("a completed pass returns the view's value and reports its keys once while they hold"):
     listening: reports =>
       val rendered = LiveQueryRuntime.pass {

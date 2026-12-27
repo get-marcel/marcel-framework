@@ -57,6 +57,15 @@ class ServerHtmlSpec extends FunSuite:
     val html = ServerHtml.page(tagOf(textarea(value := "\n<b>first</b>")()))
     assert(html.contains("<textarea>\n\n&lt;b&gt;first&lt;/b&gt;</textarea>"), html)
 
+  test("a textarea without a value holds its text"):
+    val html = ServerHtml.page(tagOf(textarea()(text("a < b"), Empty, text(" & c"))))
+    assert(html.contains("<textarea>\na &lt; b &amp; c</textarea>"), html)
+
+  test("preformatted text keeps the line break it opens with"):
+    val root = written(pre()(text("\none\n")), pre().innerHtml("\ntwo"), pre()(text("three")))
+    val kept = root.select("pre").asScala.toList.map(_.wholeText)
+    assertEquals(kept, List("\none\n", "\ntwo", "three"))
+
   test("void elements have no closing tag, and a false property leaves no attribute"):
     val html = ServerHtml.page(
       tagOf(input(_type := "checkbox", checked(true), disabled(false)), br)

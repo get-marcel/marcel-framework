@@ -1705,7 +1705,11 @@ abstract class MarcelTyrianApp[Page[+_], PageMsg, AppState, AppMsg, S, AuthConte
     if !PageHost.isServerPage || !model.sessionLifecycle.isActive then drawnPage(model)
     else if !gateOpen(model) then heldServerPage
     else if model.isServerPageOverdue && !PageHost.hasVisitorEntries then drawnPage(model)
-    else ClientSlices.settled(drawnPage(model)).getOrElse(heldServerPage)
+    else
+      ClientSlices
+        .settled(drawnPage(model))
+        .filterNot(_ => LiveQueryRuntime.isAwaitingAnswer)
+        .getOrElse(heldServerPage)
 
   private val ServerPageWait = 3.seconds
 
@@ -1716,21 +1720,20 @@ abstract class MarcelTyrianApp[Page[+_], PageMsg, AppState, AppMsg, S, AuthConte
     */
   private[marcel] def publicPageHtml(
       pagePath: String,
-      rows: ViewerRows[?],
+      rows: SettledRows[?],
       messages: Messages
   ): Option[String] =
     I18n.installSource(copy)
     I18n.install(messages)
     val session = ClientSync.SessionGeneration(0)
     LiveQueryRuntime.reset(session)
-    val readable = rows.ofEntities(_ => true)
-    val db = TypedDb.detached[S](readable)
+    val db = TypedDb.detached[S](rows.readable)
     // The app's own AppMain and App name one AuthContext type.
     val authContext = rows.viewer.authContext.asInstanceOf[AuthContext]
     for
       matched <- routes.matchUrlWithRoot(pagePath, initialPage).toOption
       if !matched.requiresLogin
-      page <- matched.resolve(readable).toOption
+      page <- matched.resolve(rows.readable).toOption
       view = LiveQueryRuntime.pass(anonymousView(page, db, authContext))
       if LiveQueryRuntime.lastReadKeys.isEmpty
     yield ServerHtml.page(view)

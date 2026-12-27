@@ -1,6 +1,15 @@
-// ClassMerge.scala decodes this shape; change both together.
 import { build } from "esbuild";
 import { writeFileSync } from "node:fs";
+
+type Test = (value: string) => boolean;
+type ThemeGetter = ((theme: unknown) => Configured[]) & { readonly isThemeGetter: true };
+type Configured = string | Test | ThemeGetter | Readonly<Record<string, Configured[]>>;
+
+// ClassMerge.scala decodes this shape; change both together.
+type Definition =
+  | { readonly Part: { readonly part: string } }
+  | { readonly Matching: { readonly validator: string } }
+  | { readonly Under: { readonly prefix: string; readonly definitions: Definition[] } };
 
 const [themeJson, groupsFile, samplesFile] = process.argv.slice(2);
 
@@ -24,32 +33,34 @@ const { config, validators, merge } = await import(
   `data:text/javascript;base64,${Buffer.from(bundled.outputFiles[0].text).toString("base64")}`
 );
 
-const nameOf = new Map(Object.entries(validators).map(([name, test]) => [test, name]));
+const nameOf = new Map<unknown, string>(
+  Object.entries(validators).map(([name, test]) => [test, name]),
+);
+const isThemeGetter = (definition: Configured): definition is ThemeGetter =>
+  typeof definition === "function" && "isThemeGetter" in definition;
 
-const described = (definitions) =>
+const described = (definitions: Configured[]): Definition[] =>
   definitions.flatMap((definition) => {
-    if (typeof definition === "string") return [{ part: definition }];
-    if (definition.isThemeGetter) return described(definition(config.theme));
+    if (typeof definition === "string") return [{ Part: { part: definition } }];
+    if (isThemeGetter(definition)) return described(definition(config.theme));
     if (typeof definition === "function") {
       const validator = nameOf.get(definition);
       if (!validator) throw new Error(`unnamed validator: ${definition}`);
-      return [{ validator }];
+      return [{ Matching: { validator } }];
     }
     return Object.entries(definition).map(([prefix, nested]) => ({
-      prefix,
-      definitions: described(nested),
+      Under: { prefix, definitions: described(nested) },
     }));
   });
 
-const groups = Object.entries(config.classGroups).map(([id, definitions]) => ({
+const groups = Object.entries<Configured[]>(config.classGroups).map(([id, definitions]) => ({
   id,
   definitions: described(definitions),
   conflicts: config.conflictingClassGroups[id] ?? [],
   postfixConflicts: config.conflictingClassGroupModifiers[id] ?? [],
 }));
 
-// Add an example here for every validator tailwind-merge gains.
-const examples = {
+const examples: Readonly<Record<string, string[]>> = {
   isAny: ["anything", "red-500/50"],
   isLength: ["4", "1.5", "px", "full", "1/2"],
   isArbitraryLength: ["[3px]", "[length:var(--x)]", "[calc(1px+2px)]"],
@@ -64,28 +75,33 @@ const examples = {
   isPercent: ["10%", "2.5%"],
   isTshirtSize: ["sm", "2xl"],
 };
-const spelled = (prefix, definitions) =>
+const examplesOf = (validator: string): string[] => {
+  const found = examples[validator];
+  if (found === undefined) throw new Error(`no example for the validator ${validator}`);
+  return found;
+};
+const spelled = (prefix: string, definitions: Definition[]): string[] =>
   definitions.flatMap((definition) => {
-    const join = (part) => [prefix, part].filter(Boolean).join("-");
-    if ("part" in definition) return [join(definition.part)];
-    if ("validator" in definition) return examples[definition.validator].map(join);
-    return spelled(join(definition.prefix), definition.definitions);
+    const join = (part: string): string => [prefix, part].filter(Boolean).join("-");
+    if ("Part" in definition) return [join(definition.Part.part)];
+    if ("Matching" in definition) return examplesOf(definition.Matching.validator).map(join);
+    return spelled(join(definition.Under.prefix), definition.Under.definitions);
   });
 const classes = [...new Set(groups.flatMap(({ definitions }) => spelled("", definitions)))];
 
 // A fixed generator keeps the committed file the same on every build.
 let seed = 7;
-const next = (bound) => {
+const next = (bound: number): number => {
   seed = (seed * 1103515245 + 12345) % 2147483648;
   return Math.floor((seed / 2147483648) * bound);
 };
-const decorated = (name) => {
+const decorated = (name: string): string => {
   const variants = ["", "", "", "hover:", "md:", "md:hover:", "hover:md:", "[&>svg]:", "data-[a=b]:"];
   const spelling = ["", "", "", "!", "-"][next(5)] + name;
   return variants[next(variants.length)] + spelling;
 };
 const unrelated = ["my-app-class", "[mask:none]", "[mask:url(a:b)]", "text-lg/7", "group", "-"];
-const samples = [];
+const samples: { classes: string; merged: string }[] = [];
 for (let start = 0; start < classes.length; start += 7) {
   const near = classes.slice(Math.max(0, start - 5), start + 7);
   const line = Array.from({ length: 7 }, () => near[next(near.length)]);
@@ -94,6 +110,6 @@ for (let start = 0; start < classes.length; start += 7) {
   samples.push({ classes: names, merged: merge(names) });
 }
 
-const lines = (items) => `[\n${items.map((item) => JSON.stringify(item)).join(",\n")}\n]\n`;
+const lines = (items: readonly unknown[]): string => `[\n${items.map((item) => JSON.stringify(item)).join(",\n")}\n]\n`;
 writeFileSync(groupsFile, lines(groups));
 writeFileSync(samplesFile, lines(samples));

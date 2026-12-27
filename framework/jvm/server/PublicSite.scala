@@ -1,11 +1,11 @@
 package marcel.server
 
 import marcel.codec.PercentEncoding
-import marcel.core.{EntityName, Ref}
+import marcel.core.{EntityInstance, EntityName, Ref}
 import marcel.i18n.Messages
 import marcel.native.StoredFileRoute
 import marcel.entity.StoredFileRef
-import marcel.policy.ViewerRows
+import marcel.policy.{RowKey, ViewerRows}
 import marcel.routes.{PageImage, PublicPages, PublicPageVisit}
 import marcel.runtime.publication.PageHead
 
@@ -20,9 +20,13 @@ private[marcel] final class PublicSite private (pages: PublicPages, publicUrl: A
     def path: String = visit.path
 
     /** Marks the page `noindex` when its row is missing or not readable. */
-    def writeInto(index: String, rows: ViewerRows[?], messages: Messages): String =
+    def writeInto(
+        index: String,
+        readRow: RowKey => Option[EntityInstance],
+        messages: Messages
+    ): String =
       visit
-        .infoFrom(rows.row)
+        .infoFrom(readRow)
         .fold(PageHead.unlisted(index))(info =>
           PageHead(
             title = info.titleIn(messages),

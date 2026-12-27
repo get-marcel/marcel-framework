@@ -12,8 +12,8 @@ import scala.util.Using
   * java -cp <app.jar> marcel.server.ViewsPackager <app.jar> <view classes dir> <class path> <new jar>
   * }}}
   *
-  * The class path is what the views compiled against. Classes the server jar has too are left out:
-  * views use the server's, so a row means the same on both sides.
+  * The class path is what the views compiled against. Library classes the server jar has too are
+  * left out, so a row means the same on both sides.
   */
 object ViewsPackager:
   def main(args: Array[String]): Unit = args match

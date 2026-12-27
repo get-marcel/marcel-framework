@@ -1114,7 +1114,9 @@ object MarcelServer:
         index,
         page,
         messages,
-        written.fold(anonymousRows(dependencies))(serverPage => IO.pure(serverPage.rows)),
+        written.fold(anonymousRows(dependencies).map(rows => rows.row(_)))(serverPage =>
+          IO.pure(serverPage.rows.row(_))
+        ),
         runtime.name
       )
     yield written
@@ -1125,11 +1127,11 @@ object MarcelServer:
       index: RevisedBody,
       page: PublicSite#Page,
       messages: Messages,
-      anonymousRows: IO[ViewerRows[?]],
+      anonymousRow: IO[RowKey => Option[EntityInstance]],
       appName: Option[String]
   ): IO[RevisedBody] =
-    anonymousRows
-      .map(rows => RevisedBody.of(page.writeInto(index.body, rows, messages)))
+    anonymousRow
+      .map(readRow => RevisedBody.of(page.writeInto(index.body, readRow, messages)))
       // A read policy or a description that throws must not fail the page.
       .handleErrorWith(error =>
         MarcelLog

@@ -53,16 +53,19 @@ changes only what differs, keeps what the visitor opened, closed or chose, and
 gives the app what they entered. Widgets mount after that, when the app already
 hears their events.
 
-**One state gives a response its rows and its content.** The anonymous rows of
+**One state gives a response its rows and its content.** The read rules of an
+entity run when a page first reads it, and the pages that follow share the
+answers, so a page costs nothing for entities it does not show. The answers of
 the last published state are kept for one second, because a read rule may look at
 the clock and change its answer without a commit. A page can therefore show a
 row for up to a second, plus the time its render takes, after such a rule hides
 it; a commit takes effect at once.
 
 **A visitor waits at most two seconds for the server's page.** Then the index
-goes out without it. Nothing stops a view that is still running, so while such
-views occupy half of the processors no other page is drawn, and the server says
-so in its log.
+goes out without it. The server draws as many pages at once as half of its
+processors. Nothing stops a view that is still running, so it keeps its place
+until it ends. While such views hold every place, each visitor waits the two
+seconds and gets the index alone, and the server says so in its log.
 
 **Raw HTML stays inside its element, and brings no scripts.** The server closes
 it the way the browser's `innerHTML` does, which never runs its scripts either.

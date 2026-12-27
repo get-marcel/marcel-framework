@@ -60,12 +60,14 @@ object ServerPageFixture
   final case class OrderModel(
       name: String = "",
       story: String = "\nOnce <b>",
+      note: String = "",
       isSubscribed: Boolean = false,
       plan: String = "free",
       size: String = "small",
       toppings: Set[String] = Set("salt"),
       clicks: Int = 0,
-      rings: List[String] = Nil
+      rings: List[String] = Nil,
+      heard: List[String] = Nil
   )
 
   enum Page[+M]:
@@ -78,6 +80,8 @@ object ServerPageFixture
     case PlanChosen(plan: String)
     case SizeChosen(size: String)
     case ToppingsChosen(toppings: Set[String])
+    case Noted(note: String)
+    case Heard(change: String)
     case Clicked
     case Rang(event: BellEvent)
 
@@ -132,6 +136,20 @@ object ServerPageFixture
             option(value := "paid", selected(model.plan == "paid"))(text("Paid"))
           ),
           toppingsSelect(model),
+          input(
+            id := "spice",
+            _type := "range",
+            onInput(spice => PageMsg.Heard(s"spice $spice"))
+          ),
+          select(
+            id := "side",
+            attribute("size", "3"),
+            onChange(side => PageMsg.Heard(s"side $side"))
+          )(option(value := "rice")(text("Rice")), option(value := "beans")(text("Beans"))),
+          input(id := "note", value := model.note, onChange(PageMsg.Noted(_))),
+          textarea(id := "draft")(text("draft")),
+          pre(id := "recipe")(text("\nOne")),
+          output(id := "heard")(text(model.heard.mkString("|"))),
           sizeRadio("large", model),
           sizeRadio("small", model),
           button(id := "click", onClick(PageMsg.Clicked))(text("Click")),
@@ -199,6 +217,8 @@ object ServerPageFixture
         case PageMsg.PlanChosen(plan) => model.copy(plan = plan)
         case PageMsg.SizeChosen(size) => model.copy(size = size)
         case PageMsg.ToppingsChosen(toppings) => model.copy(toppings = toppings)
+        case PageMsg.Noted(note) => model.copy(note = note, heard = model.heard :+ s"note $note")
+        case PageMsg.Heard(change) => model.copy(heard = model.heard :+ change)
         case PageMsg.Clicked => model.copy(clicks = model.clicks + 1)
         case PageMsg.Rang(BellEvent.Rang(sound)) => model.copy(rings = sound :: model.rings)
       (next, PageEffect.None)
@@ -231,5 +251,5 @@ object ServerPageFixture
       TypedDb.detached[Any](rows),
       Map(dishDef.name -> dishDef)
     )
-    publicPageHtml("/page.html", readable, Messages.source)
+    publicPageHtml("/page.html", readable.settled, Messages.source)
       .getOrElse(throw IllegalStateException("the fixture's page was not written"))

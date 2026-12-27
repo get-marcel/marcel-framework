@@ -8,9 +8,8 @@ import scala.collection.immutable.ListMap
 
 /** Writes a view as HTML that the browser's first render takes over instead of drawing again. */
 private[marcel] object ServerHtml:
-  // HTML cannot spell an empty text, nor where one text ends and the next starts.
-  private val EmptyText = "<!---->"
-  private val TextSeparator = "<!--,-->"
+  private val EmptyText = s"<!--${ServerPage.EmptyTextMark}-->"
+  private val TextSeparator = s"<!--${ServerPage.TextSeparatorMark}-->"
 
   private val VoidTags = Set(
     "area",
@@ -27,6 +26,9 @@ private[marcel] object ServerHtml:
     "track",
     "wbr"
   )
+
+  // The parser drops a line break that opens one of these.
+  private val DropsFirstLineBreak = Set("listing", "pre", "textarea")
 
   private val AttributeOfProperty = Map("className" -> "class", "htmlFor" -> "for")
 
@@ -47,9 +49,8 @@ private[marcel] object ServerHtml:
       name match
         case "textarea" =>
           writeOpening(name, written - "value", out)
-          // The parser drops one leading line break.
-          val _ = out.append('\n')
-          written.get("value").foreach(writeText(_, out))
+          def content = children.collect { case Text(value) => value }.mkString
+          writeText(written.getOrElse("value", content), out)
         case "script" | "style" =>
           writeOpening(name, written, out)
           writeUnescaped(name, children, out)
@@ -93,6 +94,8 @@ private[marcel] object ServerHtml:
       out.append('"')
     }
     val _ = out.append('>')
+    if DropsFirstLineBreak(name) then
+      val _ = out.append('\n')
 
   // Later attributes win, as they do in the browser's virtual DOM.
   private def attributesOf(attributes: List[Attr[?]]): ListMap[String, String] =

@@ -1,7 +1,7 @@
 package marcel.views
 
 import marcel.i18n.Messages
-import marcel.policy.ViewerRows
+import marcel.policy.SettledRows
 import marcel.server.PublicPageViews
 import marcel.shell.MarcelTyrianApp
 
@@ -14,5 +14,5 @@ private[marcel] final class AppViews extends PublicPageViews:
       .get(null)
       .asInstanceOf[MarcelTyrianApp[?, ?, ?, ?, ?, ?]]
 
-  def html(path: String, rows: ViewerRows[?], messages: Messages): Option[String] =
+  def html(path: String, rows: SettledRows[?], messages: Messages): Option[String] =
     app.publicPageHtml(path, rows, messages)
