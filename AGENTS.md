@@ -169,8 +169,8 @@ Building an app needs scala-cli's power mode, once per machine:
   consumers of the framework also use live in `framework/test-support/`.
 - Every public pure function needs a direct unit test. Test observable
   behavior through the module's interface.
-- A change to a path that `framework/scripts/framework-version.sh inputs` lists
-  bumps `framework/version.txt` in the same pull request.
+- Leave `framework/version.txt` alone in ordinary pull requests. The maintainers
+  decide when a release changes it.
 - A change to a Maven dependency needs `./generate-third-party-libraries.sh`. It
   names each library version whose license notice is neither in its jar nor
   recorded in `project/ThirdPartyLibraries.scala`.

@@ -247,19 +247,18 @@ strongest durability claim is justified.
 built with, so a framework release never touches an app that is already running; the version moves
 only when the app is rebuilt.
 
-- **When to bump:** every change to the paths `framework-version.sh inputs`
-  lists, comments and internal refactors included: CI fails such a PR when
-  `version.txt` is unchanged (`check-version-bump.sh`). Before 1.0, **minor** =
-  an existing app must change (code, configuration or data) or behaves
-  differently, **patch** = everything else. Neither promises compatibility while
-  Marcel is pre-alpha.
+- **When to bump:** only for a release, when the maintainers decide to make one;
+  other PRs leave `version.txt` alone. The bump covers every change since the last
+  release. Before 1.0, **minor** = an existing app must change (code, configuration
+  or data) or behaves differently, **patch** = everything else. Neither promises
+  compatibility while Marcel is pre-alpha.
 - **The numbering restarted at 0.1.0.** Releases up to 118.2.x came before it, so
   a comment, fixture, upgrade guide or `contracts/floor/` that names such a number
   means an older release. A platform that orders versions (the floor, contract
   captures, the upgrade guides an app needs) must account for the restart: 0.1.0
   compares lower than all of them.
-- **To release:** as the last change of the release's own PR, set the version and
-  the download link in the root `README.md` to `version.txt`. After the merge, run
+- **To release:** as the last change of the release's own PR, set `version.txt`, then
+  the version and the download link in the root `README.md` to match it. After the merge, run
   the `release` workflow on `main` and publish its draft at once: until then the
   README's download gives 404.
 - **Why:** a published version is immutable. `framework-version.sh publish` skips a version its
