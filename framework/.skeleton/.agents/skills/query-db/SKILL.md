@@ -79,9 +79,7 @@ like Scala:
   duration;
 - `&&`, `||` and `!`.
 
-Almost anything else is a compile error. A field used as a plain value, in
-`s"${item.title}!"` or in `if ids.contains(item.id) then ...`, compiles and
-throws when the filter is written. What to write instead:
+Almost anything else is a compile error. What to write instead:
 
 | Does not compile | Write |
 | --- | --- |
@@ -94,6 +92,8 @@ throws when the filter is written. What to write instead:
 
 <!-- compile-check -->
 ```scala
+import marcel.read.RowFilter
+
 def openItemsSince(checklistId: RefTo[Checklist], since: Instant)(using
     db: Db
 ): List[ChecklistItem] =
@@ -101,14 +101,33 @@ def openItemsSince(checklistId: RefTo[Checklist], since: Instant)(using
     item.checklistId == checklistId && !item.isDone && item.createdAt.isAfter(since)
   )
 
+def itemsOfAll(checklists: List[Checklist], onlyDone: Boolean)(using db: Db): List[ChecklistItem] =
+  val ofChecklists: RowFilter[ChecklistItem] = _.checklistId.in(checklists.map(_.id))
+  if onlyDone then db.checklistItems.where(item => ofChecklists(item) && item.isDone)
+  else db.checklistItems.where(ofChecklists)
+
+def completedSince(since: Instant)(using db: Db): List[Checklist] =
+  db.checklists.where(_.completedAt.exists(_.isAfter(since)))
+
 def itemsTitledLike(search: String)(using db: Db): List[ChecklistItem] =
   db.checklistItems.all.filter(_.title.toLowerCase.contains(search.toLowerCase))
 ```
 
-After a framework upgrade, if a filter in `where`, `count`, `firstOrReject` or
-`ReadPredicate.where` no longer compiles, throws "uses a field as a plain
-value", or selects other rows than before, follow
-`UPGRADING-COLUMN-FILTERS.md` beside this skill.
+The lambda runs once to build the query, not once for every row, so three
+mistakes compile:
+
+- **A field handed to other Scala code.** `s"${item.title}!"` and
+  `if ids.contains(item.id) then ...` throw "uses a field as a plain value" when
+  the filter is written. Write `item.id.in(ids)`, or test the row in memory.
+- **A named field handed to a collection.** `contains` or `indexOf` of a list,
+  given a field that also has a name, can select the wrong rows with no error:
+  `checklist.note.exists(note => if notes.contains(note) then ... else ...)`.
+  Write `note.in(notes)`.
+- **A value that changes,** such as a clock or a `var`. `where`, `count` and
+  `firstOrReject` read it once for each call; `ReadPredicate.where` reads it
+  once, when the rule is built.
+
+The `.where` of an `Invariant` is not a query: it takes any test of the row.
 
 ## Lookup absence versus domain outcomes
 
