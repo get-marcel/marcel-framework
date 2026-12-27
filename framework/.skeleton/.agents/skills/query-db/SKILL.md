@@ -66,10 +66,12 @@ compiles. Write a lambda that compares stored fields with values:
   instant, ref, enum of plain cases or framework primitive such as `Email`;
 - a Boolean field by itself: `_.isActive`;
 - `<`, `<=`, `>`, `>=` on numbers; `isBefore` and `isAfter` on instants and
-  dates;
+  dates. No other type is ordered, not even an enum with its own `<`;
 - `isEmpty`, `isDefined`, `nonEmpty`, `contains`, `exists` and `forall` on an
   `Option` field;
-- `ids.contains(_.id)`, for a collection read outside the row;
+- `ids.contains(_.id)`, for a `Set`, `Seq` or `Option` read outside the row.
+  For a range, compare with its ends (`>=` and `<=`); turn a sorted set into a
+  list with `.toList`;
 - `.value` of a framework primitive: `_.price.value > 0`;
 - `&&`, `||`, `!`, and any Boolean that does not read the row.
 

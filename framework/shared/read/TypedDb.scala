@@ -44,8 +44,8 @@ final class EntityView[A] @publicInBinary private[marcel] (
     */
   def findByRef(ref: Ref): Option[A] = db.find(ed, ref)
 
-  /** The instances that satisfy `p`, a condition on stored fields as [[RowFilter.of]] describes. A
-    * test it refuses runs in memory as `all.filter(p)`, which decodes every row.
+  /** The instances that satisfy `p`, a condition on stored fields as [[RowFilter.of]] describes.
+    * Any other test is a compile error; write it as `all.filter(p)`, which decodes every row.
     */
   inline def where(inline p: A => Boolean): List[A] = matching(RowFilter.of(p))
 
@@ -55,10 +55,10 @@ final class EntityView[A] @publicInBinary private[marcel] (
   inline def count(inline p: A => Boolean): Int = countMatching(RowFilter.of(p))
 
   @publicInBinary private[marcel] def matching(filter: RowFilter[A]): List[A] =
-    db.where(ed)(filter.matches).map(_.value)
+    db.where(ed)(filter).map(_.value)
 
   @publicInBinary private[marcel] def countMatching(filter: RowFilter[A]): Int =
-    db.count(ed)(filter.matches)
+    db.count(ed)(filter)
 
   /** Total handler-friendly lookup: returns the typed value or a `OperationError.Reference`.
     *
@@ -129,7 +129,7 @@ final class EntityView[A] @publicInBinary private[marcel] (
       reason: Message,
       filter: RowFilter[A]
   ): Either[OperationError, A] =
-    db.firstOrReject(ed, code, reason)(filter.matches).map(_.value)
+    db.firstOrReject(ed, code, reason)(filter).map(_.value)
 
   /** Reverse-ref lookup: every instance of this entity whose ref field `selector` points at
     * `target`. This is the O(1) inverse-index form of the back-ref scan

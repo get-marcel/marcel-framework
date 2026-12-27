@@ -152,7 +152,7 @@ object ReadPredicate:
       case Never() => false
       case Authenticated() => ctx.actor.isDefined
       case SameUser(_, userOf) => ctx.actor.exists(_.id == userOf(row))
-      case Where(filter) => filter.matches(row)
+      case Where(f) => f(row)
       case Auth(f) => f(row, ctx.authContext)
       case HasScope(scope) => ctx.actor.exists(_.scopes.has(scope))
       case node: ViaRef[S, AC, A, b] =>
@@ -217,7 +217,7 @@ object ReadPredicate:
       case Never() => "hidden"
       case Authenticated() => "authenticated"
       case SameUser(field, _) => s"sameUser($field)"
-      case Where(filter) => s"where(${filter.condition})"
+      case Where(_) => "where(<row condition>)"
       case Auth(_) => "auth(<row + auth-context condition>)"
       case HasScope(scope) => s"requireScope(${scope.value})"
       case node: ViaRef[S, AC, A, ?] =>
