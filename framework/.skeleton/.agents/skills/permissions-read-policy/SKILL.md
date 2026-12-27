@@ -127,7 +127,9 @@ Rules for choosing the predicate (NEVER write a visibility rule as a raw
 
 - row-local condition: `ReadPredicate.where(_.published)`; it takes the filters
   `query-db` lists, and for any other row test use
-  `ReadPredicate.auth((row, _) => ...)`;
+  `ReadPredicate.auth((row, _) => ...)`. Never read the clock in it, since no
+  commit marks the moment and open pages keep the row. Have a temporal rule
+  write the change to the row (`temporal-rules` skill);
 - viewer facts (role, org membership): precompute them in `AuthContext`, read
   with `ReadPredicate.auth((row, auth) => ...)` — this includes reverse joins
   ("a Membership row links the actor to this row");
@@ -142,6 +144,10 @@ Invalidation.byRef(_.projectId), dependsOnAuthContext = true)((row, ctx) => ...)
 ` accepts arbitrary logic — but you must declare every cross-row read in
 `invalidation` (or assert `Invalidation.selfRowOnly`), and the entry is flagged
 UNSAFE OPAQUE in the boot visibility report. Treat it as a smell.
+
+After a framework upgrade, if a read rule reads the clock, or a row that should
+have disappeared stays on an open page until it is reloaded, follow
+`UPGRADING-TIMED-READ-RULES.md` beside this skill.
 
 Every app boot logs an effective-visibility report (one line per entity,
 also on `/__marcel/schema` as `visibility`) — read it after changing rules and check

@@ -83,10 +83,6 @@ _Read policy DSL (scopes, row visibility)_
 package marcel.policy
 
 final case class RowKey(entity: EntityName, ref: Ref)
-final case class VisibleState(rows: Map[RowKey, EntityInstance]):
-  def toRawDb: RawDb
-object VisibleState:
-  val empty: VisibleState
 final case class DbPatch(
     baseCursor: EventId,
     cursor: EventId,
@@ -201,11 +197,6 @@ trait ReadPolicy[S]:
   def rules: ReadRules[S, AuthContext]
   final def buildAuthContextFor(actor: Option[RefTo[User]], db: TypedDb[Any]): AuthContext
   final def buildAuthContextForAdmitted(admitted: Option[User], db: TypedDb[Any]): AuthContext
-  final def visibleState(
-      actor: Option[RefTo[User]],
-      db: TypedDb[Any],
-      defs: Map[EntityName, EntityDef[?]]
-  ): (AuthContext, VisibleState)
   final def visibleDb(
       actor: Option[RefTo[User]],
       db: TypedDb[Any],
@@ -213,11 +204,9 @@ trait ReadPolicy[S]:
   ): RawDb
   final def patchForCommit(
       actor: Option[RefTo[User]],
-      previousAuthContext: AuthContext,
-      previous: VisibleState,
       commit: Commit,
       defs: Map[EntityName, EntityDef[?]]
-  ): (DbPatch, AuthContext, VisibleState)
+  ): DbPatch
 object ReadPolicy:
   type Aux[S, AuthContext0] = ReadPolicy[S] { type AuthContext = AuthContext0 }
   val denyAll: ReadPolicy.Aux[Any, Unit]

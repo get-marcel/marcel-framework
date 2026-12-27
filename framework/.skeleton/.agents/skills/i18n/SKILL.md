@@ -422,9 +422,8 @@ The full run reads a packaged jar. With the Marcel SDK, package one from the
 app's folder:
 
 ```bash
-export COURSIER_REPOSITORIES="ivy2Local|central|file:///path/to/marcel-sdk/sdk/maven"
 mkdir -p data
-scala-cli --power package project.scala shared jvm --platform jvm \
+marcel scala-cli package project.scala shared jvm --platform jvm \
   --main-class marcel.server.AppRunner --assembly --preamble=false \
   -o data/app.jar -f
 marcel i18n translate --jar data/app.jar

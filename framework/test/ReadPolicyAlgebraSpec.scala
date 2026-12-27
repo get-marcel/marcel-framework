@@ -12,15 +12,6 @@ import marcel.values.*
 import marcel.test.AppAccessFixtures.withActiveMember
 import munit.FunSuite
 
-/** Direct unit coverage of the read-visibility algebra: `ReadRuleEntry.allowsJson` /
-  * `affectedByDependencies`, `VisibleState.toRawDb`, `ReadPolicy.buildAuthContextFor`, the
-  * `Invalidation` constructors, the `ReadRule.invalidatedBy*` edge builders, and
-  * `ReadDependency.affectedSourceRefs`.
-  *
-  * `ReadPolicySpec` / `CatchUpPatchSpec` cover the same machinery through whole patch flows; here
-  * each function is pinned on its own, with the hidden/denied cases and the structural edges (empty
-  * touched set, absent optional ref, ref pointing at a row that no longer exists, undecodable row).
-  */
 class ReadPolicyAlgebraSpec extends FunSuite:
 
   case class Board(
@@ -130,35 +121,6 @@ class ReadPolicyAlgebraSpec extends FunSuite:
 
   test("allowsJson reports the entity name of the def it was built with"):
     assertEquals(publicCards.entityName, cardName)
-
-  test("toRawDb of the empty visible state is the empty db"):
-    assertEquals(VisibleState.empty.toRawDb, Map.empty: RawDb)
-
-  test("toRawDb groups rows by entity, keyed by ref"):
-    val firstCard = rowOf(card("c1", boardOne))(using cardDef)
-    val secondCard = rowOf(card("c2", boardTwo))(using cardDef)
-    val boardRow = rowOf(Board(boardOne, Instant.EPOCH, Instant.EPOCH, "Board One"))(using boardDef)
-    val state = VisibleState(
-      Map(
-        RowKey(cardName, Ref("c1")) -> firstCard,
-        RowKey(cardName, Ref("c2")) -> secondCard,
-        RowKey(boardName, boardOne.toRef) -> boardRow
-      )
-    )
-    assertEquals(
-      state.toRawDb,
-      Map(
-        cardName -> Map(Ref("c1") -> firstCard, Ref("c2") -> secondCard),
-        boardName -> Map(boardOne.toRef -> boardRow)
-      ): RawDb
-    )
-
-  test("toRawDb keeps a single row under its own entity, not merged with its neighbours"):
-    val boardRow = rowOf(Board(boardOne, Instant.EPOCH, Instant.EPOCH, "Board One"))(using boardDef)
-    assertEquals(
-      VisibleState(Map(RowKey(boardName, boardOne.toRef) -> boardRow)).toRawDb,
-      Map(boardName -> Map(boardOne.toRef -> boardRow)): RawDb
-    )
 
   private object ActorEmailPolicy extends ReadPolicy[Any]:
     type AuthContext = Option[String]

@@ -18,15 +18,20 @@ done
 
 WORKSPACE="$(cd "$WORKSPACE" && pwd)"
 
-TOOLS=(java scala-cli curl unzip)
+TOOLS=(curl)
 [ -z "$IMAGE" ] || TOOLS+=(docker)
 for tool in "${TOOLS[@]}"; do
   command -v "$tool" >/dev/null || die "$tool is not installed"
 done
-JAVA_SETTINGS="$(java -XshowSettings:properties -version 2>&1)" \
-  || die "java does not run: $JAVA_SETTINGS"
-JAVA_VERSION="$(sed -n 's/^ *java\.specification\.version = //p' <<<"$JAVA_SETTINGS")"
-[ "${JAVA_VERSION%%.*}" -ge 25 ] || die "needs Java 25 or newer; java is $JAVA_VERSION"
+bash "$ROOT/infra/app-sdk/check-java.sh"
+scala-cli version --offline >/dev/null || die "scala-cli does not run"
+
+# build-app.sh renders only its copy; the other commands read these files.
+if [ -d "$WORKSPACE/.studio" ]; then
+  source "$ROOT/framework/scripts/use-framework-repository.sh"
+  VERSION_KIND="$(framework_version_kind)"
+  bash "$ROOT/framework/scripts/framework-version.sh" render "$VERSION_KIND" "$WORKSPACE"
+fi
 
 DIST="$WORKSPACE/dist"
 bash "$ROOT/infra/build-app.sh" "$WORKSPACE" "$DIST"

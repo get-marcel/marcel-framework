@@ -98,8 +98,6 @@ final case class RuntimeOptions[AuthContext, CPorts, EPorts](
     private[marcel] afterRawShipQueueAdmission: cats.effect.IO[Unit] = cats.effect.IO.unit,
     private[marcel] afterShipQueueAdmission: cats.effect.IO[Unit] = cats.effect.IO.unit,
     private[marcel] afterCommitAttempt: cats.effect.IO[Unit] = cats.effect.IO.unit,
-    private[marcel] frameworkVersion: Option[FrameworkVersion] = FrameworkVersion.embedded,
-    snapshotMinEvents: Int = 150_000,
 
     /** Disconnect announced clients when Pongs miss this timeout. */
     presenceTimeout: FiniteDuration = 30.seconds,

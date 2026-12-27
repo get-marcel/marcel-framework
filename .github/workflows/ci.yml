@@ -60,8 +60,9 @@ jobs:
           ./generate-third-party-libraries.sh
           git diff --exit-code -- framework/shared/resources
 
-      - name: sbt wrapper and skill block tooling
+      - name: installer, sbt wrapper and skill block tooling
         run: |
+          bash scripts/test-install.sh
           bash scripts/test-sbt.sh
           scripts/sbt.sh skillBlocks/test
           bash framework/scripts/test-check-unmarked-skill-blocks.sh
@@ -377,7 +378,7 @@ jobs:
         run: bash framework/scripts/check-skill-snippets.sh
 
   pull-request:
-    name: version bump, skill ratchet and contract compatibility
+    name: skill ratchet and contract compatibility
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -390,8 +391,6 @@ jobs:
           persist-credentials: false
 
       - uses: ./.github/actions/setup-scala-build
-
-      - run: bash framework/scripts/check-version-bump.sh "origin/$BASE_REF"
 
       - run: bash framework/scripts/check-unmarked-skill-blocks.sh "origin/$BASE_REF"
 

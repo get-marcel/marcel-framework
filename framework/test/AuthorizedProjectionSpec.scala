@@ -188,6 +188,7 @@ class AuthorizedProjectionSpec extends FunSuite:
     assertEquals(resolved.actor, Some(user))
     assertEquals(resolved.authContext, Context(true, "member"))
     assertEquals(resolved.pageViewer, Viewer.LoggedIn(user))
+    assertEquals(AuthorizedViewer.of(Some(user), Context(true, "member")), resolved)
     val removed = AuthorizedViewer.resolve(
       Some(user.id),
       state(2, status = MembershipStatus.Removed(RemovedFrom.Active)).db,
@@ -253,7 +254,7 @@ class AuthorizedProjectionSpec extends FunSuite:
         )
       )
     )
-    val AuthorizedAdvance(next, delta, _) = projection.advance(
+    val AuthorizedAdvance(next, delta, _, _) = projection.advance(
       baseline(before),
       Some(user.id),
       PublishedCommit(before.position, after.position, changed)
@@ -302,30 +303,23 @@ class AuthorizedProjectionSpec extends FunSuite:
     val revoke =
       Event.UserScopesRevoked(envelope("other-revoke"), target.id, Set(PermissionScope.MarcelAdmin))
     val after = Projection.applyEvent(before, revoke, linkedDefs)
-    val (context, visible) =
-      linkedPolicy.visibleState(Some(user.id), TypedDb.detached(before), linkedDefs)
-    assertEquals(visible.toRawDb, Map(linkedDef.name -> Map(link.id.toRef -> row(link))))
-    val (removed, _, hidden) = linkedPolicy.patchForCommit(
+    val visible = linkedPolicy.visibleDb(Some(user.id), TypedDb.detached(before), linkedDefs)
+    assertEquals(visible, Map(linkedDef.name -> Map(link.id.toRef -> row(link))))
+    val removed = linkedPolicy.patchForCommit(
       Some(user.id),
-      context,
-      visible,
       Commit(List(revoke), before, after, EventId("c1"), EventId("c2")),
       linkedDefs
     )
     assertEquals(removed.deletes, Map(linkedDef.name -> Set(link.id.toRef)))
-    assertEquals(hidden.toRawDb, Map.empty)
     val grant =
       Event.UserScopesGranted(envelope("other-grant"), target.id, Set(PermissionScope.MarcelAdmin))
     val restored = Projection.applyEvent(after, grant, linkedDefs)
-    val (added, _, revealed) = linkedPolicy.patchForCommit(
+    val added = linkedPolicy.patchForCommit(
       Some(user.id),
-      (),
-      hidden,
       Commit(List(grant), after, restored, EventId("c2"), EventId("c3")),
       linkedDefs
     )
     assertEquals(added.upserts, Map(linkedDef.name -> Map(link.id.toRef -> row(link))))
-    assertEquals(revealed.toRawDb, visible.toRawDb)
 
   private val scopedPolicy: ReadPolicy.Aux[Any, Unit] = new ReadPolicy[Any]:
     type AuthContext = Unit
@@ -360,35 +354,21 @@ class AuthorizedProjectionSpec extends FunSuite:
       after,
       List(Event.UserScopesRevoked(envelope("revoke"), user.id, Set(PermissionScope.MarcelAdmin)))
     )
-    val (context, visible) = scopedPolicy.visibleState(Some(user.id), before.db, defs)
-    val (removed, nextContext, nextVisible) =
-      scopedPolicy.patchForCommit(Some(user.id), context, visible, revoke, defs)
-    assertEquals(nextContext, ())
+    val removed = scopedPolicy.patchForCommit(Some(user.id), revoke, defs)
     assertEquals(removed.upserts, Map.empty)
     assertEquals(removed.deletes, Map(note.name -> Set(noteRef), activity.name -> Set(activityRef)))
-    assertEquals(nextVisible.toRawDb, Map(live.name -> before.rows(live.name)))
     val restored = scopedState(3, hasScope = true)
     val grant = commit(
       after,
       restored,
       List(Event.UserScopesGranted(envelope("grant"), user.id, Set(PermissionScope.MarcelAdmin)))
     )
-    val (added, _, restoredVisible) = scopedPolicy.patchForCommit(
-      Some(user.id),
-      nextContext,
-      nextVisible,
-      grant,
-      defs
-    )
+    val added = scopedPolicy.patchForCommit(Some(user.id), grant, defs)
     assertEquals(
       added.upserts,
       Map(note.name -> restored.rows(note.name), activity.name -> restored.rows(activity.name))
     )
     assertEquals(added.deletes, Map.empty)
-    assertEquals(
-      restoredVisible.toRawDb,
-      before.rows.filter((entity, _) => Set(note.name, activity.name, live.name).contains(entity))
-    )
 
   test("scope revocation removes covered rows and denies later unrequested hydration until grant"):
     val scoped =
@@ -418,7 +398,7 @@ class AuthorizedProjectionSpec extends FunSuite:
     )
     val cover: CoveringKey.Row = CoveringKey.Row(activity.name, activityRef)
     val initialBaseline = scoped.baseline(before, Some(user.id), Set(cover))
-    val AuthorizedAdvance(next, delta, _) = scoped.advance(
+    val AuthorizedAdvance(next, delta, _, _) = scoped.advance(
       initialBaseline,
       Some(user.id),
       PublishedCommit(before.position, revoked.position, revoke)
@@ -456,7 +436,7 @@ class AuthorizedProjectionSpec extends FunSuite:
       restored,
       List(Event.UserScopesGranted(envelope("grant"), user.id, Set(PermissionScope.MarcelAdmin)))
     )
-    val AuthorizedAdvance(granted, gained, _) = scoped.advance(
+    val AuthorizedAdvance(granted, gained, _, _) = scoped.advance(
       next,
       Some(user.id),
       PublishedCommit(revoked.position, restored.position, grant)
@@ -542,7 +522,7 @@ class AuthorizedProjectionSpec extends FunSuite:
         NoLiveQueries.evaluator,
         MigrationRegistry.empty
       )
-    val AuthorizedAdvance(next, delta, _) = unitProjection.advance(
+    val AuthorizedAdvance(next, delta, _, _) = unitProjection.advance(
       unitProjection.baseline(before, Some(user.id), Set.empty),
       Some(user.id),
       PublishedCommit(before.position, after.position, changed)
@@ -845,7 +825,7 @@ class AuthorizedProjectionSpec extends FunSuite:
         )
       )
     )
-    val AuthorizedAdvance(accumulated, delta, _) = projection.advance(
+    val AuthorizedAdvance(accumulated, delta, _, _) = projection.advance(
       baseline(initial, Set(key)),
       Some(user.id),
       PublishedCommit(initial.position, current.position, changed)
@@ -1248,7 +1228,7 @@ class AuthorizedProjectionSpec extends FunSuite:
         hydration.collect { case PositionedHydration(_, _, Hydrated.Rows(_, _, rows)) => rows },
         Some(Map(activity.name -> initial.rows(activity.name)))
       )
-      val AuthorizedAdvance(_, delta, _) = projection.advance(
+      val AuthorizedAdvance(_, delta, _, _) = projection.advance(
         hydrated,
         Some(user.id),
         PublishedCommit(initial.position, moved.position, move)
@@ -1311,13 +1291,13 @@ class AuthorizedProjectionSpec extends FunSuite:
         )
       )
     )
-    val AuthorizedAdvance(advanced, delta, _) = producer.advance(
+    val AuthorizedAdvance(advanced, delta, _, _) = producer.advance(
       hydrated,
       Some(user.id),
       PublishedCommit(initial.position, moved.position, move)
     )
     assertEquals(delta.patch.deletes, Map(activity.name -> Set(activityRef)))
-    val AuthorizedAdvance(denied, revocation, _) = producer.advance(
+    val AuthorizedAdvance(denied, revocation, _, _) = producer.advance(
       advanced,
       Some(user.id),
       PublishedCommit(moved.position, revoked.position, commit(moved, revoked, Nil))
@@ -1468,18 +1448,18 @@ class AuthorizedProjectionSpec extends FunSuite:
       Some(PositionedHydration(position(2), 3, Hydrated.Rows(key, false, Map.empty)))
     )
     assertEquals(next.covers, CoverState(Set(key)))
-    assertEquals(next.visible, VisibleState.empty)
+    assertEquals(denied.snapshot(next).rows, Map.empty)
 
   test("coverage projection selects exact rows and filters unrequested partial changes"):
     val current = state(1)
-    val visible = baseline(current).visible
+    val readable = policy.viewerRows(Some(user.id), current.db, defs)
     val key: CoveringKey.Row = CoveringKey.Row(activity.name, activityRef)
     assertEquals(
-      AuthorizedProjection.hydrationRows(visible, key),
+      AuthorizedProjection.hydrationRows(readable, key),
       (Map(activity.name -> current.rows(activity.name)), false, None)
     )
     assertEquals(
-      AuthorizedProjection.hydrationRows(visible, CoveringKey.Latest(activity.name, 1)),
+      AuthorizedProjection.hydrationRows(readable, CoveringKey.Latest(activity.name, 1)),
       (Map(activity.name -> current.rows(activity.name)), true, Some(Instant.EPOCH))
     )
     val patch = DbPatch(

@@ -66,5 +66,7 @@ object StartupCacheTrainer extends IOApp:
       S3EventLogEnv.EnvSecretKey -> "unused"
     )
     IO.fromOption(S3EventLogEnv.parse(unreachable))(IllegalStateException("no S3 settings"))
-      .flatMap(S3EventLog.owned(_).use(_.readContiguousTail("startup-cache")).attempt.void)
+      .flatMap(
+        S3EventLog.owned(_).use(_.canonicalEvents("startup-cache").compile.drain).attempt.void
+      )
   // $COVERAGE-ON$

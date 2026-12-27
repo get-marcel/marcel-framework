@@ -15,25 +15,30 @@ log is the source of truth.
 
 ## Make an app
 
-You need macOS or Linux, Java 25 or newer,
-[scala-cli](https://scala-cli.virtuslab.org/install), `curl`, `unzip`, `openssl`
-and Docker. Download the SDK from
-[the releases](https://github.com/get-marcel/marcel-framework/releases) and create
-an app:
+On macOS or Linux, with Java 25 or newer:
 
 ```bash
-curl -fL https://github.com/get-marcel/marcel-framework/releases/download/v0.1.0/marcel-sdk-0.1.0.tar.gz | tar -xz
-export PATH="$PWD/marcel-sdk:$PATH"
+curl -fsSL https://raw.githubusercontent.com/get-marcel/marcel-framework/main/install.sh | bash
+```
+
+[`install.sh`](install.sh) puts Marcel in `~/.marcel` and adds the `marcel`
+command to your `PATH`. To update, run it again, then `marcel build` in each of
+your apps. To uninstall, delete `~/.marcel` and the line it added to your shell's
+profile.
+
+Open a new terminal and create an app. Running it this way needs Docker:
+
+```bash
 marcel new my-app
 cd my-app
 marcel build --image my-app
 docker run --rm -p 8080:8080 -v my-app:/data \
   -e MARCEL_APP_NAME=my-app -e MARCEL_APP_PUBLIC_URL=http://localhost:8080/ \
-  -e MARCEL_AUTH_SECRET="$(openssl rand -base64 32)" my-app
+  -e MARCEL_AUTH_SECRET="$(head -c 32 /dev/urandom | base64)" my-app
 ```
 
 Open <http://localhost:8080/>. The first build takes a few minutes, because it
-downloads libraries. For a real app, keep one secret: the command makes a new one
+downloads the compiler and libraries. For a real app, keep one secret: the command makes a new one
 each time, which signs everyone out.
 
 To make the app yours, open its folder in a coding agent and say what it should

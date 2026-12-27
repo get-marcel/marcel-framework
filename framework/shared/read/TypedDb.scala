@@ -321,10 +321,6 @@ private[marcel] object CommittedState:
   def start(log: Option[CommittedLog]): CommittedState =
     CommittedState(Map.empty, EventId.logStart, log)
 
-  /** `rows` folded from the whole log `events`. */
-  def replayed(rows: RawDb, events: List[Event]): CommittedState =
-    start(None).advance(rows, events)
-
 /** Job and effect rows are excluded at compile time; ephemeral entities are refused at run time. */
 type HasHistory[A] = NotGiven[A <:< (TrackedJob | TrackedEffect)]
 
