@@ -717,6 +717,22 @@ class S3ShipRetrySpec extends CatsEffectSuite:
       )
     )
 
+  test("unquiesce stays quiesced when HEAD belongs to a later epoch"):
+    TestControl.executeEmbed(
+      for
+        fixture <- newFixture
+        path <- freshPath
+        resumed <- writer(fixture, path).use { runtime =>
+          for
+            _ <- addMember(runtime, "A", "request-a")
+            _ <- runtime.quiesce
+            _ <- fixture.canonical.claimHead(uuid, epoch = 9L, durableTailSeq = 0L)
+            resumed <- runtime.unquiesce
+          yield resumed
+        }
+      yield assert(!resumed)
+    )
+
   test("a quiesce cancelled while a batch is held releases the lease once the batch commits"):
     TestControl.executeEmbed(
       for

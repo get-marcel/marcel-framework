@@ -46,6 +46,9 @@ enum S3Failure:
   /** 409 to a conditional request: another conditional write to the key was in progress. */
   case Conflict
 
+  /** A claim under `claimedEpoch` found HEAD owned by a later epoch, and sent no write. */
+  case HeadOwnedByLaterEpoch(claimedEpoch: Long, head: Head)
+
   case Rejected(statusCode: Int, errorCode: String)
 
   /** The retry deadline left no time to send the request. */
@@ -53,19 +56,25 @@ enum S3Failure:
 
   def cause: Option[Throwable] = this match
     case Inconclusive(error) => Some(error)
-    case PreconditionFailed | Conflict | Rejected(_, _) | DeadlinePassed => None
+    case PreconditionFailed | Conflict | HeadOwnedByLaterEpoch(_, _) | Rejected(_, _) |
+        DeadlinePassed =>
+      None
 
   def isInconclusive: Boolean = this match
     case Inconclusive(_) => true
-    case PreconditionFailed | Conflict | Rejected(_, _) | DeadlinePassed => false
+    case PreconditionFailed | Conflict | HeadOwnedByLaterEpoch(_, _) | Rejected(_, _) |
+        DeadlinePassed =>
+      false
 
   def isConditionLost: Boolean = this match
-    case PreconditionFailed | Conflict => true
+    case PreconditionFailed | Conflict | HeadOwnedByLaterEpoch(_, _) => true
     case Inconclusive(_) | Rejected(_, _) | DeadlinePassed => false
 
   def isRefusal: Boolean = this match
     case Rejected(_, _) => true
-    case Inconclusive(_) | PreconditionFailed | Conflict | DeadlinePassed => false
+    case Inconclusive(_) | PreconditionFailed | Conflict | HeadOwnedByLaterEpoch(_, _) |
+        DeadlinePassed =>
+      false
 
   def raised(operation: String): IllegalStateException =
     IllegalStateException(s"$operation failed: $this", cause.orNull)
@@ -75,6 +84,8 @@ enum S3Failure:
       s"S3 call inconclusive: ${Option(error.getMessage).getOrElse(error.getClass.getName)}"
     case PreconditionFailed => "S3 precondition failed (412)"
     case Conflict => "S3 conditional-write conflict (409)"
+    case HeadOwnedByLaterEpoch(claimedEpoch, head) =>
+      s"HEAD belongs to epoch ${head.epoch} at seq ${head.lastSeq}, later than epoch $claimedEpoch"
     case Rejected(statusCode, errorCode) => s"S3 rejected the request ($statusCode $errorCode)"
     case DeadlinePassed => "S3 request not sent: the retry deadline passed"
 
@@ -475,7 +486,9 @@ final class S3EventLog private (
         decodeJson[HeadBody](bytes).map(body => Head(body.epoch, body.lastSeq, etag))
       }))
 
-  /** Moves HEAD to `epoch`, never lowering its seq below what it already covers. */
+  /** Moves HEAD to `epoch`, never lowering its seq below what it already covers. A HEAD of a later
+    * epoch stays as it is, and the claim fails with `HeadOwnedByLaterEpoch`.
+    */
   def claimHead(uuid: String, epoch: Long, durableTailSeq: Long): IO[Either[S3Failure, Head]] =
     readHead(uuid).flatMap {
       case Left(failure) => IO.pure(Left(failure))
@@ -484,6 +497,8 @@ final class S3EventLog private (
         calls.control
           .put(headKey(uuid), jsonBytes(body), Precondition.IfAbsent)
           .map(_.map(etag => Head(epoch, durableTailSeq, etag)))
+      case Right(Some(prev)) if prev.epoch > epoch =>
+        IO.pure(Left(S3Failure.HeadOwnedByLaterEpoch(epoch, prev)))
       case Right(Some(prev)) =>
         val body = HeadBody(epoch, math.max(prev.lastSeq, durableTailSeq))
         calls.control
@@ -665,7 +680,7 @@ final class S3EventLog private (
           case AcquireOutcome.Acquired(lease) =>
             claimHead(uuid, lease.epoch, durableTailSeq = 0L).flatMap {
               case Right(_) => IO.unit
-              case Left(failure) if failure.isConditionLost => fence
+              case Left(failure) if failure.isConditionLost => releaseLease(uuid, lease) *> fence
               case Left(failure) =>
                 IO.raiseError(failure.raised(s"[s3-event-log] claim ${headKey(uuid)}"))
             }

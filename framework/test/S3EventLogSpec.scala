@@ -88,6 +88,8 @@ class S3EventLogSpec extends CatsEffectSuite:
       S3Failure.Inconclusive(unnamed) -> "S3 call inconclusive: java.io.EOFException",
       S3Failure.PreconditionFailed -> "S3 precondition failed (412)",
       S3Failure.Conflict -> "S3 conditional-write conflict (409)",
+      S3Failure.HeadOwnedByLaterEpoch(1L, head.copy(epoch = 3L)) ->
+        "HEAD belongs to epoch 3 at seq 2, later than epoch 1",
       refused -> "S3 rejected the request (403 AccessDenied)",
       S3Failure.DeadlinePassed -> "S3 request not sent: the retry deadline passed",
       ShipStop.HeadTakenOver(1L, head.copy(epoch = 2L)) ->
@@ -133,11 +135,12 @@ class S3EventLogSpec extends CatsEffectSuite:
       S3Failure.Inconclusive(SocketException("Connection reset")),
       S3Failure.PreconditionFailed,
       S3Failure.Conflict,
+      S3Failure.HeadOwnedByLaterEpoch(1L, Head(epoch = 2L, lastSeq = 0L, etag = "etag-1")),
       S3Failure.Rejected(403, "AccessDenied"),
       S3Failure.DeadlinePassed
     )
-    assertEquals(failures.map(_.isInconclusive), List(true, false, false, false, false))
-    assertEquals(failures.map(_.isConditionLost), List(false, true, true, false, false))
+    assertEquals(failures.map(_.isInconclusive), List(true, false, false, false, false, false))
+    assertEquals(failures.map(_.isConditionLost), List(false, true, true, true, false, false))
 
   test("RetryDeadline leaves no usable time under one millisecond, the SDK timer's unit"):
     val deadline = RetryDeadline(10.seconds)
@@ -407,6 +410,24 @@ class S3EventLogSpec extends CatsEffectSuite:
             "this writer holds 1"
         )
       )
+
+  test("claimHead never takes HEAD back from a later epoch"):
+    val events = (1 to 4).toList.map(i => evt(s"event-$i"))
+    for
+      (log, _) <- freshLog
+      _ <- log.seedSegment(uuid, 1, 1, 2, events.take(2))
+      _ <- log.claimHead(uuid, epoch = 1, durableTailSeq = 2)
+      owned <- log.claimHead(uuid, epoch = 3, durableTailSeq = 0).map(_.toOption.get)
+      stale <- log.claimHead(uuid, epoch = 2, durableTailSeq = 0)
+      _ <- log.seedSegment(uuid, 3, 3, 4, events.drop(2))
+      committed <- log.advanceHead(uuid, owned, lastSeq = 4)
+      again <- log.claimHead(uuid, epoch = 3, durableTailSeq = 0)
+      read <- log.readContiguousTail(uuid)
+    yield
+      assertEquals(stale, Left(S3Failure.HeadOwnedByLaterEpoch(2, owned)))
+      assertEquals(committed.map(head => (head.epoch, head.lastSeq)), Right((3L, 4L)))
+      assertEquals(again.map(head => (head.epoch, head.lastSeq)), Right((3L, 4L)))
+      assertEquals(read, events)
 
   // segments + read round-trip
 
@@ -857,6 +878,14 @@ class S3EventLogSpec extends CatsEffectSuite:
         Left(s"[s3-event-log] claim $uuid/HEAD failed: S3 rejected the request (403 AccessDenied)")
       )
       assertEquals(segments, List(s"$uuid/1/seg-1-1.ndjson"))
+
+  test("fencedWipePrefix wipes at once when LEASE is gone and HEAD holds a later epoch"):
+    for
+      (log, ops) <- freshLog
+      _ <- log.claimHead(uuid, epoch = 9, durableTailSeq = 0)
+      _ <- log.fencedWipePrefix(uuid, "supervisor", ttlMs = 1.hour.toMillis).timeout(5.seconds)
+      after <- ops.list(uuid)
+    yield assertEquals(after, Nil)
 
   test("fencedWipePrefix bumps the epoch + wipes; a stale-epoch shipper is then refused"):
     for
