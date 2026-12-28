@@ -107,7 +107,9 @@ class EphemeralEntitySpec extends CatsEffectSuite:
     for
       p <- freshPath
       state <- Runtime.create(opts(p)).use { rt =>
-        rt.invoke(MoveCursor, MoveCursorArgs(42), clientReqId = ClientReqId("c1")) *> rt.state
+        rt.invoke(MoveCursor, MoveCursorArgs(42), clientReqId = ClientReqId("c1")) *> rt.state.map(
+          rowsInMemory
+        )
       }
       persisted <- EventStore.readAll(p)
     yield
@@ -127,7 +129,7 @@ class EphemeralEntitySpec extends CatsEffectSuite:
           CreateThing,
           CreateThingArgs("alpha"),
           clientReqId = ClientReqId("c1")
-        ) *> rt.state
+        ) *> rt.state.map(rowsInMemory)
       }
       persisted <- EventStore.readAll(p)
     yield
@@ -147,7 +149,7 @@ class EphemeralEntitySpec extends CatsEffectSuite:
           CreateBoth,
           CreateBothArgs("beta", 7),
           clientReqId = ClientReqId("c1")
-        ) *> rt.state
+        ) *> rt.state.map(rowsInMemory)
       }
       persisted <- EventStore.readAll(p)
     yield
@@ -168,7 +170,7 @@ class EphemeralEntitySpec extends CatsEffectSuite:
         rt.invoke(CreateThing, CreateThingArgs("alpha"), clientReqId = ClientReqId("c1")) *>
           rt.invoke(MoveCursor, MoveCursorArgs(42), clientReqId = ClientReqId("c2")).void
       }
-      reopened <- Runtime.create(opts(p)).use(_.state)
+      reopened <- Runtime.create(opts(p)).use(_.state.map(rowsInMemory))
     yield
       assertEquals(rows(reopened, thingEntity).size, 1, "durable row survives restart via replay")
       assertEquals(rows(reopened, cursorEntity).size, 0, "ephemeral row is gone after restart")
@@ -182,7 +184,7 @@ class EphemeralEntitySpec extends CatsEffectSuite:
       p <- freshPath
       state <- Runtime.create(opts(p)).use { rt =>
         rt.appendBatch(List(EventDraft.EntityCreated(cursorEntity, Map("x" -> Json.fromInt(9))))) *>
-          rt.state
+          rt.state.map(rowsInMemory)
       }
       persisted <- EventStore.readAll(p)
     yield
@@ -235,7 +237,7 @@ class EphemeralEntitySpec extends CatsEffectSuite:
       shipper = new Shipper:
         def ship(firstSeq: Long, lastSeq: Long, events: List[Event]): IO[Unit] =
           shipStarted.complete(()).void *> acknowledge.get
-      result <- Runtime
+      _ <- Runtime
         .create(opts(path).copy(shipperOverride = Some(shipper), shipQueueMaxInflight = 2))
         .use { runtime =>
           runtime.subscribePublished().use { stream =>
@@ -264,24 +266,23 @@ class EphemeralEntitySpec extends CatsEffectSuite:
               _ <- live.joinWithNever
               published <- publications.joinWithNever
               snapshot <- runtime.publishedState
-            yield (initial, pendingSnapshot, published, snapshot)
+            yield
+              assertEquals(pendingSnapshot, initial)
+              assertEquals(published.map(_.position.revision.toString), List("1", "2"))
+              assertEquals(published.last.basePosition, published.head.position)
+              assertEquals(published.last.commit.cursor, published.head.commit.cursor)
+              assertEquals(snapshot.rows, published.last.commit.after)
+              assertEquals(
+                rows(snapshot.rows, thingEntity).values.toList.map(_("name")),
+                List(Json.fromString("durable"))
+              )
+              assertEquals(
+                rows(snapshot.rows, cursorEntity).values.toList.map(_("x")),
+                List(Json.fromInt(7))
+              )
           }
         }
-    yield
-      val (initial, pendingSnapshot, published, snapshot) = result
-      assertEquals(pendingSnapshot, initial)
-      assertEquals(published.map(_.position.revision.toString), List("1", "2"))
-      assertEquals(published.last.basePosition, published.head.position)
-      assertEquals(published.last.commit.cursor, published.head.commit.cursor)
-      assertEquals(snapshot.rows, published.last.commit.after)
-      assertEquals(
-        rows(snapshot.rows, thingEntity).values.toList.map(_("name")),
-        List(Json.fromString("durable"))
-      )
-      assertEquals(
-        rows(snapshot.rows, cursorEntity).values.toList.map(_("x")),
-        List(Json.fromInt(7))
-      )
+    yield ()
 
   test("live-only command returns its exact publication and dedup does not publish again"):
     for
@@ -319,7 +320,7 @@ class EphemeralEntitySpec extends CatsEffectSuite:
       shipper = new Shipper:
         def ship(firstSeq: Long, lastSeq: Long, events: List[Event]): IO[Unit] =
           shipStarted.complete(()).void *> acknowledge.get
-      result <- Runtime
+      _ <- Runtime
         .create(opts(path).copy(shipperOverride = Some(shipper), shipQueueMaxInflight = 2))
         .use { runtime =>
           val durable = runtime.invokeByNameCommit(
@@ -352,41 +353,22 @@ class EphemeralEntitySpec extends CatsEffectSuite:
             settledDurable <- durable
             settledLive <- live
             published <- runtime.publishedState
-          yield (
-            beforeAck,
-            firstDurable,
-            firstLive,
-            pendingDurable,
-            pendingLive,
-            settledDurable,
-            settledLive,
-            published
-          )
+          yield
+            assert(beforeAck.isLeft)
+            assertEquals(firstDurable.publication.map(_.position.revision.toString), Some("1"))
+            assertEquals(firstLive.publication.map(_.position.revision.toString), Some("2"))
+            assertEquals(pendingDurable, firstDurable)
+            assertEquals(settledDurable, firstDurable)
+            assertEquals(pendingLive, firstLive)
+            assertEquals(settledLive, firstLive)
+            assertEquals(published.position.revision.toString, "2")
+            assertEquals(
+              rows(published.rows, thingEntity).values.toList.map(_("name")),
+              List(Json.fromString("once"))
+            )
+            assertEquals(
+              rows(published.rows, cursorEntity).values.toList.map(_("x")),
+              List(Json.fromInt(8))
+            )
         }
-    yield
-      val (
-        beforeAck,
-        firstDurable,
-        firstLive,
-        pendingDurable,
-        pendingLive,
-        settledDurable,
-        settledLive,
-        published
-      ) = result
-      assert(beforeAck.isLeft)
-      assertEquals(firstDurable.publication.map(_.position.revision.toString), Some("1"))
-      assertEquals(firstLive.publication.map(_.position.revision.toString), Some("2"))
-      assertEquals(pendingDurable, firstDurable)
-      assertEquals(settledDurable, firstDurable)
-      assertEquals(pendingLive, firstLive)
-      assertEquals(settledLive, firstLive)
-      assertEquals(published.position.revision.toString, "2")
-      assertEquals(
-        rows(published.rows, thingEntity).values.toList.map(_("name")),
-        List(Json.fromString("once"))
-      )
-      assertEquals(
-        rows(published.rows, cursorEntity).values.toList.map(_("x")),
-        List(Json.fromInt(8))
-      )
+    yield ()

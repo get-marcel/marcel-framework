@@ -2163,7 +2163,7 @@ class EffectWorkerSpec extends CatsEffectSuite:
           _ <- appendPublicEffect(runtime, request(accountId))
           dispatched <- worker.tick
           again <- worker.tick
-          state <- runtime.state
+          state <- runtime.state.map(rowsInMemory)
           events <- EventStore.readAll(opts.dbPath)
         yield
           assert(dispatched.isDefined)
@@ -3048,7 +3048,7 @@ class EffectWorkerSpec extends CatsEffectSuite:
         yield ()
       }
       events <- EventStore.readAll(opts.dbPath)
-      replayed <- Runtime.create(opts).use(_.state)
+      replayed <- Runtime.create(opts).use(_.state.map(rowsInMemory))
     yield
       assertEquals(handler.callCount.get(), 1, "a known error is never retried")
       assertEquals(
@@ -3122,7 +3122,7 @@ class EffectWorkerSpec extends CatsEffectSuite:
         yield ()
       }
       events <- EventStore.readAll(opts.dbPath)
-      replayed <- Runtime.create(opts).use(_.state)
+      replayed <- Runtime.create(opts).use(_.state.map(rowsInMemory))
     yield
       assertEquals(
         handler.terminalFailures.toArray.toList,
@@ -3820,13 +3820,13 @@ class EffectWorkerSpec extends CatsEffectSuite:
             _ <- worker.tick
             _ = clockRef.addAndGet(10000L)
             _ <- worker.tick
-            parkedState <- runtime.state
+            parkedState <- runtime.state.map(rowsInMemory)
             refiredAt <- clockIo
             _ <- refire(runtime, soleTrackedEffect(parkedState), refiredAt)
             _ <- worker.tick
             _ = clockRef.addAndGet(10000L)
             _ <- worker.tick
-            settledState <- runtime.state
+            settledState <- runtime.state.map(rowsInMemory)
           yield RefiredRun(parkedState, settledState)
         }
     )

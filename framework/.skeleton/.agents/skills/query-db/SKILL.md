@@ -122,6 +122,11 @@ object ExpenseRepository:
     db.expenses.all.filter(_.title.toLowerCase.contains(search.toLowerCase))
 ```
 
+On the server the rows are in SQLite: `where` runs as SQL and returns only the
+matching rows, while `.all.filter(...)` reads and decodes the whole entity. In
+a test the filter cannot express, narrow with `where` first and filter what it
+returns.
+
 The lambda runs once to build the query, not once for every row, so three
 mistakes compile:
 
@@ -213,10 +218,10 @@ def itemsOf(checklistId: RefTo[Checklist])(using
     .map(_.checklistItems)
 ```
 
-**Body convention**: `db.<label>.referencing(_.fkId, this.id)` — an
-O(1) inverse-index lookup (row-level reverse-ref index, memoized per
-snapshot). Same observable result and ordering as the equivalent
-`where(_.fkId == this.id)` / `where(_.fkId.contains(this.id))` scan; the
+**Body convention**: `db.<label>.referencing(_.fkId, this.id)` — it reads
+only the rows that point at `this.id`, through the field's index. Same
+result and ordering as the equivalent `where(_.fkId == this.id)` /
+`where(_.fkId.contains(this.id))`; the
 ref-field selector is lifted to the field name at compile time and
 type-checked against the target ref. The lint just enforces the method
 exists and has the right name.

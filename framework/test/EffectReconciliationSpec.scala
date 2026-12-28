@@ -441,7 +441,7 @@ class EffectReconciliationSpec extends CatsEffectSuite:
           _ <- jobs.tick
           _ <- between(runtime, wallet)
           _ <- (1 to ticksAfterCharge).toList.traverse_(_ => jobs.tick.void)
-          state <- runtime.state
+          state <- runtime.state.map(rowsInMemory)
           events <- EventStore.readAll(options.dbPath)
         yield (state, events, wallet)
       }
@@ -570,7 +570,7 @@ class EffectReconciliationSpec extends CatsEffectSuite:
           for
             (_, clock) <- fakeClock
             _ <- worker(runtime, provider, List(manual), clock).tick
-            state <- runtime.state
+            state <- runtime.state.map(rowsInMemory)
           yield state
         }
     yield
@@ -636,7 +636,7 @@ class EffectReconciliationSpec extends CatsEffectSuite:
               case List(job) => job.id
               case other => fail(s"expected one reconciliation job, got $other")
           }
-          state <- runtime.state
+          state <- runtime.state.map(rowsInMemory)
           events <- EventStore.readAll(options.dbPath)
         yield (state, events, wallet, lookupJob)
       }
@@ -684,7 +684,7 @@ class EffectReconciliationSpec extends CatsEffectSuite:
       _ <- deactivateActor(options.dbPath)
       state <- Runtime.create[Unit, Unit, Gateway](options).use { runtime =>
         fakeClock.flatMap((_, clock) => worker(runtime, provider, List(handler), clock).tick) *>
-          runtime.state
+          runtime.state.map(rowsInMemory)
       }
     yield
       val effect = soleEffect(state)
@@ -745,7 +745,7 @@ class EffectReconciliationSpec extends CatsEffectSuite:
           (clockRef, clock) <- fakeClock
           _ <- IO(clockRef.addAndGet(1000L))
           _ <- worker(runtime, provider, List(handler), clock).tick
-          state <- runtime.state
+          state <- runtime.state.map(rowsInMemory)
         yield state
       }
     yield
@@ -792,7 +792,7 @@ class EffectReconciliationSpec extends CatsEffectSuite:
           )
           _ <- IO(clockRef.set(now.toEpochMilli + 1000L))
           _ <- jobs.tick
-          state <- runtime.state
+          state <- runtime.state.map(rowsInMemory)
         yield (state, wallet, lookupJob)
       }
     yield
@@ -843,7 +843,7 @@ class EffectReconciliationSpec extends CatsEffectSuite:
             JobWorker.Hooks.noop.copy(afterHandlerReturned = relabel(runtime, wallet, "moved"))
           ).tick
           _ <- worker(runtime, provider, List(handler), clock).tick
-          state <- runtime.state
+          state <- runtime.state.map(rowsInMemory)
           events <- EventStore.readAll(options.dbPath)
         yield (state, events, wallet)
       }
@@ -979,7 +979,7 @@ class EffectReconciliationSpec extends CatsEffectSuite:
           _ = assert(parked.status.isParkedForReconciliation, parked.status.toString)
           resolved <- operatorDecision(runtime, EffectReconciliationResolution.ConfirmedSucceeded)
           _ <- jobs.tick
-          state <- runtime.state
+          state <- runtime.state.map(rowsInMemory)
         yield (resolved, state, wallet)
       }
     yield
@@ -1008,7 +1008,7 @@ class EffectReconciliationSpec extends CatsEffectSuite:
           parked <- runtime.state.map(soleEffect)
           _ = assert(parked.status.isParkedForReconciliation, parked.status.toString)
           resolved <- operatorDecision(runtime, EffectReconciliationResolution.ConfirmedSucceeded)
-          state <- runtime.state
+          state <- runtime.state.map(rowsInMemory)
         yield (resolved, state, wallet)
       }
     yield
@@ -1036,7 +1036,7 @@ class EffectReconciliationSpec extends CatsEffectSuite:
             runtime,
             EffectReconciliationResolution.ConfirmedFailed
           ).attempt
-          state <- runtime.state
+          state <- runtime.state.map(rowsInMemory)
         yield (drained, resolved, state, wallet)
       }
     yield
@@ -1076,7 +1076,7 @@ class EffectReconciliationSpec extends CatsEffectSuite:
       options <- opts(provider, List(handler))
       _ <- EventStore.appendTo(options.dbPath)(parkedUndecodableCharge)
       resolved <- Runtime.create[Unit, Unit, Gateway](options).use(operatorDecision(_, resolution))
-      rebooted <- Runtime.create[Unit, Unit, Gateway](options).use(_.state)
+      rebooted <- Runtime.create[Unit, Unit, Gateway](options).use(_.state.map(rowsInMemory))
     yield (resolved, rebooted, provider)
 
   test("a person's success on a request that no longer decodes settles Sent marked, and boots"):
@@ -1144,7 +1144,7 @@ class EffectReconciliationSpec extends CatsEffectSuite:
           for
             (_, clock) <- fakeClock
             _ <- worker(runtime, provider, List(broken), clock).tick
-            state <- runtime.state
+            state <- runtime.state.map(rowsInMemory)
           yield state
         }
     yield
@@ -1215,7 +1215,7 @@ class EffectReconciliationSpec extends CatsEffectSuite:
           jobs = worker(runtime, provider, List(handler), clock)
           _ <- jobs.tick
           _ <- jobs.tick
-          state <- runtime.state
+          state <- runtime.state.map(rowsInMemory)
         yield (state, wallet)
       }
     yield
@@ -1255,7 +1255,7 @@ class EffectReconciliationSpec extends CatsEffectSuite:
         .use { runtime =>
           for
             resolved <- operatorDecision(runtime, EffectReconciliationResolution.ConfirmedSucceeded)
-            state <- runtime.state
+            state <- runtime.state.map(rowsInMemory)
           yield (resolved, state)
         }
     yield
@@ -1286,7 +1286,7 @@ class EffectReconciliationSpec extends CatsEffectSuite:
           _ <- jobs.tick
           _ <- jobs.tick
           _ <- jobs.tick
-          state <- runtime.state
+          state <- runtime.state.map(rowsInMemory)
         yield (state, wallet)
       }
     yield
@@ -1326,7 +1326,7 @@ class EffectReconciliationSpec extends CatsEffectSuite:
             )
         )
       )
-      rebooted <- Runtime.create[Unit, Unit, Gateway](options).use(_.state)
+      rebooted <- Runtime.create[Unit, Unit, Gateway](options).use(_.state.map(rowsInMemory))
     yield
       val effect = soleEffect(rebooted)
       val jobs = jobsOfType(rebooted, BuiltInJobTypes.EffectExecution)
@@ -1358,7 +1358,9 @@ class EffectReconciliationSpec extends CatsEffectSuite:
           requested.jobType == BuiltInJobTypes.EffectReconciliation
         case _ => false
       })
-      rebooted <- Runtime.create[Unit, Unit, Gateway](options.copy(dbPath = copied)).use(_.state)
+      rebooted <- Runtime
+        .create[Unit, Unit, Gateway](options.copy(dbPath = copied))
+        .use(_.state.map(rowsInMemory))
     yield
       val effect = soleEffect(rebooted)
       assert(effect.status.isAutoReconciling, effect.status.toString)
@@ -1393,7 +1395,7 @@ class EffectReconciliationSpec extends CatsEffectSuite:
           )
         )
       )
-      rebooted <- Runtime.create[Unit, Unit, Gateway](options).use(_.state)
+      rebooted <- Runtime.create[Unit, Unit, Gateway](options).use(_.state.map(rowsInMemory))
     yield
       val effect = soleEffect(rebooted)
       val jobs = jobsOfType(rebooted, BuiltInJobTypes.EffectReconciliation)

@@ -60,6 +60,13 @@ class QueriesAndLensSpec extends FunSuite:
     assertEquals(db.count(ghostDef)(), 0)
   }
 
+  test("EntityView.count: with a filter / without one") {
+    val typed = TypedDb.detached[Any](db)
+    assertEquals(typed.view(using userDef).count, 3, "all decodable rows")
+    assertEquals(typed.view(using userDef).count(_.age >= 30), 2)
+    assertEquals(typed.view(using ghostDef).count, 0)
+  }
+
   test("Map.as[A]: decode an event-data shape into a case class") {
     val data: Map[String, Json] = Map(
       "name" -> Json.fromString("Z"),
@@ -137,34 +144,6 @@ class QueriesAndLensSpec extends FunSuite:
       out(EntityName("user"))(Ref("u1")).get("age").flatMap(_.asNumber).flatMap(_.toInt),
       Some(30)
     )
-  }
-
-  // allByRef — the ref-keyed twin of `all`
-
-  test("allByRef keys every decodable row by its ref") {
-    val byRef = db.allByRef(userDef)
-    assertEquals(byRef.keySet, Set(Ref("u1"), Ref("u2"), Ref("u3")))
-    assertEquals(byRef(Ref("u2")).value.name, "Bob")
-  }
-
-  test("allByRef drops undecodable rows, exactly like all") {
-    assertEquals(db.allByRef(userDef).size, db.all(userDef).size)
-    assertEquals(db.allByRef(userDef).get(Ref("broken")), None)
-  }
-
-  test("allByRef on a missing entity is the empty map") {
-    assertEquals(db.allByRef(ghostDef), Map.empty[Ref, EntityRecord[User]])
-  }
-
-  test("allByRef carries the same records `all` produced, not fresh decodes") {
-    val byRef = db.allByRef(userDef)
-    db.all(userDef).foreach { record =>
-      assertEquals(byRef.get(record.ref).map(_.value), Some(record.value))
-    }
-  }
-
-  test("allByRef memoizes on snapshot identity, returning the same map instance") {
-    assert(db.allByRef(userDef) eq db.allByRef(userDef))
   }
 
   // findByRefTo — the typed-ref lookup

@@ -1053,6 +1053,11 @@ final class EntityDef[A](
     recordPolicy0: Option[EntityRecordPolicy] = None
 )(using val decoder: io.circe.Decoder[A], val encoder: io.circe.Encoder[A]):
 
+  private[marcel] def isReference(field: String): Boolean = fields.get(field).exists {
+    case _: FieldDef.Ref => true
+    case _ => false
+  }
+
   val recordPolicy: EntityRecordPolicy =
     recordPolicy0.getOrElse(EntityRecordPolicy.currentState(name, durable = !ephemeral))
 

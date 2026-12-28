@@ -212,7 +212,7 @@ class MigrationBootSpec extends CatsEffectSuite:
       // Pre-seed a v=1 widget (no `active` field).
       _ <- seedLegacyWidget(logPath, ref = "w1", name = "legacy")
       // Boot with the addField evolution.
-      finalDb <- Runtime.create(opts(logPath, List(AddActiveField))).use(_.state)
+      finalDb <- Runtime.create(opts(logPath, List(AddActiveField))).use(_.state.map(rowsInMemory))
     yield
       val widget = finalDb.getOrElse(widgetEntity, Map.empty).getOrElse(Ref("w1"), Map.empty)
       assertEquals(
@@ -239,7 +239,7 @@ class MigrationBootSpec extends CatsEffectSuite:
       _ <- Runtime.create(opts(logPath, List(AddActiveField))).use(_.state)
       // Second boot: marker present, migration skipped, but evolution still in the registry
       // so the v=1 event still reshapes on read.
-      finalDb <- Runtime.create(opts(logPath, List(AddActiveField))).use(_.state)
+      finalDb <- Runtime.create(opts(logPath, List(AddActiveField))).use(_.state.map(rowsInMemory))
       events <- EventStore.readAll(logPath)
     yield
       // Exactly ONE marker — the second boot did not write another.
@@ -284,7 +284,9 @@ class MigrationBootSpec extends CatsEffectSuite:
       logPath <- freshLog
       // Pre-seed a v=1 row so the evolution has something to reshape.
       _ <- seedLegacyWidget(logPath, ref = "w-legacy", name = "legacy")
-      finalDb <- Runtime.create(opts(logPath, List(AddActiveAndSeed))).use(_.state)
+      finalDb <- Runtime
+        .create(opts(logPath, List(AddActiveAndSeed)))
+        .use(_.state.map(rowsInMemory))
     yield
       val widgets = finalDb.getOrElse(widgetEntity, Map.empty)
       assertEquals(widgets.size, 2, "expected the legacy widget + the run-emitted one")

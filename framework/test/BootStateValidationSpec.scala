@@ -78,6 +78,5 @@ class BootStateValidationSpec extends CatsEffectSuite:
       _ <- seedWidget(logPath, ref = "w1", name = "legacy-but-decodable")
       names <- Runtime
         .create(opts(logPath).copy(writeConstraints = WriteConstraintSet(constraint)))
-        .use(_.state)
-        .map(_.get(EntityName("widget")).toList.flatMap(_.keys.map(_.value)))
+        .use(_.state.map(_.get(EntityName("widget")).toList.flatMap(_.keys.map(_.value))))
     yield assertEquals(names, List("w1"))

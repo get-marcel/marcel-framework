@@ -202,7 +202,7 @@ class ServerQuerySpec extends CatsEffectSuite:
             case Right(json) => assertEquals(json.hcursor.get[String]("echoed"), Right("yo"))
             case Left(errs) => fail(s"expected result, got $errs")
           // The never-persists guarantee: a query touches no rows.
-          assertEquals(db.get(EntityName("thing")).map(_.size), None)
+          assertEquals(db(EntityName("thing")).size, 0)
       }
     yield ()
 

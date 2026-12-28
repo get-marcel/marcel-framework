@@ -445,7 +445,6 @@ package marcel.read
 final case class QueryDecodeFailure(cause: DecodingFailure)
 extension (db: RawDb)
   def all[A](ed: EntityDef[A]): List[EntityRecord[A]]
-  def allByRef[A](ed: EntityDef[A]): Map[Ref, EntityRecord[A]]
   def find[A](ed: EntityDef[A], ref: Ref): Option[A]
   def findByRefTo[A](ed: EntityDef[A], ref: RefTo[A]): Option[A]
   def where[A](ed: EntityDef[A])(p: A => Boolean): List[EntityRecord[A]]

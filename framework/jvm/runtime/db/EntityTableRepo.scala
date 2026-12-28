@@ -9,7 +9,7 @@ import cats.effect.std.Mutex
 import cats.effect.{IO, Outcome}
 import cats.syntax.all.*
 
-import java.sql.{Connection, PreparedStatement, ResultSet}
+import java.sql.{Connection, ResultSet}
 import scala.util.Using
 
 /** The entity tables beside the log in the event store's file: a disposable copy of the state the
@@ -21,7 +21,9 @@ private[marcel] trait EntityTableRepo:
     */
   def catchUp(state: CommittedState): IO[EntityTableRepo.CaughtUp]
 
-  /** Applies a commit to tables at its base cursor, and raises when they are at another one. */
+  /** Moves the tables from a commit's base state to the state after it, and raises when they are at
+    * another one.
+    */
   def record(commit: Commit): IO[Unit]
 
   def compare(state: CommittedState): IO[EntityTableRepo.Comparison]
@@ -116,8 +118,20 @@ private[marcel] object EntityTableRepo:
         }
 
     def record(commit: Commit): IO[Unit] =
+      val rows = commit.after.collect { case (entity, stored: TableRows) => entity -> stored }
       val changed = commit.events.flatMap(Projection.changedRows).toSet
-      transaction(writeRows(commit.baseCursor, commit.afterState, changed))
+      transaction {
+        writeRows(
+          commit.baseCursor,
+          commit.afterState,
+          changed.filterNot(key => rows.contains(key.entity))
+        )
+        val moved = rows.filter((_, stored) => stored.isAhead)
+        moved.foreach { (entity, stored) =>
+          tables.tableOf(entity).foreach(table => writeChanges(table, stored.startMove()))
+        }
+        moved.values
+      }.flatMap(moved => IO(moved.foreach(_.finishMove())))
 
     def compare(state: CommittedState): IO[Comparison] =
       transaction {
@@ -167,11 +181,16 @@ private[marcel] object EntityTableRepo:
       keys.groupBy(_.entity).foreach { (entity, changed) =>
         tables.tableOf(entity).foreach { table =>
           val rows = rowsOf(state, table)
-          val (storedRefs, deletedRefs) = changed.toList.map(_.ref).partition(rows.contains)
-          upsert(table, storedRefs.map(ref => ref -> rows(ref)))
-          delete(table, deletedRefs)
+          writeChanges(table, changed.map(key => key.ref -> rows.get(key.ref)))
         }
       }
+
+    private def writeChanges(
+        table: EntityTable,
+        changes: Iterable[(Ref, Option[EntityInstance])]
+    ): Unit =
+      upsert(table, changes.collect { case (ref, Some(row)) => ref -> row })
+      delete(table, changes.collect { case (ref, None) => ref })
 
     private def moveCursor(from: EventId, to: EventId): Unit =
       val sql = s"UPDATE $PositionTable SET cursor = ? WHERE cursor = ? AND stamp = ?"
@@ -189,13 +208,13 @@ private[marcel] object EntityTableRepo:
         Using.resource(connection.prepareStatement(table.upsert)) { statement =>
           rows.foreach { (ref, instance) =>
             table.row(ref, instance).zipWithIndex.foreach { (value, index) =>
-              bind(statement, index + 1, value)
+              RowQuery.bind(statement, index + 1, value)
             }
             statement.executeUpdate(): Unit
           }
         }
 
-    private def delete(table: EntityTable, refs: List[Ref]): Unit =
+    private def delete(table: EntityTable, refs: Iterable[Ref]): Unit =
       if refs.nonEmpty then
         Using.resource(connection.prepareStatement(table.delete)) { statement =>
           refs.foreach { ref =>
@@ -261,10 +280,3 @@ private[marcel] object EntityTableRepo:
         case integer: Number => Some(StoredScalar.Integer(integer.longValue))
         case other => sys.error(s"${table.name} holds a ${other.getClass.getName}")
     )
-
-  private def bind(statement: PreparedStatement, index: Int, value: Option[StoredScalar]): Unit =
-    value match
-      case None => statement.setObject(index, null)
-      case Some(StoredScalar.Text(text)) => statement.setString(index, text)
-      case Some(StoredScalar.Integer(integer)) => statement.setLong(index, integer)
-      case Some(StoredScalar.Real(real)) => statement.setDouble(index, real)

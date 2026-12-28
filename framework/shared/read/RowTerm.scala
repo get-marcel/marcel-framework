@@ -66,7 +66,8 @@ object RowColumns:
 final class RowTerm[Row, V] private[read] (
     private[read] val valueIn: Row => V,
     rendered: => Sql.Term[V],
-    private[read] val reads: Set[Int]
+    private[read] val reads: Set[Int],
+    private[read] val chain: Option[RowTerm.Chain[Row]] = None
 ):
   private[read] lazy val sql: Sql.Term[V] = rendered
 
@@ -93,6 +94,30 @@ object RowTerm:
 
   private type Condition[Row] = RowTerm[Row, Boolean]
 
+  /** The conditions that one operator joins, however the filter nests them. */
+  private[read] final class Chain[Row](
+      val operator: Sql.Logical.Op,
+      val conditions: Vector[Condition[Row]]
+  )
+
+  private def joinedBy[Row](
+      operator: Sql.Logical.Op,
+      condition: Condition[Row]
+  ): Vector[Condition[Row]] =
+    condition.chain
+      .collect { case chain if chain.operator == operator => chain.conditions }
+      .getOrElse(Vector(condition))
+
+  // A tree as deep as the chain is long would overflow the stack of kyo-sql.
+  private def balancedSql(
+      operator: Sql.Logical.Op,
+      terms: Vector[Sql.Term[Boolean]]
+  ): Sql.Term[Boolean] = terms match
+    case Vector(term) => term
+    case _ =>
+      val (left, right) = terms.splitAt(terms.size / 2)
+      Sql.Logical(balancedSql(operator, left), operator, balancedSql(operator, right))
+
   private[read] def refuseValueUse(): Nothing = throw UnsupportedOperationException(
     "A filter uses a field as a plain value, but it is a column of the query. Compare the field " +
       "with an operation such as `==` or `in`, or filter in memory with `.all.filter(...)`."
@@ -109,16 +134,22 @@ object RowTerm:
     )
 
   extension [Row](left: Condition[Row])
-    def &&(right: Condition[Row]): Condition[Row] = RowTerm(
-      row => left.valueIn(row) && right.valueIn(row),
-      Sql.Logical(left.sql, Sql.Logical.Op.And, right.sql),
-      left.reads ++ right.reads
-    )
-    def ||(right: Condition[Row]): Condition[Row] = RowTerm(
-      row => left.valueIn(row) || right.valueIn(row),
-      Sql.Logical(left.sql, Sql.Logical.Op.Or, right.sql),
-      left.reads ++ right.reads
-    )
+    def &&(right: Condition[Row]): Condition[Row] =
+      val conditions = joinedBy(Sql.Logical.Op.And, left) ++ joinedBy(Sql.Logical.Op.And, right)
+      RowTerm(
+        row => conditions.forall(_.valueIn(row)),
+        balancedSql(Sql.Logical.Op.And, conditions.map(_.sql)),
+        left.reads ++ right.reads,
+        Some(Chain(Sql.Logical.Op.And, conditions))
+      )
+    def ||(right: Condition[Row]): Condition[Row] =
+      val conditions = joinedBy(Sql.Logical.Op.Or, left) ++ joinedBy(Sql.Logical.Op.Or, right)
+      RowTerm(
+        row => conditions.exists(_.valueIn(row)),
+        balancedSql(Sql.Logical.Op.Or, conditions.map(_.sql)),
+        left.reads ++ right.reads,
+        Some(Chain(Sql.Logical.Op.Or, conditions))
+      )
     def unary_! : Condition[Row] = left.derived(row => !left.valueIn(row), Sql.Not(left.sql))
 
   extension [Row, V](term: RowTerm[Row, V])

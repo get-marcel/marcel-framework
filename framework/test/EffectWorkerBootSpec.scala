@@ -534,7 +534,7 @@ class EffectWorkerBootSpec extends CatsEffectSuite:
       settled <- Runtime
         .create(effectOpts(path, List(handler)).copy(startJobWorker = true))
         .use(awaitStatus(_, _.isSent))
-      rebooted <- Runtime.create(effectOpts(path, List(handler))).use(_.state)
+      rebooted <- Runtime.create(effectOpts(path, List(handler))).use(_.state.map(rowsInMemory))
     yield
       val effect = lostEffectRow(settled)
       assertEquals(handler.seen.size, 1)
@@ -553,7 +553,7 @@ class EffectWorkerBootSpec extends CatsEffectSuite:
       assertEquals(jobStatuses(rebooted), statuses)
 
   private def awaitParked(runtime: Runtime[IO, ?, ?, ?]): IO[RawDb] =
-    awaitStatus(runtime, _.isInstanceOf[EffectStatus.NeedsManualReconciliation])
+    awaitStatus(runtime, _.isInstanceOf[EffectStatus.NeedsManualReconciliation]).map(rowsInMemory)
 
   private def recoveredBy(effect: TrackedEffect): Option[CarrierAttempt] =
     effect.attempts.head.outcome.collect { case unknown: AttemptOutcome.OutcomeUnknown =>
@@ -575,7 +575,7 @@ class EffectWorkerBootSpec extends CatsEffectSuite:
         .use(awaitParked)
       rebooted <- Runtime
         .create(effectOpts(path, List(handler)).copy(startJobWorker = true))
-        .use(runtime => IO.sleep(200.millis) *> runtime.state)
+        .use(runtime => IO.sleep(200.millis) *> runtime.state.map(rowsInMemory))
     yield
       val effect = lostEffectRow(parked)
       assertEquals(handler.calls.get(), 0)
@@ -602,7 +602,7 @@ class EffectWorkerBootSpec extends CatsEffectSuite:
         TestOnceRequested(RefTo[TestAccount]("account-1")).asJson,
         hasCarrierRows = false
       )
-      requested <- Runtime.create(effectOpts(path, List(handler))).use(_.state)
+      requested <- Runtime.create(effectOpts(path, List(handler))).use(_.state.map(rowsInMemory))
       parked <- Runtime
         .create(effectOpts(path, List(handler)).copy(startJobWorker = true))
         .use(awaitParked)
@@ -677,7 +677,7 @@ class EffectWorkerBootSpec extends CatsEffectSuite:
     val handler = new ReconcilingOnceHandler(isHookRejected = false)
     for
       path <- seedLostOnce("lost-carrier-no-worker-")
-      state <- Runtime.create(effectOpts(path, List(handler))).use(_.state)
+      state <- Runtime.create(effectOpts(path, List(handler))).use(_.state.map(rowsInMemory))
     yield
       assertEquals(handler.reconciliations.get(), 0)
       assertEquals(
@@ -694,7 +694,7 @@ class EffectWorkerBootSpec extends CatsEffectSuite:
         .use(awaitParked)
       rebooted <- Runtime
         .create(effectOpts(path, List(handler)).copy(startJobWorker = true))
-        .use(runtime => IO.sleep(200.millis) *> runtime.state)
+        .use(runtime => IO.sleep(200.millis) *> runtime.state.map(rowsInMemory))
       events <- EventStore.open(path).use(_.readAll)
     yield
       val effect = lostEffectRow(parked)
@@ -719,7 +719,7 @@ class EffectWorkerBootSpec extends CatsEffectSuite:
         .use(awaitParked)
       rebooted <- Runtime
         .create(effectOpts(path, List(handler)).copy(startJobWorker = true))
-        .use(runtime => IO.sleep(200.millis) *> runtime.state)
+        .use(runtime => IO.sleep(200.millis) *> runtime.state.map(rowsInMemory))
       events <- EventStore.open(path).use(_.readAll)
     yield
       val effect = lostEffectRow(parked)
@@ -777,7 +777,7 @@ class EffectWorkerBootSpec extends CatsEffectSuite:
         .use(awaitRefiredSent(_))
       rebooted <- Runtime
         .create(effectOpts(path, List(ping, once)).copy(startJobWorker = true))
-        .use(runtime => IO.sleep(200.millis) *> runtime.state)
+        .use(runtime => IO.sleep(200.millis) *> runtime.state.map(rowsInMemory))
     yield
       assertEquals(once.calls.get(), 1)
       val carriers = refireCarriers(sent)

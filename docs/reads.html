@@ -26,7 +26,7 @@ db.bookings.find(ref)                    // Option[Booking]
 db.bookings.where(_.status == BookingStatus.Confirmed)
 db.bookings.count(_.startAt.isAfter(now))
 db.bookings.findOrReject(ref, "BOOKING_NOT_FOUND", Copy.bookingNotFound)  // Either for handler for-comprehensions
-db.bookings.referencing(_.serviceId, service.id)   // O(1) inverse index
+db.bookings.referencing(_.serviceId, service.id)   // through the field's index
 db.view[Booking]                         // type-driven escape hatch (generic helpers, tests)</code></pre>
 </figure>
 

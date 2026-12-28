@@ -1,7 +1,7 @@
 package marcel.runtime.store
 
 import marcel.runtime.*
-import marcel.runtime.db.{EntityTableRepo, EntityTables}
+import marcel.runtime.db.{EntityTableRepo, EntityTables, TableReads}
 
 import marcel.core.*
 import marcel.read.CommittedState
@@ -27,6 +27,9 @@ private[marcel] object CandidateEventStore:
   private enum Stage:
     case Candidate(open: OpenStore)
     case CandidateClosed, Moved
+
+    /** The file has moved, but a crash may still undo it. */
+    case Unsynced(open: OpenStore)
     case Canonical(open: OpenStore)
 
   def open(canonical: Path): Resource[IO, CandidateEventStore] =
@@ -39,35 +42,55 @@ private[marcel] object CandidateEventStore:
         openAt(candidate).flatMap(opened => Ref[IO].of[Stage](Stage.Candidate(opened)))
       )(_.get.flatMap {
         case Stage.Candidate(opened) => opened.close
+        case Stage.Unsynced(opened) => opened.close
         case Stage.Canonical(opened) => opened.close
         case Stage.CandidateClosed | Stage.Moved => IO.unit
       })
       swapLock <- Resource.eval(Semaphore[IO](ConcurrentReaders))
+      openedReads = currentStore(stage).map(_.tableReads)
+      tableReads = TableReads.SwitchableReads()
+      _ <- Resource.eval(tableReads.during(IO.unit)(openedReads))
     yield
       def advance(current: Stage): IO[Unit] = current match
         case Stage.Candidate(opened) =>
-          (opened.close *> stage.set(Stage.CandidateClosed)) *> advance(Stage.CandidateClosed)
+          opened.close.guarantee(stage.set(Stage.CandidateClosed)) *>
+            advance(Stage.CandidateClosed)
         case Stage.CandidateClosed =>
           IO.blocking(moveOver(candidate, canonical)) *> stage.set(Stage.Moved) *>
             advance(Stage.Moved)
         case Stage.Moved =>
-          IO.blocking(syncDirectoryOf(canonical)) *>
-            openAt(canonical).flatMap(opened => stage.set(Stage.Canonical(opened)))
+          openAt(canonical).flatMap { opened =>
+            stage.set(Stage.Unsynced(opened)) *> advance(Stage.Unsynced(opened))
+          }
+        case Stage.Unsynced(opened) =>
+          IO.blocking(syncDirectoryOf(canonical)) *> stage.set(Stage.Canonical(opened))
         case Stage.Canonical(_) => IO.unit
+      // Reads need an open file after a promotion that failed.
+      val reopenCandidate = stage.get.flatMap {
+        case Stage.CandidateClosed =>
+          openAt(candidate).flatMap(opened => stage.set(Stage.Candidate(opened)))
+        case _ => IO.unit
+      }
+      // A cancel between a step and its stage would repeat the step.
+      val advanceToCanonical =
+        stage.get.flatMap(advance).onError { case _ => reopenCandidate.attempt.void }.uncancelable
       val exclusive =
         Resource.make(swapLock.acquireN(ConcurrentReaders))(_ =>
           swapLock.releaseN(ConcurrentReaders)
         )
-      val replaceCanonical = exclusive.surround(stage.get.flatMap(advance).attempt.flatMap {
-        case Right(()) => IO.pure(Right(()))
-        case Left(error) =>
-          stage.get.map {
-            case Stage.Candidate(_) | Stage.CandidateClosed =>
-              Left(PromotionFailure.NotWritten(error))
-            case Stage.Moved | Stage.Canonical(_) => Left(PromotionFailure.OutcomeUnknown(error))
-          }
-      })
-      new CandidateEventStore(Delegating(stage, swapLock), replaceCanonical)
+      val replaceCanonical = exclusive.surround(
+        tableReads.during(advanceToCanonical)(openedReads).attempt.flatMap {
+          case Right(()) => IO.pure(Right(()))
+          case Left(error) =>
+            stage.get.map {
+              case Stage.Candidate(_) | Stage.CandidateClosed =>
+                Left(PromotionFailure.NotWritten(error))
+              case Stage.Moved | Stage.Unsynced(_) | Stage.Canonical(_) =>
+                Left(PromotionFailure.OutcomeUnknown(error))
+            }
+        }
+      )
+      new CandidateEventStore(Delegating(stage, swapLock, tableReads), replaceCanonical)
 
   private val ConcurrentReaders = Long.MaxValue
 
@@ -114,14 +137,21 @@ private[marcel] object CandidateEventStore:
   private def sqliteFiles(path: Path): List[Path] =
     List("", "-wal", "-shm").map(suffix => path.resolveSibling(s"${path.getFileName}$suffix"))
 
-  private final class Delegating(stage: Ref[IO, Stage], swapLock: Semaphore[IO]) extends EventStore:
+  private def currentStore(stage: Ref[IO, Stage]): IO[EventStore] = stage.get.flatMap {
+    case Stage.Candidate(opened) => IO.pure(opened.store)
+    case Stage.Unsynced(opened) => IO.pure(opened.store)
+    case Stage.Canonical(opened) => IO.pure(opened.store)
+    case Stage.CandidateClosed | Stage.Moved =>
+      IO.raiseError(IllegalStateException("the event store failed to become canonical"))
+  }
+
+  private final class Delegating(
+      stage: Ref[IO, Stage],
+      swapLock: Semaphore[IO],
+      private[marcel] val tableReads: TableReads
+  ) extends EventStore:
     private def withStore[A](read: EventStore => IO[A]): IO[A] =
-      swapLock.permit.surround(stage.get.flatMap {
-        case Stage.Candidate(opened) => read(opened.store)
-        case Stage.Canonical(opened) => read(opened.store)
-        case Stage.CandidateClosed | Stage.Moved =>
-          IO.raiseError(IllegalStateException("the event store failed to become canonical"))
-      })
+      swapLock.permit.surround(currentStore(stage).flatMap(read))
 
     def readAll: IO[List[Event]] = withStore(_.readAll)
 
