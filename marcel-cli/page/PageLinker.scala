@@ -1,5 +1,6 @@
 package marcel.cli.page
 
+import cats.syntax.all.*
 import org.scalajs.linker.interface.{ESVersion, IRFileCache, Semantics, StandardConfig}
 import org.scalajs.linker.{PathIRContainer, PathOutputDirectory, StandardImpl}
 import org.scalajs.logging.{Level, Logger}
@@ -10,19 +11,28 @@ import scala.annotation.nowarn
 import scala.concurrent.duration.Duration
 import scala.concurrent.{Await, ExecutionContext}
 import scala.jdk.CollectionConverters.*
+import scala.util.Try
 import scala.util.control.NonFatal
 
 /** Links the page to one script. Reuse one instance: its first link is slow. When memory runs out,
-  * it advises to run `command` with `largerHeap`.
+  * it prints advice and ends the process.
   */
-final class PageLinker(config: StandardConfig, command: String, largerHeap: String):
-  private given ExecutionContext = PageLinker.endingOn { error =>
-    System.err.println(
-      s"[$command] linking the page failed with $error. " +
-        s"More memory may help, for example: MARCEL_CLI_HEAP=$largerHeap $command"
-    )
-    sys.exit(1)
-  }
+final class PageLinker private (
+    config: StandardConfig,
+    command: String,
+    largerHeap: String,
+    exitCode: Int
+):
+  private given ExecutionContext = PageLinker.endingOn(endProcess)
+
+  // Without free memory, a failure could not reach the caller.
+  private def endProcess(error: Throwable): Unit =
+    try
+      System.err.println(
+        s"[$command] linking the page failed with $error. " +
+          s"More memory may help, for example: MARCEL_CLI_HEAP=$largerHeap $command"
+      )
+    finally sys.exit(exitCode)
 
   private val linker = StandardImpl.clearableLinker(config)
   private val libraries: IRFileCache.Cache = StandardImpl.irFileCache().newCache
@@ -42,6 +52,7 @@ final class PageLinker(config: StandardConfig, command: String, largerHeap: Stri
       Await.result(linked, Duration.Inf)
     catch
       case NonFatal(error) =>
+        PageLinker.fatalCause(error).foreach(endProcess)
         // A linker that failed half way must not be reused.
         linker.clear()
         Left((errors.messages :+ Option(error.getMessage).getOrElse(error.toString)).mkString("\n"))
@@ -49,6 +60,18 @@ final class PageLinker(config: StandardConfig, command: String, largerHeap: Stri
 object PageLinker:
   private val NoExport =
     "The page exports nothing. js/App.scala needs an object with @JSExportTopLevel."
+
+  // Chrome reads this only on the first line, and compiles off the main thread.
+  private val CompileHint = "//# allFunctionsCalledOnLoad\n"
+
+  def forDevelopment(): PageLinker =
+    new PageLinker(DevelopmentConfig, "marcel dev", largerHeap = "2g", exitCode = 1)
+
+  /** Links the smallest script. `license` is the JavaScript comment it carries, or it is refused.
+    */
+  def forRelease(license: String): Either[String, PageLinker] =
+    Try(ReleaseConfig.withJSHeader(CompileHint + license)).toEither
+      .bimap(_.getMessage, new PageLinker(_, "marcel build", largerHeap = "4g", exitCode = 4))
 
   // A Future whose body throws a fatal error never completes.
   private[page] def endingOn(end: Throwable => Unit): ExecutionContext =
@@ -59,21 +82,23 @@ object PageLinker:
       }
     )
 
-  val DevelopmentConfig: StandardConfig = StandardConfig()
+  // The Closure Compiler wraps the fatal errors of its own thread.
+  private[page] def fatalCause(error: Throwable): Option[Throwable] =
+    Iterator.iterate(error)(_.getCause).takeWhile(_ != null).find(!NonFatal(_))
+
+  private[page] val DevelopmentConfig: StandardConfig = StandardConfig()
     .withSemantics(Semantics.Defaults)
     .withESFeatures(_.withESVersion(ESVersion.ES2018))
     .withSourceMap(false)
 
-  /** Links the smallest script, for a build, which starts with `header`. */
   // Without this deprecated compiler the script is much bigger.
   @nowarn("msg=Google Closure Compiler is deprecated")
-  def releaseConfig(header: String): StandardConfig = DevelopmentConfig
+  private[page] val ReleaseConfig: StandardConfig = DevelopmentConfig
     .withSemantics(Semantics.Defaults.optimized)
     // Classes and lets take fewer bytes than what replaces them.
     .withESFeatures(_.withAvoidClasses(false).withAvoidLetsAndConsts(false))
     .withClosureCompiler(true)
     .withMinify(true)
-    .withJSHeader(header)
 
 private final class LinkerErrors extends Logger:
   private val logged = ConcurrentLinkedQueue[String]()

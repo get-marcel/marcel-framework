@@ -1,3 +1,6 @@
+import java.nio.ByteBuffer
+import java.nio.charset.CharacterCodingException
+import java.nio.charset.StandardCharsets.{ISO_8859_1, UTF_8}
 import java.util.zip.ZipFile
 
 import sbt.{given, *}
@@ -14,9 +17,20 @@ object ThirdPartyLibraries:
     "Rewrites the committed notices of the libraries the framework and the CLI resolve."
   )
 
-  private enum UpstreamRecord(val newestReleaseUrl: String, val coordinateGlobs: Seq[String]):
+  private enum UpstreamRecord(
+      val newestReleaseUrl: String,
+      val coordinateGlobs: Seq[String],
+      val packedCodeLicenses: Seq[String] = Nil
+  ):
     case CopiedTexts(textDirectory: String, releaseUrl: String, globs: String*)
         extends UpstreamRecord(releaseUrl, globs)
+    // The pom of a library that packs others names only its own license.
+    case CopiedTextsWithPackedCode(
+        textDirectory: String,
+        packedLicenses: Seq[String],
+        releaseUrl: String,
+        globs: String*
+    ) extends UpstreamRecord(releaseUrl, globs, packedLicenses)
     case ApacheWithoutNotice(releaseUrl: String, globs: String*)
         extends UpstreamRecord(releaseUrl, globs)
   import UpstreamRecord.*
@@ -66,8 +80,9 @@ object ThirdPartyLibraries:
       "https://github.com/circe/circe/tree/v0.14.17",
       "io.circe:*:0.14.17"
     ),
-    CopiedTexts(
+    CopiedTextsWithPackedCode(
       "closure-compiler",
+      Seq("MPL 1.1", "CDDL 1.0", "BSD-3-Clause", "MIT"),
       "https://github.com/google/closure-compiler/tree/v20220202",
       "com.google.javascript:closure-compiler:v20220202"
     ),
@@ -341,12 +356,6 @@ object ThirdPartyLibraries:
     )
   )
 
-  // The pom of a library that packs others names only its own license.
-  private val licensesOfPackedCode = Map(
-    "com.google.javascript:closure-compiler" ->
-      Seq("MPL 1.1", "CDDL 1.0", "BSD-3-Clause", "MIT")
-  )
-
   // THIRD-PARTY-NOTICES.md covers what this repository vendors.
   private val coveredElsewhere = Set("dev.marcel", "io.github.felipehummel")
 
@@ -396,10 +405,9 @@ object ThirdPartyLibraries:
     def coordinates: String = s"$name:$version"
 
     def allLicenses: String =
-      val packed = licensesOfPackedCode
-        .get(name)
-        .fold("")(_.mkString("; contains code under ", ", ", ""))
-      licenseNames.mkString(", ") + packed
+      val packed = records.flatMap(_.packedCodeLicenses)
+      val own = licenseNames.mkString(", ")
+      if packed.isEmpty then own else packed.mkString(s"$own; contains code under ", ", ", "")
 
     def matches(coordinateGlob: String): Boolean = GlobFilter(coordinateGlob).accept(coordinates)
 
@@ -407,7 +415,10 @@ object ThirdPartyLibraries:
       upstreamRecords.filter(_.coordinateGlobs.exists(matches))
 
     def copiedTextDirectories: Seq[String] =
-      records.collect { case copied: CopiedTexts => copied.textDirectory }
+      records.collect {
+        case copied: CopiedTexts => copied.textDirectory
+        case copied: CopiedTextsWithPackedCode => copied.textDirectory
+      }
 
     def packagesItsOwn(fileName: Regex): Boolean =
       val ownDirectories = Set(
@@ -466,11 +477,14 @@ object ThirdPartyLibraries:
         .filterNot(entry => entry.isDirectory || codeEntry.matches(entry.getName))
         .filter(entry => noticeEntry.matches(entry.getName))
         .map { entry =>
-          val text = new String(zip.getInputStream(entry).readAllBytes(), "UTF-8")
-          PackagedText(entry.getName, tidy(text))
+          PackagedText(entry.getName, tidy(decoded(zip.getInputStream(entry).readAllBytes())))
         }
         .toList
     }
+
+  private def decoded(text: Array[Byte]): String =
+    try UTF_8.newDecoder().decode(ByteBuffer.wrap(text)).toString
+    catch case _: CharacterCodingException => new String(text, ISO_8859_1)
 
   private def upstreamText(directory: File): String =
     val files = (directory ** "*")
@@ -495,7 +509,7 @@ object ThirdPartyLibraries:
         case LicenseFamily.Apache => noticeFileName
         case LicenseFamily.Permissive => licenseFileName
       library.packagesItsOwn(requiredFileName) || library.records.exists {
-        case _: CopiedTexts => true
+        case _: CopiedTexts | _: CopiedTextsWithPackedCode => true
         case _: ApacheWithoutNotice => family == LicenseFamily.Apache
       }
     if families.isEmpty || families.size < library.licenseNames.size then

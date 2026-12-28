@@ -5,34 +5,28 @@ import marcel.cli.compile.*
 import marcel.cli.page.*
 import marcel.cli.report.*
 import marcel.cli.workspace.*
-import marcel.runtime.publication.ShellAsset
 
-import java.nio.file.{Files, StandardCopyOption}
-import scala.util.control.NonFatal
+import java.util.UUID
 
 /** `marcel app bundle`: the page as a build publishes it. */
 object AppBundleCommand:
   private val JsProjectFile = s"${SourceRoot.Js.directory}/project.scala"
   private val HeaderDirective = "//> using jsHeader "
 
-  // Chrome reads this only on the first line, and compiles off the main thread.
-  private val CompileHint = "//# allFunctionsCalledOnLoad\n"
-
   /** Writes `web/app.js` and the Brotli copy of each shell asset that `web/` holds. */
   def run(workspace: WorkspaceLayout): ContractReport =
     val bundled = for
-      license <- licenseHeader(workspace).left.map(ContractReport.toolError)
-      linked <- ScalaCliCompiler
-        .withCompiled(workspace, Platform.ScalaJs)(link(workspace, license, _))
+      linker <- linkerWithLicense(workspace).left.map(ContractReport.toolError)
+      written <- ScalaCliCompiler
+        .withCompiled(workspace, Platform.ScalaJs)(linkAndWrite(workspace, linker, _))
         .left
         .map(compileFailure)
-      _ <- linked.left.map(ContractReport.toolError)
-      _ <- compress(workspace).left.map(ContractReport.toolError)
+      _ <- written.left.map(ContractReport.toolError)
     yield ContractReport(status = ReportStatus.Clean)
     bundled.merge
 
   // The linker ignores the app's jsHeader directive.
-  private def licenseHeader(workspace: WorkspaceLayout): Either[String, String] =
+  private def linkerWithLicense(workspace: WorkspaceLayout): Either[String, PageLinker] =
     for
       project <- workspace
         .read(JsProjectFile)
@@ -42,7 +36,11 @@ object AppBundleCommand:
         .toRight(s"$JsProjectFile has no jsHeader")
       license <- decode[String](directive.stripPrefix(HeaderDirective)).left
         .map(error => s"$JsProjectFile has a bad jsHeader: ${error.getMessage}")
-    yield license
+      linker <- PageLinker
+        .forRelease(license)
+        .left
+        .map(reason => s"$JsProjectFile has a bad jsHeader: $reason")
+    yield linker
 
   private def compileFailure(failure: ScalaCliCompiler.Failure): ContractReport = failure match
     case ScalaCliCompiler.Failure.SourcesRejected(log) =>
@@ -62,26 +60,14 @@ object AppBundleCommand:
     case ScalaCliCompiler.Failure.CompilerUnavailable(reason) =>
       ContractReport.toolError(s"the page could not be compiled: $reason")
 
-  private def link(
+  private def linkAndWrite(
       workspace: WorkspaceLayout,
-      license: String,
+      linker: PageLinker,
       page: ScalaCliCompiler.Output
   ): Either[String, Unit] =
-    val linkDirectory = Files.createTempDirectory("marcel-app-bundle-")
+    val linkDirectory = workspace.compileOutputs.resolve(s"linked-${UUID.randomUUID}")
     try
-      PageLinker(PageLinker.releaseConfig(CompileHint + license), "marcel build", largerHeap = "4g")
+      linker
         .link(page.classpath, linkDirectory)
-        .map { script =>
-          val target = workspace.resolve(WorkspaceLayout.webFile(ShellAsset.AppJs.fileName))
-          val web = Files.createDirectories(target.getParent)
-          BrotliCopy.deleteAll(web)
-          val _ = Files.copy(script, target, StandardCopyOption.REPLACE_EXISTING)
-        }
+        .flatMap(ReleasePage.write(workspace, _))
     finally ScalaCliCompiler.cleanupBestEffort(linkDirectory)
-
-  private def compress(workspace: WorkspaceLayout): Either[String, Unit] =
-    val web = workspace.resolve(WorkspaceLayout.webFile(ShellAsset.AppJs.fileName)).getParent
-    try Right(BrotliCopy.writeAll(web))
-    catch
-      case NonFatal(error) => Left(s"compressing the page failed: $error")
-      case error: UnsatisfiedLinkError => Left(s"Brotli does not run on this machine: $error")

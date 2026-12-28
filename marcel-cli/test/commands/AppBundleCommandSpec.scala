@@ -58,6 +58,30 @@ class AppBundleCommandSpec extends FunSuite:
     assertEquals(app.read("web/app.css.br"), None)
   }
 
+  workspace.test("the script holds nothing that only makes it bigger") { app =>
+    app.write(
+      "js/App.scala",
+      """import scala.scalajs.js
+        |import scala.scalajs.js.annotation.JSExportTopLevel
+        |object App:
+        |  @JSExportTopLevel("readTwice")
+        |  def readTwice(read: js.Function1[String, String]): js.Array[String] =
+        |    val first = read("first")
+        |    val second = read("second")
+        |    js.Array(first, second)
+        |""".stripMargin
+    )
+    assertEquals(AppBundleCommand.run(app).status, ReportStatus.Clean)
+    val script = Files.readString(app.resolve("web/app.js"))
+    assert("class \\w+\\{".r.findFirstIn(script).isDefined, "classes became functions")
+    assert(!script.contains("ClassCastException"), "casts are checked")
+    assert(!script.contains("$c_"), "names are not shortened")
+    assert(
+      """\[\w\("first"\),\w\("second"\)\]""".r.findFirstIn(script).isDefined,
+      "a value used once has a variable"
+    )
+  }
+
   workspace.test("an app that does not compile keeps the script it had") { app =>
     app.write("js/App.scala", "object App:\n  val broken: Int = \"text\"\n")
     val report = AppBundleCommand.run(app)
@@ -74,6 +98,14 @@ class AppBundleCommandSpec extends FunSuite:
       AppBundleCommand.run(app),
       ContractReport.toolError("js/project.scala has no jsHeader")
     )
+  }
+
+  workspace.test("a header that is not a comment is refused before the app compiles") { app =>
+    app.write("js/project.scala", "//> using jsHeader \"alert(1)\\n\"\n")
+    val report = AppBundleCommand.run(app)
+    assertEquals(report.status, ReportStatus.ToolError)
+    val message = report.issues.map(_.message).mkString
+    assert(message.startsWith("js/project.scala has a bad jsHeader: "), message)
   }
 
   workspace.test("a folder that is not an app is named") { app =>

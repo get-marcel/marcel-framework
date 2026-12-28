@@ -22,6 +22,13 @@ class PageLinkerSpec extends FunSuite:
     assertEquals(Await.result(Future("linked")(using context), Duration(10, "s")), "linked")
   }
 
+  test("a fatal error is found below the errors that wrap it") {
+    val fatal = OutOfMemoryError("no heap left")
+    val wrapped = RuntimeException(IllegalStateException(fatal))
+    assertEquals(PageLinker.fatalCause(wrapped), Some(fatal))
+    assertEquals(PageLinker.fatalCause(RuntimeException(IllegalStateException("bad"))), None)
+  }
+
   private val directives: Map[String, String] =
     Files
       .readString(Path.of("framework/app-project/js/project.scala.template"))
@@ -38,8 +45,14 @@ class PageLinkerSpec extends FunSuite:
     )
     assertEquals(directives.get("jsVersion"), Some(ScalaJSVersions.current))
     assertEquals(directives.get("jsEsVersionStr"), Some("es2018"))
-    List(PageLinker.DevelopmentConfig, PageLinker.releaseConfig("")).foreach { config =>
+    List(PageLinker.DevelopmentConfig, PageLinker.ReleaseConfig).foreach { config =>
       assertEquals(config.esFeatures.esVersion, ESVersion.ES2018)
       assertEquals(config.moduleKind, ModuleKind.NoModule)
     }
+  }
+
+  test("a license that is not a JavaScript comment is refused") {
+    assert(PageLinker.forRelease("/* license */\n").isRight)
+    val refused = PageLinker.forRelease("alert('not a comment')\n").left.toOption
+    assert(refused.exists(_.contains("alert('not a comment')")), refused.toString)
   }

@@ -33,7 +33,7 @@ final class DevBuild(
     tailwindScript: Path,
     tailwindConfig: Path
 ):
-  private val pageLinker = PageLinker(PageLinker.DevelopmentConfig, "marcel dev", largerHeap = "2g")
+  private val pageLinker = PageLinker.forDevelopment()
 
   def update(
       snapshot: SourceSnapshot,
