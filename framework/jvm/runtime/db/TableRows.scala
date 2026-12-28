@@ -116,11 +116,9 @@ private[marcel] final class TableRows private (
   def undecoded: List[(Ref, EntityInstance)] =
     selected(_.undecoded)(!source.table.decodes(_))
 
-  def sharing(key: UniqueKey): Option[(Ref, Ref)] =
-    inTable { (snapshot, changes) =>
-      if changes.isEmpty then snapshot.sharing(key)
-      else throw IllegalStateException(s"${source.table.name} lacks changes of these rows")
-    }
+  def sharing(key: UniqueKey)(visitAll: => Option[(Ref, Ref)]): Option[(Ref, Ref)] =
+    inTable((snapshot, changes) => Option.when(changes.isEmpty)(snapshot.sharing(key)))
+      .getOrElse(visitAll)
 
   private def selected(select: EntityTableReader.Snapshot => List[(Ref, EntityInstance)])(
       isChangedRowSelected: EntityInstance => Boolean

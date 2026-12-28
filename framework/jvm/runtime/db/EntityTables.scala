@@ -1,40 +1,24 @@
 package marcel.runtime.db
 
 import marcel.core.*
-import marcel.evolution.Migration
-import marcel.schema.SchemaHash
 
 import java.util.Locale
 
-/** One table per durable entity. Tables without this `stamp` are rebuilt, and always when it is
-  * None.
-  */
+/** One table per durable entity, for the rows that `build` computes from the log. */
 private[marcel] final case class EntityTables private (
     tables: List[EntityTable],
-    stamp: Option[String]
+    build: Either[BuildFingerprint.Unavailable, BuildFingerprint]
 ):
   private val byEntity = tables.map(table => table.entity -> table).toMap
 
   def tableOf(entity: EntityName): Option[EntityTable] = byEntity.get(entity)
 
 private[marcel] object EntityTables:
-  // Bump when the columns or the indexes derived from one schema change.
-  private val FormatVersion = 3
-
   def of(
       entities: List[EntityDef[?]],
-      migrations: List[Migration[?]],
-      build: Option[BuildFingerprint]
+      build: Either[BuildFingerprint.Unavailable, BuildFingerprint]
   ): EntityTables =
-    val stamp = build.map(fingerprint =>
-      List(
-        s"format=$FormatVersion",
-        s"build=${fingerprint.text}",
-        s"schema=${SchemaHash.of(entities)}",
-        s"migrations=${migrations.map(_.name).sorted.mkString(",")}"
-      ).mkString(";")
-    )
-    EntityTables(durable(entities).map(EntityTable(_)), stamp)
+    EntityTables(durable(entities).map(EntityTable(_)), build)
 
   /** Names SQLite would take for the same table or column; it ignores letter case. */
   def nameClashes(entities: List[EntityDef[?]]): List[String] =

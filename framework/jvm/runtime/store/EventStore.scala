@@ -41,17 +41,15 @@ trait EventStore:
 
   /** Folds the log in commit order, with one page in memory at a time. */
   private[marcel] final def foldAll[S](initial: S)(step: (S, Event) => S): IO[S] =
-    foldAfter(0L, initial)(step)
-
-  /** Folds the events after `seq` in commit order, with one page in memory at a time. */
-  private[store] final def foldAfter[S](seq: Long, state: S)(step: (S, Event) => S): IO[S] =
-    readPage(seq, EventStore.ReplayPageSize).flatMap { page =>
-      page.lastOption match
-        case None => IO.pure(state)
-        case Some((lastSeq, _)) =>
-          IO(page.foldLeft(state) { case (current, (_, event)) => step(current, event) })
-            .flatMap(foldAfter(lastSeq, _)(step))
-    }
+    def foldAfter(seq: Long, state: S): IO[S] =
+      readPage(seq, EventStore.ReplayPageSize).flatMap { page =>
+        page.lastOption match
+          case None => IO.pure(state)
+          case Some((lastSeq, _)) =>
+            IO(page.foldLeft(state) { case (current, (_, event)) => step(current, event) })
+              .flatMap(foldAfter(lastSeq, _))
+      }
+    foldAfter(0L, initial)
 
   /** Append a batch atomically. Durable (fsynced) when the IO completes. Returns the contiguous
     * `seq` range assigned to the batch — `Some((firstSeq, lastSeq))` — or `None` for an empty
@@ -157,7 +155,7 @@ object EventStore:
       private[marcel] def tableReads: TableReads = pooledReads
 
       private[marcel] def entityTables(tables: EntityTables): EntityTableRepo =
-        EntityTableRepo.over(tables, tableWriter, writeMutex, positionOf(_).map(_.isDefined))
+        EntityTableRepo.over(tables, tableWriter, writeMutex)
 
       private[marcel] def positionOf(cursor: EventId): IO[Option[Long]] =
         if cursor == EventId.logStart then IO.pure(Some(0L))

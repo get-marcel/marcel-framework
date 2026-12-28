@@ -6,11 +6,12 @@ import marcel.policy.RowKey
 import marcel.read.CommittedState
 import marcel.runtime.db.{EntityTableRepo, StoredEntities}
 import marcel.runtime.store.EventStore
-import marcel.write.Projection
+import marcel.write.{Projection, UntranslatableLegacyEvent}
 
 import cats.effect.IO
+import cats.syntax.all.*
 
-/** The state after the whole log, and how the tables that hold it got there. */
+/** The state after the whole log, and where the replay into the tables began. */
 private[marcel] final case class ReplayedLog(
     state: CommittedState,
     eventCount: Long,
@@ -20,12 +21,18 @@ private[marcel] final case class ReplayedLog(
 private[marcel] object ReplayedLog:
   enum Start:
     case AtTables(cursor: EventId)
+    case AtLogStart(reason: RebuildReason)
 
-    /** `refusal` is why the tables could not follow the log, when they were tried. */
-    case AtLogStart(refusal: Option[Throwable])
+  /** Why the rows that the tables held were of no use. */
+  enum RebuildReason:
+    case Unusable(reason: EntityTableRepo.Unusable)
+    case NotInLog(cursor: EventId)
 
-  /** Brings the tables to the end of the log. It holds one page of events, and the rows of entities
-    * without a table of their own, in memory.
+    /** The tables failed to follow the log. */
+    case Refused(error: Throwable)
+
+  /** Brings the tables to the end of the log, with one page of events in memory at a time. Rows
+    * that [[StoredEntities]] does not read from tables stay in memory.
     */
   def intoTables(
       defs: Map[EntityName, EntityDef[?]],
@@ -34,39 +41,49 @@ private[marcel] object ReplayedLog:
       tables: EntityTableRepo,
       entities: StoredEntities
   ): IO[ReplayedLog] =
-    def followFrom(cursor: EventId): IO[CommittedState] =
-      for
-        position <- store.positionOf(cursor)
-        seq <- IO.fromOption(position)(
-          IllegalStateException(s"event '${cursor.value}' disappeared from the log")
-        )
-        rows <- IO.blocking(entities.open())
-        state <- followPages(seq, CommittedState(rows, cursor, None))
-        _ <- tables.addIndexes
-      yield state
+    def startOver(reason: RebuildReason): IO[(CommittedState, Start)] =
+      tables.clear *>
+        follow(0L, EventId.logStart).rethrow.map(_ -> Start.AtLogStart(reason))
 
-    def followPages(seq: Long, state: CommittedState): IO[CommittedState] =
+    def goOnFrom(cursor: EventId): IO[(CommittedState, Start)] =
+      store.positionOf(cursor).flatMap {
+        case None => startOver(RebuildReason.NotInLog(cursor))
+        case Some(seq) =>
+          follow(seq, cursor).flatMap {
+            case Left(error) => startOver(RebuildReason.Refused(error))
+            case Right(state) => IO.pure(state -> Start.AtTables(cursor))
+          }
+      }
+
+    // Left when the tables fail. A log that cannot be read raises.
+    def follow(seq: Long, cursor: EventId): IO[Either[Throwable, CommittedState]] =
+      (tables.rowsWithoutTable, IO.blocking(entities.open()))
+        .mapN((inMemory, stored) => CommittedState(inMemory ++ stored, cursor, None))
+        .attempt
+        .flatMap(_.flatTraverse(followPages(seq, _)))
+        .flatMap(_.flatTraverse(state => tables.addIndexes.as(state).attempt))
+
+    def followPages(seq: Long, state: CommittedState): IO[Either[Throwable, CommittedState]] =
       store.readPage(seq, EventStore.ReplayPageSize).flatMap { page =>
         page.lastOption match
-          case None => IO.pure(state)
+          case None => IO.pure(Right(state))
           case Some((lastSeq, _)) =>
             val events = page.map(_._2)
             IO.blocking(Projection.projectFrom(state.rows, events, defs, migrations))
               .flatMap(rows => save(state, state.advance(rows, events), events, tables, entities))
-              .flatMap(followPages(lastSeq, _))
+              .attempt
+              .flatMap {
+                case Left(corrupt: UntranslatableLegacyEvent) => IO.raiseError(corrupt)
+                case saved => saved.flatTraverse(followPages(lastSeq, _))
+              }
       }
 
-    def restart(refusal: Option[Throwable]): IO[(CommittedState, Start)] =
-      followFrom(EventId.logStart).map(_ -> Start.AtLogStart(refusal))
-
     for
-      cursor <- tables.open
-      (state, start) <-
-        if cursor == EventId.logStart then restart(None)
-        else
-          followFrom(cursor)
-            .map(_ -> Start.AtTables(cursor))
-            .handleErrorWith(error => tables.empty *> restart(Some(error)))
+      position <- tables.position
+      (state, start) <- position.fold(
+        reason => startOver(RebuildReason.Unusable(reason)),
+        goOnFrom
+      )
       eventCount <- store.eventCount
     yield ReplayedLog(state, eventCount, start)
 

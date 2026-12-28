@@ -234,13 +234,13 @@ Application state has one canonical logical source: the append-only event histor
 - **Entity tables:** the SQLite file also holds one table per durable entity (`EntityTables`), a
   disposable copy of the state the runtime publishes. That state includes the events boot itself
   wrote, which S3 holds only after promotion; every later commit reaches its tables after S3 holds
-  it. Boot goes on from the tables' position, or rebuilds them from the start of the log when the
-  build changed (`BuildFingerprint` hashes the class path, so an edited migration or codec counts),
-  when the log lacks their position, or when they refuse an event. Tests run from classes that have
-  no fingerprint, so they always rebuild. A row that does not decode until a migration repairs it
-  has a place in its table, marked as such. A failed write stops the writer. Bump
-  `EntityTables.FormatVersion` when the layout of the tables changes. A runtime without S3 and with
-  a short log fails on close when its tables differ from the log, so tests that run one check them.
+  it. Boot goes on from the tables' position in the log. It rebuilds them from the start of the log
+  when another build wrote them, since an edited migration or codec reads the same log differently,
+  when the log lacks their position, or when they refuse an event; the boot log says why. Logged
+  rows of an entity without a table (one removed from the schema, or an `@ephemeral` one that a
+  migration wrote) are kept beside the tables, so that a boot from the tables equals a full replay.
+  A failed write stops the writer. A runtime without S3 and with a short log compares its tables
+  with the log on close, and clears them and fails when they differ.
 - **Rows out of memory:** an app entity's rows in a runtime's `RawDb` are a `TableRows`, which
   reads its table and holds in memory only what differs from it. `StoredEntities` picks these
   entities; framework and `@ephemeral` ones stay in memory. A version reads the same for as long as

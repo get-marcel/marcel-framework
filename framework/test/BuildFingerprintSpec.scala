@@ -1,10 +1,13 @@
 package marcel.test
 
 import marcel.runtime.db.BuildFingerprint
+import marcel.runtime.db.BuildFingerprint.Unavailable
 
 import munit.FunSuite
 
+import java.net.{URI, URL}
 import java.nio.file.{Files, Path}
+import java.time.Instant
 import java.util.jar.{Attributes, JarOutputStream, Manifest}
 import scala.util.Using
 
@@ -46,3 +49,47 @@ class BuildFingerprintSpec extends FunSuite:
       BuildFingerprint.withManifestEntries(List(jar)).map(folder.relativize(_).toString),
       List("app.jar", "lib/one.txt", "lib/missing.jar")
     )
+
+  test("a linked directory counts with the files behind the link"):
+    val releases = List("1", "2").map(content => directory("classes/A.class" -> content))
+    def linked(target: Path): List[BuildFingerprint] =
+      val root = directory("B.class" -> "same")
+      Files.createSymbolicLink(root.resolve("nested"), target)
+      val link = Files.createSymbolicLink(directory().resolve("app"), target)
+      List(BuildFingerprint.of(List(root)), BuildFingerprint.of(List(link)))
+    val fingerprints = releases.map(linked)
+    assertEquals(linked(releases.head), fingerprints.head)
+    assertEquals(fingerprints.flatten.distinct.size, 4)
+
+  private def urlOf(path: Path): Option[URL] = Some(path.toUri.toURL)
+
+  private def ofProcess(
+      entry: Path,
+      source: Option[URL],
+      startedAt: Instant = Instant.now.plusSeconds(60)
+  ) = BuildFingerprint.ofClassPath(List(entry.toString), startedAt, source)
+
+  test("a process has a fingerprint while its class path is what it started with"):
+    val classes = directory("A.class" -> "1")
+    val before = Instant.now.minusSeconds(60)
+    assertEquals(
+      ofProcess(classes, urlOf(classes)),
+      Right(BuildFingerprint.of(List(classes)))
+    )
+    assertEquals(
+      ofProcess(classes, urlOf(classes), startedAt = before),
+      Left(Unavailable.ChangedSinceStart(classes.resolve("A.class")))
+    )
+    assertEquals(
+      List(None, urlOf(directory())).map(ofProcess(classes, _)),
+      List.fill(2)(Left(Unavailable.ClassesNotOnClassPath))
+    )
+
+  test("a class path that is not all readable files gives no fingerprint"):
+    val jar = jarNaming(directory(), "https://example.com/remote.jar")
+    val nested = Some(URI(s"jar:${jar.toUri}!/nested.jar").toURL)
+    val classes = directory("A.class" -> "1")
+    List(ofProcess(jar, urlOf(jar)), ofProcess(classes, nested)).foreach {
+      case Left(Unavailable.Unreadable(_)) => ()
+      case other => fail(s"expected an unreadable class path, got $other")
+    }

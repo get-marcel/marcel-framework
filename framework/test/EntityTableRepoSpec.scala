@@ -6,12 +6,14 @@ import marcel.core.*
 import marcel.effects.CommandPortRegistry
 import marcel.entity.*
 import marcel.evolution.*
+import marcel.jobs.*
 import marcel.policy.*
 import marcel.read.*
 import marcel.runtime.*
+import marcel.runtime.ReplayedLog.RebuildReason
 import marcel.runtime.store.*
 import marcel.runtime.db.*
-import marcel.runtime.db.EntityTableRepo.{Comparison, Difference}
+import marcel.runtime.db.EntityTableRepo.{Comparison, Difference, Unusable}
 import marcel.server.AppPublicUrl
 import marcel.values.MoneyCents
 import marcel.write.Projection
@@ -26,6 +28,7 @@ import munit.CatsEffectSuite
 import java.nio.file.{Files, Path}
 import java.sql.DriverManager
 import java.time.{Instant, LocalDate, LocalTime}
+import java.util.concurrent.atomic.AtomicBoolean
 import scala.concurrent.duration.*
 import scala.util.Using
 
@@ -38,7 +41,7 @@ class EntityTableRepoSpec extends CatsEffectSuite:
   private val room = MarcelEntity.of[Room].name
 
   private def tablesOf(declared: List[EntityDef[?]], build: String): EntityTables =
-    EntityTables.of(declared, Nil, Some(BuildFingerprint(build)))
+    EntityTables.of(declared, Right(BuildFingerprint(build)))
 
   private val freshPath: IO[Path] = IO(Files.createTempFile("entity-tables-", ".db"))
 
@@ -173,14 +176,15 @@ class EntityTableRepoSpec extends CatsEffectSuite:
         List(List[Any]("r1", "new", 1), List[Any]("r3", null, 0))
       )
 
-  private val fromLogStart = ReplayedLog.Start.AtLogStart(None)
+  private def rebuiltFor(reason: Unusable): ReplayedLog.Start =
+    ReplayedLog.Start.AtLogStart(RebuildReason.Unusable(reason))
 
   test("another build rebuilds the tables, and drops the table of a removed entity"):
     for
       path <- freshPath
       starts <- EventStore.open(path).use { store =>
         val newBuild = tablesOf(entities, build = "b")
-        val roomsOnly = tablesOf(entities.filter(_.name == room), build = "b")
+        val roomsOnly = tablesOf(entities.filter(_.name == room), build = "c")
         store.append(List(createdRoom("e1", "r1"))) *>
           List(tables, tables, newBuild, roomsOnly)
             .traverse(replay(store, _))
@@ -193,10 +197,10 @@ class EntityTableRepoSpec extends CatsEffectSuite:
       assertEquals(
         starts,
         List(
-          fromLogStart,
+          rebuiltFor(Unusable.Missing),
           ReplayedLog.Start.AtTables(EventId("e1")),
-          fromLogStart,
-          fromLogStart
+          rebuiltFor(Unusable.FromAnotherBuild),
+          rebuiltFor(Unusable.FromAnotherBuild)
         )
       )
       assertEquals(
@@ -205,7 +209,8 @@ class EntityTableRepoSpec extends CatsEffectSuite:
       )
 
   test("tables of an unknown build are rebuilt at every boot"):
-    val unknown = EntityTables.of(entities, Nil, None)
+    val cause = BuildFingerprint.Unavailable.ClassesNotOnClassPath
+    val unknown = EntityTables.of(entities, Left(cause))
     for
       path <- freshPath
       starts <- EventStore.open(path).use { store =>
@@ -213,7 +218,7 @@ class EntityTableRepoSpec extends CatsEffectSuite:
       }
     yield assertEquals(
       starts.map((replayed, compared) => (replayed.start, compared)),
-      List.fill(2)((fromLogStart, Comparison.Equal))
+      List.fill(2)((rebuiltFor(Unusable.UnknownBuild(cause)), Comparison.Equal))
     )
 
   test("tables at a position the canonical log lacks are rebuilt"):
@@ -225,7 +230,13 @@ class EntityTableRepoSpec extends CatsEffectSuite:
           store.replaceAllWith(fs2.Stream.emit(createdRoom("e1", "r1"))) *>
           replay(store, tables)
       }
-    yield assertEquals((replayed.start, compared), (fromLogStart, Comparison.Equal))
+    yield assertEquals(
+      (replayed.start, compared),
+      (
+        ReplayedLog.Start.AtLogStart(RebuildReason.NotInLog(EventId("local"))),
+        Comparison.Equal
+      )
+    )
 
   test("tables that refuse the log are rebuilt from its start"):
     for
@@ -240,11 +251,67 @@ class EntityTableRepoSpec extends CatsEffectSuite:
     yield
       assert(
         replayed.start match
-          case ReplayedLog.Start.AtLogStart(Some(refusal)) => refusal.getMessage.contains("refused")
+          case ReplayedLog.Start.AtLogStart(RebuildReason.Refused(error)) =>
+            error.getMessage.contains("refused")
           case _ => false,
         replayed.start
       )
       assertEquals(compared, Comparison.Equal)
+
+  test("a log that cannot be read stops the boot and leaves the tables as they are"):
+    for
+      path <- freshPath
+      (failed, position) <- EventStore.open(path).use { store =>
+        val repo = store.entityTables(tables)
+        for
+          _ <- fillTables(repo, start)
+          _ <- appendAndRecord(store, start, createdRoom("e1", "r1"))
+          _ <- IO.blocking(
+            execute(path, "INSERT INTO events (id, payload) VALUES ('e2', '{\"kind\":\"none\"}')")
+          )
+          failed <- replay(store, tables).attempt
+          position <- repo.position
+        yield (failed, position)
+      }
+    yield
+      assert(failed.isLeft, failed)
+      assertEquals(position, Right(EventId("e1")))
+
+  test("a comparison covers logged rows of entities that have no table"):
+    val legacy = EntityName("legacy")
+    def created(eventId: String, ref: String) =
+      Event.EntityCreated(
+        envelope(eventId),
+        legacy,
+        Ref(ref),
+        Map("n" -> 1.asJson),
+        Version(1)
+      )
+    for
+      path <- freshPath
+      differences <- EventStore.open(path).use { store =>
+        val repo = store.entityTables(tables)
+        val events = List(created("e1", "l1"), created("e2", "l2"))
+        val state = after(start, events)
+        def withRows(change: Map[Ref, EntityInstance] => Map[Ref, EntityInstance]) =
+          state.copy(rows = state.rows.updatedWith(legacy)(_.map(change)))
+        store.append(events) *> replay(store, tables) *>
+          List(
+            state,
+            withRows(_.updatedWith(Ref("l1"))(_.map(_.updated("n", 2.asJson)))),
+            withRows(_.removed(Ref("l2"))),
+            withRows(rows => rows.updated(Ref("l3"), rows(Ref("l1"))))
+          ).traverse(repo.compare)
+      }
+    yield assertEquals(
+      differences,
+      List(
+        Comparison.Equal,
+        Comparison.Different(Difference.Column(legacy, Ref("l1"), "_row")),
+        Comparison.Different(Difference.UnexpectedRow(legacy, Ref("l2"))),
+        Comparison.Different(Difference.RowCount(legacy, stored = 2, expected = 3))
+      )
+    )
 
   test("a comparison names the row and the column, or the missing row"):
     for
@@ -381,6 +448,16 @@ class EntityTableRepoSpec extends CatsEffectSuite:
       startJobWorker = false
     )
 
+  private def optionsOf(path: Path, build: String): RuntimeOptions[Unit, Unit, Unit] =
+    options(path).copy(buildFingerprint = IO.pure(Right(BuildFingerprint(build))))
+
+  // Clearing the tables drops the index.
+  private def markTables(path: Path): IO[Unit] =
+    IO.blocking(execute(path, "CREATE INDEX marker ON entity_room (note)"))
+
+  private def areMarked(path: Path): IO[Boolean] =
+    IO.blocking(query(path, "SELECT 1 FROM sqlite_schema WHERE name = 'marker'").nonEmpty)
+
   private def newRoom(note: Option[String]): EventDraft =
     EventDraft.EntityCreated(room, roomFields ++ note.map(text => "note" -> text.asJson))
 
@@ -460,42 +537,158 @@ class EntityTableRepoSpec extends CatsEffectSuite:
       )
       assertEquals(query(path, "SELECT note, kind FROM entity_room ORDER BY note"), stored)
 
-  test("an edited migration under the same name is found at the next local boot"):
+  private val withoutKind =
+    Event.EntityCreated(envelope("r1"), room, Ref("r1"), roomFields - "kind", Version(1))
+
+  test("an edited migration under the same name comes with another build, which rebuilds"):
     for
       path <- freshPath
-      _ <- EventStore.appendTo(path)(
-        List(
-          Event.EntityCreated(envelope("r1"), room, Ref("r1"), roomFields - "kind", Version(1))
-        )
-      )
-      _ <- Runtime.create(options(path).copy(migrations = List(KindMigration("Single")))).use_
-      _ <- Runtime.create(options(path).copy(migrations = List(KindMigration("Suite")))).use_
+      _ <- EventStore.appendTo(path)(List(withoutKind))
+      single = optionsOf(path, "a").copy(migrations = List(KindMigration("Single")))
+      suite = optionsOf(path, "b").copy(migrations = List(KindMigration("Suite")))
+      _ <- Runtime.create(single).use_
+      _ <- Runtime.create(suite).use_
     yield assertEquals(query(path, "SELECT kind FROM entity_room"), List(List[Any]("Suite")))
+
+  test("another boot of the same build goes on from the tables"):
+    val cron = AppCron(
+      key = "nightly",
+      schedule = AppCronSchedule.Every(3_600_000L),
+      drafts = List(newRoom(Some("nightly")))
+    )
+    for
+      path <- freshPath
+      _ <- EventStore.appendTo(path)(List(withoutKind))
+      booting = optionsOf(path, "a")
+        .copy(migrations = List(KindMigration("Single")), crons = List(cron))
+      first <- Runtime.create(booting).use(_.state.map(rowsInMemory))
+      logged <- EventStore.readAll(path)
+      _ <- markTables(path)
+      second <- Runtime.create(booting).use(_.state.map(rowsInMemory))
+      loggedAgain <- EventStore.readAll(path)
+      isMarked <- areMarked(path)
+      added <- Runtime
+        .create(booting.copy(crons = List(cron, cron.copy(key = "hourly"))))
+        .use(runtime => runtime.append(newRoom(Some("live"))) *> runtime.state)
+        .map(_(MarcelEntity.of[TrackedJob].name).size)
+      isStillMarked <- areMarked(path)
+    yield
+      assertEquals(second, first)
+      assertEquals(loggedAgain, logged)
+      assertEquals((isMarked, isStillMarked), (true, true))
+      assertEquals(added, 2)
+
+  test("a rebuild that stopped between two pages goes on with the second one"):
+    val events =
+      List.tabulate(EventStore.ReplayPageSize + 1)(index => createdRoom(f"e$index%04d", s"r$index"))
+    def setLastPayload(path: Path, payload: String): IO[Unit] =
+      IO.blocking(
+        Using.resource(DriverManager.getConnection(s"jdbc:sqlite:$path")) { connection =>
+          Using.resource(
+            connection.prepareStatement("UPDATE events SET payload = ? WHERE id = ?")
+          ) { update =>
+            update.setString(1, payload)
+            update.setString(2, events.last.envelope.id.value)
+            update.executeUpdate(): Unit
+          }
+        }
+      )
+    for
+      path <- freshPath
+      _ <- EventStore.appendTo(path)(events)
+      lastPayload <- EventStore.readAllPayloads(path).map(_.last)
+      _ <- setLastPayload(path, """{"kind":"none"}""")
+      stopped <- Runtime.create(optionsOf(path, "a")).use_.attempt
+      position <- IO.blocking(query(path, "SELECT cursor FROM published_position"))
+      _ <- markTables(path)
+      _ <- setLastPayload(path, lastPayload)
+      roomCount <- Runtime.create(optionsOf(path, "a")).use(_.state.map(_(room).size))
+      isMarked <- areMarked(path)
+    yield
+      assert(stopped.isLeft, stopped)
+      assertEquals(position, List(List[Any]("e0999")))
+      assertEquals((roomCount, isMarked), (events.size, true))
+
+  test("a migration that failed once finds the rows of a removed entity at the next boot"):
+    val legacy = List("l1", "l2").map(ref =>
+      Event.EntityCreated(
+        envelope(ref),
+        EntityName("legacy"),
+        Ref(ref),
+        Map("text" -> s"text of $ref".asJson),
+        Version(1)
+      )
+    )
+    val removed = Event.EntityDeleted(envelope("l3"), EntityName("legacy"), Ref("l2"), Version(1))
+    for
+      path <- freshPath
+      _ <- EventStore.appendTo(path)(legacy :+ removed)
+      booting = optionsOf(path, "a").copy(migrations = List(LegacyToRooms()))
+      failed <- Runtime.create(booting).use_.attempt
+      _ <- markTables(path)
+      _ <- Runtime.create(booting).use_
+      isMarked <- areMarked(path)
+    yield
+      assert(failed.left.exists(_.getMessage.contains("not yet")), failed)
+      assertEquals(isMarked, true)
+      assertEquals(
+        query(path, "SELECT note FROM entity_room"),
+        List(List[Any]("text of l1"))
+      )
+
+  test("an ephemeral row that the log holds is back after a boot, without its live changes"):
+    val cursor = EntityName("cursor")
+    val logged = Event.EntityCreated(
+      envelope("c1"),
+      cursor,
+      Ref("c1"),
+      Map("column" -> 3.asJson),
+      Version(1)
+    )
+    def columnOf(state: RawDb) = state(cursor)(Ref("c1"))("column")
+    for
+      path <- freshPath
+      _ <- EventStore.appendTo(path)(List(logged))
+      live <- Runtime.create(optionsOf(path, "a")).use { runtime =>
+        runtime.append(EventDraft.FieldUpdated(cursor, Ref("c1"), Map("column" -> 4.asJson))) *>
+          runtime.append(newRoom(None)) *> runtime.state.map(columnOf)
+      }
+      _ <- markTables(path)
+      booted <- Runtime.create(optionsOf(path, "a")).use(_.state.map(columnOf))
+      isMarked <- areMarked(path)
+    yield assertEquals((live, booted, isMarked), (4.asJson, 3.asJson, true))
 
   test("a promoted candidate carries its tables into the canonical file"):
     for
       path <- freshPath
-      _ <- Runtime.create(options(path)).use(_.append(newRoom(Some("before"))))
-      _ <- Runtime.create(options(path), Promotion.BySupervisor).use { candidate =>
+      _ <- Runtime.create(optionsOf(path, "a")).use(_.append(newRoom(Some("before"))))
+      _ <- markTables(path)
+      _ <- Runtime.create(optionsOf(path, "a"), Promotion.BySupervisor).use { candidate =>
         candidate.promote.map(result => assertEquals(result, Right(()))) *>
           candidate.append(newRoom(Some("after")))
       }
-    yield assertEquals(
-      query(path, "SELECT note FROM entity_room ORDER BY note"),
-      List(List[Any]("after"), List[Any]("before"))
-    )
+      isMarked <- areMarked(path)
+    yield
+      assertEquals(
+        query(path, "SELECT note FROM entity_room ORDER BY note"),
+        List(List[Any]("after"), List[Any]("before"))
+      )
+      assertEquals(isMarked, true)
 
-  test("a runtime with a local log fails on close when a table disagrees with its state"):
+  test("a table that disagrees with the log fails the close, and the next boot rebuilds it"):
     for
       path <- freshPath
       closed <- Runtime
-        .create(options(path))
+        .create(optionsOf(path, "a"))
         .use(
           _.append(newRoom(Some("written"))) *>
             IO.blocking(execute(path, "UPDATE entity_room SET note = 'altered'"))
         )
         .attempt
-    yield assert(closed.left.exists(_.getMessage.contains("Column(room,")), closed)
+      _ <- Runtime.create(optionsOf(path, "a")).use_
+    yield
+      assert(closed.left.exists(_.getMessage.contains("Column(room,")), closed)
+      assertEquals(query(path, "SELECT note FROM entity_room"), List(List[Any]("written")))
 
   test("a commit is refused by tables that lack an earlier one"):
     for
@@ -624,6 +817,30 @@ object EntityTableRepoSpec:
           Map("note" -> "repaired".asJson)
         )
       )
+
+  private final case class Legacy(text: String) derives MarcelCodec
+
+  /** Fails the first time it runs. */
+  private final class LegacyToRooms extends Migration[Schema]:
+    private val hasFailed = AtomicBoolean()
+    val date = LocalDate.of(2026, 12, 27)
+    val slug = "legacy_to_rooms"
+    override def run(using
+        db: TypedDb[Schema],
+        clock: marcel.effects.Clock,
+        random: marcel.effects.Random,
+        cap: marcel.effects.ReadEffect
+    ): List[EventDraft] =
+      if !hasFailed.getAndSet(true) then throw IllegalStateException("not yet")
+      given EntityDef[Legacy] = EntityDef(EntityName("legacy"), Map.empty)
+      db.view[Legacy]
+        .all
+        .map(row =>
+          EventDraft.EntityCreated(
+            MarcelEntity.of[Room].name,
+            roomFields + ("note" -> row.text.asJson)
+          )
+        )
 
   private final class KindMigration(kind: String) extends Migration[Schema]:
     val date = LocalDate.of(2026, 12, 27)

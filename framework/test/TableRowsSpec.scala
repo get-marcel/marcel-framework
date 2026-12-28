@@ -25,7 +25,8 @@ class TableRowsSpec extends CatsEffectSuite:
   import TableRowsSpec.*
 
   private val note = MarcelEntity.of[Note]
-  private val tables = EntityTables.of(marcel.entity.Schema.entitiesOf[Schema], Nil, None)
+  private val tables =
+    EntityTables.of(marcel.entity.Schema.entitiesOf[Schema], Right(BuildFingerprint("test")))
 
   private def rowOf(ref: Ref, text: String, email: Option[String], parent: Option[String]) =
     ref -> Map(
@@ -349,8 +350,8 @@ class TableRowsSpec extends CatsEffectSuite:
           EntityRows.undecodable(note, alsoBroken).map(_._1).toSet,
           Set(brokenRef, Ref("third"))
         )
-        val unsaved = intercept[IllegalStateException](sharing(alsoBroken))
-        assertEquals(unsaved.getMessage, "entity_note lacks changes of these rows")
+        assertEquals(sharing(alsoBroken), Some(Set(Ref("first"), Ref("second"))))
+        assertEquals(sharing(stored.removed(Ref("second"))), None)
     }
 
   test("rows that point at a target are found without a read for each of them"):
@@ -403,7 +404,7 @@ class TableRowsSpec extends CatsEffectSuite:
         Map("row" -> FieldDef.Num(required = true, NumberKind.Decimal)),
         uniqueness = List(UniqueKey(List("row")))
       )
-      val seats = EntityTables.of(List(seat), Nil, None)
+      val seats = EntityTables.of(List(seat), Right(BuildFingerprint("test")))
       val rows: RawDb = Map(seat.name -> Map(Ref("first") -> Map("row" -> Json.fromInt(1))))
       def created(row: Double) = Event.EntityCreated(
         EventEnvelope(EventId("new"), Instant.EPOCH, TxnId("new"), None),

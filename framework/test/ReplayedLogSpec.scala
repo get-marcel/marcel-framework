@@ -3,12 +3,12 @@ package marcel.test
 import java.time.Instant
 
 import cats.effect.IO
-import io.circe.Json
+import io.circe.{Decoder, Encoder, Json}
 import marcel.core.*
 import marcel.evolution.MigrationRegistry
 import marcel.read.CommittedState
 import marcel.runtime.ReplayedLog
-import marcel.runtime.db.{EntityTables, StoredEntities}
+import marcel.runtime.db.{BuildFingerprint, EntityTableRepo, EntityTables, StoredEntities}
 import marcel.runtime.store.EventStore
 import marcel.write.Projection
 import munit.CatsEffectSuite
@@ -44,9 +44,12 @@ class ReplayedLogSpec extends CatsEffectSuite:
   private val defs = Map(
     entity -> EntityDef[Json](entity, Map("name" -> FieldDef.Str(required = true)))
   )
-  private val tables = EntityTables.of(defs.values.toList, Nil, None)
 
-  private def replay(events: List[Event]): IO[ReplayedLog] =
+  private def replay(
+      events: List[Event],
+      defs: Map[EntityName, EntityDef[?]] = defs
+  ): IO[ReplayedLog] =
+    val tables = EntityTables.of(defs.values.toList, Right(BuildFingerprint("test")))
     for
       path <- IO(JFiles.createTempFile("replayed-log-spec-", ".db"))
       _ <- EventStore.appendTo(path)(events)
@@ -71,7 +74,9 @@ class ReplayedLogSpec extends CatsEffectSuite:
     ReplayedLog(
       CommittedState(rows, cursor, None),
       eventCount.toLong,
-      ReplayedLog.Start.AtLogStart(None)
+      ReplayedLog.Start.AtLogStart(
+        ReplayedLog.RebuildReason.Unusable(EntityTableRepo.Unusable.Missing)
+      )
     )
 
   test("an empty log replays to the start state"):
@@ -81,4 +86,27 @@ class ReplayedLogSpec extends CatsEffectSuite:
     val events = List.tabulate(EventStore.ReplayPageSize + 1)(created) :+ renamedFirst
     replay(events).assertEquals(
       fromLogStart(Projection.projectAll(events, defs), EventId("renamed"), events.size)
+    )
+
+  test("a value whose decoder throws stops no replay that replaces it on a later page"):
+    val decodedName = Decoder[String].at("name").map(name => Json.fromInt(name.toInt))
+    val throwing = EntityDef[Json](entity, Map("name" -> FieldDef.Str(required = true)))(using
+      decodedName,
+      Encoder.encodeJson
+    )
+    val old = created(0)
+    val fixed = Event.FieldUpdated(
+      envelope("fixed"),
+      entity,
+      Ref("0"),
+      Map("name" -> Json.fromString("1")),
+      Version(1),
+      None
+    )
+    val pageBetween = List.tabulate(EventStore.ReplayPageSize)(index =>
+      Event.EntityDeleted(envelope(s"gone-$index"), entity, Ref("gone"), Version(1))
+    )
+    val events = old :: pageBetween ::: List(fixed)
+    replay(events, Map(entity -> throwing)).assertEquals(
+      fromLogStart(Projection.projectAll(events, defs), EventId("fixed"), events.size)
     )

@@ -10,4 +10,4 @@ import cats.effect.IO
 /** Makes the tables hold `state`, whatever they held. */
 def fillTables(repo: EntityTableRepo, state: CommittedState): IO[Unit] =
   val rows = state.rows.toList.flatMap((entity, rows) => rows.keys.map(RowKey(entity, _)))
-  repo.empty *> repo.save(EventId.logStart, state, rows.toSet) *> repo.addIndexes
+  repo.clear *> repo.save(EventId.logStart, state, rows.toSet) *> repo.addIndexes

@@ -85,20 +85,22 @@ private[marcel] object EntityRows:
       case indexed: IndexedRows => indexed.undecoded
       case _ => rows
     suspects.iterator.flatMap { (ref, row) =>
-      decodeInstance(row)(using definition.decoder).left.toOption.map(ref -> _)
+      encodedInstance(definition, row).left.toOption.map(ref -> _)
     }.toList
 
   /** Two rows that hold the same values, as `valuesOf` gives them, in the fields of `key`. */
   def sharing(rows: Map[Ref, EntityInstance], key: UniqueKey)(
       valuesOf: EntityInstance => Option[List[Json]]
-  ): Option[(Ref, Ref)] = rows match
-    case indexed: IndexedRows => indexed.sharing(key)
-    case _ =>
-      rows.toList
-        .flatMap((ref, row) => valuesOf(row).map(_ -> ref))
-        .groupMap(_._1)(_._2)
-        .values
-        .collectFirst { case first :: second :: _ => (first, second) }
+  ): Option[(Ref, Ref)] =
+    def visitAll = rows.iterator
+      .flatMap((ref, row) => valuesOf(row).map(_ -> ref))
+      .toList
+      .groupMap(_._1)(_._2)
+      .values
+      .collectFirst { case first :: second :: _ => (first, second) }
+    rows match
+      case indexed: IndexedRows => indexed.sharing(key)(visitAll)
+      case _ => visitAll
 
   /** Drops what was computed from rows in memory, for when a table replaces them. */
   def forgetRowsInMemory(): Unit =

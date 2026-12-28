@@ -4,8 +4,12 @@ import cats.effect.IO
 import cats.syntax.either.*
 
 import java.io.{File, OutputStream}
-import java.nio.file.{Files, Path}
+import java.lang.management.ManagementFactory
+import java.net.URL
+import java.nio.file.attribute.FileTime
+import java.nio.file.{FileVisitOption, Files, Path}
 import java.security.{DigestInputStream, MessageDigest}
+import java.time.Instant
 import java.util.HexFormat
 import java.util.jar.JarFile
 import java.util.zip.ZipException
@@ -18,21 +22,45 @@ import scala.util.Using
 private[marcel] final case class BuildFingerprint(text: String)
 
 private[marcel] object BuildFingerprint:
-  /** The fingerprint of the running app, or None when its classes come from elsewhere than files on
-    * the class path.
-    */
-  val ofRunningApp: IO[Option[BuildFingerprint]] = IO.blocking(running)
+  /** Why nothing tells one build of the running app from another. */
+  enum Unavailable:
+    case ClassesNotOnClassPath
+    case ChangedSinceStart(file: Path)
+    case Unreadable(error: Throwable)
+
+  val ofRunningApp: IO[Either[Unavailable, BuildFingerprint]] = IO.blocking(running)
 
   // The class path of a process never changes, and hashing it reads every file.
-  private lazy val running: Option[BuildFingerprint] =
-    val entries = withManifestEntries(
-      System.getProperty("java.class.path").split(File.pathSeparator).toList.map(Path.of(_))
-    )
-    val ownSource = Option(getClass.getProtectionDomain.getCodeSource)
-      .map(source => Path.of(source.getLocation.toURI).toRealPath())
-    Option.when(ownSource.exists(source => entries.exists(isSameFile(_, source))))(of(entries))
+  private lazy val running: Either[Unavailable, BuildFingerprint] =
+    val entries = System.getProperty("java.class.path").split(File.pathSeparator).toList
+    val startedAt = Instant.ofEpochMilli(ManagementFactory.getRuntimeMXBean.getStartTime)
+    val source = Option(getClass.getProtectionDomain.getCodeSource)
+    ofClassPath(entries, startedAt, source.flatMap(code => Option(code.getLocation)))
 
-  /** Hashes each jar, and each file below a directory, in class path order. */
+  /** The fingerprint of a process that began at `startedAt` and runs classes from `source`. */
+  private[marcel] def ofClassPath(
+      entries: List[String],
+      startedAt: Instant,
+      source: Option[URL]
+  ): Either[Unavailable, BuildFingerprint] =
+    Either
+      .catchNonFatal {
+        val classPath = withManifestEntries(entries.map(Path.of(_)))
+        val sourceFile = source.map(url => Path.of(url.toURI).toRealPath())
+        if !sourceFile.exists(file => classPath.exists(isSameFile(_, file))) then
+          Left(Unavailable.ClassesNotOnClassPath)
+        else
+          val fingerprint = of(classPath)
+          classPath
+            .flatMap(filesBelow)
+            .find(Files.getLastModifiedTime(_).compareTo(FileTime.from(startedAt)) > 0)
+            .map(Unavailable.ChangedSinceStart(_))
+            .toLeft(fingerprint)
+      }
+      .leftMap(Unavailable.Unreadable(_))
+      .flatten
+
+  /** Equal for equal files in equal order, wherever they are. */
   def of(entries: List[Path]): BuildFingerprint =
     val digest = MessageDigest.getInstance("SHA-256")
     def add(name: String): Unit = digest.update(s"$name\u0000".getBytes("UTF-8"))
@@ -50,11 +78,14 @@ private[marcel] object BuildFingerprint:
     BuildFingerprint(HexFormat.of.formatHex(digest.digest()))
 
   private def filesBelow(entry: Path): List[Path] =
-    if Files.isDirectory(entry) then
-      Using.resource(Files.walk(entry))(
-        _.iterator.asScala.filter(Files.isRegularFile(_)).toList.sortBy(_.toString)
-      )
-    else List(entry).filter(Files.isRegularFile(_))
+    val found =
+      if !Files.isDirectory(entry) then List(entry)
+      else
+        Using.resource(Files.walk(entry, FileVisitOption.FOLLOW_LINKS))(
+          _.iterator.asScala.toList.sortBy(_.toString)
+        )
+    // The JVM also skips an entry that does not exist.
+    found.filterNot(file => Files.isDirectory(file) || Files.notExists(file))
 
   private def isSameFile(entry: Path, source: Path): Boolean =
     Files.exists(entry) && entry.toRealPath() == source

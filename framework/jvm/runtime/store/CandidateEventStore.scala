@@ -185,8 +185,10 @@ private[marcel] object CandidateEventStore:
     def replaceAllWith(events: Stream[IO, Event]): IO[Unit] = withStore(_.replaceAllWith(events))
 
     private[marcel] def entityTables(tables: EntityTables): EntityTableRepo = new EntityTableRepo:
-      def open: IO[EventId] = withStore(_.entityTables(tables).open)
-      def empty: IO[Unit] = withStore(_.entityTables(tables).empty)
+      def position: IO[Either[EntityTableRepo.Unusable, EventId]] =
+        withStore(_.entityTables(tables).position)
+      def clear: IO[Unit] = withStore(_.entityTables(tables).clear)
+      def rowsWithoutTable: IO[RawDb] = withStore(_.entityTables(tables).rowsWithoutTable)
       def save(base: EventId, state: CommittedState, changed: Set[RowKey]): IO[Unit] =
         withStore(_.entityTables(tables).save(base, state, changed))
       def addIndexes: IO[Unit] = withStore(_.entityTables(tables).addIndexes)

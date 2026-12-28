@@ -37,7 +37,7 @@ import marcel.jobs.*
 import marcel.policy.*
 import marcel.read.*
 import marcel.rules.*
-import marcel.runtime.db.{BuildFingerprint, EntityTableRepo, EntityTables, StoredEntities}
+import marcel.runtime.db.{EntityTableRepo, EntityTables, StoredEntities}
 import marcel.runtime.files.{StoredFileSweep, StoredFileUploads}
 import marcel.runtime.store.{
   AcquireOutcome,
@@ -1380,11 +1380,6 @@ object Runtime:
     )
     Option.when(needsFirstAdmin)(MarcelLog.line(opts.name, warning)).getOrElse(IO.unit)
 
-  private def replayStart(start: ReplayedLog.Start): String = start match
-    case ReplayedLog.Start.AtTables(cursor) => s"tables cursor=${cursor.value}"
-    case ReplayedLog.Start.AtLogStart(None) => "log-start"
-    case ReplayedLog.Start.AtLogStart(Some(refusal)) => s"log-start tables-refused=$refusal"
-
   private def requireTablesMatchLog(
       published: EventId,
       defs: Map[EntityName, EntityDef[?]],
@@ -1404,7 +1399,9 @@ object Runtime:
                 if cursor.value > published.value =>
               IO.unit
             case comparison =>
-              IO.raiseError(IllegalStateException(s"the tables disagree with the log: $comparison"))
+              entityTables.clear *> IO.raiseError(
+                IllegalStateException(s"the tables disagree with the log: $comparison")
+              )
           }
       )
     }
@@ -1533,6 +1530,8 @@ object Runtime:
 
     for
       runtimeT0 <- Resource.eval(IO.monotonic)
+      // First, so that no file of a later build is taken for one of this build.
+      build <- Resource.eval(opts.buildFingerprint)
       // Sensitive-arg redaction: install the app's durable auth secret as the process-global HMAC
       // key so the effect-rewire macro's generated code (which cannot receive per-runtime state)
       // keys its trace placeholders/fingerprints the same way the command-args site does. Apps run
@@ -1608,8 +1607,7 @@ object Runtime:
         )
       )
       replayT0 <- Resource.eval(IO.monotonic)
-      build <- Resource.eval(BuildFingerprint.ofRunningApp)
-      tables = EntityTables.of(mergedEntities, opts.migrations, build)
+      tables = EntityTables.of(mergedEntities, build)
       entityTables = store.entityTables(tables)
       storedEntities = StoredEntities(tables, store.tableReads)
       replayed <- Resource.eval(
@@ -1620,7 +1618,7 @@ object Runtime:
         MarcelLog.line(
           opts.name,
           s"boot-timing: phase=event-store-replay duration_ms=${(replayT1 - replayT0).toMillis} " +
-            s"events=${replayed.eventCount} from=${replayStart(replayed.start)}"
+            s"events=${replayed.eventCount} from=${replayed.start}"
         )
       )
       postFoldT0 <- Resource.eval(IO.monotonic)
