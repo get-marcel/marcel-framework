@@ -67,37 +67,41 @@ class RuntimeWritePoisonSpec extends CatsEffectSuite:
       groupKey = value
     )
 
+  private type SeqRange = Option[(Long, Long)]
+
+  private def appending(durableStore: EventStore)(answer: SeqRange => IO[SeqRange]): EventStore =
+    new EventStore:
+      private[marcel] def readAdminPage(
+          durableCursor: EventId,
+          query: Runtime.OperatorEventLogQuery
+      ) = IO.pure(Nil)
+      def readAll = durableStore.readAll
+      def eventsSince(cursor: EventId) = durableStore.eventsSince(cursor)
+      private[marcel] def readRecordHistory[E](
+          entityDef: EntityDef[E],
+          ref: RefTo[E],
+          cursor: EventId
+      ) = durableStore.readRecordHistory(entityDef, ref, cursor)
+      private[marcel] def readCommand(id: ClientReqId) = durableStore.readCommand(id)
+      private[marcel] def positionOf(cursor: EventId) = durableStore.positionOf(cursor)
+      private[marcel] def eventCount = durableStore.eventCount
+      private[marcel] def readPage(afterSeq: Long, limit: Int) =
+        durableStore.readPage(afterSeq, limit)
+      def replaceAllWith(events: Stream[IO, Event]) = durableStore.replaceAllWith(events)
+      private[marcel] def entityTables(tables: EntityTables) = durableStore.entityTables(tables)
+      private[marcel] def tableReads = durableStore.tableReads
+      def append(events: List[Event]) = durableStore.append(events).flatMap(answer)
+
   test("durable-before-ack append error poisons without state advance; restart replays once"):
     for
       path <- IO(JFiles.createTempFile("runtime-poison-append-", ".db"))
       failed = new AtomicBoolean(false)
       first <- EventStore.open(path).use { durableStore =>
-        val ambiguous = new EventStore:
-          private[marcel] def readAdminPage(
-              durableCursor: EventId,
-              query: Runtime.OperatorEventLogQuery
-          ) = IO.pure(Nil)
-          def readAll = durableStore.readAll
-          def eventsSince(cursor: EventId) = durableStore.eventsSince(cursor)
-          private[marcel] def readRecordHistory[E](
-              entityDef: EntityDef[E],
-              ref: RefTo[E],
-              cursor: EventId
-          ) = durableStore.readRecordHistory(entityDef, ref, cursor)
-          private[marcel] def readCommand(id: ClientReqId) = durableStore.readCommand(id)
-          private[marcel] def positionOf(cursor: EventId) = durableStore.positionOf(cursor)
-          private[marcel] def eventCount = durableStore.eventCount
-          private[marcel] def readPage(afterSeq: Long, limit: Int) =
-            durableStore.readPage(afterSeq, limit)
-          def replaceAllWith(events: Stream[IO, Event]) = durableStore.replaceAllWith(events)
-          private[marcel] def entityTables(tables: EntityTables) = durableStore.entityTables(tables)
-          private[marcel] def tableReads = durableStore.tableReads
-          def append(events: List[Event]) =
-            durableStore.append(events).flatMap { range =>
-              if failed.compareAndSet(false, true) then
-                IO.raiseError(new RuntimeException("ack lost after durable commit"))
-              else IO.pure(range)
-            }
+        val ambiguous = appending(durableStore)(range =>
+          IO.raiseWhen(failed.compareAndSet(false, true))(
+            new RuntimeException("ack lost after durable commit")
+          ).as(range)
+        )
         for
           fatal <- Deferred[IO, Throwable]
           observed <- Runtime
@@ -132,6 +136,41 @@ class RuntimeWritePoisonSpec extends CatsEffectSuite:
         yield assertEquals(after.getOrElse(EntityName("member"), Map.empty).size, 2)
       }
     yield ()
+
+  test("a logged range that does not fit its events is never shipped and stops the writer"):
+    for
+      path <- IO(JFiles.createTempFile("runtime-poison-range-", ".db"))
+      isWidening <- Ref.of[IO, Boolean](false)
+      shippedNames <- Ref.of[IO, List[Json]](Nil)
+      shipper = new Shipper:
+        def ship(firstSeq: Long, lastSeq: Long, events: List[Event]) =
+          shippedNames.update(_ ++ events.collect { case created: Event.EntityCreated =>
+            created.data("name")
+          })
+      writes <- EventStore.open(path).use { durableStore =>
+        val widening = appending(durableStore)(range =>
+          isWidening.get.map(if _ then range.map((first, last) => (first, last + 1)) else range)
+        )
+        Runtime
+          .create(
+            opts(path).copy(eventStoreOverride = Some(widening), shipperOverride = Some(shipper))
+          )
+          .use { runtime =>
+            for
+              fitting <- runtime.append(createMember("fitting")).attempt
+              _ <- isWidening.set(true)
+              widened <- runtime.append(createMember("widened")).attempt
+              later <- runtime.append(createMember("later")).attempt
+            yield (fitting, widened, later)
+          }
+      }
+      shipped <- shippedNames.get
+    yield
+      val (fitting, widened, later) = writes
+      assert(fitting.isRight)
+      assert(widened.left.exists(_.isInstanceOf[IllegalStateException]), widened)
+      assert(later.left.exists(_.isInstanceOf[Runtime.WritePoisonedException]), later)
+      assertEquals(shipped, List(Json.fromString("fitting")))
 
   test("post-fsync handoff error poisons and a later write cannot create a second local batch"):
     val boom = new RuntimeException("handoff failed after fsync")

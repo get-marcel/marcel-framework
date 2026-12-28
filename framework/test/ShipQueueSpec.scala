@@ -1,12 +1,14 @@
 package marcel.test
 
-import cats.effect.{Deferred, IO, Ref}
+import cats.data.NonEmptyList
+import cats.effect.{Deferred, IO, Ref as CatsRef, Resource}
 import cats.syntax.all.*
 import marcel.core.*
 import marcel.runtime.*
-import marcel.runtime.store.{ShipQueue, Shipper}
+import marcel.runtime.store.{LoggedEvents, ShipQueue, Shipper}
 import munit.CatsEffectSuite
 
+import java.time.Instant
 import scala.concurrent.duration.*
 
 class ShipQueueSpec extends CatsEffectSuite:
@@ -16,20 +18,31 @@ class ShipQueueSpec extends CatsEffectSuite:
   private def commit(c: String): Commit =
     Commit(Nil, Map.empty: RawDb, Map.empty: RawDb, EventId(s"base-$c"), EventId(c))
 
+  private def event(id: String): Event =
+    Event.EntityDeleted(
+      EventEnvelope(EventId(id), Instant.EPOCH, TxnId(id)),
+      EntityName("note"),
+      Ref(id),
+      Version(1)
+    )
+
+  private def logged(firstSeq: Long, first: String, others: String*): LoggedEvents =
+    LoggedEvents(firstSeq, NonEmptyList(first, others.toList).map(event))
+
   test(
     "drains FIFO == seq order: onDurable (broadcast) runs in order and every done completes Right"
   ):
     for
-      recorded <- Ref.of[IO, List[EventId]](Nil)
+      recorded <- CatsRef.of[IO, List[EventId]](Nil)
       out <- ShipQueue.start(Shipper.noop, c => recorded.update(_ :+ c.cursor), _ => IO.unit).use {
         sq =>
           for
             _ <- sq.admit
-            d1 <- sq.enqueue(1, 1, commit("c1"))
+            d1 <- sq.enqueue(logged(1, "c1"), commit("c1"))
             _ <- sq.admit
-            d2 <- sq.enqueue(2, 2, commit("c2"))
+            d2 <- sq.enqueue(logged(2, "c2"), commit("c2"))
             _ <- sq.admit
-            d3 <- sq.enqueue(3, 3, commit("c3"))
+            d3 <- sq.enqueue(logged(3, "c3"), commit("c3"))
             r1 <- d1.get
             r2 <- d2.get
             r3 <- d3.get
@@ -47,14 +60,14 @@ class ShipQueueSpec extends CatsEffectSuite:
   test("the 200 (done) does not complete until the shipper acks the batch durable"):
     for
       gate <- Deferred[IO, Unit]
-      shipped <- Ref.of[IO, Boolean](false)
+      shipped <- CatsRef.of[IO, Boolean](false)
       gatedShipper = new Shipper:
         def ship(firstSeq: Long, lastSeq: Long, events: List[Event]): IO[Unit] =
           gate.get *> shipped.set(true)
       out <- ShipQueue.start(gatedShipper, _ => IO.unit, _ => IO.unit).use { sq =>
         for
           _ <- sq.admit
-          d <- sq.enqueue(1, 1, commit("c1"))
+          d <- sq.enqueue(logged(1, "c1"), commit("c1"))
           early <- d.tryGet // shipper is blocked on the gate → not durable yet
           _ <- gate.complete(())
           r <- d.get
@@ -74,7 +87,7 @@ class ShipQueueSpec extends CatsEffectSuite:
       out <- ShipQueue.start(gatedShipper, _ => IO.unit, _ => IO.unit, maxInflight = 1).use { sq =>
         for
           _ <- sq.admit // the only slot
-          d1 <- sq.enqueue(1, 1, commit("c1")) // fiber takes it, blocks on gate; slot still held
+          d1 <- sq.enqueue(logged(1, "c1"), commit("c1"))
           blocked <- sq.admit.timeout(300.millis).attempt // no free slot → blocks → times out
           _ <- gate.complete(()) // ship c1 → fiber releases the slot
           _ <- d1.get
@@ -96,9 +109,9 @@ class ShipQueueSpec extends CatsEffectSuite:
         sq =>
           for
             _ <- sq.admit
-            d1 <- sq.enqueue(1, 1, commit("c1"))
+            d1 <- sq.enqueue(logged(1, "c1"), commit("c1"))
             _ <- sq.admit
-            d2 <- sq.enqueue(2, 2, commit("c2"))
+            d2 <- sq.enqueue(logged(2, "c2"), commit("c2"))
             _ <- gate.complete(())
             r1 <- d1.get
             r2 <- d2.get
@@ -118,7 +131,7 @@ class ShipQueueSpec extends CatsEffectSuite:
       out <- ShipQueue.start(failing, _ => IO.unit, _ => IO.unit).use { sq =>
         for
           _ <- sq.admit
-          d1 <- sq.enqueue(1, 1, commit("c1"))
+          d1 <- sq.enqueue(logged(1, "c1"), commit("c1"))
           _ <- gate.complete(()) // c1 ships -> fails -> dead flag set, fiber dies
           _ <- d1.get // wait for the fail-stop to land
           admitted <- sq.admit.attempt.timeout(2.seconds)
@@ -134,7 +147,7 @@ class ShipQueueSpec extends CatsEffectSuite:
         def ship(firstSeq: Long, lastSeq: Long, events: List[Event]): IO[Unit] =
           shipStarted.complete(()).void *> gate.get
       d <- ShipQueue.start(stuckShipper, _ => IO.unit, _ => IO.unit).use { sq =>
-        sq.admit *> sq.enqueue(1, 1, commit("c1")).flatTap(_ => shipStarted.get)
+        sq.admit *> sq.enqueue(logged(1, "c1"), commit("c1")).flatTap(_ => shipStarted.get)
       } // Resource closes with the ship fiber suspended inside `ship` → cancel → onCancel
       r <- d.get
     yield assert(r.isLeft, "an in-flight batch at shutdown is failed (cancellation), not hung")
@@ -149,7 +162,7 @@ class ShipQueueSpec extends CatsEffectSuite:
       admitted <- ShipQueue.start(failing, _ => IO.unit, _ => IO.unit, maxInflight = 1).use { sq =>
         for
           _ <- sq.admit
-          d1 <- sq.enqueue(1, 1, commit("c1"))
+          d1 <- sq.enqueue(logged(1, "c1"), commit("c1"))
           _ <- gate.complete(())
           _ <- d1.get // fail-stop; the single slot must be released by failEntry
           // ONE slot only: poison checks happen after acquire and must give the permit back before
@@ -168,8 +181,8 @@ class ShipQueueSpec extends CatsEffectSuite:
     for
       started <- Deferred[IO, Unit]
       ack <- Deferred[IO, Unit]
-      shipments <- Ref.of[IO, List[(Long, Long)]](Nil)
-      published <- Ref.of[IO, List[String]](Nil)
+      shipments <- CatsRef.of[IO, List[(Long, Long)]](Nil)
+      published <- CatsRef.of[IO, List[String]](Nil)
       shipper = new Shipper:
         def ship(firstSeq: Long, lastSeq: Long, events: List[Event]): IO[Unit] =
           shipments.update(_ :+ (firstSeq, lastSeq)) *> started.complete(()).void *> ack.get
@@ -183,7 +196,7 @@ class ShipQueueSpec extends CatsEffectSuite:
         .use { queue =>
           for
             _ <- queue.admit
-            durable <- queue.enqueue(1, 2, commit("durable"))
+            durable <- queue.enqueue(logged(1, "durable", "also-durable"), commit("durable"))
             _ <- started.get
             _ <- queue.admit
             live <- queue.enqueueLive(commit("live"))
@@ -203,7 +216,7 @@ class ShipQueueSpec extends CatsEffectSuite:
     for
       started <- Deferred[IO, Unit]
       ack <- Deferred[IO, Unit]
-      published <- Ref.of[IO, List[String]](Nil)
+      published <- CatsRef.of[IO, List[String]](Nil)
       shipper = new Shipper:
         def ship(firstSeq: Long, lastSeq: Long, events: List[Event]): IO[Unit] =
           started.complete(()).void *> ack.get *> IO.raiseError(failure)
@@ -217,7 +230,7 @@ class ShipQueueSpec extends CatsEffectSuite:
         .use { queue =>
           for
             _ <- queue.admit
-            durable <- queue.enqueue(1, 2, commit("durable"))
+            durable <- queue.enqueue(logged(1, "durable", "also-durable"), commit("durable"))
             _ <- started.get
             _ <- queue.admit
             live <- queue.enqueueLive(commit("live"))
@@ -240,7 +253,7 @@ class ShipQueueSpec extends CatsEffectSuite:
       acknowledge <- Deferred[IO, Unit]
       waiting <- Deferred[IO, Unit]
       admitted <- Deferred[IO, Unit]
-      published <- Ref.of[IO, List[String]](Nil)
+      published <- CatsRef.of[IO, List[String]](Nil)
       shipper = new Shipper:
         def ship(firstSeq: Long, lastSeq: Long, events: List[Event]): IO[Unit] =
           started.complete(()).void *> acknowledge.get
@@ -254,7 +267,7 @@ class ShipQueueSpec extends CatsEffectSuite:
         .use { queue =>
           for
             _ <- queue.admit
-            durable <- queue.enqueue(1, 1, commit("durable"))
+            durable <- queue.enqueue(logged(1, "durable"), commit("durable"))
             _ <- started.get
             live <- (IO.uncancelable(poll => queue.admit(poll, waiting.complete(()).void)) *>
               admitted
@@ -280,7 +293,7 @@ class ShipQueueSpec extends CatsEffectSuite:
         queue =>
           for
             _ <- queue.admit
-            durable <- queue.enqueue(1, 1, commit("durable"))
+            durable <- queue.enqueue(logged(1, "durable"), commit("durable"))
             _ <- started.get
             _ <- queue.admit
             live <- queue.enqueueLive(commit("live"))
@@ -291,3 +304,153 @@ class ShipQueueSpec extends CatsEffectSuite:
     yield
       assertEquals(durable, Left(ShipQueue.Cancelled))
       assertEquals(live, Left(ShipQueue.Cancelled))
+
+  private final case class Shipment(firstSeq: Long, lastSeq: Long, events: List[Event])
+
+  private final case class HeldFirst(
+      queue: ShipQueue[Unit],
+      open: IO[Unit],
+      shipments: IO[List[Shipment]],
+      published: IO[List[String]]
+  ):
+    def log(name: String, seq: Long): IO[Deferred[IO, Either[Throwable, Unit]]] =
+      queue.admit *> queue.enqueue(logged(seq, name), commit(name))
+
+    def live(name: String): IO[Deferred[IO, Either[Throwable, Unit]]] =
+      queue.admit *> queue.enqueueLive(commit(name))
+
+  // The first ship stays open until `open`; every later one runs `later`.
+  private def heldFirst(
+      later: IO[Unit] = IO.unit,
+      beforePublish: Commit => IO[Unit] = _ => IO.unit
+  ): Resource[IO, HeldFirst] =
+    for
+      opened <- Resource.eval(Deferred[IO, Unit])
+      shipments <- Resource.eval(CatsRef.of[IO, List[Shipment]](Nil))
+      published <- Resource.eval(CatsRef.of[IO, List[String]](Nil))
+      shipper = new Shipper:
+        def ship(firstSeq: Long, lastSeq: Long, events: List[Event]): IO[Unit] =
+          shipments.updateAndGet(_ :+ Shipment(firstSeq, lastSeq, events)).flatMap { all =>
+            if all.sizeIs == 1 then opened.get else later
+          }
+      publish = (commit: Commit) =>
+        beforePublish(commit) *> published.update(_ :+ commit.cursor.value)
+      queue <- ShipQueue.start(shipper, publish, publish, maxInflight = 8)
+    yield HeldFirst(queue, opened.complete(()).void, shipments.get, published.get)
+
+  test("commits that arrive during a ship leave together in the next one, in order"):
+    heldFirst().use { held =>
+      for
+        first <- held.log("first", 1)
+        _ <- held.shipments.iterateUntil(_.nonEmpty)
+        second <- held.log("second", 2)
+        live <- held.live("live")
+        third <- held.log("third", 3)
+        whileOpen <- held.shipments
+        _ <- held.open
+        results <- List(first, second, live, third).traverse(_.get)
+        shipments <- held.shipments
+        published <- held.published
+      yield
+        assertEquals(whileOpen, List(Shipment(1, 1, List(event("first")))))
+        assertEquals(
+          shipments.drop(1),
+          List(Shipment(2, 3, List(event("second"), event("third"))))
+        )
+        assertEquals(published, List("first", "second", "live", "third"))
+        assertEquals(results, List.fill(4)(Right(())))
+    }
+
+  test("a refused group fails every commit in it and publishes none"):
+    val refused = new RuntimeException("S3 refused the group")
+    heldFirst(later = IO.raiseError(refused)).use { held =>
+      for
+        first <- held.log("first", 1)
+        _ <- held.shipments.iterateUntil(_.nonEmpty)
+        second <- held.log("second", 2)
+        live <- held.live("live")
+        third <- held.log("third", 3)
+        _ <- held.open
+        results <- List(first, second, live, third).traverse(_.get)
+        published <- held.published
+      yield
+        assertEquals(results, Right(()) :: List.fill(3)(Left(refused)))
+        assertEquals(published, List("first"))
+    }
+
+  test("a failed publication keeps the commits before it in the group and fails the rest"):
+    val broken = new RuntimeException("table write failed")
+    heldFirst(beforePublish = commit => IO.raiseWhen(commit.cursor.value == "third")(broken)).use {
+      held =>
+        for
+          first <- held.log("first", 1)
+          _ <- held.shipments.iterateUntil(_.nonEmpty)
+          waiting <- List("second" -> 2L, "third" -> 3L, "fourth" -> 4L).traverse(held.log)
+          _ <- held.open
+          results <- (first :: waiting).traverse(_.get)
+          published <- held.published
+        yield
+          assertEquals(results, List(Right(()), Right(()), Left(broken), Left(broken)))
+          assertEquals(published, List("first", "second"))
+    }
+
+  test("a live-only commit does not wait for the ship of a commit behind it"):
+    Deferred[IO, Unit].flatMap { acknowledge =>
+      heldFirst(later = acknowledge.get).use { held =>
+        for
+          _ <- held.log("first", 1)
+          _ <- held.shipments.iterateUntil(_.nonEmpty)
+          live <- held.live("live")
+          second <- held.log("second", 2)
+          _ <- held.open
+          liveResult <- live.get
+          secondWhileOpen <- second.tryGet
+          _ <- acknowledge.complete(())
+          secondResult <- second.get
+        yield assertEquals(
+          (liveResult, secondWhileOpen, secondResult),
+          (Right(()), None, Right(()))
+        )
+      }
+    }
+
+  test("closing the queue fails every commit of the group it was shipping"):
+    for
+      waiters <- heldFirst(later = IO.never).use { held =>
+        for
+          _ <- held.log("first", 1)
+          _ <- held.shipments.iterateUntil(_.nonEmpty)
+          second <- held.log("second", 2)
+          third <- held.log("third", 3)
+          _ <- held.open
+          _ <- held.shipments.iterateUntil(_.sizeIs == 2)
+        yield List(second, third)
+      }
+      results <- waiters.traverse(_.get)
+    yield assertEquals(results, List.fill(2)(Left(ShipQueue.Cancelled)))
+
+  test("two callers that wait for an idle queue both get it"):
+    ShipQueue.start(Shipper.noop, _ => IO.unit, _ => IO.unit, maxInflight = 2).use { queue =>
+      for
+        _ <- queue.admit.replicateA_(2)
+        waiting <- IO.both(queue.idle.use_, queue.idle.use_).start
+        _ <- IO.sleep(100.millis)
+        _ <- queue.release.replicateA_(2)
+        _ <- waiting.joinWithNever.timeout(2.seconds)
+      yield ()
+    }
+
+  test("a settled read waits for every commit on its way, not only for a free slot"):
+    heldFirst().use { held =>
+      for
+        first <- held.log("first", 1)
+        second <- held.log("second", 2)
+        reading <- held.queue.settled(held.published).start
+        early <- reading.joinWithNever.timeout(200.millis).attempt
+        _ <- held.open
+        read <- reading.joinWithNever
+        _ <- List(first, second).traverse_(_.get)
+      yield
+        assert(early.isLeft)
+        assertEquals(read, List("first", "second"))
+    }

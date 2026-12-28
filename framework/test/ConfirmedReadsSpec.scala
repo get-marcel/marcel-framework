@@ -15,6 +15,7 @@ import marcel.jobs.{JobCtx, JobError, JobWorker, SingleStepJobHandler, TrackedJo
 import marcel.policy.*
 import marcel.read.*
 import marcel.runtime.*
+import marcel.runtime.store.ShipQueue
 import marcel.server.*
 import munit.CatsEffectSuite
 import org.http4s.*
@@ -137,7 +138,10 @@ class ConfirmedReadsSpec extends CatsEffectSuite:
 
   private val secret = Array.fill[Byte](32)(7)
 
-  private def noteOptions(shipper: HeldShipper): Resource[IO, RuntimeOptions[Unit, Unit, Unit]] =
+  private def noteOptions(
+      shipper: HeldShipper,
+      maxInflight: Int = ShipQueue.DefaultMaxInflight
+  ): Resource[IO, RuntimeOptions[Unit, Unit, Unit]] =
     Resource
       .eval(IO(JFiles.createTempFile("confirmed-reads-", ".db")))
       .map(path =>
@@ -153,7 +157,8 @@ class ConfirmedReadsSpec extends CatsEffectSuite:
             authContextEncoder = Encoder.encodeUnit,
             jobHandlers = List(Remind()),
             startJobWorker = false,
-            adminJobsEnabled = true
+            adminJobsEnabled = true,
+            shipQueueMaxInflight = maxInflight
           )
         )
       )
@@ -259,11 +264,13 @@ class ConfirmedReadsSpec extends CatsEffectSuite:
   )
 
   /** Queues a claimed job's handler behind a note's open upload. */
-  private def withQueuedJob[A](test: QueuedJob => IO[A]): IO[A] =
+  private def withQueuedJob[A](
+      maxInflight: Int = ShipQueue.DefaultMaxInflight
+  )(test: QueuedJob => IO[A]): IO[A] =
     val seen = AtomicReference(List.empty[Int])
     val elapsedMs = AtomicLong(0L)
     HeldShipper.create.flatMap { shipper =>
-      noteOptions(shipper).flatMap(Runtime.create(_)).use { runtime =>
+      noteOptions(shipper, maxInflight).flatMap(Runtime.create(_)).use { runtime =>
         def worker(hooks: JobWorker.Hooks) = new JobWorker[Unit](
           runtime = runtime,
           handlers = Map("RemindJob" -> Remind(count => seen.updateAndGet(_ :+ count): Unit)),
@@ -301,19 +308,21 @@ class ConfirmedReadsSpec extends CatsEffectSuite:
       }
     }
 
-  test("a job's handler runs only after the commits before it are confirmed"):
-    withQueuedJob { queued =>
-      for
-        whilePending <- queued.seenNotes
-        _ <- queued.shipper.release
-        _ <- queued.ticking
-        confirmed <- queued.seenNotes
-      yield assertEquals((whilePending, confirmed), (Nil, List(1)))
-    }
+  List(1, 4).foreach { maxInflight =>
+    test(s"a job's handler runs only on confirmed commits, with $maxInflight in flight"):
+      withQueuedJob(maxInflight) { queued =>
+        for
+          whilePending <- queued.seenNotes
+          _ <- queued.shipper.release
+          _ <- queued.ticking
+          confirmed <- queued.seenNotes
+        yield assertEquals((whilePending, confirmed), (Nil, List(1)))
+      }
+  }
 
   test("a job's handler never runs on a commit whose upload failed"):
     val refused = RuntimeException("S3 refused the upload")
-    withQueuedJob { queued =>
+    withQueuedJob() { queued =>
       for
         _ <- queued.shipper.fail(refused)
         ticked <- queued.ticking.attempt
@@ -324,7 +333,7 @@ class ConfirmedReadsSpec extends CatsEffectSuite:
     }
 
   test("a job whose lease ends while it waits runs only once, in its next attempt"):
-    withQueuedJob { queued =>
+    withQueuedJob() { queued =>
       for
         _ <- queued.endLease
         _ <- queued.shipper.release
