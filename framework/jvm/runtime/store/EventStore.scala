@@ -98,11 +98,14 @@ trait EventStore:
       query: Runtime.OperatorEventLogQuery
   ): IO[List[(Long, Event)]]
 
-  /** Replaces the entire store with `events`, the S3 canonical log, in one transaction that stays
-    * open while the stream runs. If the stream fails or is canceled, the store keeps its old
-    * events. `seq` restarts at 1 with no gaps, so the next append continues the global seq.
+  /** [[replaceAfter]] the start of the log. */
+  final def replaceAllWith(events: Stream[IO, Event]): IO[Unit] = replaceAfter(0L, events)
+
+  /** Replaces what the store holds after `seq` with `events`, the canonical log from there on, in
+    * one transaction that stays open while the stream runs. If the stream fails or is canceled, the
+    * store keeps its old events. `seq` has no gaps, so the next append continues the global seq.
     */
-  def replaceAllWith(events: Stream[IO, Event]): IO[Unit]
+  def replaceAfter(seq: Long, events: Stream[IO, Event]): IO[Unit]
 
   /** The tables of current state kept in this store's file, beside the log. */
   private[marcel] def entityTables(tables: EntityTables): EntityTableRepo
@@ -131,7 +134,7 @@ object EventStore:
   /** Store-format version stamped into the SQLite header (`PRAGMA user_version`). Bump when the
     * layout changes (snapshot table, traces, generated columns) and migrate in [[open]].
     */
-  private val FormatVersion = 1
+  private[marcel] val FormatVersion = 1
 
   private[marcel] val ReplayPageSize = 1_000
 
@@ -227,10 +230,10 @@ object EventStore:
               }
           }
 
-      def replaceAllWith(events: Stream[IO, Event]): IO[Unit] =
+      def replaceAfter(seq: Long, events: Stream[IO, Event]): IO[Unit] =
         val replace =
           for
-            _ <- IO.blocking(deleteAllRows(writer))
+            _ <- IO.blocking(deleteRowsAfter(writer, seq))
             count <- events.chunks
               .evalMap(chunk => IO.blocking(insertRows(writer, chunk)).as(chunk.size.toLong))
               .compile
@@ -243,7 +246,9 @@ object EventStore:
               case Outcome.Succeeded(_) => IO.unit
               case Outcome.Errored(_) | Outcome.Canceled() => IO.blocking(writer.rollback())
             }
-            .flatMap(count => IO.println(s"[storage] replaceAllWith path=$path events=$count"))
+            .flatMap(count =>
+              IO.println(s"[storage] replaceAfter path=$path seq=$seq events=$count")
+            )
         }
 
       def eventsSince(cursor: EventId): IO[Option[List[Event]]] =
@@ -415,7 +420,7 @@ object EventStore:
       |  WHERE json_extract(payload, '$.clientReqId') = ?1 ORDER BY seq DESC LIMIT 1
       |) ORDER BY seq""".stripMargin
 
-  private def seqOf(connection: Connection, id: EventId): Option[Long] =
+  private[store] def seqOf(connection: Connection, id: EventId): Option[Long] =
     val statement = connection.prepareStatement("SELECT seq FROM events WHERE id = ?")
     try
       statement.setString(1, id.value)
@@ -435,10 +440,12 @@ object EventStore:
       result.result()
     finally statement.close()
 
-  private def deleteAllRows(connection: Connection): Unit =
-    val delete = connection.prepareStatement("DELETE FROM events")
-    try delete.executeUpdate(): Unit
-    finally delete.close()
+  private def deleteRowsAfter(connection: Connection, seq: Long): Unit =
+    val statement = connection.createStatement()
+    // Without WHERE, SQLite drops the rows at once instead of one by one.
+    val tail = if seq > 0L then s" WHERE seq > $seq" else ""
+    try statement.executeUpdate(s"DELETE FROM events$tail"): Unit
+    finally statement.close()
 
   private def insertRows(connection: Connection, events: Chunk[Event]): Unit =
     val insert = connection.prepareStatement("INSERT INTO events (id, payload) VALUES (?, ?)")

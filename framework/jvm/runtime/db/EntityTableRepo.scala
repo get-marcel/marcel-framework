@@ -61,7 +61,7 @@ private[marcel] object EntityTableRepo:
     case Keys(entity: EntityName, ref: Ref)
     case RowCount(entity: EntityName, stored: Int, expected: Int)
 
-  private val PositionTable = "published_position"
+  private[runtime] val PositionTable = "published_position"
 
   // Removed entities, and @ephemeral ones the log holds events of.
   private val WithoutTable = "rows_without_table"

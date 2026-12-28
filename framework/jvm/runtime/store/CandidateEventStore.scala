@@ -112,7 +112,7 @@ private[marcel] object CandidateEventStore:
       StandardCopyOption.REPLACE_EXISTING
     ): Unit
 
-  private def syncDirectoryOf(path: Path): Unit =
+  private[store] def syncDirectoryOf(path: Path): Unit =
     val directory = FileChannel.open(path.toAbsolutePath.getParent, StandardOpenOption.READ)
     try directory.force(true)
     finally directory.close()
@@ -135,7 +135,7 @@ private[marcel] object CandidateEventStore:
       finally statement.close()
     finally connection.close()
 
-  private def sqliteFiles(path: Path): List[Path] =
+  private[store] def sqliteFiles(path: Path): List[Path] =
     List("", "-wal", "-shm").map(suffix => path.resolveSibling(s"${path.getFileName}$suffix"))
 
   private def currentStore(stage: Ref[IO, Stage]): IO[EventStore] = stage.get.flatMap {
@@ -182,7 +182,8 @@ private[marcel] object CandidateEventStore:
         query: Runtime.OperatorEventLogQuery
     ): IO[List[(Long, Event)]] = withStore(_.readAdminPage(durableCursor, query))
 
-    def replaceAllWith(events: Stream[IO, Event]): IO[Unit] = withStore(_.replaceAllWith(events))
+    def replaceAfter(seq: Long, events: Stream[IO, Event]): IO[Unit] =
+      withStore(_.replaceAfter(seq, events))
 
     private[marcel] def entityTables(tables: EntityTables): EntityTableRepo = new EntityTableRepo:
       def position: IO[Either[EntityTableRepo.Unusable, EventId]] =

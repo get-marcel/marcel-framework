@@ -26,6 +26,10 @@ private[marcel] object ReplayedLog:
     case AtTables(cursor: EventId)
     case AtLogStart(reason: RebuildReason)
 
+    def isAtLogStart: Boolean = this match
+      case AtTables(_) => false
+      case AtLogStart(_) => true
+
   enum RebuildReason:
     case Unusable(reason: EntityTableRepo.Unusable)
     case NotInLog(cursor: EventId)

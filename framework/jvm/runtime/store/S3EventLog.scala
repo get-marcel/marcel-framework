@@ -178,7 +178,8 @@ trait ShipCalls:
 final case class S3EventLogConfig(
     ttlMs: Long = S3EventLogConfig.DefaultTtlMs,
     renewMs: Long = S3EventLogConfig.DefaultRenewMs,
-    shipRetry: ShipRetryPolicy = ShipRetryPolicy.Default
+    shipRetry: ShipRetryPolicy = ShipRetryPolicy.Default,
+    copySchedule: DatabaseCopySchedule = DatabaseCopySchedule.Default
 ):
   require(
     renewMs > 0 && renewMs < ttlMs,
@@ -215,6 +216,9 @@ object S3EventLog:
 
   /** `segment` as the chain reads it: from `readFrom` to its end. */
   private[marcel] final case class ChainLink(segment: SegMeta, readFrom: Long):
+    /** What this link holds after `seq`. */
+    def after(seq: Long): Option[ChainLink] =
+      Option.when(segment.lastSeq > seq)(copy(readFrom = math.max(readFrom, seq + 1)))
     def skippedEvents: Long = readFrom - segment.firstSeq
     def isReadWhole: Boolean = skippedEvents == 0
 
@@ -552,14 +556,28 @@ final class S3EventLog private (
       case Left(failure) => Left(failure)
     }
 
-  /** The gap-free chain HEAD covers, in event order. It holds at most `segmentReadConcurrency`
-    * undecoded segments ahead of the consumer.
+  /** The gap-free chain HEAD covers, in event order and without its first `afterSeq` events. It
+    * holds at most `segmentReadConcurrency` undecoded segments ahead of the consumer.
     */
-  def canonicalEvents(uuid: String): Stream[IO, Event] =
+  def canonicalEvents(uuid: String, afterSeq: Long = 0L): Stream[IO, Event] =
     Stream
-      .evalSeq(canonicalChain(uuid))
+      .evalSeq(canonicalChain(uuid).map(_.flatMap(_.after(afterSeq))))
       .parEvalMap(segmentReadConcurrency)(link => getSegmentBody(link.segment).tupleLeft(link))
       .flatMap((link, body) => decodeSegment(body, link.skippedEvents))
+
+  /** Whether the canonical log has this event at this seq, and so the same events before it. */
+  private[marcel] def holds(uuid: String, anchor: LogAnchor): IO[Boolean] =
+    canonicalChain(uuid)
+      .map(_.flatMap(_.after(anchor.seq - 1)).headOption)
+      .flatMap(_.flatTraverse { link =>
+        getSegmentBody(link.segment)
+          .flatMap(decodeSegment(_, link.skippedEvents).head.compile.last)
+      })
+      .map(_.exists(_.envelope.id == anchor.eventId))
+
+  /** The copies of the app's database file, kept beside its log. */
+  private[marcel] def databaseCopies(uuid: String): DatabaseCopyStore =
+    DatabaseCopyStore(calls.segmentReads, k(uuid))
 
   private def readCanonicalHead(uuid: String): IO[Option[Head]] =
     readHead(uuid).flatMap(orRaise("GET", headKey(uuid)))

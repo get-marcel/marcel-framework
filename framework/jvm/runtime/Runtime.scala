@@ -49,6 +49,7 @@ import marcel.runtime.store.{
   Head,
   Lease,
   LeaseWrite,
+  LogAnchor,
   LoggedEvents,
   RetryDeadline,
   RuntimeWritePoison,
@@ -1340,11 +1341,24 @@ object Runtime:
       logEffectiveVisibility(opts, entities) *>
       validateScopeCatalog(opts)
 
+  // Without its own file, the store cannot be copied or replaced whole.
+  private def databaseCopies(
+      opts: RuntimeOptions[?, ?, ?],
+      s3State: Option[S3LeaseState]
+  ): Option[DatabaseCopies] =
+    s3State
+      .filter(_ => opts.eventStoreOverride.isEmpty)
+      .map(lease => DatabaseCopies(opts.name, opts.dbPath, lease.appId, lease.s3log))
+
   private def materializeCanonicalTail(
       s3State: Option[S3LeaseState],
+      confirmed: Option[LogAnchor],
       store: EventStore
   ): IO[Unit] =
-    s3State.fold(IO.unit)(state => store.replaceAllWith(state.s3log.canonicalEvents(state.appId)))
+    val confirmedSeq = confirmed.fold(0L)(_.seq)
+    s3State.traverse_(state =>
+      store.replaceAfter(confirmedSeq, state.s3log.canonicalEvents(state.appId, confirmedSeq))
+    )
 
   private def warnAboutOrphanedScopes(
       appName: Option[String],
@@ -1624,6 +1638,15 @@ object Runtime:
           s"boot-timing: S3 lease acquisition ${(leaseT1 - leaseT0).toMillis}ms"
         )
       )
+      copies = databaseCopies(opts, s3State)
+      confirmed <- Resource.eval(copies.flatTraverse(_.prepareFile))
+      copyT1 <- Resource.eval(IO.monotonic)
+      _ <- Resource.eval(
+        MarcelLog.line(
+          opts.name,
+          s"boot-timing: phase=database-file duration_ms=${(copyT1 - leaseT1).toMillis}"
+        )
+      )
       storeT0 <- Resource.eval(IO.monotonic)
       (store, bootCommit) <- openBootStore(opts, promotion, s3State)
       storeT1 <- Resource.eval(IO.monotonic)
@@ -1635,7 +1658,7 @@ object Runtime:
       )
       // With S3, drop any local-only tail so replay folds the canonical log.
       tailT0 <- Resource.eval(IO.monotonic)
-      _ <- Resource.eval(materializeCanonicalTail(s3State, store))
+      _ <- Resource.eval(materializeCanonicalTail(s3State, confirmed, store))
       headAtBoot <- Resource.eval(s3State.traverse(_.head.get))
       tailT1 <- Resource.eval(IO.monotonic)
       _ <- Resource.eval(
@@ -1899,6 +1922,18 @@ object Runtime:
         startJobWorker(opts, runtimeImpl, work.jobHandlers, jobDrainGate) *>
           maybeCompactInBackground(opts.name, s3State).background.void
       )
+      _ <- (copies, s3State).tupled.traverse_ { (copies, lease) =>
+        copies
+          .keepRecent(
+            lease.cfg.copySchedule,
+            wereTablesRebuilt = replayed.start.isAtLogStart,
+            isWriter = writerState.get.map(_ == WriterState.Writer),
+            writerEpoch = lease.head.get.map(_.epoch),
+            eventCount = eventCountRef.get
+          )
+          .background
+          .void
+      }
       _ <- StoredFileSweep.inBackground(
         opts,
         replayed.eventCount,

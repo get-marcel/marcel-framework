@@ -87,7 +87,8 @@ class RuntimeWritePoisonSpec extends CatsEffectSuite:
       private[marcel] def eventCount = durableStore.eventCount
       private[marcel] def readPage(afterSeq: Long, limit: Int) =
         durableStore.readPage(afterSeq, limit)
-      def replaceAllWith(events: Stream[IO, Event]) = durableStore.replaceAllWith(events)
+      def replaceAfter(seq: Long, events: Stream[IO, Event]) =
+        durableStore.replaceAfter(seq, events)
       private[marcel] def entityTables(tables: EntityTables) = durableStore.entityTables(tables)
       private[marcel] def tableReads = durableStore.tableReads
       def append(events: List[Event]) = durableStore.append(events).flatMap(answer)
