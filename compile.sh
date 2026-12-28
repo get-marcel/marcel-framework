@@ -14,8 +14,8 @@ scripts/sbt.sh "scalaComplexity/runMain checkScalaComplexity --self-test" \
   "scalaComplexity/runMain checkScalaComplexity --check framework/shared framework/jvm marcel-cli"
 
 echo "=== Framework (JVM and Scala.js) and browser fixtures ==="
-scripts/sbt.sh frameworkJVM/compile frameworkJS/compile \
-  pageModelNavigationBrowser/compile nativeInputFeedbackBrowser/compile
+scripts/sbt.sh frameworkJVM/compile frameworkJS/compile frameworkViews/compile \
+  pageModelNavigationBrowser/compile nativeInputFeedbackBrowser/compile serverPageBrowser/compile
 
 echo "=== Marcel CLI ==="
 # The CLI compiles against the framework jar rather than its sources.

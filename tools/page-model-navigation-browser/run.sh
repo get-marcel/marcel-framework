@@ -3,6 +3,7 @@ set -euo pipefail
 
 FIXTURE_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_ROOT="$(cd "$FIXTURE_DIR/../.." && pwd)"
+source "$REPO_ROOT/tools/browser-check.sh"
 OUTPUT_DIR="${PAGE_MODEL_BROWSER_OUTPUT_DIR:-$(mktemp -d -t marcel-page-model-browser-XXXXXX)}"
 mkdir -p "$OUTPUT_DIR"
 PORT="${PAGE_MODEL_BROWSER_PORT:-18765}"
@@ -31,18 +32,7 @@ cp "$FIXTURE_DIR/index.html" "$FIXTURE_DIR/boot.js" "$FIXTURE_DIR/driver.js" "$O
 node --experimental-strip-types "$FIXTURE_DIR/server.ts" "$OUTPUT_DIR" "$PORT" >"$OUTPUT_DIR/server.log" 2>&1 &
 SERVER_PID=$!
 
-if [ -n "${CHROME_BIN:-}" ]; then
-  CHROME="$CHROME_BIN"
-elif [ -x "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" ]; then
-  CHROME="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
-elif command -v google-chrome >/dev/null 2>&1; then
-  CHROME="$(command -v google-chrome)"
-elif command -v chromium >/dev/null 2>&1; then
-  CHROME="$(command -v chromium)"
-else
-  echo "Set CHROME_BIN to a Chrome or Chromium executable." >&2
-  exit 1
-fi
+CHROME="$(chrome_path)"
 
 "$CHROME" \
   --headless=new \

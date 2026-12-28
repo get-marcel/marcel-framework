@@ -32,10 +32,11 @@ object ClipboardPort extends RequestPort[ClipboardCommand, ClipboardReply]:
     else
       val call = command match
         case ClipboardCommand.Write(text) =>
-          IO.fromPromise(IO(dom.window.navigator.clipboard.writeText(text)))
+          IO.fromFuture(IO(dom.window.navigator.clipboard.writeText(text).toFuture))
             .as(ClipboardReply.Written)
         case ClipboardCommand.Read =>
-          IO.fromPromise(IO(dom.window.navigator.clipboard.readText())).map(ClipboardReply.Text(_))
+          IO.fromFuture(IO(dom.window.navigator.clipboard.readText().toFuture))
+            .map(ClipboardReply.Text(_))
       call.handleError(error => ClipboardReply.Failed(failureOf(error)))
 
   private def failureOf(error: Throwable): ClipboardFailure = error match

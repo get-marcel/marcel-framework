@@ -32,7 +32,7 @@ import snabbdom.{AttrValue, VNode}
   * on visual class tweaks — but that's the point: a class string change is intentional and the test
   * should be updated alongside.
   *
-  * Runs in Node.js via `scripts/sbt.sh frameworkJS/test` (no DOM needed; `render` is pure).
+  * Runs in Node.js and on the JVM, where the server renders the same views (`render` is pure).
   */
 class UiKitSpec extends FunSuite:
 

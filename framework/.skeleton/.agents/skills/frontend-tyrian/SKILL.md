@@ -784,6 +784,12 @@ object RecipePublicPages:
   rule that lets anyone see its rows.
 - Whether a page opens without signing in is still its `PublicPage` or
   `AuthedPage` tier. List only `PublicPage` cases here.
+- The published app also sends the content of a described page as HTML, drawn by
+  the same view with the rows an anonymous visitor may read, and the browser
+  then takes that page over. It does so only for a page whose first view needs
+  no live query (`watch`), and a view that throws on the server falls back to
+  being drawn by the browser; the app log names it. So keep `js.*` and `dom.*`
+  calls out of views and of `App`'s initial values, in ports and widgets.
 - The sitemap lists fixed pages and pages whose only param is a `RefTo` or an
   `entity`. Other pages get their title and preview but are not listed.
 - Crawlers read `robots.txt` only at the root of a domain. An app served under

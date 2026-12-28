@@ -8,7 +8,7 @@ import cats.effect.{ExitCode, IO, IOApp}
 import cats.syntax.traverse.*
 import marcel.i18n.{I18nBootstrap, I18nCatalogs, I18nLoadError, Locale, Locales}
 import org.jsoup.Jsoup
-import org.jsoup.nodes.{Document, Element}
+import org.jsoup.nodes.{DataNode, Document, Element}
 
 import java.net.URI
 import java.nio.charset.StandardCharsets
@@ -95,6 +95,14 @@ object PublishedIndex:
     val _ = document.select("base").remove()
     val _ = document.head().prependElement("base").attr("href", publicUrl.basePath)
     document.outerHtml()
+
+  /** `index` with `root` in place of its empty `<div id="root">`; `None` when it has none. */
+  private[marcel] def withRoot(index: String, root: String): Option[String] =
+    val document = parse(index)
+    Option(document.selectFirst("div#root")).filter(_.childNodeSize == 0).map { empty =>
+      empty.replaceWith(DataNode(root))
+      document.outerHtml()
+    }
 
   private[publication] def parse(index: String): Document =
     val document = Jsoup.parse(index)

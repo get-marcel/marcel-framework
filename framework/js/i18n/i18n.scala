@@ -1,12 +1,18 @@
 package marcel.i18n
 
+import marcel.platform.PageLocal
+
 /** Owns the browser's active translation catalog. */
 object I18n:
 
   private final case class Installed(messages: Messages, source: CopyCatalog)
 
-  // Keep messages and their source catalog in one atomic JS-thread update.
-  private var installed: Installed = Installed(Messages.source, CopyCatalog.empty)
+  // Keep messages and their source catalog in one atomic update.
+  private val pageCatalog: PageLocal[Installed] = PageLocal(
+    Installed(Messages.source, CopyCatalog.empty)
+  )
+
+  private def installed: Installed = pageCatalog.value
 
   /** The served bootstrap locale, or the installed catalog locale when no bootstrap is present.
     * Available before catalog installation.
@@ -19,13 +25,13 @@ object I18n:
 
   /** Replaces the active translations, keeping the app's source definitions. */
   def install(messages: Messages): Unit =
-    installed =
+    pageCatalog.value =
       installed.copy(messages = Messages.of(messages.locale, messages.catalog, installed.source))
 
   /** Installs the app's source definitions used for enum labels. */
   def installSource(catalog: CopyCatalog): Unit =
     val messages = installed.messages
-    installed = Installed(Messages.of(messages.locale, messages.catalog, catalog), catalog)
+    pageCatalog.value = Installed(Messages.of(messages.locale, messages.catalog, catalog), catalog)
 
 /** Translate a definition declared in the app's `Copy`, substituting `{name}` placeholders from
   * `args`.

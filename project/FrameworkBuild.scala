@@ -104,6 +104,9 @@ object FrameworkBuild:
     )
   )
 
+  val tyrianVersion = "0.14.0"
+  val snabbdomVersion = "0.4.1-marcel.2"
+
   val commonFrameworkSettings = Seq(
     name := "marcel-framework",
     licenses := Seq("FSL-1.1-ALv2" -> uri("https://spdx.org/licenses/FSL-1.1-ALv2.html")),
@@ -191,14 +194,35 @@ object FrameworkBuild:
       )
     ),
     libraryDependencies ++= Seq(
-      ("io.indigoengine" %% "tyrian-io" % "0.14.0")
+      ("io.indigoengine" %% "tyrian-io" % tyrianVersion)
         .exclude("io.github.buntec", "scala-js-snabbdom_sjs1_3"),
-      "io.github.felipehummel" %% "scala-js-snabbdom" % "0.4.1-marcel.1",
+      "io.github.felipehummel" %% "scala-js-snabbdom" % snabbdomVersion,
       "io.github.cquiroz" %% "scala-java-time" % "2.6.0",
       ("io.getkyo" %% "kyo-sql" % kyoVersion).excludeAll((kyoExclusions ++ kyoBrowserExclusions)*),
       munit % Test,
       "org.typelevel" %% "cats-effect-testkit" % catsEffectVersion % Test
     )
+  )
+
+  // Scala.js builds of frameworkJVM's libraries must stay off this classpath.
+  val frameworkViewsSettings = Def.settings(
+    commonFrameworkSettings,
+    name := "marcel-framework-views",
+    flatLayout(main = Seq("framework/js", "framework/views"), test = Nil),
+    Compile / unmanagedSources / excludeFilter := {
+      val browserHalves =
+        sourcesIn("framework/js/platform", "framework/js/i18n/AmbientMessages.scala").value
+          .map(_.toPath)
+      HiddenFileFilter || new SimpleFileFilter(file => browserHalves.exists(file.toPath.startsWith))
+    },
+    libraryDependencies ++= Seq(
+      "io.indigoengine" % "tyrian_sjs1_3" % tyrianVersion,
+      "io.indigoengine" % "tyrian-io_sjs1_3" % tyrianVersion,
+      "io.indigoengine" % "tyrian-tags_sjs1_3" % tyrianVersion,
+      "io.github.felipehummel" % "scala-js-snabbdom_sjs1_3" % snabbdomVersion,
+      "org.scala-js" % "scalajs-dom_sjs1_3" % "2.8.0",
+      "org.scala-js" % "scalajs-library_2.13" % scalaJSVersion
+    ).map(_.excludeAll(ExclusionRule("*", "*")))
   )
 
   /** What compiles and runs JVM specs that use the helpers in `framework/test-support`. */
@@ -311,7 +335,7 @@ object FrameworkBuild:
   )
 
   private val frameworkProjects: Seq[ProjectReference] =
-    Seq(LocalProject("frameworkJVM"), LocalProject("frameworkJS"))
+    Seq("frameworkJVM", "frameworkJS", "frameworkViews").map(LocalProject(_))
 
   // framework-version.sh owns the version text and its resource directory.
   def frameworkVersioning(version: String, resourceDirectory: File): Seq[Setting[?]] =

@@ -15,7 +15,13 @@ import marcel.read.*
 // Hides the route-pattern `/`, which clashes with the http4s DSL's `/`.
 import marcel.routes.{`/` as _, *}
 import marcel.runtime.*
-import marcel.runtime.publication.{IndexRequirement, ServedIndex, ShellAsset, UiRuntime}
+import marcel.runtime.publication.{
+  IndexRequirement,
+  PublishedIndex,
+  ServedIndex,
+  ShellAsset,
+  UiRuntime
+}
 import marcel.schema.*
 import marcel.server.CommandReceipts.{awaitTrackedEffects, awaitedEffectsOf}
 import marcel.sync.*
@@ -30,6 +36,7 @@ import cats.effect.std.Queue
 import cats.effect.std.Semaphore
 import cats.syntax.foldable.*
 import cats.syntax.semigroupk.*
+import cats.syntax.traverse.*
 
 import scala.concurrent.duration.*
 import com.comcast.ip4s.*
@@ -830,7 +837,8 @@ object MarcelServer:
         marcel.i18n.Locales.frameworkDefault
       ),
       servedIndex: ServedIndex,
-      publicSite: Option[PublicSite] = None
+      publicSite: Option[PublicSite] = None,
+      serverPages: Option[ServerPages] = None
   ): HttpRoutes[IO] =
     val dependencies = RouteDependencies(
       runtime,
@@ -848,6 +856,7 @@ object MarcelServer:
       i18n,
       servedIndex,
       publicSite,
+      serverPages,
       WebhookGetHandshake(runtime)
     )
     contractRoutes(dependencies) <+>
@@ -880,6 +889,7 @@ object MarcelServer:
       i18n: I18nCatalogs,
       servedIndex: ServedIndex,
       publicSite: Option[PublicSite],
+      serverPages: Option[ServerPages],
       handshakeWebhook: WebhookGetHandshake
   ):
     val authorizedProjection =
@@ -1043,7 +1053,12 @@ object MarcelServer:
 
   private def anonymousRows[A](dependencies: RouteDependencies[A]): IO[ViewerRows[A]] =
     import dependencies.*
-    runtime.currentDb.map(readPolicy.viewerRows(None, _, appDefs))
+    runtime.currentDb.map(anonymousRowsOf(readPolicy, appDefs))
+
+  private def anonymousRowsOf[A](
+      readPolicy: ReadPolicy.Aux[?, A],
+      appDefs: Map[EntityName, EntityDef[?]]
+  )(db: TypedDb[Any]): ViewerRows[A] = readPolicy.viewerRows(None, db, appDefs)
 
   private enum HtmlAcceptance:
     case Named
@@ -1078,26 +1093,49 @@ object MarcelServer:
       .flatMap(
         _.fold(NotFound())(index =>
           page
-            .fold(IO.pure(index))(describedIndex(req, index, _, dependencies))
+            .fold(IO.pure(index))(publicIndex(req, index, _, dependencies))
             .flatMap(
               revalidated(req, _, `Content-Type`(MediaType.text.html, Charset.`UTF-8`))
             )
         )
       )
 
-  private def describedIndex[A](
+  private def publicIndex[A](
       req: Request[IO],
       index: RevisedBody,
       page: PublicSite#Page,
       dependencies: RouteDependencies[A]
   ): IO[RevisedBody] =
     import dependencies.*
-    anonymousRows(dependencies)
-      .map(rows => RevisedBody.of(page.writeInto(index.body, rows, requestMessages(req, i18n))))
+    val messages = requestMessages(req, i18n)
+    for
+      written <- serverPages.flatTraverse(_.pageAt(page.path, messages))
+      described <- describedIndex(
+        index,
+        page,
+        messages,
+        written.fold(anonymousRows(dependencies).map(rows => rows.row(_)))(serverPage =>
+          IO.pure(serverPage.rows.row(_))
+        ),
+        runtime.name
+      )
+    yield written
+      .flatMap(serverPage => PublishedIndex.withRoot(described.body, serverPage.root))
+      .fold(described)(RevisedBody.of)
+
+  private def describedIndex(
+      index: RevisedBody,
+      page: PublicSite#Page,
+      messages: Messages,
+      anonymousRow: IO[RowKey => Option[EntityInstance]],
+      appName: Option[String]
+  ): IO[RevisedBody] =
+    anonymousRow
+      .map(readRow => RevisedBody.of(page.writeInto(index.body, readRow, messages)))
       // A read policy or a description that throws must not fail the page.
       .handleErrorWith(error =>
         MarcelLog
-          .line(runtime.name, s"public page ${page.path} served without its description: $error")
+          .line(appName, s"public page ${page.path} served without its description: $error")
           .as(index)
       )
 
@@ -2952,6 +2990,14 @@ object MarcelServer:
             s"duration_ms=${(emberT0 - runtimeT1).toMillis}"
         )
       )
+      publicSite = PublicSite.of(opts.publicPages, opts.appPublicUrl)
+      serverPages <- publicSite.flatTraverse(_ =>
+        ServerPages.packaged(
+          opts.name,
+          runtime.publishedState,
+          state => anonymousRowsOf(opts.readPolicy, visibilityDefs)(state.db)
+        )
+      )
       server <- EmberServerBuilder
         .default[IO]
         .withHost(host)
@@ -2998,7 +3044,8 @@ object MarcelServer:
                       Some(presenceChannel),
                       i18nCatalogs,
                       servedIndex,
-                      PublicSite.of(opts.publicPages, opts.appPublicUrl)
+                      publicSite,
+                      serverPages
                     )
                 )
               )
