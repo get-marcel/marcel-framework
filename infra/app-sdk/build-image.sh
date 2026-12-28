@@ -36,4 +36,8 @@ fi
 DIST="$WORKSPACE/dist"
 bash "$ROOT/infra/build-app.sh" "$WORKSPACE" "$DIST"
 cp "$ROOT/infra/app-image/Dockerfile" "$DIST/Dockerfile"
-[ -z "$IMAGE" ] || docker build -t "$IMAGE" "$DIST"
+[ -n "$IMAGE" ] || exit 0
+docker build -t "$IMAGE" "$DIST"
+# Docker hides the Dockerfile's own warning when it builds in a terminal.
+docker run --rm --pull never --entrypoint test "$IMAGE" -s /opt/marcel/startup.aot \
+  || echo "WARNING: $IMAGE has no startup cache, so it will start slower" >&2

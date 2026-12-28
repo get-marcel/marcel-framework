@@ -15,14 +15,16 @@ ENV MARCEL_PORT=8080 \
   MARCEL_DB_PATH=/data/app.db \
   MARCEL_FILE_STORAGE_ROOT=/data/files
 
-# Java refuses the cache if ENTRYPOINT's jar or object header option differs.
+# Java refuses the cache unless the jar and both options match ENTRYPOINT's.
 RUN training="$(mktemp -d)" \
   && { MARCEL_APP_NAME=startup-cache MARCEL_APP_PUBLIC_URL=http://localhost/ \
     MARCEL_AUTH_SECRET="$(head -c 32 /dev/urandom | base64)" \
     MARCEL_DB_PATH="$training/app.db" MARCEL_FILE_STORAGE_ROOT="$training/files" \
-    java -XX:+UseCompactObjectHeaders --enable-native-access=ALL-UNNAMED \
+    # A default heap over 32 GB, on a big build machine, breaks the cache.
+    java -Xmx512m -XX:+UseCompactObjectHeaders --enable-native-access=ALL-UNNAMED \
       -XX:AOTCacheOutput=/opt/marcel/startup.aot \
       -cp /opt/marcel/app.jar marcel.server.StartupCacheTrainer \
+    && [ -s /opt/marcel/startup.aot ] \
     || { rm -f /opt/marcel/startup.aot* \
       && echo "WARNING: no startup cache, so this app will start slower" >&2; }; } \
   && rm -rf "$training"

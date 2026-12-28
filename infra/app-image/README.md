@@ -15,10 +15,16 @@ infra/build-app.sh <workspace-dir> <outdir>
 docker build --platform linux/amd64 -t my-app -f infra/app-image/Dockerfile <outdir>
 ```
 
-The build starts Java once to record the classes every app loads in
-`/opt/marcel/startup.aot`, about 110 MB, which cuts the CPU a start takes by
-about 45%. If that step fails, the build prints `WARNING: no startup cache` and the
-app still works. Java ignores the cache when `app.jar` changes after the build.
+The build starts Java once to record the framework and library classes every app
+loads in `/opt/marcel/startup.aot`, about 110 MB. On one CPU, that cuts the CPU a
+blank app's start takes by about 45%. An app's own classes are not in the cache
+and load as before.
+
+If that step fails, the app still works but starts slower. The build then prints
+`WARNING: no startup cache`, which Docker hides in a terminal unless you pass
+`--progress=plain`; `marcel build --image` checks the finished image and warns
+there too. Java ignores the cache when `app.jar` changes after the build, or when
+its maximum heap, half of the container's memory, passes about 32 GB.
 
 ## Configure
 
@@ -81,7 +87,8 @@ bucket needs a Fly organization on the pay-as-you-go plan, and the first one
 asks you to accept Tigris's terms.
 
 A blank app with sign-up ran this way on December 25, 2026. It used about
-250 MB for Java, and kept its data through each of these:
+250 MB for Java, and kept its data through each of these. The times are from
+before the image had a startup cache:
 
 | Event               | Unreachable for |
 | ------------------- | --------------- |
