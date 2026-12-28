@@ -68,6 +68,14 @@ object JobScheduling:
       activeAttempts = jobs.count(_.status.isAttempting)
     )
 
+  /** Whole seconds until the next job is due, 0 while one is running or overdue. `None` means there
+    * is no pending or running job.
+    */
+  def secondsUntilNextJob(jobs: List[TrackedJob], now: Instant): Option[Long] =
+    val status = supervisorStatus(jobs)
+    if status.activeAttempts > 0 then Some(0L)
+    else status.nextWakeAt.map(wakeAt => JavaDuration.between(now, wakeAt).toSeconds.max(0L))
+
   /** Earliest durable deadline that must wake a stopped process. Unlike the legacy next-wake read,
     * this is computed only after local lanes have drained and therefore includes recovery of a
     * leased attempt. A legacy attempt without an expiry is immediately due, keeping the app warm.

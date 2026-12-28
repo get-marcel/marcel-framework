@@ -13,6 +13,9 @@ kill_timeout = 30
   MARCEL_S3_FILE_STORAGE_KEY_PREFIX = "files/"
   MARCEL_TRUSTED_PROXY_HOPS = "2" # Fly appends its own address
   AWS_REGION = "auto"
+  # How often to wake a sleeping app: hourly, daily, weekly, monthly or off.
+  # Without this line, hourly if the app has crons.
+  # MARCEL_WAKE_EVERY = "hourly"
 
 # For crons on time: auto_stop_machines = "off", min_machines_running = 1.
 [http_service]

@@ -114,10 +114,22 @@ If Fly says you must agree to Tigris's terms, read them and repeat the command w
 **The machine sleeps.** Fly suspends it when no connection is open, and the next visit
 wakes it. On December 28, 2026, a small app was suspended 6 to 8 minutes after the
 last request and answered 1 to 2 seconds after a visit. Sometimes Fly drops the
-suspended state, and the app starts from zero: that visit took 14 seconds. Crons and
-background jobs do not run while it sleeps: an overdue one runs within about 10 seconds
-of the next visit. For an app that needs them on time, `fly.toml` says how to keep the
-machine on.
+suspended state, and the app starts from zero: that visit took 14 seconds.
+
+**Crons wake it.** For an app with crons, `marcel deploy` creates a second, minimal
+machine in the same Fly app, `cron-waker`. Fly starts it about once an hour, and it asks
+the app when the next job is due. If that is more than 75 minutes away, it stops.
+Otherwise it stays on until then, wakes the app for the job, and keeps it awake while the
+job runs. The app itself needs no Fly token and depends on nothing outside your account.
+
+`MARCEL_WAKE_EVERY`, in the `[env]` section of `fly.toml`, changes how often Fly starts it
+to `daily`, `weekly` or `monthly`, which are
+[the intervals Fly has](https://docs.fly.io/machines/flyctl/fly-machine-run), or turns it
+`off`. A longer interval costs less, but a job can be late by that much. Setting it also
+wakes an app that has background jobs but no crons. Deploy again after changing it.
+
+An app whose crons run every 15 minutes or more often costs less always on. `fly.toml`
+says how, and such an app gets no `cron-waker`.
 
 To remove the app and all its data, run `fly apps destroy` and `fly storage destroy`
 with the names in `fly.toml`, then delete that file.

@@ -73,6 +73,17 @@ class JobSchedulingSpec extends FunSuite:
       )
     )
 
+  test("secondsUntilNextJob counts down to the next job, and is 0 while one is overdue or running"):
+    val now = Instant.ofEpochSecond(100L)
+    def seconds(jobs: TrackedJob*) = JobScheduling.secondsUntilNextJob(jobs.toList, now)
+    assertEquals(seconds(), None)
+    assertEquals(seconds(job(JobStatus.Queued, 190_000L)), Some(90L))
+    assertEquals(seconds(job(JobStatus.Queued, 40_000L)), Some(0L))
+    assertEquals(
+      seconds(job(JobStatus.Queued, 190_000L), job(JobStatus.Attempting(None, None), 10L)),
+      Some(0L)
+    )
+
   test("supervisorStatus is empty when there are no jobs"):
     assertEquals(
       JobScheduling.supervisorStatus(Nil),

@@ -35,6 +35,7 @@ import cats.data.{Kleisli, OptionT}
 import cats.effect.{Deferred, IO, Ref as CatsRef, Resource, SyncIO}
 import cats.effect.std.Queue
 import cats.effect.std.Semaphore
+import cats.syntax.apply.*
 import cats.syntax.foldable.*
 import cats.syntax.semigroupk.*
 import cats.syntax.traverse.*
@@ -145,6 +146,7 @@ private final case class ErrorResponse(error: String) derives MarcelCodec
 private final case class ErrorDetailResponse(error: String, message: String) derives MarcelCodec
 private final case class WriteRefusalResponse(error: WriteRefusalCode, message: String)
     derives MarcelCodec
+private final case class NextJobResponse(secondsUntilNextJob: Option[Long]) derives MarcelCodec
 private final case class DrainReadyResponse(
     status: String,
     nextWakeAt: Option[Instant],
@@ -970,11 +972,32 @@ object MarcelServer:
       )
     }
 
+  /** Holds the answer, up to `longestHold`, while a job is running or almost due. A host such as
+    * Fly counts only open requests as work, so this keeps the app awake.
+    */
+  private def nextJob(
+      runtime: Runtime[IO, ?, ?, ?],
+      longestHold: FiniteDuration
+  ): IO[NextJobResponse] =
+    (runtime.state, IO.realTimeInstant).flatMapN { (db, now) =>
+      val seconds = JobScheduling.secondsUntilNextJob(db.trackedJobs.all, now)
+      if seconds.exists(_ <= AlmostDue.toSeconds) && longestHold > Duration.Zero then
+        IO.sleep(1.second) *> nextJob(runtime, longestHold - 1.second)
+      else IO.pure(NextJobResponse(seconds))
+    }
+
+  private val AlmostDue: FiniteDuration = 30.seconds
+
   private def shellRoutes[A](dependencies: RouteDependencies[A]): HttpRoutes[IO] =
     import dependencies.*
     HttpRoutes.of[IO] {
 
       case req @ GET -> Root => indexPage(req, publicPage(req, dependencies), dependencies)
+
+      case GET -> Root / "__marcel" / "next-job" =>
+        nextJob(runtime, longestHold = 45.seconds)
+          .flatMap(Ok(_))
+          .map(_.putHeaders("Cache-Control" -> "no-store"))
 
       case req @ GET -> Root / "__marcel" / "i18n" =>
         revalidated(

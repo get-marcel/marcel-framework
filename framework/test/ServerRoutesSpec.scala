@@ -2348,6 +2348,27 @@ class ServerRoutesSpec extends CatsEffectSuite:
     yield ()
   }
 
+  test("GET /__marcel/next-job tells anyone how long until the next job, and nothing else") {
+    val nextJobRequest = Request[IO](Method.GET, uri"/__marcel/next-job")
+    for
+      (opts, _) <- opts0
+      _ <- withAuthApp(opts, schema) { (app, _, runtime) =>
+        for
+          idle <- app.run(nextJobRequest).flatMap(_.as[Json])
+          runAt <- IO.realTime.map(_.toMillis + 1.day.toMillis)
+          _ <- runtime.append(
+            EventDraft.JobRequested("QueuedJob", Json.obj(), Nil, Instant.ofEpochMilli(runAt))
+          )
+          pending <- app.run(nextJobRequest).flatMap(_.as[Json])
+        yield
+          assertEquals(idle, Json.obj("secondsUntilNextJob" -> Json.Null))
+          assertEquals(pending.hcursor.keys.map(_.toList), Some(List("secondsUntilNextJob")))
+          val seconds = pending.hcursor.get[Long]("secondsUntilNextJob").toOption.get
+          assert(seconds > 1.day.toSeconds - 60 && seconds <= 1.day.toSeconds, seconds)
+      }
+    yield ()
+  }
+
   test("POST /__marcel/admin/presence/wake-reset without auth returns 401 REQUIRES_LOGIN") {
     for
       (app, _, _) <- standWithAuth()

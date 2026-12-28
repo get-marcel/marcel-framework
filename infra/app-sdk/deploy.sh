@@ -53,16 +53,28 @@ config_value() { sed -n "s/^[[:space:]]*$1[[:space:]]*=[[:space:]]*[\"']\([^\"']
 
 # These values go into TOML and JSON, so nothing here may need escaping.
 [[ "$ADMIN" =~ ^([A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+)?$ ]] || die "--admin needs an email address"
+# Unset means hourly, and only for an app with crons.
+WAKE_EVERY=""
+WAKER="cron-waker"
+# Pinned, because every Machine of an app receives the app's secrets.
+WAKER_IMAGE="curlimages/curl:8.24.0@sha256:7e4453d5b75226300a567e6b7b865d8c0da503d1550bbf5cd57849d69c8d9d4c"
+
 if [ -f "$CONFIG" ]; then
   APP="$(config_value app)"
   BUCKET="$(config_value MARCEL_S3_EVENT_LOG_BUCKET)"
   URL="$(config_value MARCEL_APP_PUBLIC_URL)"
+  WAKE_EVERY="$(config_value MARCEL_WAKE_EVERY)"
+  AUTO_STOP="$(config_value auto_stop_machines)"
   CONFIG_REGION="$(config_value primary_region)"
   [ -n "$APP" ] && [ -n "$CONFIG_REGION" ] && [ -n "$BUCKET" ] && [ -n "$URL" ] \
     || die "$CONFIG needs app, primary_region, MARCEL_S3_EVENT_LOG_BUCKET and MARCEL_APP_PUBLIC_URL"
   [ "${NAME:-$APP}" = "$APP" ] || die "$CONFIG says this app is $APP, not $NAME"
   [ "${REGION:-$CONFIG_REGION}" = "$CONFIG_REGION" ] \
     || die "$CONFIG says this app runs in $CONFIG_REGION, not $REGION"
+  case "$WAKE_EVERY" in
+    "" | off | hourly | daily | weekly | monthly) ;;
+    *) die "MARCEL_WAKE_EVERY in $CONFIG must be hourly, daily, weekly, monthly or off, not $WAKE_EVERY" ;;
+  esac
   REGION="$CONFIG_REGION"
 else
   [[ "$NAME" =~ ^[a-z0-9]([a-z0-9-]*[a-z0-9])?$ ]] \
@@ -83,6 +95,29 @@ SECRETS=""
 [ ! -f "$CONFIG" ] || SECRETS="$(fly secrets list --app "$APP" --json)" \
   || die "could not read the secrets of $APP"
 has_secret() { grep -q "\"$1\"" <<<"$SECRETS"; }
+
+has_crons() { tr -d '[:space:]' < "$WORKSPACE/dist/schema.json" | grep -qF '"crons":[{'; }
+
+# Fly cannot suspend a Machine that has a schedule, so another one has it.
+update_waker() {
+  local every="$WAKE_EVERY" machines outdated id
+  if [ -z "$every" ]; then
+    if has_crons; then every=hourly; else every=off; fi
+  fi
+  [ "${AUTO_STOP:-}" != off ] || every=off
+  machines="$(fly machine list --app "$APP" --json)" || return 1
+  outdated="$(tr -d '[:space:]' <<<"$machines" \
+    | grep -oE "\"id\":\"[0-9a-z]+\",\"name\":\"$WAKER\"" | cut -d'"' -f4)" || true
+  if [ "$every" != off ]; then
+    step "waking the app for its crons: $every"
+    # The fly.dev address skips any CDN, which could answer for the app.
+    fly machine run "$WAKER_IMAGE" --app "$APP" --region "$REGION" --name "$WAKER" \
+      --schedule "$every" --restart no --vm-size shared-cpu-1x --vm-memory 256 --detach -- \
+      sh -c "$(cat "$ROOT/infra/app-sdk/cron-waker.sh")" "$WAKER" \
+      "https://$APP.fly.dev/__marcel/next-job" || return 1
+  fi
+  for id in $outdated; do fly machine destroy "$id" --app "$APP" --force || return 1; done
+}
 
 # The user's own AWS settings would override the bucket's keys.
 tigris() {
@@ -168,6 +203,8 @@ fi
 step "waiting for $URL"
 curl -fsS --retry 60 --retry-delay 2 --retry-all-errors --max-time 60 -o /dev/null "$URL" \
   2>/dev/null || die "$URL does not answer; see: fly logs --app $APP"
+
+update_waker || die "the app is running, but its crons may not wake it. Run the same deploy again."
 
 STATUS="$(curl -fsS --max-time 60 "${URL%/}/__marcel/auth/bootstrap-status")" \
   || die "$URL answers, but could not say whether it has an administrator"
