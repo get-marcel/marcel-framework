@@ -2,6 +2,8 @@ package marcel.jobs
 
 import java.time.Instant
 
+import cats.syntax.all.*
+
 import marcel.core.*
 import marcel.policy.RowKey
 import marcel.write.Projection
@@ -230,25 +232,16 @@ private[marcel] object JobReadyIndex:
     )
     active.values.toList.sortBy(_.id.value).foldLeft(empty)(_.insertIfPending(_, handledTypes))
 
-  /** Runtime-side active-only projection. Called once at boot; terminal history is decoded once
-    * here and never retained. Stream recovery reads this bounded map instead of rescanning history.
+  /** Runtime-side active-only projection. Called once at boot. Stream recovery reads this bounded
+    * map instead of the rows.
     */
   def activeFromRaw(raw: RawDb): Either[String, (Map[RefTo[TrackedJob], TrackedJob], Long)] =
-    val rows = raw.getOrElse(entityName, Map.empty).values.toList
-    rows
-      .foldLeft[Either[String, Map[RefTo[TrackedJob], TrackedJob]]](Right(Map.empty)) {
-        (acc, data) =>
-          for
-            out <- acc
-            job <- TrackedJobCodec
-              .decodeFromMap(data)
-              .left
-              .map(err =>
-                s"TrackedJob failed to decode while building active index: ${err.getMessage}"
-              )
-          yield if dueAt(job).isDefined then out.updated(job.id, job) else out
-      }
-      .map(_ -> rows.size.toLong)
+    val pending = TrackedJobKey.pendingIn(raw)
+    pending
+      .traverse((_, decoded) => decoded)
+      .left
+      .map(err => s"TrackedJob failed to decode while building active index: ${err.getMessage}")
+      .map(jobs => (jobs.map(job => job.id -> job).toMap, pending.size.toLong))
 
   def applyActiveCommit(
       active: Map[RefTo[TrackedJob], TrackedJob],

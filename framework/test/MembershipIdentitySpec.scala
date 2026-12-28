@@ -581,7 +581,8 @@ class MembershipIdentitySpec extends FunSuite:
         AccessIdentity
           .batchReassignmentErrors(
             TypedDb.detached(state),
-            TypedDb.detached(project(events, state))
+            TypedDb.detached(project(events, state)),
+            events.flatMap(Projection.changedRows)
           )
           .map(_.code.value),
         List("INVALID_FORM")
@@ -595,7 +596,8 @@ class MembershipIdentitySpec extends FunSuite:
     assertEquals(
       AccessIdentity.batchReassignmentErrors(
         TypedDb.detached(state),
-        TypedDb.detached(project(deletes, state))
+        TypedDb.detached(project(deletes, state)),
+        deletes.flatMap(Projection.changedRows)
       ),
       Nil
     )

@@ -2,7 +2,7 @@ package marcel.runtime.db
 
 import marcel.core.*
 import marcel.entity.Uniqueness
-import marcel.read.{RowGrouping, StoredScalar, encodedInstance}
+import marcel.read.{RowGrouping, RowLookup, StoredScalar, encodedInstance}
 import marcel.write.EntityTimestamps
 
 import io.circe.numbers.BiggerDecimal
@@ -18,12 +18,16 @@ import java.util.Locale
   * field holds its JSON as the log has it. A row that does not decode is marked, and only its
   * references and unique keys can be looked up.
   */
-private[marcel] final class EntityTable(definition: EntityDef[?], groupings: List[RowGrouping[?]]):
+private[marcel] final class EntityTable(
+    definition: EntityDef[?],
+    groupings: List[RowGrouping[?]],
+    lookup: Option[RowLookup[?]]
+):
   import EntityTable.*
 
   val entity: EntityName = definition.name
   val name: String = nameOf(entity)
-  val isSystem: Boolean = definition.system
+  val keys: Option[KeyTable] = lookup.map(KeyTable(_))
 
   private val fields = definition.fields.toList.sortBy(_._1)
 

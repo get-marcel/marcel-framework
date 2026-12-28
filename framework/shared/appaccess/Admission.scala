@@ -65,7 +65,7 @@ object ManagerRoster:
         .toSet
     )
 
-  private def canManage(policy: AccessPolicy, roles: Set[PermissionScope]): Boolean =
+  private[appaccess] def canManage(policy: AccessPolicy, roles: Set[PermissionScope]): Boolean =
     policy.authorityOf(roles).people.management != ManagementReach.Nobody
 
 final case class AccessActor private[appaccess] (

@@ -139,7 +139,7 @@ class ScopeGrantSpec extends CatsEffectSuite:
           GrantArgs(bob),
           actor = Some(alice),
           clientReqId = ClientReqId("rid-grant-ok")
-        ).product(rt.state)
+        ).product(rt.state.map(rowsInMemory))
       }
       (events, state) = result
     yield
@@ -179,7 +179,7 @@ class ScopeGrantSpec extends CatsEffectSuite:
           actor = Some(alice),
           clientReqId = ClientReqId("rid-budget")
         ).attempt
-          .product(rt.state)
+          .product(rt.state.map(rowsInMemory))
       }
       (attempt, state) = result
     yield
@@ -267,7 +267,7 @@ class ScopeGrantSpec extends CatsEffectSuite:
       opts <- freshOpts(Nil)
       // bob holds a scope that is not (anymore) in the registry — historical grant.
       _ <- seedMember(opts.dbPath, user(bob, PermissionScope("RemovedScope")))
-      state <- Runtime.create(opts).use(_.state)
+      state <- Runtime.create(opts).use(_.state.map(rowsInMemory))
     yield assertEquals(scopesOf(state, bob), Set(PermissionScope("RemovedScope")))
 
   test("replay determinism: grant then revoke deltas re-project to the same scopes"):
@@ -298,10 +298,10 @@ class ScopeGrantSpec extends CatsEffectSuite:
             GrantArgs(bob),
             actor = Some(alice),
             clientReqId = ClientReqId("rid-d")
-          ) *> rt.state
+          ) *> rt.state.map(rowsInMemory)
       }
       // Second boot: replay alone must land on the exact same projection as the live appends.
-      replayed <- Runtime.create(opts).use(_.state)
+      replayed <- Runtime.create(opts).use(_.state.map(rowsInMemory))
     yield
       assertEquals(live, replayed)
       assertEquals(scopesOf(replayed, bob), Set(AppScope.Auditor.permission))
@@ -326,7 +326,7 @@ class ScopeGrantSpec extends CatsEffectSuite:
     for
       opts <- freshOpts(Nil, migrations = List(seedAdmin))
       _ <- seedMember(opts.dbPath, user(alice))
-      state <- Runtime.create(opts).use(_.state)
+      state <- Runtime.create(opts).use(_.state.map(rowsInMemory))
     yield assertEquals(scopesOf(state, alice), Set(PermissionScope.MarcelAdmin))
 
   test("same-batch bootstrap: create user + grant against the Created preview tempid"):
@@ -350,7 +350,7 @@ class ScopeGrantSpec extends CatsEffectSuite:
           .fold(err => throw new RuntimeException(s"seed grant failed: $err"), List(_))
     for
       opts <- freshOpts(Nil, migrations = List(seedPrivileged))
-      state <- Runtime.create(opts).use(_.state)
+      state <- Runtime.create(opts).use(_.state.map(rowsInMemory))
       seeded = state
         .getOrElse(EntityName("user"), Map.empty)
         .collectFirst {
@@ -506,7 +506,7 @@ class ScopeGrantSpec extends CatsEffectSuite:
           GrantArgs(bob),
           actor = Some(alice),
           clientReqId = ClientReqId("rid-unheld")
-        ).product(rt.state)
+        ).product(rt.state.map(rowsInMemory))
       }
       (events, state) = result
     yield

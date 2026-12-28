@@ -6,45 +6,45 @@ import marcel.read.*
 import java.time.Instant
 import scala.math.Ordering.Implicits.infixOrderingOps
 
-import io.circe.{Decoder, Json}
-
 /** Query surface over framework-owned `TrackedJob` rows. This is intentionally untyped at the
   * payload level because built-in jobs and app jobs share one operational table; callers can filter
   * by `jobType`, `groupKey`, `context`, and lifecycle state for admin/debug UI.
   */
-final class TrackedJobQuery private[marcel] (rows: List[TrackedJob]):
+final class TrackedJobQuery private (
+    rows: Iterable[TrackedJobKey] => List[TrackedJob],
+    keys: Set[TrackedJobKey]
+):
+  private lazy val found: List[TrackedJob] =
+    rows(keys).filter(job => keys.subsetOf(TrackedJobKey.keysOf(job)))
 
-  def ofType(jobType: String): TrackedJobQuery =
-    new TrackedJobQuery(rows.filter(_.jobType == jobType))
+  private def under(key: TrackedJobKey): TrackedJobQuery = new TrackedJobQuery(rows, keys + key)
 
-  def forGroup(groupKey: String): TrackedJobQuery =
-    new TrackedJobQuery(rows.filter(_.groupKey == groupKey))
+  def ofType(jobType: String): TrackedJobQuery = under(TrackedJobKey.OfType(jobType))
 
-  def forEntity(ref: Ref): TrackedJobQuery =
-    new TrackedJobQuery(rows.filter(_.context.contains(ref)))
+  def forGroup(groupKey: String): TrackedJobQuery = under(TrackedJobKey.InGroup(groupKey))
+
+  def forEntity(ref: Ref): TrackedJobQuery = under(TrackedJobKey.About(ref))
 
   @scala.annotation.targetName("forEntityRefTo")
   def forEntity[X](ref: RefTo[X]): TrackedJobQuery = forEntity(ref.toRef)
 
-  def all: List[TrackedJob] = rows
+  /** Every matching job, oldest first. Without a narrowing call it reads the whole job history. */
+  def all: List[TrackedJob] = found
 
-  def latest: Option[TrackedJob] =
-    if rows.isEmpty then None else Some(rows.maxBy(_.updatedAt))
+  def latest: Option[TrackedJob] = found.maxByOption(_.updatedAt)
 
-  def pending: List[TrackedJob] =
-    rows.filterNot(_.status.isTerminal)
+  def pending: List[TrackedJob] = under(TrackedJobKey.Pending).found
 
-  def due(now: Instant): List[TrackedJob] =
-    rows.filter(isDue(_, now))
+  def due(now: Instant): List[TrackedJob] = pending.filter(isDue(_, now))
 
   def succeeded: List[TrackedJob] =
-    rows.filter(_.status.isSucceeded)
+    found.filter(_.status.isSucceeded)
 
   def failed: List[TrackedJob] =
-    rows.filter(_.status.isFailed)
+    found.filter(_.status.isFailed)
 
   def cancelled: List[TrackedJob] =
-    rows.filter(_.status.isCancelled)
+    found.filter(_.status.isCancelled)
 
   private def isDue(job: TrackedJob, now: Instant): Boolean = job.status match
     case JobStatus.Queued => job.runAt <= now
@@ -55,55 +55,26 @@ final class TrackedJobQuery private[marcel] (rows: List[TrackedJob]):
     case _: JobStatus.Skipped => false
     case _: JobStatus.Cancelled => false
 
-private case class TemporalJobIndex(jobType: String, context: List[Ref]) derives Decoder
+private[marcel] object TrackedJobQuery:
+  def over(db: RawDb): TrackedJobQuery =
+    // Look the entity up now, so that a tracked read counts when it starts.
+    val rows = TrackedJobKey.rowsOf(db)
+    new TrackedJobQuery(keys => decoded(narrowest(rows, keys)), Set.empty)
 
-private object TemporalJobIndex:
-  def decode(instance: EntityInstance): Either[QueryDecodeFailure, TemporalJobIndex] =
-    decodeInstance[TemporalJobIndex](
-      Map(
-        "jobType" -> instance.getOrElse("jobType", Json.Null),
-        "context" -> instance.getOrElse("context", Json.Null)
+  private def narrowest(
+      rows: Map[Ref, EntityInstance],
+      keys: Iterable[TrackedJobKey]
+  ): Iterator[EntityInstance] =
+    keys
+      .maxByOption(_.ordinal)
+      .fold(rows.valuesIterator)(key =>
+        EntityRows.foundBy(rows, TrackedJobKey.lookup, key).iterator.map(_._2)
       )
-    )
 
-extension (db: RawDb)
-
-  /** Decodes only the small temporal-job index because this runs under the writer lock. */
-  def temporalJobsFor(refs: Set[Ref]): List[TrackedJob] =
-    db.getOrElse(EntityName("trackedJob"), Map.empty)
-      .values
-      .toList
-      .flatMap { inst =>
-        TemporalJobIndex.decode(inst) match
-          case Right(index)
-              if index.jobType == BuiltInJobTypes.TemporalRuleExecution &&
-                index.context.exists(refs.contains) =>
-            Some(inst)
-          case Right(_) => None
-          case Left(failure) =>
-            QueryDiagnostics.report(
-              s"db.temporalJobsFor: job index decode failed: ${failure.toString}"
-            )
-            None
-      }
-      .flatMap { inst =>
-        TrackedJobCodec.decodeFromMap(inst) match
-          case Right(job) => Some(job)
-          case Left(err) =>
-            QueryDiagnostics.report(
-              s"db.temporalJobsFor: TrackedJob row decode failed: ${err.getMessage}"
-            )
-            None
-      }
-
-  def trackedJobs: TrackedJobQuery =
-    val entityName = EntityName("trackedJob")
-    val rows = db
-      .getOrElse(entityName, Map.empty)
-      .values
-      .toList
-      .flatMap { inst =>
-        TrackedJobCodec.decodeFromMap(inst) match
+  private def decoded(rows: Iterator[EntityInstance]): List[TrackedJob] =
+    rows
+      .flatMap { row =>
+        TrackedJobCodec.decodeFromMap(row) match
           case Right(job) => Some(job)
           case Left(err) =>
             QueryDiagnostics.report(
@@ -111,9 +82,21 @@ extension (db: RawDb)
             )
             None
       }
-      .sortBy(_.createdAt)
-    new TrackedJobQuery(rows)
+      .toList
+      .sortBy(job => (job.createdAt, job.id.value))
 
-extension [S](db: TypedDb[S])
-  def trackedJobs: TrackedJobQuery =
-    db.rawDb.trackedJobs
+  def timersOf(db: RawDb, refs: Set[Ref]): List[TrackedJob] =
+    val rows = TrackedJobKey.rowsOf(db)
+    val found =
+      refs.toList.flatMap(ref =>
+        EntityRows.foundBy(rows, TrackedJobKey.lookup, TrackedJobKey.TimerOf(ref))
+      )
+    decoded(found.distinctBy(_._1).iterator.map(_._2))
+
+extension (db: RawDb)
+  def trackedJobs: TrackedJobQuery = TrackedJobQuery.over(db)
+
+  /** The jobs of the temporal rules of the rows `refs`. */
+  def temporalJobsFor(refs: Set[Ref]): List[TrackedJob] = TrackedJobQuery.timersOf(db, refs)
+
+extension [S](db: TypedDb[S]) def trackedJobs: TrackedJobQuery = db.rawDb.trackedJobs

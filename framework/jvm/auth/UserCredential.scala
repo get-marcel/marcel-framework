@@ -18,6 +18,15 @@ import java.time.Instant
   */
 case class ExternalIdentity(provider: String, subjectId: String) derives MarcelCodec
 
+object ExternalIdentity:
+  /** Finds the credentials that hold an identity. */
+  private[marcel] val lookup: RowLookup[ExternalIdentity] =
+    val credential = MarcelEntity.of[UserCredential]
+    RowLookup(
+      credential.name,
+      row => decodeInstance(row)(using credential.decoder).toOption.map(_.externalIdentities.toSet)
+    )(identity => List(identity.provider, identity.subjectId))
+
 /** The server-only secrets behind one `User`, kept off the `User` row so nothing that serializes a
   * `User` (AuthContext, `/__marcel/auth/me`, query results, captured fields) can carry them to a
   * client. JVM-only and a system entity: only system handlers write it and its rows never reach a
@@ -77,11 +86,8 @@ object UserCredentials:
       db: TypedDb[?]
   ): Option[UserCredential] =
     db.view[UserCredential]
-      .all
-      .find(
-        _.externalIdentities
-          .exists(identity => identity.provider == provider && identity.subjectId == subjectId)
-      )
+      .foundBy(ExternalIdentity.lookup, ExternalIdentity(provider, subjectId))
+      .headOption
 
   def findUserByExternalIdentity(provider: String, subjectId: String)(using
       db: TypedDb[?]

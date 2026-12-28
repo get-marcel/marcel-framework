@@ -3,6 +3,8 @@ package marcel.effects
 import marcel.core.*
 import marcel.read.*
 
+import io.circe.DecodingFailure
+
 import java.time.Instant
 
 /** Typed query surface over `TrackedEffect` rows for a specific effect type `E`. Returned by
@@ -13,16 +15,19 @@ import java.time.Instant
   * The framework holds `TrackedEffect.payload` as opaque `Json`; this query layer decodes it back
   * to `E` lazily using the [[EffectRequestedMeta]]'s decoder, so apps never see the raw JSON.
   */
-final class TrackedEffectQuery[E <: EffectRequested[?]] private[marcel] (
-    rows: List[TrackedEffect],
+final class TrackedEffectQuery[E <: EffectRequested[?]] private[effects] (
+    read: Option[Ref] => List[TrackedEffect],
+    about: Set[Ref],
     meta: EffectRequestedMeta[E]
 ):
+  private lazy val rows: List[TrackedEffect] =
+    read(about.headOption).filter(effect => about.subsetOf(effect.context.toSet))
 
   /** Narrow to rows whose `context` contains the given ref. Heterogeneous targets are fine —
     * `RefTo[Account]` and `RefTo[Invoice]` both narrow against their respective context refs.
     */
   def forEntity(ref: Ref): TrackedEffectQuery[E] =
-    new TrackedEffectQuery(rows.filter(_.context.contains(ref)), meta)
+    new TrackedEffectQuery(read, about + ref, meta)
 
   /** Same as `forEntity(Ref)` but lifts a typed `RefTo[X]`. Handy at call sites where the ref's
     * target type carries useful context (`q.forEntity(user.id)` reads better than
@@ -144,23 +149,28 @@ extension (db: RawDb)
   def trackedEffects[E <: EffectRequested[?]](using
       meta: EffectRequestedMeta[E]
   ): TrackedEffectQuery[E] =
-    val entityName = EntityName("trackedEffect")
-    val all = db
-      .getOrElse(entityName, Map.empty)
-      .values
-      .toList
-      .flatMap { inst =>
-        TrackedEffectCodec.decodeFromMap(inst) match
-          case Right(te) if te.effectType == meta.effectType => Some(te)
-          case Right(_) => None
-          case Left(err) =>
-            QueryDiagnostics.report(
-              s"db.trackedEffects[${meta.effectType}]: TrackedEffect row decode failed: ${err.getMessage}"
-            )
-            None
-      }
-      .sortBy(_.createdAt)
-    new TrackedEffectQuery[E](all, meta)
+    // Look the entity up now, so that a tracked read counts when it starts.
+    val effects = TrackedEffectKey.rowsOf(db)
+    new TrackedEffectQuery[E](
+      about => decodedEffects(TrackedEffectKey.ofType(effects, meta.effectType, about), meta),
+      Set.empty,
+      meta
+    )
+
+private def decodedEffects(
+    found: List[(Ref, Either[DecodingFailure, TrackedEffect])],
+    meta: EffectRequestedMeta[?]
+): List[TrackedEffect] =
+  found
+    .flatMap {
+      case (_, Right(effect)) => Some(effect)
+      case (_, Left(err)) =>
+        QueryDiagnostics.report(
+          s"db.trackedEffects[${meta.effectType}]: TrackedEffect row decode failed: ${err.getMessage}"
+        )
+        None
+    }
+    .sortBy(effect => (effect.createdAt, effect.id.value))
 
 extension [S](db: TypedDb[S])
   /** Convenience for the typed Db: `db.trackedEffects[E]` resolves the same way as

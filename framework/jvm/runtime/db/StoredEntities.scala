@@ -2,21 +2,12 @@ package marcel.runtime.db
 
 import marcel.core.*
 
-import scala.collection.immutable.HashMap
-
-/** The app's own entities, whose rows are read from tables instead of memory. */
+/** The durable entities, whose rows are read from tables instead of memory. */
 private[marcel] final class StoredEntities(tables: EntityTables, reads: TableReads):
-  private val (systemReaders, readers) = tables.tables
-    .map(table => (table.isSystem, table.entity -> EntityTableReader(table, reads)))
-    .partitionMap((isSystem, reader) => if isSystem then Left(reader) else Right(reader))
+  private val readers = tables.tables.map(table => table.entity -> EntityTableReader(table, reads))
 
-  /** What the tables hold, with an entry for every stored entity. It blocks to read the rows that
-    * stay in memory.
-    */
-  def open(): RawDb =
-    val inMemory =
-      systemReaders.map((entity, reader) => entity -> HashMap.from(TableRows.of(reader)))
-    reopen(inMemory.filter(_._2.nonEmpty).toMap)
+  /** What the tables hold, with an entry for every stored entity. */
+  def open(): RawDb = reopen(Map.empty)
 
   /** `rows`, once the tables hold them, without the changes they kept in memory. */
   def reopen(rows: RawDb): RawDb =

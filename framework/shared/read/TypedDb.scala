@@ -49,6 +49,18 @@ final class EntityView[A] @publicInBinary private[marcel] (
   def where(filter: RowFilter[A]): List[A] =
     db.meeting(ed, RowFilter.condition(filter)).map(_.value)
 
+  /** Every instance by ref, decoded as the iterator goes on and never held all at once. */
+  private[marcel] def iterator: Iterator[A] =
+    db.rowsOf(ed).iterator.flatMap((ref, row) => EntityRows.decoded(ed, ref, row))
+
+  /** Those of `refs` that no instance has. */
+  private[marcel] def absent(refs: Set[RefTo[A]]): Set[RefTo[A]] =
+    EntityRows.absent(db.rowsOf(ed), refs.map(_.toRef)).map(ref => RefTo[A](ref.value))
+
+  /** The instances that `key` finds, by creation. */
+  private[marcel] def foundBy[K](lookup: RowLookup[K], key: K): List[A] =
+    EntityRows.recordsFoundBy(ed, db.rowsOf(ed), lookup, key).map(_.value)
+
   def count: Int = EntityRows.count(ed, db.rowsOf(ed))
 
   /** How many instances satisfy `filter`, a condition as in [[where]]. */

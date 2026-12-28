@@ -2,7 +2,7 @@ package marcel.appaccess
 
 import marcel.auth.UserCredentials
 import marcel.core.{EventDraft, OperationError, RefTo, ScopeGrantProof}
-import marcel.entity.{NewUser, User, Users, update}
+import marcel.entity.{NewUser, User, UserKey, Users, update}
 import marcel.policy.{PermissionScope, PermissionScopes}
 import marcel.read.TypedDb
 import marcel.values.Email
@@ -86,14 +86,30 @@ object AppPeople:
     )
 
   def everyone(using db: TypedDb[?]): List[PersonAccess] =
-    val users = db.view[User].all.map(forUser)
-    val memberships = db.view[AppMembership].all.flatMap(row => row.email.map(_ -> row)).toMap
-    val applications = db.view[AccessApplication].all.filter(_.userId.isEmpty).groupBy(_.email)
-    val unlinked = (memberships.keySet ++ applications.keySet).toList.map(email =>
+    val memberships = db.view[AppMembership].all
+    val membershipsByUser = memberships.flatMap(row => row.userId.map(_ -> row)).toMap
+    val membershipsByEmail = memberships.flatMap(row => row.email.map(_ -> row)).toMap
+    val (linked, unlinkedApplications) =
+      db.view[AccessApplication].all.partitionMap(row => row.userId.map(_ -> row).toLeft(row))
+    val applicationsByUser = linked.groupMap(_._1)(_._2)
+    val applicationsByEmail = unlinkedApplications.groupBy(_.email)
+    val users = db
+      .view[User]
+      .all
+      .map(user =>
+        PersonAccess(
+          user.email,
+          membershipsByUser.get(user.id),
+          inAttemptOrder(applicationsByUser.getOrElse(user.id, Nil)),
+          user.scopes.values,
+          Some(user.id)
+        )
+      )
+    val unlinked = (membershipsByEmail.keySet ++ applicationsByEmail.keySet).toList.map(email =>
       PersonAccess(
         email,
-        memberships.get(email),
-        inAttemptOrder(applications.getOrElse(email, Nil)),
+        membershipsByEmail.get(email),
+        inAttemptOrder(applicationsByEmail.getOrElse(email, Nil)),
         Set.empty
       )
     )
@@ -101,7 +117,21 @@ object AppPeople:
 
   /** Roles grant people authority only while the membership is Active. */
   private[marcel] def actor(user: User, policy: AccessPolicy)(using TypedDb[?]): AccessActor =
-    AccessActor.of(forUser(user), policy, ManagerRoster.of(everyone, policy))
+    AccessActor.of(forUser(user), policy, ManagerRoster.of(possibleManagers(policy), policy))
+
+  private def possibleManagers(policy: AccessPolicy)(using db: TypedDb[?]): List[PersonAccess] =
+    if ManagerRoster.canManage(policy, Set.empty) then everyone
+    else db.view[User].foundBy(UserKey.lookup, UserKey.HoldingAnyScope).map(forUser)
+
+  def awaitingApproval(using db: TypedDb[?]): List[PersonAccess] =
+    db.view[AppMembership]
+      .iterator
+      .filter(_.status match
+        case _: MembershipStatus.AwaitingApproval => true
+        case _ => false)
+      .flatMap(membership => forMembership(membership.id))
+      .toList
+      .sortBy(_.email)
 
   def directory(actor: AccessActor)(using TypedDb[?]): Either[AccessRefusal, List[ListedPerson]] =
     actor.authority.authorizeListing.left

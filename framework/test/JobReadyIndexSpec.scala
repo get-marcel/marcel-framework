@@ -403,14 +403,14 @@ class JobReadyIndexSpec extends FunSuite:
     assertEquals(selected.map(_.id), Some(second.id))
     assertEquals(caughtUp.metrics.deltaRowsDecoded, 2L)
 
-  test("hot-path selection never decodes or scans terminal history"):
+  test("neither boot nor selection takes in terminal history"):
     val terminal =
       (1 to 10_000).map(i =>
         job(s"done-$i", JobStatus.Succeeded(Instant.ofEpochMilli(i.toLong)), runAt = i.toLong)
       )
     val ready = job("ready", JobStatus.Queued, runAt = 0L, priority = 1)
     val (active, decoded) = JobReadyIndex.activeFromRaw(raw((terminal :+ ready)*)).toOption.get
-    assertEquals(decoded, 10_001L)
+    assertEquals(decoded, 1L)
     assertEquals(active.keySet, Set(ready.id))
 
     val initial = JobReadyIndex.fromActiveSnapshot(
@@ -422,7 +422,7 @@ class JobReadyIndexSpec extends FunSuite:
     val selectedMany = (1 to 100).foldLeft(initial) { (state, _) =>
       state.select(Instant.ofEpochMilli(1L))._1
     }
-    assertEquals(selectedMany.metrics.bootRowsDecoded, 10_001L)
+    assertEquals(selectedMany.metrics.bootRowsDecoded, 1L)
     assertEquals(selectedMany.metrics.deltaRowsDecoded, 0L)
     assertEquals(selectedMany.metrics.selectionCalls, 100L)
 

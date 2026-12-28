@@ -369,7 +369,7 @@ class EntityTableRepoSpec extends CatsEffectSuite:
 
   test("one index serves each unique key, reference, enum and date"):
     assertEquals(
-      EntityTable(MarcelEntity.of[Visit], Nil).createIndexes,
+      EntityTable(MarcelEntity.of[Visit], Nil, None).createIndexes,
       List(
         """CREATE INDEX IF NOT EXISTS "entity_visit.roomId+startsOn" ON "entity_visit" ("roomId", "startsOn")""",
         """CREATE INDEX IF NOT EXISTS "entity_visit._unique_0" ON "entity_visit" ("_unique_0")""",
@@ -382,7 +382,7 @@ class EntityTableRepoSpec extends CatsEffectSuite:
 
   test("only an entity read through `latest` has an index by recency"):
     def recencyIndexes(definition: EntityDef[?]) =
-      EntityTable(definition, Nil).createIndexes.filter(_.contains("_recency"))
+      EntityTable(definition, Nil, None).createIndexes.filter(_.contains("_recency"))
     assertEquals(recencyIndexes(MarcelEntity.of[Visit]), Nil)
     assertEquals(
       recencyIndexes(MarcelEntity.of[TableRowsSpec.Note]),
@@ -395,7 +395,7 @@ class EntityTableRepoSpec extends CatsEffectSuite:
     val byRoom = RowGrouping.Measured(EntityName("visit"), _ => None)
     val byDay = RowGrouping.Timed(EntityName("visit"), _ => None)
     assertEquals(
-      EntityTable(MarcelEntity.of[Visit], List(byRoom, byDay)).createIndexes
+      EntityTable(MarcelEntity.of[Visit], List(byRoom, byDay), None).createIndexes
         .filter(index => index.contains("_group_") || index.contains("_failed_")),
       List(
         """CREATE INDEX IF NOT EXISTS "entity_visit._group_0" ON "entity_visit" ("_group_0", "_measure_0", "id")""",
@@ -407,7 +407,7 @@ class EntityTableRepoSpec extends CatsEffectSuite:
 
   test("an entity without framework fields keeps its ref in a column of its own"):
     val raw = EntityDef[Json](EntityName("events"), Map("name" -> FieldDef.Str(required = true)))
-    val table = EntityTable(raw, Nil)
+    val table = EntityTable(raw, Nil, None)
     assertEquals(table.name, "entity_events")
     assertEquals(table.columns, List("_ref", "name", "_undecoded", "_row"))
     assertEquals(
@@ -421,7 +421,7 @@ class EntityTableRepoSpec extends CatsEffectSuite:
     )
 
   test("a row that does not decode keeps its ref, references, unique keys and stored JSON"):
-    val table = EntityTable(MarcelEntity.of[Visit], Nil)
+    val table = EntityTable(MarcelEntity.of[Visit], Nil, None)
     val stored = Map("roomId" -> "r1".asJson, "startsOn" -> "2026-12-27".asJson)
     val values = table.columns.zip(table.row(Ref("v1"), stored)).toMap
     assertEquals(
@@ -680,8 +680,10 @@ class EntityTableRepoSpec extends CatsEffectSuite:
       isMarked <- areMarked(path)
       added <- Runtime
         .create(booting.copy(crons = List(cron, cron.copy(key = "hourly"))))
-        .use(runtime => runtime.append(newRoom(Some("live"))) *> runtime.state)
-        .map(_(MarcelEntity.of[TrackedJob].name).size)
+        .use(runtime =>
+          runtime.append(newRoom(Some("live"))) *>
+            runtime.state.map(_(MarcelEntity.of[TrackedJob].name).size)
+        )
       isStillMarked <- areMarked(path)
     yield
       assertEquals(second, first)

@@ -1,7 +1,7 @@
 package marcel.runtime.db
 
 import marcel.core.*
-import marcel.read.{GroupedRows, IndexedRows, RowCondition, RowGrouping, refOrder}
+import marcel.read.*
 import marcel.values.DateTimeInterval
 
 import io.circe.Json
@@ -133,6 +133,17 @@ private[marcel] final class TableRows private (
 
   def holding(key: UniqueKey, values: List[Json]): List[(Ref, EntityInstance)] =
     selected(_.holding(key, values))(_ => true)
+
+  def absent(refs: Set[Ref]): Set[Ref] =
+    inTable { (snapshot, changes) =>
+      val (changed, unchanged) = refs.partition(changes.contains)
+      changed.filter(changes(_).isEmpty) ++ (unchanged -- snapshot.present(unchanged))
+    }
+
+  def foundBy[K](lookup: RowLookup[K], key: K): Option[List[(Ref, EntityInstance)]] =
+    Option.when(source.table.holdsKeysOf(lookup))(
+      selected(_.foundBy(lookup.textOf(key)))(lookup.isFoundBy(_, key))
+    )
 
   def undecoded: List[(Ref, EntityInstance)] =
     selected(_.undecoded)(!source.table.decodes(_))

@@ -647,6 +647,8 @@ object Copy:
 
   val checklistAlreadyCompleted = copy("This checklist is already completed.")
 
+  val tooManyVouchers = copy("This person already has three unexpired vouchers.")
+
   val tableIsFull = copy("This table is full.")
 
   val sprintAlreadyActive = copy("This project already has an active sprint.")
@@ -723,6 +725,7 @@ object Copy:
     paymentStatus,
     couldNotFindChecklist,
     checklistAlreadyCompleted,
+    tooManyVouchers,
     tableIsFull,
     sprintAlreadyActive,
     notEnoughStock,
@@ -1203,6 +1206,7 @@ object RuleErrors:
   inline val SlotTaken = "SLOT_TAKEN"
   inline val ShopClosed = "SHOP_CLOSED"
   inline val ChecklistCompleted = "CHECKLIST_COMPLETED"
+  inline val TooManyVouchers = "TOO_MANY_VOUCHERS"
 
 enum ReservationStatus derives EnumCodec:
   case Confirmed, Cancelled

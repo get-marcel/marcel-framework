@@ -1,8 +1,12 @@
 package marcel.runtime.db
 
+import marcel.auth.ExternalIdentity
 import marcel.core.*
+import marcel.effects.TrackedEffectKey
+import marcel.entity.UserKey
 import marcel.evolution.Migration
-import marcel.read.RowGrouping
+import marcel.jobs.TrackedJobKey
+import marcel.read.{RowGrouping, RowLookup}
 import marcel.schema.SchemaHash
 
 import java.util.Locale
@@ -41,6 +45,14 @@ private[marcel] object EntityTables:
     )
     EntityTables(durable(entities).map(tableFor(_, groupings)), stamp)
 
+  private val lookups: List[RowLookup[?]] =
+    List(
+      TrackedJobKey.lookup,
+      TrackedEffectKey.lookup,
+      UserKey.lookup,
+      ExternalIdentity.lookup
+    )
+
   /** Names SQLite would take for the same table or column; it ignores letter case. */
   def nameClashes(
       entities: List[EntityDef[?]],
@@ -57,7 +69,11 @@ private[marcel] object EntityTables:
     )
 
   private def tableFor(entity: EntityDef[?], groupings: List[RowGrouping[?]]): EntityTable =
-    EntityTable(entity, groupings.filter(_.entity == entity.name))
+    EntityTable(
+      entity,
+      groupings.filter(_.entity == entity.name),
+      lookups.find(_.entity == entity.name && entity.system)
+    )
 
   // The log cannot rebuild an ephemeral entity, so it has no table.
   private def durable(entities: List[EntityDef[?]]): List[EntityDef[?]] =

@@ -34,4 +34,7 @@ object Users:
     * is not a usable one.
     */
   def existsHoldingAll(scopes: PermissionScopes)(using db: TypedDb[?]): Boolean =
-    db.view[User].where(_.isActive).exists(_.scopes.hasAll(scopes.values.toSeq*))
+    val candidates = scopes.values.headOption.fold(db.view[User].iterator)(scope =>
+      db.view[User].foundBy(UserKey.lookup, UserKey.Holding(scope)).iterator
+    )
+    candidates.exists(user => user.isActive && user.scopes.hasAll(scopes.values.toSeq*))
