@@ -233,9 +233,10 @@ Application state has one canonical logical source: the append-only event histor
   into the entity tables, and holds neither the log nor the state whole in memory.
 - **Reads:** a login, a query or a route reads `Runtime.currentDb`, which gets a durable commit only
   after S3 holds it. It also has `@ephemeral` rows, which never reach S3, and the events boot wrote,
-  which S3 holds only after promotion. `Runtime.writerDb` also has the commits still on their way to
-  S3, which a restart may drop. Outside the writer, only the job lanes, an operator's effect
-  resolution and the stored-file sweep read it.
+  which S3 holds only after promotion. A job or outcome hook runs on `Runtime.settledDb`, which first
+  waits for the commits still on their way to S3, so it neither acts on one that a restart may drop
+  nor misses it. Outside the writer, only the stored-file sweep reads those pending commits: it keeps
+  a file that either state names.
 - **Entity tables:** the SQLite file also holds one table per durable entity (`EntityTables`), a
   disposable copy of the state the runtime publishes. That state includes the events boot itself
   wrote, which S3 holds only after promotion; every later commit reaches its tables after S3 holds

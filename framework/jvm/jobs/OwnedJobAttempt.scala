@@ -163,6 +163,13 @@ private[marcel] final class OwnedJobAttempt(
       case GuardedAppend.NotPrepared(never) => never
     }
 
+  /** Whether `raw` shows this worker owning the attempt under a lease that outlasts `now`. */
+  def holdsLease(raw: RawDb, now: Instant): Boolean =
+    currentJob(raw).map(_.status) match
+      case Some(JobStatus.Attempting(_, Some(leaseUntil))) =>
+        now < leaseUntil && isOwnedUnder(leaseUntil)(raw)
+      case _ => false
+
   private def isOwnedUnder(expectedLeaseUntil: Instant)(raw: RawDb): Boolean =
     currentJob(raw).exists { current =>
       current.status == JobStatus.Attempting(Some(workerId), Some(expectedLeaseUntil)) &&

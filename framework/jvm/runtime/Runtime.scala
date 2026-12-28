@@ -371,7 +371,9 @@ trait Runtime[F[_], AuthContext, CPorts, EPorts]:
   /** The rows of `currentDb`. */
   private[marcel] def state: F[RawDb]
 
-  /** The rows of `writerDb`, or `None` when this runtime may not write. */
+  /** The writer's rows, whose newest commits S3 may still refuse. `None` when this runtime may not
+    * write.
+    */
   private[marcel] def writerRowsIfWritable: F[Option[RawDb]]
 
   private[marcel] def uploadsInFlight: StoredFileUploads.InFlight
@@ -385,10 +387,12 @@ trait Runtime[F[_], AuthContext, CPorts, EPorts]:
     */
   def currentDb: F[TypedDb[Any]]
 
-  /** The writer's state, whose newest commits S3 may still refuse. Outside the writer, only the job
-    * lanes, an operator's effect resolution and, through `writerRowsIfWritable`, the stored-file
-    * sweep read it; everyone else reads `currentDb`.
+  /** `currentDb` once the commits already on their way to S3 are published. Raises when one of them
+    * fails or this runtime may not write.
     */
+  private[marcel] def settledDb: F[TypedDb[Any]]
+
+  /** For specs: the writer's state, whose newest commits S3 may still refuse. */
   private[marcel] def writerDb: F[TypedDb[Any]]
 
   /** State and cursor of the latest ordered publication, including live-only rows. */
@@ -2622,7 +2626,7 @@ object Runtime:
       private[marcel] def validateAsyncActor(
           principal: JobPrincipal
       ): IO[Either[String, Unit]] =
-        writerDb.map(Runtime.asyncActorValidation(principal, _))
+        currentDb.map(Runtime.asyncActorValidation(principal, _))
 
       def appendBatch(
           drafts: List[EventDraft],
@@ -3747,7 +3751,7 @@ object Runtime:
               now
             )
           ) ++
-            toCancel.map(j => temporalCancelEvent(j, txn, now))
+            toCancel.map(jobCancelledEvent(_, "temporal-reconcile", txn, now))
 
       // Requires the writer lock and one admission permit.
       private def commitAndShip(
@@ -3884,6 +3888,8 @@ object Runtime:
         StoredFileUploads.FileFields.of(defs.values)
 
       def currentDb: IO[TypedDb[Any]] = publishedState.map(_.db)
+
+      private[marcel] def settledDb: IO[TypedDb[Any]] = withShipAdmission(_ => currentDb)
 
       private[marcel] def writerDb: IO[TypedDb[Any]] = stateRef.get.map(_.db)
 
@@ -4209,16 +4215,11 @@ object Runtime:
       case event => List(event)
     }
 
-  private def activeCronGroups(db: RawDb): Set[String] =
-    db.trackedJobs
-      .ofType(BuiltInJobTypes.CronExecution)
-      .pending
-      .map(_.groupKey)
-      .filter(_.nonEmpty)
-      .toSet
+  private def activeCronJobs(db: RawDb): List[TrackedJob] =
+    db.trackedJobs.ofType(BuiltInJobTypes.CronExecution).pending.filter(_.groupKey.nonEmpty)
 
   private def dropDuplicatePublicCronDrafts(drafts: List[EventDraft], db: RawDb): List[EventDraft] =
-    val activeGroups = activeCronGroups(db)
+    val activeGroups = activeCronJobs(db).map(_.groupKey).toSet
 
     if activeGroups.isEmpty then drafts
     else
@@ -4314,16 +4315,19 @@ object Runtime:
       // The cron's first-run time derives from THIS instant, so it must come from the transaction
       // clock: a runtime booted on an injected clock arms its crons on that clock's time.
       now <- transactionNow(transactionClock)
-      activeKeys = activeCronGroups(rows)
-      missing = crons.filterNot(cron => activeKeys(cron.key))
+      activeRuns <- IO.fromEither(
+        activeCronJobs(rows)
+          .traverse(job => job.payload.as[CronExecution].map(AppCronPlan.ActiveRun(job, _)))
+      )
+      plan = AppCronPlan.of(crons, activeRuns, now)
       result <-
-        if missing.isEmpty then
+        if plan.toSchedule.isEmpty && plan.toCancel.isEmpty then
           if crons.isEmpty then IO.pure(state)
-          else log(s"app.crons reconciled scheduled=0 active=${activeKeys.size}").as(state)
+          else log(s"app.crons reconciled scheduled=0 active=${activeRuns.size}").as(state)
         else
           for
             txn <- IO.delay(newTxnId())
-            drafts = missing.map(_.toDraft(now))
+            drafts = plan.toSchedule.map(_.toDraft(now))
             _ <- IO.fromEither(
               scheduledScopeGrantErrors(drafts) ++
                 unhandledAppEventErrors(drafts, eventHandlerKeysByType) ++
@@ -4343,7 +4347,8 @@ object Runtime:
                     )
                   )
             )
-            events = missing.map(cron =>
+            cancellations = plan.toCancel.map(jobCancelledEvent(_, "app-cron-reconcile", txn, now))
+            events = cancellations ++ plan.toSchedule.map(cron =>
               enrich(
                 cron.toDraft(now),
                 txn,
@@ -4376,8 +4381,9 @@ object Runtime:
             _ <- writer.append(events)
             after = events.foldLeft(rows)(Projection.applyEvent(_, _, defs, registry))
             _ <- log(
-              s"app.crons reconciled scheduled=${missing.size} " +
-                s"keys=${missing.map(_.key).mkString(",")}"
+              s"app.crons reconciled scheduled=${plan.toSchedule.size} " +
+                s"cancelled=${plan.toCancel.size} " +
+                s"keys=${plan.toSchedule.map(_.key).mkString(",")}"
             )
           yield state.advance(after, events)
     yield result
@@ -4436,14 +4442,16 @@ object Runtime:
       dataMode = PersistedAsyncDataMode.BuiltInJob
     )
 
-  /** Build the `JobCancelled` disarming a temporal timer that is no longer desired. `JobCancelled`
-    * is `private[marcel]` — constructed here, never handed to app code as an `EventDraft`.
-    */
-  private def temporalCancelEvent(job: TrackedJob, txn: TxnId, now: Instant): Event =
+  private def jobCancelledEvent(
+      job: TrackedJob,
+      reason: String,
+      txn: TxnId,
+      now: Instant
+  ): Event =
     Event.JobCancelled(
       eventEnvelope = EventEnvelope(newEventId(), t = now, txn = txn, causation = None),
       trackedJobId = job.id,
-      reason = "temporal-reconcile",
+      reason = reason,
       cancelledAt = now
     )
 
@@ -4510,7 +4518,7 @@ object Runtime:
     for
       txn <- IO.delay(newTxnId())
       events = toSchedule.map(desired => temporalScheduleEvent(desired, txn, now)) ++
-        toCancel.map(job => temporalCancelEvent(job, txn, now))
+        toCancel.map(jobCancelledEvent(_, "temporal-reconcile", txn, now))
       _ <- IO.fromEither(
         WriteValidation
           .validateAll(

@@ -13,7 +13,7 @@ import marcel.handlers.*
 import marcel.policy.*
 import marcel.read.*
 import marcel.runtime.*
-import marcel.runtime.store.{EventStore, Shipper}
+import marcel.runtime.store.EventStore
 import marcel.server.*
 import marcel.values.*
 import marcel.appaccess.*
@@ -225,8 +225,7 @@ object AccessRoutesStand:
       mailOutcomes: List[Either[PortFailure[EmailError], EmailMessageId]] = Nil,
       beforeShipQueueHandoff: IO[Unit] = IO.unit,
       appPtBrCatalog: Option[String] = None,
-      shipper: Option[Shipper] = None,
-      beforeShipQueueAdmission: IO[Unit] = IO.unit
+      shipper: Option[HeldShipper] = None
   ): Resource[IO, AccessRoutesStand] =
     Resource
       .eval(
@@ -248,8 +247,7 @@ object AccessRoutesStand:
           seedsSteward = true,
           beforeShipQueueHandoff,
           appPtBrCatalog,
-          shipper,
-          beforeShipQueueAdmission
+          shipper
         )
       )
 
@@ -267,8 +265,7 @@ object AccessRoutesStand:
       seedsSteward = false,
       beforeShipQueueHandoff = IO.unit,
       appPtBrCatalog = None,
-      shipper = None,
-      beforeShipQueueAdmission = IO.unit
+      shipper = None
     )
 
   private def open(
@@ -280,11 +277,10 @@ object AccessRoutesStand:
       seedsSteward: Boolean,
       beforeShipQueueHandoff: IO[Unit],
       appPtBrCatalog: Option[String],
-      shipper: Option[Shipper],
-      beforeShipQueueAdmission: IO[Unit]
+      shipper: Option[HeldShipper]
   ): Resource[IO, AccessRoutesStand] =
     val clock = new MovableClock(startedAt)
-    val opts = RuntimeOptions[Unit, ClockPorts, Unit](
+    val unheld = RuntimeOptions[Unit, ClockPorts, Unit](
       dbPath = dbPath,
       entities = Nil,
       commandPorts = CommandPortRegistry(ClockPorts(clock)),
@@ -302,10 +298,9 @@ object AccessRoutesStand:
       ),
       access = access,
       startJobWorker = false,
-      beforeShipQueueHandoff = beforeShipQueueHandoff,
-      shipperOverride = shipper,
-      beforeShipQueueAdmission = beforeShipQueueAdmission
+      beforeShipQueueHandoff = beforeShipQueueHandoff
     )
+    val opts = shipper.fold(unheld)(_.holding(unheld))
     for
       runtime <- Runtime.create(opts)
       webDir <- Resource.eval(IO(JFiles.createTempDirectory("access-routes-web-")))

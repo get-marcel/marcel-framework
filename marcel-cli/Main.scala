@@ -2,6 +2,7 @@ package marcel.cli
 
 import io.circe.syntax.*
 import marcel.cli.apicard.*
+import marcel.cli.cloud.*
 import marcel.cli.commands.*
 import marcel.cli.dev.*
 import marcel.cli.env.CliEnv
@@ -27,7 +28,13 @@ object Main:
         sys.exit(4)
       case Right(command) =>
         val outcome = run(command)
-        println(outcome.render(command.isJson))
+        val text = outcome.render(command.isJson)
+        outcome match
+          case Outcome.CloudRefusal(_) => System.err.println(text)
+          case Outcome.Cloud(result) =>
+            println(text)
+            result.notices.foreach(System.err.println(_))
+          case _ => println(text)
         sys.exit(outcome.exitCode)
 
   // Cards and snapshots are successful documents; only reports carry verdicts.
@@ -37,6 +44,8 @@ object Main:
     case Snapshot(value: AppContractSnapshot)
     case Development(status: DevStatus)
     case Refusal(refusal: DevRefusal)
+    case Cloud(result: CloudResult)
+    case CloudRefusal(failure: CloudFailure)
 
     def render(isJson: Boolean): String = this match
       case Report(value, subject) =>
@@ -45,12 +54,15 @@ object Main:
       case Snapshot(value) => value.asJson.spaces2
       case Development(status) => status.toString
       case Refusal(refusal) => refusal.toString
+      case Cloud(result) => result.output
+      case CloudRefusal(failure) => failure.toString
 
     def exitCode: Int = this match
       case Report(value, _) => value.exitCode
-      case Card(_) | Snapshot(_) => 0
+      case Card(_) | Snapshot(_) | Cloud(_) => 0
       case Development(status) => status.exitCode
       case Refusal(refusal) => refusal.exitCode
+      case CloudRefusal(failure) => failure.exitCode
 
   private[cli] def run(command: Command): Outcome = command match
     case Command.ContractValidate(workspace, _) =>
@@ -60,22 +72,30 @@ object Main:
     case Command.AppVerify(workspace, _) =>
       Outcome.Report(AppVerifyCommand.run(workspace), ReportSubject.PublishGate)
     case Command.AppDescribe(workspace, _) =>
-      AppDescribeCommand.run(workspace) match
-        case Right(card) => Outcome.Card(card)
-        case Left(failure) => Outcome.Report(failure, ReportSubject.ApiCard)
+      AppDescribeCommand
+        .run(workspace)
+        .fold(Outcome.Report(_, ReportSubject.ApiCard), Outcome.Card(_))
     case Command.AppSnapshot(workspace, _) =>
-      AppSnapshotCommand.run(workspace) match
-        case Right(snapshot) => Outcome.Snapshot(snapshot)
-        case Left(failure) => Outcome.Report(failure, ReportSubject.Snapshot)
+      AppSnapshotCommand
+        .run(workspace)
+        .fold(Outcome.Report(_, ReportSubject.Snapshot), Outcome.Snapshot(_))
     case Command.AppDev(workspace, port) =>
       inApp(workspace)(Outcome.Refusal(runDevServer(workspace, port)))
     case Command.AppDevStatus(workspace) =>
       inApp(workspace)(Outcome.Development(DevStatus.await(workspace)))
+    case Command.Cloud(command) =>
+      runCloud(command).fold(Outcome.CloudRefusal(_), Outcome.Cloud(_))
     case Command.I18n(workspace, _, mode, scope) =>
       Outcome.Report(
         I18nCommand.run(workspace, I18nOptions(mode = mode, scope = scope), translatorTransport),
         ReportSubject.Translations
       )
+
+  private def runCloud(command: CloudCommand): Either[CloudFailure, CloudResult] =
+    CloudSettings.fromEnvironment().flatMap { settings =>
+      val http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(20)).build()
+      CloudCommandRunner(settings, CloudClient(_, http), SystemCloudTerminal).run(command)
+    }
 
   private def inApp(workspace: WorkspaceLayout)(outcome: => Outcome): Outcome =
     if workspace.hasProject then outcome
@@ -103,6 +123,7 @@ object Main:
     case AppSnapshot(workspace: WorkspaceLayout, override val isJson: Boolean)
     case AppDev(workspace: WorkspaceLayout, port: Int)
     case AppDevStatus(workspace: WorkspaceLayout)
+    case Cloud(command: CloudCommand)
     case I18n(
         workspace: WorkspaceLayout,
         override val isJson: Boolean,
@@ -111,7 +132,7 @@ object Main:
     )
 
   private[cli] object Arguments:
-    val usage = """Usage:
+    val usage = s"""Usage:
   marcel contract validate [--json] [--workspace PATH]
   marcel app scaffold      [--json] [--workspace PATH]
   marcel app verify        [--json] [--workspace PATH]
@@ -121,6 +142,7 @@ object Main:
   marcel dev status        [--workspace PATH]
   marcel i18n check        (--jar PATH | --contract-only) [--json] [--workspace PATH]
   marcel i18n translate    (--jar PATH | --contract-only) [--json] [--workspace PATH]
+${CloudArguments.usage}
 
 marcel contract validate checks the contract and related workspace files; it never
 compiles.
@@ -155,7 +177,13 @@ saved code, 3 when that code fails, 7 when marcel dev is not running, 4 for a wr
 option and 1 when the folder is not an app.
 
 marcel i18n check reports translation coverage and never writes; marcel i18n
-translate reconciles the catalogs and fills them through the translator."""
+translate reconciles the catalogs and fills them through the translator.
+
+marcel login signs this machine in to Marcel Cloud: it opens the browser, where the
+person confirms a code. marcel token create makes a token for one app, or for every
+app of the account, to set as MARCEL_TOKEN where no browser opens. MARCEL_TOKEN wins
+over the sign-in, and MARCEL_CLOUD_URL says where Marcel Cloud is. These commands exit
+with 8 when they need a new sign-in or token."""
 
     private final case class Options(
         workspace: WorkspaceLayout = WorkspaceLayout(Paths.get(".")),
@@ -191,6 +219,11 @@ translate reconciles the catalogs and fills them through the translator."""
         "artifact to read."
 
     def parse(args: List[String]): Either[String, Command] =
+      CloudArguments.parse(args) match
+        case Some(command) => command.map(Command.Cloud(_))
+        case None => parseWorkspaceCommand(args)
+
+    private def parseWorkspaceCommand(args: List[String]): Either[String, Command] =
       val selected = args match
         case "contract" :: "validate" :: rest => Some(Selected.ContractValidate -> rest)
         case "app" :: "scaffold" :: rest => Some(Selected.AppScaffold -> rest)

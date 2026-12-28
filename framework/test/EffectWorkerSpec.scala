@@ -141,14 +141,14 @@ class EffectWorkerSpec extends CatsEffectSuite:
         required: ReconciliationRequired
     )(using db: TypedDb[Any]): List[EventDraft] = Nil
 
-  final class GuardedRecoveryHandler
+  final class GuardedHandler(guard: TypedDb[Any] => CurrentGuard)
       extends CapturedEffectHandler[Any, Unit, TestEffectRequested, TestRefusal, Unit]:
     val guardCount = new AtomicInteger(0)
     val executeCount = new AtomicInteger(0)
 
     override def currentGuard(req: TestEffectRequested)(using db: TypedDb[Any]): CurrentGuard =
       guardCount.incrementAndGet(): Unit
-      CurrentGuard.Skip("current state changed")
+      guard(db)
 
     def execute(req: TestEffectRequested, ctx: EffectCtx, ports: Unit)(using
         cap: NonIdempotentWriteEffect
@@ -1323,7 +1323,7 @@ class EffectWorkerSpec extends CatsEffectSuite:
   test("provider-idempotent recovery never lets a current guard skip an ambiguous call"):
     for
       base <- freshOpts
-      handler = new GuardedRecoveryHandler
+      handler = new GuardedHandler(_ => CurrentGuard.Skip("current state changed"))
       opts = base.copy(effectHandlers = List(handler))
       _ <- Runtime.create(opts).use { runtime =>
         for
@@ -2033,6 +2033,62 @@ class EffectWorkerSpec extends CatsEffectSuite:
           assertEquals(handler.callCount.get(), 1)
           assert(events.exists(_.isInstanceOf[Event.JobLeaseRenewed]))
           assertEquals(events.count(_.isInstanceOf[Event.EffectLocalCompletionRejected]), 0)
+      }
+    yield ()
+
+  test("an effect's guard reads a pending commit once it is confirmed, and its claim holds"):
+    val handler = new GuardedHandler(db =>
+      if db.view[TestAccount].all.exists(_.label == "ready") then CurrentGuard.Proceed
+      else CurrentGuard.Skip("the account is not ready")
+    )
+    for
+      shipper <- HeldShipper.create
+      opts <- freshOpts
+      outcome <- Runtime.create(shipper.holding(opts)).use { runtime =>
+        for
+          (_, clockIo) <- fakeClock
+          worker = effectJobWorker(runtime, Map("TestEffectRequested" -> handler), clockIo)
+          account <- createAccount(runtime, "new")
+          _ <- appendPublicEffect(runtime, TestEffectRequested(account, "welcome"))
+          _ <- shipper.pend(relabelAccount(runtime, account, "ready"))
+          ticking <- worker.tickOutcome.start
+          _ <- shipper.awaitQueued
+          _ <- shipper.release
+          outcome <- ticking.joinWithNever
+        yield outcome
+      }
+    yield
+      assert(outcome.isInstanceOf[JobWorker.TickOutcome.Ran], outcome.toString)
+      assertEquals(handler.guardCount.get(), 1)
+      assertEquals(handler.executeCount.get(), 1)
+
+  test("an at-most-once effect whose lease ends while it waits is still sent, once"):
+    val handler = new BlockingAtMostSuccessHandler(new CountDownLatch(0), new CountDownLatch(0))
+    for
+      shipper <- HeldShipper.create
+      opts <- freshOpts
+      _ <- Runtime.create(shipper.holding(opts)).use { runtime =>
+        for
+          (clockRef, clockIo) <- fakeClock
+          worker = effectJobWorker(
+            runtime,
+            Map("AtMostEffectRequested" -> handler),
+            clockIo,
+            JobWorker.Hooks.noop
+              .copy(beforeHandlerSnapshot = shipper.pend(createAccount(runtime, "pending")).void)
+          )
+          _ <- appendPublicEffect(runtime, AtMostEffectRequested(RefTo("acc-1"), "once"))
+          ticking <- worker.tick.start
+          _ <- shipper.awaitQueued
+          _ <- IO(clockRef.addAndGet(JobWorker.DefaultLeaseMs * 2L))
+          _ <- shipper.release
+          _ <- ticking.joinWithNever
+          effect <- runtime.state.map(soleTrackedEffect)
+          next <- worker.tick
+        yield
+          assert(effect.status.isSent, effect.status.toString)
+          assertEquals(next, None)
+          assertEquals(handler.callCount.get(), 1)
       }
     yield ()
 

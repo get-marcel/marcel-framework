@@ -310,7 +310,7 @@ final class JobWorker[Ports](
               nextDue = (indexDue.toList ++ admissionDue.toList).minOption
               _ <- nextDue match
                 case Some(at) =>
-                  IO.race(wake.take, IO.sleep(JobScheduling.waitBefore(at, now))).void
+                  IO.race(wake.take, sleep(JobScheduling.waitBefore(at, now))).void
                 case None => wake.take
             yield ()
         }
@@ -512,7 +512,7 @@ final class JobWorker[Ports](
       recordKnownSuccessIncident(localFailure.reason, localFailure.at)
 
     def recordKnownSuccessIncident(message: String, finishedAt: Instant): IO[Unit] =
-      runtime.writerDb.map(_.rawDb).flatMap { rawDb =>
+      runtime.currentDb.map(_.rawDb).flatMap { rawDb =>
         IO(
           runtime.incidents.record(
             kind = "effect-local-completion",
@@ -524,7 +524,7 @@ final class JobWorker[Ports](
       }
 
     def recordPreInvocationIncident(detail: String, at: Instant): IO[Unit] =
-      runtime.writerDb.map(_.rawDb).flatMap { current =>
+      runtime.currentDb.map(_.rawDb).flatMap { current =>
         IO(
           runtime.incidents.record(
             kind = "job",
@@ -617,12 +617,12 @@ final class JobWorker[Ports](
       }
 
     def settleActorRejected(message: String): IO[Unit] =
-      runtime.writerDb.flatMap(before =>
+      runtime.settledDb.flatMap(before =>
         settleUninvoked(PreInvocationFailure.ActorRejected(message), new TrackingDb(before), Nil)
       )
 
     val writeStarted: IO[Either[JobError, Unit]] =
-      runtime.writerDb.flatMap { before =>
+      runtime.settledDb.flatMap { before =>
         val tracking = new TrackingDb(before)
         IO.blocking(handler.startedDraftsFromJson(job.payload, ctx, tracking.db))
           .attempt
@@ -672,30 +672,22 @@ final class JobWorker[Ports](
           settleActorRejected(message).as(Left(JobError.Permanent(message)))
       }
 
-    val invokeHandler: IO[(JobRun, TrackingDb)] =
-      runtime.writerDb.flatMap { before =>
-        val tracking = new TrackingDb(before)
-        // Selecting the carrier's persisted prepared payload is framework bookkeeping, not an app
-        // read. Keep it outside the tracked view so this attempt's own lease heartbeat remains an
-        // equivalent state change. If app code explicitly reads TrackedJob, the ordinary read fence
-        // still records it and no heartbeat exemption is granted.
-        val tracked = attempt.currentJob(TrackingDb.untracked(tracking.rawDb)).getOrElse(job)
-        IO.blocking {
-          // Lease recovery re-runs jobs; grant only idempotent writes.
-          given IdempotentWriteEffect = IdempotentWriteEffect(Some(job.idempotencyKey))
-          def run = handler.handleTrackedFromJson(tracked, ctx, ports, tracking.db)
-          if effectJob.isDefined then run
-          else
-            uploads
-              .evaluate(run) {
-                case JobRun.WholeJob(result) => result.fold(_.events, identity)
-                case JobRun.ProviderPhase(_) | JobRun.Reconciliation(_) => Nil
-              }
-              .fold(
-                refusal => JobRun.WholeJob(Left(permanentFromRejection(refusal.toRejection))),
-                identity
-              )
-        }.map(_ -> tracking)
+    def invokeHandler(row: TrackedJob, tracking: TrackingDb): IO[JobRun] =
+      IO.blocking {
+        // Lease recovery re-runs jobs; grant only idempotent writes.
+        given IdempotentWriteEffect = IdempotentWriteEffect(Some(job.idempotencyKey))
+        def run = handler.handleTrackedFromJson(row, ctx, ports, tracking.db)
+        if effectJob.isDefined then run
+        else
+          uploads
+            .evaluate(run) {
+              case JobRun.WholeJob(result) => result.fold(_.events, identity)
+              case JobRun.ProviderPhase(_) | JobRun.Reconciliation(_) => Nil
+            }
+            .fold(
+              refusal => JobRun.WholeJob(Left(permanentFromRejection(refusal.toRejection))),
+              identity
+            )
       }
 
     final case class PreparedFailure[A](bookkeeping: A, failure: Option[String])
@@ -1043,7 +1035,7 @@ final class JobWorker[Ports](
         retryAt: Option[Instant]
     ): IO[Unit] =
       if isOutcomeDurable && retryAt.isEmpty then
-        runtime.writerDb.map(_.rawDb).flatMap { rawDb =>
+        runtime.currentDb.map(_.rawDb).flatMap { rawDb =>
           IO(
             runtime.incidents.record(
               kind = "job",
@@ -1136,7 +1128,7 @@ final class JobWorker[Ports](
             }
 
     def recordJobIncident(message: String, at: Instant): IO[Unit] =
-      runtime.writerDb.map(_.rawDb).flatMap { rawDb =>
+      runtime.currentDb.map(_.rawDb).flatMap { rawDb =>
         IO(
           runtime.incidents.record(
             kind = "job",
@@ -1236,30 +1228,34 @@ final class JobWorker[Ports](
             ) =>
           writeJobFailure(error, finishedAt, None, tracking)
 
-    // An effect that settles after the claim closes this carrier with it.
-    val isClosed: IO[Boolean] =
-      runtime.writerDb.map(db => attempt.currentJob(db.rawDb).exists(_.status.isTerminal))
-
     val run: IO[Unit] =
-      for
-        evaluated <- hooks.beforeHandlerSnapshot *> invokeHandler
-        _ <- hooks.afterHandlerReturned
-        finishedAt <- storableNow
-        (result, tracking) = evaluated
-        _ <- writeOutcome(result, finishedAt, tracking)
-      yield ()
+      hooks.beforeHandlerSnapshot *> runtime.settledDb.product(storableNow).flatMap { (db, now) =>
+        // Untracked, so this attempt's own heartbeat conflicts with no read.
+        val row = attempt.currentJob(db.rawDb).getOrElse(job)
+        // Recovery would park an at-most-once effect that never called its provider.
+        val isLeftToRecovery = effectJob.isEmpty && !attempt.holdsLease(db.rawDb, now)
+        // An effect that settles after the claim closes this carrier with it.
+        if row.status.isTerminal then IO.unit
+        else if isLeftToRecovery then
+          IO.println(
+            s"[marcel] job lease ended before its handler ran; recovery runs it again: " +
+              s"job=${job.id.value} attempt=$attemptNumber"
+          )
+        else
+          val tracking = new TrackingDb(db)
+          for
+            result <- invokeHandler(row, tracking)
+            _ <- hooks.afterHandlerReturned
+            finishedAt <- storableNow
+            _ <- writeOutcome(result, finishedAt, tracking)
+          yield ()
+      }
 
     hooks.beforeClaim *> writeAttempted
       .flatMap {
         case Left(_) => IO.unit
         case Right(_) =>
-          isClosed.flatMap {
-            case true => hooks.afterClaimPersisted
-            case false =>
-              heartbeatLoop.start.bracket { _ =>
-                hooks.afterClaimPersisted *> isClosed.flatMap(if _ then IO.unit else run)
-              }(_.cancel)
-          }
+          heartbeatLoop.start.bracket(_ => hooks.afterClaimPersisted *> run)(_.cancel)
       }
       .map(_ => claimWon.get())
 

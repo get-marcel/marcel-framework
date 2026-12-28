@@ -238,8 +238,13 @@ class EffectSettlementSpec extends CatsEffectSuite:
     )
 
   private def withOpenAttempt[A](test: OpenAttempt => IO[A]): IO[A] =
+    withOpenAttemptOn(identity)(test)
+
+  private def withOpenAttemptOn[A](
+      configure: RuntimeOptions[Unit, Unit, Unit] => RuntimeOptions[Unit, Unit, Unit]
+  )(test: OpenAttempt => IO[A]): IO[A] =
     IO(Files.createTempFile("effect-settlement-spec-", ".db")).flatMap { path =>
-      Runtime.create(options(path)).use { runtime =>
+      Runtime.create(configure(options(path))).use { runtime =>
         val clock = new AtomicLong(System.currentTimeMillis())
         val expireLease = new AtomicBoolean(false)
         val append = new InternalAppend(
@@ -583,6 +588,68 @@ class EffectSettlementSpec extends CatsEffectSuite:
         assertEquals(label, "after|sent")
         assert(effect.status.isSent, effect.status.toString)
         assert(job.status.isSucceeded, job.status.toString)
+    }
+
+  /** `runs` counts the completions of `settling`, which waits behind a relabel's open upload. */
+  private final case class QueuedSettlement(
+      attempt: OpenAttempt,
+      shipper: HeldShipper,
+      runs: IO[Int],
+      settling: IO[Settlement]
+  )
+
+  private def withQueuedSettlement[A](test: QueuedSettlement => IO[A]): IO[A] =
+    val runs = new AtomicInteger(0)
+    HeldShipper.create.flatMap { shipper =>
+      withOpenAttemptOn(shipper.holding) { attempt =>
+        for
+          _ <- shipper.pend(relabel(attempt, "renamed"))
+          settling <- attempt
+            .settlement()
+            .settleSucceeded(
+              attempt.succeeded,
+              stampLabel(attempt, runs),
+              attempt.expected(),
+              None,
+              principal
+            )
+            .start
+          _ <- shipper.awaitQueued
+          result <- test(
+            QueuedSettlement(attempt, shipper, IO(runs.get()), settling.joinWithNever)
+          )
+        yield result
+      }
+    }
+
+  test("a completion runs only after the commits before it are confirmed"):
+    withQueuedSettlement { queued =>
+      for
+        runsWhilePending <- queued.runs
+        _ <- queued.shipper.release
+        settled <- queued.settling
+        runs <- queued.runs
+        (_, _, label) <- queued.attempt.stateOf
+      yield assertEquals(
+        (runsWhilePending, settled, runs, label),
+        (0, Settlement.Settled(None), 1, "renamed|sent")
+      )
+    }
+
+  test("a completion never runs when an upload before it fails, and the effect stays open"):
+    val refused = RuntimeException("S3 refused the upload")
+    withQueuedSettlement { queued =>
+      for
+        _ <- queued.shipper.fail(refused)
+        settled <- queued.settling.attempt
+        runs <- queued.runs
+        (effect, job, label) <- queued.attempt.stateOf
+      yield
+        assertEquals(settled.left.map(_.getCause), Left(refused))
+        assertEquals(runs, 0)
+        assertEquals(effect.status, EffectStatus.Attempting)
+        assert(job.status.isAttempting, job.status.toString)
+        assertEquals(label, "before")
     }
 
   test("each settlement call uploads under its own ledger"):
