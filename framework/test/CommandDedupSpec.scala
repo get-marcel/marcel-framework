@@ -230,9 +230,6 @@ class CommandDedupSpec extends CatsEffectSuite:
       assertEquals(loggedAfterRestart, logged)
   }
 
-  // The tables have an entry for an entity without rows, and the log has none.
-  private def withoutEmpty(rows: RawDb): RawDb = rows.filter(_._2.nonEmpty)
-
   test("a whole commit read back from the log equals the one first returned") {
     for
       opts <- freshOpts.map(_.copy(recentCommandCapacity = 0))
