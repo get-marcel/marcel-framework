@@ -550,7 +550,7 @@ private[marcel] final class EffectSettlement(
       principal: JobPrincipal,
       round: Int
   ): IO[Settlement] =
-    runtime.writerDb.flatMap { current =>
+    runtime.settledDb.flatMap { current =>
       val raw = current.rawDb
       val late = for
         effect <- Carrier.effectRow(raw, success.effect)
@@ -783,7 +783,7 @@ private[marcel] final class EffectSettlement(
       }
     optimisticRound(1, freshSnapshot)
 
-  private def freshSnapshot: IO[TrackingDb] = runtime.writerDb.map(new TrackingDb(_))
+  private def freshSnapshot: IO[TrackingDb] = runtime.settledDb.map(new TrackingDb(_))
 
   private def appendLocked[U, B](claim: Claim, principal: JobPrincipal, decisionStale: U)(
       prepare: TypedDb[Any] => IO[Either[U, (List[EventDraft], B)]]

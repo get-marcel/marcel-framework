@@ -371,7 +371,9 @@ trait Runtime[F[_], AuthContext, CPorts, EPorts]:
   /** The rows of `currentDb`. */
   private[marcel] def state: F[RawDb]
 
-  /** The rows of `writerDb`, or `None` when this runtime may not write. */
+  /** The writer's rows, whose newest commits S3 may still refuse. `None` when this runtime may not
+    * write.
+    */
   private[marcel] def writerRowsIfWritable: F[Option[RawDb]]
 
   private[marcel] def uploadsInFlight: StoredFileUploads.InFlight
@@ -385,10 +387,12 @@ trait Runtime[F[_], AuthContext, CPorts, EPorts]:
     */
   def currentDb: F[TypedDb[Any]]
 
-  /** The writer's state, whose newest commits S3 may still refuse. Outside the writer, only the job
-    * lanes, an operator's effect resolution and, through `writerRowsIfWritable`, the stored-file
-    * sweep read it; everyone else reads `currentDb`.
+  /** `currentDb` once the commits already on their way to S3 are published. Raises when one of them
+    * fails or this runtime may not write.
     */
+  private[marcel] def settledDb: F[TypedDb[Any]]
+
+  /** For specs: the writer's state, whose newest commits S3 may still refuse. */
   private[marcel] def writerDb: F[TypedDb[Any]]
 
   /** State and cursor of the latest ordered publication, including live-only rows. */
@@ -2618,7 +2622,7 @@ object Runtime:
       private[marcel] def validateAsyncActor(
           principal: JobPrincipal
       ): IO[Either[String, Unit]] =
-        writerDb.map(Runtime.asyncActorValidation(principal, _))
+        currentDb.map(Runtime.asyncActorValidation(principal, _))
 
       def appendBatch(
           drafts: List[EventDraft],
@@ -3880,6 +3884,8 @@ object Runtime:
         StoredFileUploads.FileFields.of(defs.values)
 
       def currentDb: IO[TypedDb[Any]] = publishedState.map(_.db)
+
+      private[marcel] def settledDb: IO[TypedDb[Any]] = withShipAdmission(_ => currentDb)
 
       private[marcel] def writerDb: IO[TypedDb[Any]] = stateRef.get.map(_.db)
 

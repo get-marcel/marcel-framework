@@ -96,9 +96,12 @@ private[marcel] object StoredFileSweep:
                 .filter(key => hasElapsed(key.uploadedAt, at, grace))
                 // State must include commits whose uploads have left the in-flight set.
                 .filterNot(runtime.uploadsInFlight.contains)
-              runtime.writerRowsIfWritable.flatMap {
-                case None => IO.pure(Outcome.NotWriter)
-                case Some(rows) => deleteUnreferenced(idle, runtime.fileFields.keysIn(rows))
+              // Published rows first: a commit between the two reads is then in the writer's.
+              (runtime.state, runtime.writerRowsIfWritable).flatMapN {
+                case (_, None) => IO.pure(Outcome.NotWriter)
+                case (published, Some(written)) =>
+                  val referenced = List(published, written).flatMap(runtime.fileFields.keysIn)
+                  deleteUnreferenced(idle, referenced.toSet)
               }
             }
         }
