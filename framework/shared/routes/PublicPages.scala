@@ -190,6 +190,38 @@ object UndescribedPage:
       case pattern: Pattern3[?, ?, ?, ?, ?, ?] => pattern.segs
     new UndescribedPage(UrlPattern(segments))
 
+/** A page the build writes once, the same for every visitor: a landing page, a pricing page, terms.
+  * It opens as plain HTML without the app's JavaScript, so a cache in front of the app can answer
+  * it. Its view is a `StaticView` with the same address in `js/AppStaticViews.scala`.
+  *
+  * {{{
+  * StaticPage(AppPaths.landing)(PageInfo(Message(Copy.landing), Message(Copy.landingSummary)))
+  * }}}
+  *
+  * The address takes no params and has no route. When it is `/`, people who sign in go to the
+  * address of the app's `initialPage`.
+  */
+final class StaticPage private (private[routes] val described: DescribedPage)
+    extends PublicPageEntry:
+  private[routes] val pattern: UrlPattern = described.pattern
+
+object StaticPage:
+  def apply(path: String)(info: => PageInfo): StaticPage =
+    new StaticPage(DescribedPage(path)(info))
+
+  /** `path` as [[PublicPages.staticPaths]] and a browser write it. */
+  private[marcel] def addressOf(path: String): String =
+    UrlPattern(UrlSeg.lits(path)).render(Nil)
+
+/** The address of a [[StaticPage]], for `Link` and `PageEffect.Navigate`:
+  * `Link(to = StaticUrl(AppPaths.landing))`.
+  */
+final class StaticUrl private (private[marcel] val href: String)
+
+object StaticUrl:
+  def apply(path: String): StaticUrl =
+    new StaticUrl(Routes.relativeHref(StaticPage.addressOf(path)))
+
 /** `infoFrom` answers `None` when a row the URL names is missing. */
 private[marcel] final case class PublicPageVisit(
     path: String,
@@ -200,17 +232,41 @@ private[marcel] final case class PublicPageVisit(
   * table: list a literal address before one with a param in the same place.
   */
 final class PublicPages private (entries: List[PublicPageEntry]):
-  private def described: List[DescribedPage] = entries.collect { case page: DescribedPage => page }
+  private def described: List[DescribedPage] = entries.collect {
+    case page: DescribedPage => page
+    case page: StaticPage => page.described
+  }
 
   private[marcel] def isEmpty: Boolean = described.isEmpty
 
+  /** Whether the app itself draws some described page. */
+  private[marcel] def hasAppPages: Boolean = entries.exists {
+    case _: DescribedPage => true
+    case _: StaticPage | _: UndescribedPage => false
+  }
+
+  private[marcel] def staticPaths: List[String] =
+    entries.collect { case page: StaticPage => page.pattern.render(Nil) }
+
+  /** Takes a URL as [[visit]] does. */
+  private[marcel] def isStatic(url: String): Boolean =
+    entryAt(Routes.pathOf(url)).exists {
+      case (_: StaticPage, _) => true
+      case _ => false
+    }
+
   /** Takes a URL relative to the app's base; ignores its query and fragment. */
   private[marcel] def visit(url: String): Option[PublicPageVisit] =
-    entryAt(Routes.pathOf(url)).collect { case (page: DescribedPage, params) => page.visit(params) }
+    entryAt(Routes.pathOf(url)).collect {
+      case (page: DescribedPage, params) => page.visit(params)
+      case (page: StaticPage, params) => page.described.visit(params)
+    }
 
   private[marcel] def listedPaths(refsOf: EntityName => List[Ref]): List[String] =
     described.flatMap(page =>
-      page.listedPaths(refsOf).filter(entryAt(_).exists((owner, _) => owner eq page))
+      page
+        .listedPaths(refsOf)
+        .filter(entryAt(_).exists((owner, _) => owner.pattern eq page.pattern))
     )
 
   private def entryAt(path: String): Option[(PublicPageEntry, List[Any])] =

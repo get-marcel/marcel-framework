@@ -366,6 +366,6 @@
     }
   });
 
-  document.getElementById('back-link').href = appRoot;
+  document.getElementById('back-link').href = appRoot + '{{signedInPath}}';
   refresh();
 })();

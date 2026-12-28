@@ -195,7 +195,8 @@ class FrameworkTypesConformanceSuite extends FunSuite:
     (FrameworkTypes.RoutesTableForms ++ FrameworkTypes.RouteStaticForms ++
       FrameworkTypes.RouteApplyForms ++ FrameworkTypes.RoutesTableEntryForms ++
       FrameworkTypes.PublicPagesForms ++ FrameworkTypes.DescribedPageForms ++
-      FrameworkTypes.UndescribedPageForms +
+      FrameworkTypes.UndescribedPageForms ++ FrameworkTypes.StaticPageForms ++
+      FrameworkTypes.StaticUrlForms +
       s"${FrameworkMarker.MarcelApp.fullName}.${FrameworkTypes.PublicPagesMember}")
       .map(normalize)
       .foreach { name =>

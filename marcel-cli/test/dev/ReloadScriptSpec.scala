@@ -3,7 +3,10 @@ package marcel.cli.dev
 import cats.data.NonEmptyList
 import io.circe.parser.parse
 import io.circe.syntax.*
+import marcel.cli.workspace.WorkspaceLayout
 import munit.FunSuite
+
+import java.nio.file.Files
 
 class ReloadScriptSpec extends FunSuite:
 
@@ -32,6 +35,11 @@ class ReloadScriptSpec extends FunSuite:
     )
     List("state.outcome.Failed", "failed.problems", "problem.output", "state.served")
       .foreach(read => assert(ReloadScript.line.contains(read), read))
+  }
+
+  test("a static page loads the script from a file of the app") {
+    val directory = DevDirectory(WorkspaceLayout(Files.createTempDirectory("reload-script-")))
+    assertEquals(Files.readString(directory.writeReloadScript()), ReloadScript.line)
   }
 
   test("the script reads the state from where the app serves it") {

@@ -9,13 +9,13 @@ import tyrian.*
 import tyrian.Html.*
 
 @implicitNotFound(
-  "Link takes AppRoutes.table.urlFor[Page.X], UrlString(\"https://...\"), an Email, a PhoneNumber, a NativePage, a StoredFileRef or a DownloadFile, not ${Target}."
+  "Link takes AppRoutes.table.urlFor[Page.X], StaticUrl(AppPaths.x), UrlString(\"https://...\"), an Email, a PhoneNumber, a NativePage, a StoredFileRef or a DownloadFile, not ${Target}."
 )
 sealed trait LinkTarget[Target]:
   private[marcel] def attributesOf[M](target: Target): List[Attr[M]]
 
 @implicitNotFound(
-  "PageEffect.Navigate takes AppRoutes.table.urlFor[Page.X], UrlString(\"https://...\"), a NativePage or a StoredFileRef, not ${Target}."
+  "PageEffect.Navigate takes AppRoutes.table.urlFor[Page.X], StaticUrl(AppPaths.x), UrlString(\"https://...\"), a NativePage or a StoredFileRef, not ${Target}."
 )
 sealed trait NavigationTarget[Target] extends LinkTarget[Target]:
   private[marcel] def destinationOf(target: Target): Destination
@@ -42,6 +42,10 @@ object LinkTarget:
       if Routes.isServerPath(target.destination.path) then
         Destination.Document(DocumentLocation.AppServed(AppServedPath.of(target)))
       else Destination.InApp(target)
+
+  given NavigationTarget[StaticUrl] with
+    private[marcel] def destinationOf(target: StaticUrl): Destination =
+      Destination.Document(DocumentLocation.AppServed(AppServedPath.of(target)))
 
   given NavigationTarget[UrlString] with
     private[marcel] def destinationOf(target: UrlString): Destination =

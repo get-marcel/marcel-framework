@@ -2441,6 +2441,19 @@ class MarcelTyrianAppSpec extends FunSuite:
       Msg.ReplaceDocument("https://app.test/apps/app-123/%5F_marcel/db")
     )
 
+  test("the router loads a static page as a document"):
+    val app = new TestApp():
+      override def publicPages: PublicPages =
+        PublicPages(StaticPage("/")(PageInfo("Home", "")), StaticPage("/terms")(PageInfo("T", "")))
+    assertEquals(
+      List("", "terms").map(path => routeAt(app, s"/apps/app-123/$path", "/apps/app-123/")),
+      List("", "terms").map(path => Msg.ReplaceDocument(s"https://app.test/apps/app-123/$path"))
+    )
+    assertEquals(
+      routeAt(app, "/apps/app-123/orders", "/apps/app-123/"),
+      Msg.RouteChanged("orders")
+    )
+
   test("the router loads a same-origin path outside the app base as a document"):
     val app = new TestApp()
 
@@ -4542,16 +4555,18 @@ class MarcelTyrianAppSpec extends FunSuite:
     assert(errors.exists(_.message.contains("upload")), errors.toString)
 
   test("a framework page link loads its document below the app, followed by the browser"):
+    val staticHome: Html[Unit] = Link(StaticUrl("/"))(text("Início"))
     val signIn: Html[Unit] = Link(NativePage.Login)(text("Entrar"))
     assertEquals(anchorsOf(render(signIn)), List("""href="auth/login">Entrar</a>"""))
-    assertEquals(eventsOf(signIn), Set.empty[String])
+    assertEquals(anchorsOf(render(staticHome)), List("""href="./">Início</a>"""))
+    assertEquals(List(signIn, staticHome).flatMap(eventsOf), Nil)
 
   test("a link to a string URL fails compilation, naming every kind of link"):
     val errors = compiletime.testing.typeCheckErrors("""Link("/recipes")(text("recipes"))""")
     assertEquals(
       errors.map(_.message),
       List(
-        "Link takes AppRoutes.table.urlFor[Page.X], UrlString(\"https://...\"), an Email, a PhoneNumber, a NativePage, a StoredFileRef or a DownloadFile, not String."
+        "Link takes AppRoutes.table.urlFor[Page.X], StaticUrl(AppPaths.x), UrlString(\"https://...\"), an Email, a PhoneNumber, a NativePage, a StoredFileRef or a DownloadFile, not String."
       )
     )
 

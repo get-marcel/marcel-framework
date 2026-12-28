@@ -15,8 +15,13 @@ private[test] object AuthScriptNode extends munit.Assertions:
     try new String(stream.readAllBytes(), StandardCharsets.UTF_8)
     finally stream.close()
 
-  def script(name: String): String = AuthPageText
-    .substitute(resource(name), Messages.source, PageTextContext.JavaScript)
+  def script(name: String, signedInPath: String = "/"): String = AuthPageText
+    .substitute(
+      resource(name),
+      Messages.source,
+      PageTextContext.JavaScript,
+      signedInPath = signedInPath
+    )
     .fold(failure => throw AssertionError(failure.render), identity)
 
   private val landingLoader = """
@@ -34,14 +39,16 @@ const loadLanding = async () => {
 """
 
   // argv[2] is landing.js; the harness reads inputs from argv[3..].
-  def run(harness: String, inputs: String*): Json =
+  def run(harness: String, inputs: String*): Json = runAt("/", harness, inputs*)
+
+  def runAt(signedInPath: String, harness: String, inputs: String*): Json =
     val directory = Files.createTempDirectory("auth-script-test")
     try
       val harnessFile = directory.resolve("harness.cjs")
       val landingFile = directory.resolve("landing.js")
       val outputFile = directory.resolve("output")
       Files.writeString(harnessFile, "const fs = require('node:fs');" + landingLoader + harness)
-      Files.writeString(landingFile, script("landing.js"))
+      Files.writeString(landingFile, script("landing.js", signedInPath))
       val inputFiles = inputs.zipWithIndex.map((content, index) =>
         Files.writeString(directory.resolve(s"input-$index"), content).toString
       )

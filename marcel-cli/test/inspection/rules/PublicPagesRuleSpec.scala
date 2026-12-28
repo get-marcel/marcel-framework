@@ -23,6 +23,8 @@ class PublicPagesRuleSpec extends FunSuite:
       |  transparent inline def year = "/years" / arg[Int]
       |  transparent inline def boardsIn = "/boards" / arg[Status]
       |  transparent inline def board = "/boards" / arg[Int]
+      |  transparent inline def landing = "/"
+      |  transparent inline def terms = "/terms"
       |enum Status derives EnumCodec:
       |  case Open, Done
       |""".stripMargin
@@ -55,7 +57,28 @@ class PublicPagesRuleSpec extends FunSuite:
 
   private val recipe = "DescribedPage(AppPaths.recipe)(slug => PageInfo(slug, slug))"
 
-  /** The findings of each declaration, all compiled in one app. */
+  private val staticViews =
+    """//> using target.platform scala-js
+      |package app
+      |import marcel.page.*
+      |import marcel.routes.*
+      |import tyrian.Html
+      |import tyrian.Html.*
+      |object AppStaticViews extends StaticViews:
+      |  def all: List[StaticView] = List(
+      |    StaticView(AppPaths.landing, styles = List("landing.css"))(landing),
+      |    StaticView(AppPaths.account)(landing),
+      |    StaticView("/unlisted")(landing)
+      |  )
+      |  private def landing: Html[Nothing] = div(
+      |    Link(to = StaticUrl(AppPaths.terms))(text("Terms")),
+      |    Link(to = StaticUrl(AppPaths.year.toString))(text("Read by the build")),
+      |    Link(to = StaticUrl(AppPaths.forgotten))(text("Forgotten"))
+      |  )
+      |""".stripMargin
+
+  /** The findings of each declaration, all compiled in one app; `views` holds those of the views.
+    */
   private def routeFindings(declarations: (String, String)*): Map[String, List[Diagnostic]] =
     val workspace = WorkspaceLayout(Files.createTempDirectory("marcel-public-pages"))
     FrameworkJars.renderDevProject(workspace.root)
@@ -64,6 +87,7 @@ class PublicPagesRuleSpec extends FunSuite:
     AppWorkspace.write(workspace, "shared/AppPaths.scala", paths)
     AppWorkspace.write(workspace, "shared/AppPublicPages.scala", source)
     AppWorkspace.write(workspace, "js/AppRoutes.scala", routes)
+    AppWorkspace.write(workspace, "js/AppStaticViews.scala", staticViews)
     val findings = AppInspection
       .inspectScalaJsPlatform(workspace)
       .fold(
@@ -73,7 +97,13 @@ class PublicPagesRuleSpec extends FunSuite:
     val lines = source.linesIterator.toVector
     findings.groupBy { finding =>
       val line = finding.source.fold(fail(s"no source: $finding"))(_.line)
-      lines.take(line).reverseIterator.collectFirst { case s"object $name:" => name }.getOrElse("")
+      if finding.path == "js/AppStaticViews.scala" then "views"
+      else
+        lines
+          .take(line)
+          .reverseIterator
+          .collectFirst { case s"object $name:" => name }
+          .getOrElse("")
     }
 
   test("a declaration is held to the route table's addresses, order and login") {
@@ -87,7 +117,12 @@ class PublicPagesRuleSpec extends FunSuite:
       "SameShape" -> """DescribedPage(AppPaths.board)(number => PageInfo(s"Board $number", ""))""",
       "Repeated" -> s"UndescribedPage(AppPaths.recipe), $recipe",
       "OutOfOrder" -> "UndescribedPage(AppPaths.recipe), UndescribedPage(AppPaths.newRecipe)",
-      "Spread" -> "List.empty[PublicPageEntry]*"
+      "Spread" -> "List.empty[PublicPageEntry]*",
+      "Static" -> (
+        """StaticPage(AppPaths.landing)(PageInfo("Title", "Text")), """ +
+          """StaticPage(AppPaths.terms)(PageInfo("Title", "Text")), """ +
+          """StaticPage(AppPaths.account)(PageInfo("Title", "Text"))"""
+      )
     )
     assertEquals(
       findings.view.mapValues(_.map(finding => finding.code -> finding.message)).toMap,
@@ -118,6 +153,15 @@ class PublicPagesRuleSpec extends FunSuite:
         "Spread" -> List(
           InspectionCode.PublicPagesUnreadable ->
             "a public page is not written in place, so it cannot be compared with the route table"
+        ),
+        "Static" -> List(
+          InspectionCode.StaticPageMismatch -> "the static page /terms has no view",
+          InspectionCode.StaticPageMismatch ->
+            "the static page /account has the address of a route, which nobody could open"
+        ),
+        "views" -> List(
+          InspectionCode.StaticPageMismatch -> "no static page has the address /unlisted",
+          InspectionCode.StaticPageMismatch -> "no static page has the address /forgotten"
         )
       )
     )

@@ -261,6 +261,7 @@ sealed trait LinkTarget[Target]
 sealed trait NavigationTarget[Target] extends LinkTarget[Target]
 object LinkTarget:
   given NavigationTarget[InternalUrl] with
+  given NavigationTarget[StaticUrl] with
   given NavigationTarget[UrlString] with
   given NavigationTarget[NativePage] with
   given NavigationTarget[StoredFileRef] with
@@ -386,7 +387,7 @@ object Routes:
 ```
 
 ## `framework/shared/routes/PublicPages.scala`
-_PublicPages / DescribedPage / PageInfo / PageImage — title, link preview and sitemap of public pages (shared/AppPublicPages.scala)_
+_PublicPages / DescribedPage / StaticPage / PageInfo / PageImage — title, link preview and sitemap of public pages (shared/AppPublicPages.scala)_
 
 ```scala
 package marcel.routes
@@ -429,10 +430,31 @@ object UndescribedPage:
   def apply(
       address: String | Pattern1[?, ?] | Pattern2[?, ?, ?, ?] | Pattern3[?, ?, ?, ?, ?, ?]
   ): UndescribedPage
+final class StaticPage private (...) extends PublicPageEntry
+object StaticPage:
+  def apply(path: String)(info: => PageInfo): StaticPage
+final class StaticUrl private (...)
+object StaticUrl:
+  def apply(path: String): StaticUrl
 final class PublicPages private (...)
 object PublicPages:
   val none: PublicPages
   def apply(entries: PublicPageEntry*): PublicPages
+```
+
+## `framework/js/page/StaticViews.scala`
+_StaticViews / StaticView — the views of static pages (js/AppStaticViews.scala)_
+
+```scala
+package marcel.page
+
+final class StaticView private (...)
+object StaticView:
+  def apply(path: String, scripts: List[String] = Nil, styles: List[String] = Nil)(
+      view: => Html[Nothing]
+  ): StaticView
+trait StaticViews:
+  def all: List[StaticView]
 ```
 
 ## `framework/js/page/ActionHandle.scala`

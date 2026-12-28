@@ -88,6 +88,34 @@ disk is disposable. The bucket must support conditional writes (`If-Match`,
 - `GET /` is the health check. The proxy in front must keep `Host` and send
   `X-Forwarded-Proto`.
 
+## Put a CDN in front
+
+Optional, for an app with static pages (`StaticPage`). They and every file under
+`/assets/` carry `CDN-Cache-Control`: a CDN may answer with its copy for a
+minute, and for a day more while it asks the app for a new one or the app is down.
+The app sets no cookie on them, and browsers still check for a new version. No
+deploy has to clear the CDN: a new page appears after the next visit that finds the
+copy older than a minute.
+
+Cloudflare does not keep HTML by default. Add one
+[Cache Rule](https://developers.cloudflare.com/cache/how-to/cache-rules/) for the
+addresses of the static pages only, such as `/`:
+
+- Cache eligibility: **Eligible for cache**.
+- Edge TTL: **Use cache-control header if present**.
+- Cache key, query string: **Ignore query string**. Otherwise each link with its
+  own `?utm_source=` or `?fbclid=` counts as another page and reaches the app.
+
+Do not include the app's own pages: they are written for each visit. The directives
+are described in
+[CDN-Cache-Control](https://developers.cloudflare.com/cache/concepts/cdn-cache-control/)
+and [Revalidation](https://developers.cloudflare.com/cache/concepts/revalidation/).
+Check the result with `curl -sI`: from the second request on, `cf-cache-status` is
+`HIT`, `UPDATING` or `STALE`.
+
+A health check at `/` that goes through the CDN says nothing about the app. Point it
+at the app itself.
+
 ## Fly.io
 
 `marcel deploy`, described in `infra/app-sdk/README.md`, does everything in this

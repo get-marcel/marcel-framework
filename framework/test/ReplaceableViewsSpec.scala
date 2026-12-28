@@ -40,6 +40,9 @@ class ReplaceableViewsSpec extends CatsEffectSuite:
          |    page.set(this);
          |    return scala.Option.apply("$text");
          |  }
+         |  public scala.util.Either staticSite(marcel.i18n.Messages messages) {
+         |    throw new UnsupportedOperationException();
+         |  }
          |}""".stripMargin
     )
     val classpath =

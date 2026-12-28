@@ -592,6 +592,7 @@ only hands it to the shell; call `urlFor` on `AppRoutes.table`.
   |---|---|---|
   | Another site | `UrlString("https://wa.me/5511999999999")`; the literal is checked at compile time, parse a runtime value once with `UrlString.parse` | `PageEffect.Navigate` |
   | Email, phone | `customer.email` (`mailto:`), `customer.phone` (`tel:`), from `Email` and `PhoneNumber` fields | link only |
+  | Static page | `StaticUrl(AppPaths.landing)` (see Static pages) | `PageEffect.Navigate` |
   | Framework page | `NativePage.Login`, `NativePage.Register`, `NativePage.People` (see Framework pages) | `PageEffect.Navigate` |
   | Stored file | `receipt.file`, a `StoredFileRef` entity field; `file.url` is an `img` `src` | `PageEffect.Navigate` |
   | File the page builds | `DownloadFile(fileName, DownloadContent.Text(csv, TextMediaType.Csv))`, or `DownloadContent.Bytes(bytes, BinaryMediaType.Pdf)` | link only |
@@ -798,6 +799,75 @@ object RecipePublicPages:
   a longer path needs its `sitemap.xml` submitted to the search engine by hand.
 - `web/index.html` keeps the app's own title, description and image. Pages
   outside the list show them.
+
+### Static pages: landing page, pricing, terms
+
+A page that shows the same thing to everyone and needs nothing from the app is a
+`StaticPage`. The build writes its HTML once, it opens without the app's
+JavaScript, and a CDN in front of the app can answer it. Use `DescribedPage`
+instead when the page shows app data, a form or who is signed in.
+
+List it in `shared/AppPublicPages.scala`, and leave it out of `AppRoutes.table`
+and of the `Page` enum:
+
+<!-- compile-check -->
+```scala
+import marcel.routes.*
+
+object SchoolPaths:
+  transparent inline def landing = "/"
+  transparent inline def exercises = "/exercises"
+
+object SchoolPublicPages:
+  val all: PublicPages = PublicPages(
+    StaticPage(SchoolPaths.landing)(
+      PageInfo("Learn grammar", "Exercises for your entrance exam.")
+    )
+  )
+```
+
+Give it a view in `js/AppStaticViews.scala`. That object must have this name, and
+no other file of the app may name it:
+
+<!-- compile-check-js -->
+```scala
+import marcel.page.*
+import marcel.routes.*
+import tyrian.Html
+import tyrian.Html.*
+
+object LandingPage:
+  def view: Html[Nothing] =
+    main(_class := "mx-auto max-w-2xl px-6 py-16")(
+      h1(_class := "text-display")("Learn grammar"),
+      p(id := "example")("I only said that I loved you."),
+      Link(to = NativePage.Login)(text("Sign in"))
+    )
+
+object AppStaticViews extends StaticViews:
+  def all: List[StaticView] = List(
+    StaticView("/", scripts = List("landing.js"), styles = List("landing.css"))(LandingPage.view)
+  )
+```
+
+- The view is `Html[Nothing]`: it has no `db`, `viewer` or messages, so
+  `onClick(...)` does not compile there. Text may come from `Copy`.
+- `scripts` and `styles` are files under `web/assets/`, by their path there. A
+  script loads as a module after the content is on the page. Put small
+  interactions in it. The page also gets `app.css`, but not `app.js` or
+  `web/boot.js`. Other `<script>` tags of `web/index.html` stay.
+- Point `src` and `href` at files as `assets/photo.jpg`. The build adds a hash
+  of the content to each one, and stops when the file does not exist.
+- Link to it with `Link(to = StaticUrl(AppPaths.landing))(...)`, from the app or
+  from another static page. A static page links to the app with
+  `AppRoutes.table.urlFor`, as any page.
+- When `/` is static, give the app's `initialPage` another address, such as
+  `/exercises`. People who sign in go there.
+- `STATIC_PAGE_MISMATCH` from `marcel app verify` names a static page without a
+  view, one that shares its address with a route, or a view or `StaticUrl`
+  without a static page.
+- In `marcel dev`, a save that changes the page's code takes a few seconds more
+  to appear on a static page, which reloads by itself.
 - An image is `PageImage.Asset("share.png")` for `web/assets/share.png`,
   `PageImage.Stored(ref)` for an uploaded file anyone may read, or
   `PageImage.External(url)`.

@@ -15,4 +15,6 @@ object AppPublicPages:
     // DescribedPage(AppPaths.itemDetail)(item =>
     //   PageInfo(title = item.name, description = item.summary)
     // )
+    // A page that is the same for everyone, with a view in js/AppStaticViews.scala and no route:
+    // StaticPage(AppPaths.landing)(PageInfo("Title", "Description"))
   )

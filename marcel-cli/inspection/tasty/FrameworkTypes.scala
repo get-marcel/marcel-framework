@@ -454,6 +454,13 @@ object FrameworkTypes:
   val UndescribedPageForms: Set[String] =
     memberForms(marcel.routes.UndescribedPage.getClass.getName, "apply")
 
+  val StaticPageForms: Set[String] =
+    memberForms(marcel.routes.StaticPage.getClass.getName, "apply")
+  val StaticUrlForms: Set[String] =
+    memberForms(marcel.routes.StaticUrl.getClass.getName, "apply")
+  // The framework jar the CLI links has no page classes.
+  val StaticViewForms: Set[String] = memberForms("marcel.page.StaticView$", "apply")
+
   // Overriding this member connects the declaration to an app entry point.
   val PublicPagesMember: String = "publicPages"
 

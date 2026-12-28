@@ -47,11 +47,34 @@ private enum PublicPagesProblem(
         s"List $address before $earlier, as in js/AppRoutes.scala."
       )
 
+  case StaticHidesRoute(address: String)
+      extends PublicPagesProblem(
+        InspectionCode.StaticPageMismatch,
+        s"the static page $address has the address of a route, which nobody could open",
+        "Give the route another address in js/AppRoutes.scala, or use DescribedPage(...) to keep " +
+          "it as a page of the app."
+      )
+
+  case StaticWithoutView(address: String)
+      extends PublicPagesProblem(
+        InspectionCode.StaticPageMismatch,
+        s"the static page $address has no view",
+        s"Add StaticView($address)(...) to AppStaticViews.all in js/AppStaticViews.scala."
+      )
+
+  case NoStaticPage(address: String)
+      extends PublicPagesProblem(
+        InspectionCode.StaticPageMismatch,
+        s"no static page has the address $address",
+        "Use the address of a StaticPage(...) of shared/AppPublicPages.scala. A page of the app " +
+          "takes AppRoutes.table.urlFor."
+      )
+
   case NotInPlace
       extends PublicPagesProblem(
         InspectionCode.PublicPagesUnreadable,
         "a public page is not written in place, so it cannot be compared with the route table",
-        "Write each DescribedPage(...) and UndescribedPage(...) inside PublicPages(...), with an " +
+        "Write each DescribedPage(...), StaticPage(...) and UndescribedPage(...) inside PublicPages(...), with an " +
           "address of shared/AppPaths.scala."
       )
 
@@ -62,8 +85,18 @@ private enum PublicPagesProblem(
         "Add `override def publicPages: marcel.routes.PublicPages = AppPublicPages.all`."
       )
 
-/** Holds `PublicPages(...)` to the route table and the entry points. */
+/** Holds `PublicPages(...)` to the route table, the static views, the links to static pages and the
+  * entry points.
+  */
 object PublicPagesRule:
+  private enum EntryKind derives CanEqual:
+    case Described, Static, Undescribed
+
+  private val EntryForms = List(
+    FrameworkTypes.DescribedPageForms -> EntryKind.Described,
+    FrameworkTypes.StaticPageForms -> EntryKind.Static,
+    FrameworkTypes.UndescribedPageForms -> EntryKind.Undescribed
+  )
 
   private[cli] final class Collector(sources: WorkspaceSources, platform: Platform)
       extends TastyPass[List[Diagnostic]](sources, Nil):
@@ -72,7 +105,7 @@ object PublicPagesRule:
       import quotes.reflect.*
 
       final case class TableRoute(address: List[PatternSegment], requiresLogin: Boolean)
-      final case class PageEntry(address: List[PatternSegment], isDescribed: Boolean)
+      final case class PageEntry(address: List[PatternSegment], kind: EntryKind)
 
       def report(problem: PublicPagesProblem, site: SourceLocation): Diagnostic =
         Diagnostic(
@@ -99,11 +132,9 @@ object PublicPagesRule:
       def entryOf(term: Term): Option[PageEntry] =
         for
           call <- FrameworkCall.of(term)
-          isDescribed <-
-            if call.isOneOf(FrameworkTypes.DescribedPageForms) then Some(true)
-            else Option.when(call.isOneOf(FrameworkTypes.UndescribedPageForms))(false)
+          kind <- EntryForms.collectFirst { case (forms, kind) if call.isOneOf(forms) => kind }
           address <- call.arguments.headOption.flatMap(RoutePatterns.segmentsOf)
-        yield PageEntry(address, isDescribed)
+        yield PageEntry(address, kind)
 
       def orderProblem(
           entry: PageEntry,
@@ -134,8 +165,10 @@ object PublicPagesRule:
             RoutePatterns.isSameAddress(earlier.address, route.address)
           )
         fromOwnRoute.headOption match
+          case ownRoute if entry.kind == EntryKind.Static =>
+            ownRoute.map(_ => PublicPagesProblem.StaticHidesRoute(address))
           case None => Some(PublicPagesProblem.WithoutRoute(address))
-          case Some(_) if !entry.isDescribed => None
+          case Some(_) if entry.kind == EntryKind.Undescribed => None
           case Some(route) if route.requiresLogin => Some(PublicPagesProblem.BehindLogin(address))
           case Some(_) =>
             earlierRoutes
@@ -147,6 +180,35 @@ object PublicPagesRule:
                 PublicPagesProblem.TakesRouteUrls(address, RoutePatterns.show(route.address))
               )
 
+      // An address that is not a literal is left to the build, which knows its value.
+      def addressesOf(forms: Set[String]): List[(List[PatternSegment], Position)] =
+        callsOf(forms).flatMap(call =>
+          call.arguments.headOption
+            .flatMap(RoutePatterns.segmentsOf)
+            .map(_ -> call.position)
+        )
+
+      lazy val viewAddresses = addressesOf(FrameworkTypes.StaticViewForms)
+
+      def isAmong(
+          address: List[PatternSegment],
+          others: List[List[PatternSegment]]
+      ): Boolean = others.exists(RoutePatterns.isSameAddress(_, address))
+
+      def viewProblem(entry: PageEntry): Option[PublicPagesProblem] =
+        Option.when(
+          entry.kind == EntryKind.Static && !isAmong(entry.address, viewAddresses.map(_._1))
+        )(PublicPagesProblem.StaticWithoutView(RoutePatterns.show(entry.address)))
+
+      def staticUseFindings(staticPages: List[List[PatternSegment]]): List[Diagnostic] =
+        (viewAddresses ++ addressesOf(FrameworkTypes.StaticUrlForms))
+          .filterNot((address, _) => isAmong(address, staticPages))
+          .flatMap((address, position) =>
+            tasty.sources
+              .spannedLocation(position)
+              .map(report(PublicPagesProblem.NoStaticPage(RoutePatterns.show(address)), _))
+          )
+
       def tableFindings(pages: List[Term], table: List[TableRoute]): List[Diagnostic] =
         val entries = pages.map(entryOf)
         pages.zip(entries).zipWithIndex.flatMap { case ((page, entry), index) =>
@@ -156,6 +218,7 @@ object PublicPagesRule:
             case Some(readable) =>
               orderProblem(readable, earlierEntries)
                 .orElse(routeProblem(readable, earlierEntries, table))
+                .orElse(viewProblem(readable))
           problem.flatMap(found => tasty.sources.spannedLocation(page.pos).map(report(found, _)))
         }
 
@@ -185,7 +248,12 @@ object PublicPagesRule:
         case Platform.Jvm => Nil
         case Platform.ScalaJs =>
           val table = routeTable
-          declared.flatMap {
+          val staticPages = declared
+            .flatMap((_, pages) => pages.toList.flatten)
+            .flatMap(entryOf)
+            .filter(_.kind == EntryKind.Static)
+            .map(_.address)
+          staticUseFindings(staticPages) ++ declared.flatMap {
             case (_, Some(pages)) => tableFindings(pages, table)
             case (position, None) =>
               tasty.sources

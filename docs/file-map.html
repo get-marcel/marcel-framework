@@ -26,6 +26,7 @@
 <tr><td><code>shared/Queries.scala</code></td><td>ServerQuery and live-query specs (args + result + access)</td></tr>
 <tr><td><code>shared/ContractPolicies.scala</code>, <code>shared/RuleErrors.scala</code>, <code>shared/ContractAccess.scala</code></td><td><em>generated</em> by <code>marcel app scaffold</code> from the AppContract — record kinds and captures, one constant per blocking rule's error code, and the <code>accessPolicy</code>. Never edited by hand</td></tr>
 <tr><td><code>shared/AppPaths.scala</code></td><td>every page's address, shared by the route table and the public pages</td></tr>
+<tr><td><code>js/AppStaticViews.scala</code></td><td>the views of the static pages, which the build writes as HTML once; absent when the app has none</td></tr>
 <tr><td><code>shared/AppPublicPages.scala</code></td><td>the pages people outside the app may find: title, description and image, read by the server (HTML, <code>sitemap.xml</code>, <code>robots.txt</code>) and by the browser tab</td></tr>
 <tr><td><code>shared/repositories/*Repository.scala</code></td><td>pure reads, one file per root aggregate — never writes</td></tr>
 <tr><td><code>jvm/Handlers.scala</code></td><td>command handlers, event handlers, query handlers</td></tr>

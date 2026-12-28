@@ -24,8 +24,13 @@ global.location = new URL('http://app.test/apps/example/auth/reset-password?next
 })().catch((error) => { console.error(error); process.exitCode = 1; });
 """
 
-  private def run(nexts: List[Option[String]], landings: List[(String, Option[String])]): Json =
-    AuthScriptNode.run(
+  private def run(
+      nexts: List[Option[String]],
+      landings: List[(String, Option[String])],
+      signedInPath: String = "/"
+  ): Json =
+    AuthScriptNode.runAt(
+      signedInPath,
       harness,
       Json.obj("nexts" -> nexts.asJson, "landings" -> landings.asJson).noSpaces
     )
@@ -94,6 +99,18 @@ global.location = new URL('http://app.test/apps/example/auth/reset-password?next
         )
       )
     )
+
+  test("a person without a valid next lands where the app opens, even when its root is static"):
+    val result = run(
+      List(None, Some("auth/login"), Some("quadros/123")),
+      List("Active" -> None),
+      signedInPath = "/exercises"
+    ).hcursor
+    assertEquals(
+      result.get[List[String]]("destinations"),
+      Right(List(s"${appRoot}exercises", s"${appRoot}exercises", s"${appRoot}quadros/123"))
+    )
+    assertEquals(result.get[List[String]]("landings"), Right(List(s"${appRoot}exercises")))
 
   test("landing without a next ignores the next in the page's own query"):
     assertEquals(run(Nil, Nil).hcursor.get[String]("withoutNext"), Right(appRoot))
