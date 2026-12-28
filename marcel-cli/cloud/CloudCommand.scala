@@ -2,6 +2,7 @@ package marcel.cli.cloud
 
 import cats.syntax.all.*
 
+import java.nio.file.Path
 import scala.annotation.tailrec
 import scala.concurrent.duration.*
 
@@ -9,6 +10,10 @@ enum CloudCommand:
   case Login, Logout, WhoAmI, TokenList
   case TokenCreate(newToken: NewToken)
   case TokenRevoke(id: CloudTokenId)
+
+  /** Checks everything a deploy needs, before the build, and reserves a new app's name. */
+  case AppPrepare(workspace: Path, name: Option[CloudAppSlug])
+  case AppPublish(workspace: Path, bundle: Path)
 
 final class CloudCommandRunner(
     settings: CloudSettings,
@@ -42,6 +47,82 @@ final class CloudCommandRunner(
       session()
         .flatMap(session => session.client.revoke(id, session.bearer))
         .as(CloudResult.TokenRevoked(id))
+    case CloudCommand.AppPrepare(workspace, name) => prepare(CloudAppStore(workspace), name)
+    case CloudCommand.AppPublish(workspace, bundle) => publish(CloudAppStore(workspace), bundle)
+
+  private def prepare(
+      store: CloudAppStore,
+      name: Option[CloudAppSlug]
+  ): Either[CloudFailure, CloudResult] =
+    for
+      session <- session()
+      saved <- store.read()
+      app <- (saved, name) match
+        case (Some(current), Some(other)) if current != other =>
+          Left(CloudFailure.OtherApp(current, store.file))
+        case (Some(current), _) =>
+          session.client
+            .apps(session.bearer)
+            .ensure(CloudFailure.AppNotFound(current))(_.exists(_.slug == current))
+            .as(current)
+        case (None, Some(newName)) => reserve(session, store, newName)
+        case (None, None) => Left(CloudFailure.AppNameNeeded)
+    yield CloudResult.AppPrepared(app)
+
+  private def reserve(
+      session: Session,
+      store: CloudAppStore,
+      name: CloudAppSlug
+  ): Either[CloudFailure, CloudAppSlug] =
+    session.client.createApp(name, session.bearer) match
+      case Right(app) => store.write(app.slug).as(app.slug)
+      case Left(taken: CloudFailure.AppNameTaken) =>
+        session.client.apps(session.bearer).flatMap { apps =>
+          val isTheirs = apps.exists(_.slug == name)
+          Left(if isTheirs then CloudFailure.AppAlreadyYours(name, store.file) else taken)
+        }
+      case Left(failure) => Left(failure)
+
+  private def publish(
+      store: CloudAppStore,
+      bundleFile: Path
+  ): Either[CloudFailure, CloudResult] =
+    for
+      session <- session()
+      app <- store.read().flatMap(_.toRight(CloudFailure.AppNameNeeded))
+      bundle <- AppBundle.read(bundleFile)
+      access <- session.client.access(session.bearer)
+      password = AdministratorPassword.random()
+      newDeployment = NewDeployment(bundle.description, password)
+      requested <- session.client.requestDeployment(app, newDeployment, session.bearer)
+      id = requested.deployment.id
+      _ = if requested.usesAdministratorOffer then
+        terminal.showAdministrator(access.account.email, password)
+      _ = terminal.showStep(s"sending ${app.value} to Marcel Cloud")
+      _ <- session.client.sendBundle(app, id, bundle, session.bearer)
+      _ = terminal.showStep(s"publishing ${app.value}, which takes a few minutes")
+      url <- awaitDeployment(session, app, id)
+    yield CloudResult.AppPublished(url)
+
+  private def awaitDeployment(
+      session: Session,
+      app: CloudAppSlug,
+      id: DeploymentId
+  ): Either[CloudFailure, String] =
+    @tailrec
+    def poll(remaining: FiniteDuration): Either[CloudFailure, String] =
+      if remaining <= Duration.Zero then Left(CloudFailure.DeploymentUnconfirmed(app))
+      else
+        terminal.pause(DeploymentPoll)
+        session.client.deployment(app, id, session.bearer) match
+          case Right(Deployment(_, url, DeploymentState.Live)) => Right(url)
+          case Right(Deployment(_, _, DeploymentState.Failed(problem))) =>
+            Left(CloudFailure.DeploymentFailed(app, problem))
+          // The deploy goes on without this terminal, so an outage does not end it.
+          case Right(_) | Left(CloudFailure.Unreachable(_, _) | CloudFailure.Unavailable(_)) =>
+            poll(remaining - DeploymentPoll)
+          case Left(failure) => Left(failure)
+    poll(DeploymentLimit)
 
   private def login(): Either[CloudFailure, CloudResult] =
     for
@@ -129,5 +210,7 @@ final class CloudCommandRunner(
 
 object CloudCommandRunner:
   private val SlowDownStep = 5.seconds
+  private val DeploymentPoll = 3.seconds
+  private val DeploymentLimit = 30.minutes
 
   private final case class Session(client: CloudClient, bearer: BearerToken)

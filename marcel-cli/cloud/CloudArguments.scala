@@ -2,6 +2,8 @@ package marcel.cli.cloud
 
 import cats.data.NonEmptyList
 
+import java.nio.file.Path
+
 object CloudArguments:
   val usage = """  marcel login
   marcel logout
@@ -21,7 +23,7 @@ object CloudArguments:
       expiresInDays: Int = DefaultExpiryDays
   )
 
-  /** None when the arguments are not for Marcel Cloud. */
+  /** None when the arguments are not for Marcel Cloud. `cloud` serves only `marcel deploy`. */
   def parse(args: List[String]): Option[Either[String, CloudCommand]] = args match
     case "login" :: rest => Some(withoutOptions(rest, CloudCommand.Login))
     case "logout" :: rest => Some(withoutOptions(rest, CloudCommand.Logout))
@@ -32,7 +34,36 @@ object CloudArguments:
     case "token" :: "revoke" :: _ =>
       Some(Left("marcel token revoke needs the ID that marcel token list shows."))
     case "token" :: "create" :: rest => Some(readToken(rest, TokenOptions()).flatMap(newToken))
+    case "cloud" :: "prepare" :: rest => Some(readApp(rest).map(prepare))
+    case "cloud" :: "publish" :: rest => Some(readApp(rest).flatMap(publish))
     case _ => None
+
+  private final case class AppOptions(
+      workspace: Path = Path.of(""),
+      name: Option[CloudAppSlug] = None,
+      bundle: Option[Path] = None
+  )
+
+  private def prepare(options: AppOptions): CloudCommand =
+    CloudCommand.AppPrepare(options.workspace.toAbsolutePath, options.name)
+
+  private def publish(options: AppOptions): Either[String, CloudCommand] =
+    options.bundle
+      .toRight("marcel cloud publish needs --bundle.")
+      .map(CloudCommand.AppPublish(options.workspace.toAbsolutePath, _))
+
+  private def readApp(
+      remaining: List[String],
+      parsed: AppOptions = AppOptions()
+  ): Either[String, AppOptions] =
+    remaining match
+      case Nil => Right(parsed)
+      case "--workspace" :: path :: tail => readApp(tail, parsed.copy(workspace = Path.of(path)))
+      case "--name" :: name :: tail =>
+        readApp(tail, parsed.copy(name = Some(CloudAppSlug(name))))
+      case "--bundle" :: path :: tail =>
+        readApp(tail, parsed.copy(bundle = Some(Path.of(path))))
+      case flag :: _ => Left(s"Unknown option, or one without a value: $flag")
 
   private def withoutOptions(rest: List[String], command: CloudCommand) =
     rest.headOption.fold(Right(command))(option => Left(s"Unknown option: $option"))

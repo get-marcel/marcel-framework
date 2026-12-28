@@ -24,3 +24,10 @@ object CloudTokenId:
   def apply(text: String): CloudTokenId = text
   extension (id: CloudTokenId) def value: String = id
   given Decoder[CloudTokenId] = Decoder.decodeString
+
+opaque type DeploymentId = String
+
+object DeploymentId:
+  def apply(text: String): DeploymentId = text
+  extension (id: DeploymentId) def value: String = id
+  given Decoder[DeploymentId] = Decoder.decodeString

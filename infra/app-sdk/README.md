@@ -122,10 +122,24 @@ machine on.
 To remove the app and all its data, run `fly apps destroy` and `fly storage destroy`
 with the names in `fly.toml`, then delete that file.
 
+### Host it on Marcel Cloud
+
+```bash
+marcel login
+marcel deploy --to cloud --name my-app
+```
+
+Marcel Cloud is an invite-only prototype that hosts apps, so you need no Fly account.
+Your computer builds the app and sends the result, without the source code. The first
+deploy reserves the name and writes `marcel-cloud.json` in the app's folder. Commit that
+file: after that, `marcel deploy` updates the app.
+
+Your account becomes the app's first administrator, and the first deploy shows its
+password once. The app's machine sleeps when nobody uses it, as on your own Fly account.
+
 ### Sign in to Marcel Cloud
 
-Marcel Cloud is an invite-only prototype. It manages accounts and tokens, and does
-not host apps yet. `MARCEL_CLOUD_URL` says where it is:
+`MARCEL_CLOUD_URL` says where Marcel Cloud is:
 
 ```bash
 export MARCEL_CLOUD_URL=https://cloud.example.com
@@ -149,8 +163,7 @@ with `MARCEL_CLOUD_URL`; it wins over the sign-in. A token lasts 90 days unless
 `--expires` says otherwise.
 
 `--account` makes a token for every app. `--app NAME` makes one that can read and
-publish a single app, whose name must already be registered in your account; no
-`marcel` command registers one yet.
+publish a single app, which must have had its first deploy.
 
 `marcel token list` shows your tokens and `marcel token revoke ID` ends one. Both, and
 `create`, need the browser sign-in: a token cannot make other tokens.

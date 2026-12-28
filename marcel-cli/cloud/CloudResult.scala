@@ -18,6 +18,8 @@ enum CloudResult:
   case TokenCreated(created: CreatedToken)
   case Tokens(tokens: List[TokenSummary], apps: List[CloudApp])
   case TokenRevoked(id: CloudTokenId)
+  case AppPrepared(app: CloudAppSlug)
+  case AppPublished(url: String)
 
   /** The text for standard output. A new token is alone there, so that a script can read it. */
   def output: String = this match
@@ -31,6 +33,8 @@ enum CloudResult:
     case Tokens(Nil, _) => "No tokens."
     case Tokens(tokens, apps) => tokens.map(CloudResult.line(_, apps)).mkString("\n")
     case TokenRevoked(id) => s"Token ${id.value} no longer works."
+    case AppPrepared(app) => s"Marcel Cloud is ready for ${app.value}."
+    case AppPublished(url) => s"Running at $url"
 
   /** Advice for the person, for standard error. */
   def notices: List[String] = this match
@@ -51,7 +55,9 @@ enum CloudResult:
         s"""This token is shown only now. It expires on ${CloudResult.day(created.token.expiresAt)}.
            |Keep it as a secret and set it as MARCEL_TOKEN where you run marcel.""".stripMargin
       )
-    case SignedOut(Revocation.Confirmed) | Identity(_, _) | Tokens(_, _) | TokenRevoked(_) => Nil
+    case SignedOut(Revocation.Confirmed) | Identity(_, _) | Tokens(_, _) | TokenRevoked(_) |
+        AppPrepared(_) | AppPublished(_) =>
+      Nil
 
 object CloudResult:
   private val Minute = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm 'UTC'")

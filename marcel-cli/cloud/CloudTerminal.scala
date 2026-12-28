@@ -5,11 +5,15 @@ import java.net.{InetAddress, UnknownHostException}
 import scala.concurrent.duration.FiniteDuration
 import scala.util.Properties
 
-/** The person's side of a sign-in: their machine, what they see, and the wait for them. */
+/** The person's side of a command: their machine, what they see, and the waits. */
 trait CloudTerminal:
   /** Shown in the browser, so that the person recognizes this machine. */
   def deviceName: String
   def showLogin(login: DeviceLogin, address: CloudAddress): Unit
+  def showStep(text: String): Unit
+
+  /** The only time that the password is shown. */
+  def showAdministrator(email: String, password: AdministratorPassword): Unit
   def pause(duration: FiniteDuration): Unit
 
 /** Writes to standard error, which leaves standard output to the command's result. */
@@ -27,6 +31,14 @@ object SystemCloudTerminal extends CloudTerminal:
                           |Waiting for you to authorize it in the browser.""".stripMargin)
     if login.verificationUriComplete.startsWith(s"${address.value}/") then
       openBrowser(login.verificationUriComplete)
+
+  def showStep(text: String): Unit = System.err.println(s"[deploy] $text")
+
+  def showAdministrator(email: String, password: AdministratorPassword): Unit =
+    System.err.println(
+      s"""When this deploy ends, $email is the app's first administrator.
+         |Password, shown only now, if the app has email sign-in: ${password.value}""".stripMargin
+    )
 
   def pause(duration: FiniteDuration): Unit = Thread.sleep(duration.toMillis)
 

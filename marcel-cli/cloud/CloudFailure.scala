@@ -59,12 +59,60 @@ enum CloudFailure(val exitCode: Int, message: String):
       )
   case AppNotFound(app: CloudAppSlug)
       extends CloudFailure(1, s"Your account has no app named ${app.value}.")
+  case NotAllowed
+      extends CloudFailure(8, "This token may not do that. Use another one, or run: marcel login")
+  case HostingOff extends CloudFailure(1, "This Marcel Cloud does not host apps.")
+  case AppNameNeeded
+      extends CloudFailure(4, "The first deploy to Marcel Cloud needs --name, the app's address.")
+  case AppNameTaken(app: CloudAppSlug)
+      extends CloudFailure(1, s"The name ${app.value} is taken. Choose another --name.")
+  case AppAlreadyYours(app: CloudAppSlug, file: Path)
+      extends CloudFailure(
+        1,
+        s"You already have an app named ${app.value}. If it is the one in this folder, put " +
+          s"""{"app": "${app.value}"} in $file. If not, choose another --name."""
+      )
+  case OtherApp(current: CloudAppSlug, file: Path)
+      extends CloudFailure(4, s"$file says this app is ${current.value}. Leave out --name.")
+  case BadAppFile(file: Path)
+      extends CloudFailure(4, s"""$file must hold {"app": "NAME"} and nothing else.""")
+  case InaccessibleAppFile(file: Path, detail: String)
+      extends CloudFailure(1, s"Cannot use $file: $detail")
+  case UnreadableBundle(file: Path, detail: String)
+      extends CloudFailure(1, s"Cannot read the built app in $file: $detail")
+  case DeploymentRunning(app: CloudAppSlug)
+      extends CloudFailure(
+        1,
+        s"Another deploy of ${app.value} is running. Try again when it ends."
+      )
+  case DeploymentUnconfirmed(app: CloudAppSlug)
+      extends CloudFailure(
+        1,
+        s"Marcel Cloud did not say how the deploy of ${app.value} ended. Open the app to see, " +
+          "or deploy again."
+      )
+  case DeploymentFailed(app: CloudAppSlug, problem: DeploymentProblem)
+      extends CloudFailure(1, CloudFailure.explaining(app, problem))
   case TokenNotFound(id: CloudTokenId)
       extends CloudFailure(1, s"Your account has no token ${id.value}. See: marcel token list")
 
   override def toString: String = message
 
 object CloudFailure:
+  private def explaining(app: CloudAppSlug, problem: DeploymentProblem): String =
+    val summary = problem.code match
+      case "SUPERSEDED" => s"A newer deploy of ${app.value} replaced this one."
+      case "INTERRUPTED" => "Marcel Cloud restarted during the deploy. Deploy again."
+      case "BUNDLE_DAMAGED" => "The app did not arrive whole. Deploy again."
+      case "BUNDLE_REFUSED" => "Marcel Cloud refused the built app."
+      case "SETUP_FAILED" => s"Marcel Cloud could not prepare a place for ${app.value}."
+      case "PUBLISH_FAILED" => s"${app.value} could not be built or started."
+      case "APP_SILENT" => s"${app.value} was published, but does not answer."
+      case "ADMINISTRATOR_FAILED" =>
+        s"${app.value} is running, but its first administrator may not exist. Deploy again."
+      case code => s"The deploy of ${app.value} failed ($code)."
+    if problem.detail.isEmpty then summary else s"$summary\n${problem.detail}"
+
   private def replacing(source: TokenSource): String = source match
     case TokenSource.Environment =>
       "MARCEL_TOKEN is invalid, expired or revoked. Set a new token, or unset it and run: " +
