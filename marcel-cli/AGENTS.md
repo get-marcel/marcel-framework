@@ -482,8 +482,8 @@ format.
 `./marcel` runs `java -jar "$MARCEL_CLI_JAR"` when that assembly is readable, else builds the
 `marcelCli` sbt project and runs it on its classpath. In the archive that
 `infra/app-sdk/build-sdk.sh` packs, it always runs the packed assembly. Where `infra/app-sdk/`
-exists, it also owns `marcel new`, `marcel build` and `marcel scala-cli`, which the jar does not
-know, and it checks the machine for `marcel dev`. In that archive every `scala-cli` it or its scripts
+exists, it also owns `marcel new`, `marcel build`, `marcel deploy` and `marcel scala-cli`, which the
+jar does not know, and it checks the machine for `marcel dev`. In that archive every `scala-cli` it or its scripts
 call is the pinned one that `infra/app-sdk/bin/scala-cli` downloads. Three scripts own the build:
 
 - `ensure-framework-jar.sh` packages `framework/{shared,jvm}` into

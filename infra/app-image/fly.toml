@@ -1,0 +1,37 @@
+# Yours to edit and commit.
+app = "@APP@"
+primary_region = "@REGION@"
+kill_signal = "SIGTERM"
+kill_timeout = 30
+
+[env]
+  MARCEL_APP_NAME = "@APP@"
+  MARCEL_APP_ID = "@APP@"
+  MARCEL_APP_PUBLIC_URL = "https://@APP@.fly.dev/"
+  MARCEL_S3_EVENT_LOG_BUCKET = "@BUCKET@"
+  MARCEL_S3_FILE_STORAGE_BUCKET = "@BUCKET@"
+  MARCEL_S3_FILE_STORAGE_KEY_PREFIX = "files/"
+  MARCEL_TRUSTED_PROXY_HOPS = "2" # Fly appends its own address
+  AWS_REGION = "auto"
+
+# For crons on time: auto_stop_machines = "off", min_machines_running = 1.
+[http_service]
+  internal_port = 8080
+  force_https = true
+  auto_stop_machines = "suspend"
+  auto_start_machines = true
+  min_machines_running = 0
+
+  [[http_service.checks]]
+    method = "GET"
+    path = "/"
+    interval = "15s"
+    timeout = "5s"
+    grace_period = "60s"
+
+[[restart]]
+  policy = "always"
+
+[[vm]]
+  size = "shared-cpu-1x"
+  memory = "1gb"

@@ -90,56 +90,20 @@ disk is disposable. The bucket must support conditional writes (`If-Match`,
 
 ## Fly.io
 
-This uses one always-on Machine in Ashburn (`iad`) and a Tigris bucket. The
-bucket needs a Fly organization on the pay-as-you-go plan, and the first one
-asks you to accept Tigris's terms.
+`marcel deploy`, described in `infra/app-sdk/README.md`, does everything in this
+section. It uses one Machine, suspended while no connection is open, and a Tigris
+bucket. The bucket needs a Fly organization on the pay-as-you-go plan, and the first
+one asks you to accept Tigris's terms.
 
-A blank app with sign-up ran this way on December 25, 2026. It used about
-250 MB for Java, and kept its data through a restart, a deploy and a SIGKILL.
+A blank app with sign-up ran on an always-on Machine on December 25, 2026. It used
+about 250 MB for Java, and kept its data through a restart, a deploy and a SIGKILL.
 
 Files people upload go to the same bucket, under `files/`, and survive a
 restart. **A file's address asks for no login:** it holds a random id, and
 anyone who has the link opens the file.
 
-Save as `fly.toml` in `<outdir>`, beside a copy of the `Dockerfile`:
-
-```toml
-app = "my-app"
-primary_region = "iad"
-kill_signal = "SIGTERM"
-kill_timeout = 30
-
-[env]
-  MARCEL_APP_NAME = "my-app"
-  MARCEL_APP_ID = "my-app"
-  MARCEL_APP_PUBLIC_URL = "https://my-app.fly.dev/"
-  MARCEL_S3_EVENT_LOG_BUCKET = "my-app-data"
-  MARCEL_S3_FILE_STORAGE_BUCKET = "my-app-data"
-  MARCEL_S3_FILE_STORAGE_KEY_PREFIX = "files/"
-  MARCEL_TRUSTED_PROXY_HOPS = "2" # Fly appends its own address
-  AWS_REGION = "auto"
-
-[http_service]
-  internal_port = 8080
-  force_https = true
-  auto_stop_machines = "off"
-  auto_start_machines = true
-  min_machines_running = 1
-
-  [[http_service.checks]]
-    method = "GET"
-    path = "/"
-    interval = "15s"
-    timeout = "5s"
-    grace_period = "60s"
-
-[[restart]]
-  policy = "always"
-
-[[vm]]
-  size = "shared-cpu-1x"
-  memory = "1gb"
-```
+To do it by hand, copy [`fly.toml`](fly.toml) to `<outdir>`, beside a copy of the
+`Dockerfile`, and replace `@APP@`, `@REGION@` and `@BUCKET@`:
 
 ```bash
 cd <outdir>
@@ -165,6 +129,8 @@ strong wherever the Machine runs, so two writers can never both win the lease.
 Keep the default `rolling` deploy strategy. References:
 [configuration](https://docs.fly.io/reference/configuration),
 [availability](https://docs.fly.io/apps/app-availability),
+[when a Machine sleeps](https://docs.fly.io/reference/fly-proxy-autostop-autostart),
+[what suspending keeps](https://docs.fly.io/reference/suspend-resume),
 [Tigris](https://docs.fly.io/tigris),
 [bucket consistency](https://www.tigrisdata.com/docs/objects/consistency/),
 [bucket location](https://www.tigrisdata.com/docs/cli/buckets/set-locations/),
