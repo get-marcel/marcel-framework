@@ -78,7 +78,6 @@ private[marcel] object EntityTableReader:
     def undecoded: List[(Ref, EntityInstance)] =
       rows(RowQuery(s"$selectRows WHERE ${EntityTable.UndecodedColumn} = 1", Nil))
 
-    /** Two rows with the same values in the fields of `key`. */
     def sharing(key: UniqueKey): Option[(Ref, Ref)] =
       val column = EntityTable.quoted(table.uniqueColumn(key))
       select(

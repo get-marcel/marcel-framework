@@ -235,10 +235,12 @@ Application state has one canonical logical source: the append-only event histor
   disposable copy of the state the runtime publishes. That state includes the events boot itself
   wrote, which S3 holds only after promotion; every later commit reaches its tables after S3 holds
   it. Boot goes on from the tables' position in the log. It rebuilds them from the start of the log
-  when another build wrote them, since an edited migration or codec reads the same log differently,
-  when the log lacks their position, or when they refuse an event; the boot log says why. Logged
-  rows of an entity without a table (one removed from the schema, or an `@ephemeral` one that a
-  migration wrote) are kept beside the tables, so that a boot from the tables equals a full replay.
+  when their stamp names another class path, schema or set of migrations, any of which can read the
+  same log differently, when it cannot fingerprint its own class path, when the log lacks their
+  position, or when they fail; the boot log says why. A log that cannot be projected stops boot and
+  leaves them. Logged rows of an entity without a table (one removed from the schema, or an
+  `@ephemeral` one that a migration wrote) are kept beside the tables, so that a boot from the
+  tables equals a full replay.
   A failed write stops the writer. A runtime without S3 and with a short log compares its tables
   with the log on close, and clears them and fails when they differ.
 - **Rows out of memory:** an app entity's rows in a runtime's `RawDb` are a `TableRows`, which

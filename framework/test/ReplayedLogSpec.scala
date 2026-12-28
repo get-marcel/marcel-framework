@@ -49,7 +49,7 @@ class ReplayedLogSpec extends CatsEffectSuite:
       events: List[Event],
       defs: Map[EntityName, EntityDef[?]] = defs
   ): IO[ReplayedLog] =
-    val tables = EntityTables.of(defs.values.toList, Right(BuildFingerprint("test")))
+    val tables = EntityTables.of(defs.values.toList, Nil, Right(BuildFingerprint("test")))
     for
       path <- IO(JFiles.createTempFile("replayed-log-spec-", ".db"))
       _ <- EventStore.appendTo(path)(events)
@@ -88,7 +88,7 @@ class ReplayedLogSpec extends CatsEffectSuite:
       fromLogStart(Projection.projectAll(events, defs), EventId("renamed"), events.size)
     )
 
-  test("a value whose decoder throws stops no replay that replaces it on a later page"):
+  test("a value whose decoder throws stops no replay that replaces it after it was saved"):
     val decodedName = Decoder[String].at("name").map(name => Json.fromInt(name.toInt))
     val throwing = EntityDef[Json](entity, Map("name" -> FieldDef.Str(required = true)))(using
       decodedName,
@@ -103,10 +103,10 @@ class ReplayedLogSpec extends CatsEffectSuite:
       Version(1),
       None
     )
-    val pageBetween = List.tabulate(EventStore.ReplayPageSize)(index =>
-      Event.EntityDeleted(envelope(s"gone-$index"), entity, Ref("gone"), Version(1))
+    val rowsBetween = List.tabulate(ReplayedLog.RowsPerSave)(index =>
+      Event.EntityDeleted(envelope(s"gone-$index"), entity, Ref(s"gone-$index"), Version(1))
     )
-    val events = old :: pageBetween ::: List(fixed)
+    val events = old :: rowsBetween ::: List(fixed)
     replay(events, Map(entity -> throwing)).assertEquals(
       fromLogStart(Projection.projectAll(events, defs), EventId("fixed"), events.size)
     )

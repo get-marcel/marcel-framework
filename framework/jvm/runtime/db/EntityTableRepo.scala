@@ -41,10 +41,10 @@ private[marcel] trait EntityTableRepo:
   def compare(state: CommittedState): IO[EntityTableRepo.Comparison]
 
 private[marcel] object EntityTableRepo:
-  /** Why nothing says that this build computed what the tables hold. */
+  /** Why nothing says that this code computed what the tables hold. */
   enum Unusable:
     case UnknownBuild(cause: BuildFingerprint.Unavailable)
-    case Missing, FromAnotherBuild
+    case Missing, FromOtherCode
     case Unreadable(error: Throwable)
 
   enum Comparison:
@@ -65,7 +65,7 @@ private[marcel] object EntityTableRepo:
   // Removed entities, and @ephemeral ones the log holds events of.
   private val WithoutTable = "rows_without_table"
 
-  private final case class Position(stamp: Option[String], cursor: EventId)
+  private final case class Position(stamp: Option[EntityTables.Stamp], cursor: EventId)
 
   /** `connection` has autocommit off, and `writes` guards the store's writers. */
   def over(
@@ -73,14 +73,16 @@ private[marcel] object EntityTableRepo:
       connection: Connection,
       writes: Mutex[IO]
   ): EntityTableRepo = new EntityTableRepo:
-    private val stamp = tables.build.toOption.map(_.text)
+    private val stamp = tables.stamp.toOption
 
-    def position: IO[Either[Unusable, EventId]] = tables.build match
+    private val stampText = stamp.map(_.text).orNull
+
+    def position: IO[Either[Unusable, EventId]] = tables.stamp match
       case Left(cause) => IO.pure(Left(Unusable.UnknownBuild(cause)))
       case Right(_) =>
         transaction {
           storedPosition() match
-            case Some(stored) if stored.stamp != stamp => Left(Unusable.FromAnotherBuild)
+            case Some(stored) if stored.stamp != stamp => Left(Unusable.FromOtherCode)
             case Some(stored) if areAllPresent() => Right(stored.cursor)
             case Some(_) | None => Left(Unusable.Missing)
         }.handleError(error => Left(Unusable.Unreadable(error)))
@@ -103,7 +105,7 @@ private[marcel] object EntityTableRepo:
         execute(s"CREATE TABLE $PositionTable (stamp TEXT, cursor TEXT NOT NULL)")
         Using.resource(connection.prepareStatement(s"INSERT INTO $PositionTable VALUES (?, ?)")) {
           insert =>
-            insert.setString(1, stamp.orNull)
+            insert.setString(1, stampText)
             insert.setString(2, EventId.logStart.value)
             insert.executeUpdate(): Unit
         }
@@ -174,7 +176,9 @@ private[marcel] object EntityTableRepo:
         select(s"SELECT 1 FROM sqlite_schema WHERE name = '$PositionTable'")(_.hasNext)
       if isWritten then
         select(s"SELECT stamp, cursor FROM $PositionTable")(
-          _.map(row => Position(Option(row.getString(1)), EventId(row.getString(2)))).nextOption()
+          _.map(row =>
+            Position(Option(row.getString(1)).map(EntityTables.Stamp(_)), EventId(row.getString(2)))
+          ).nextOption()
         )
       else None
 
@@ -234,7 +238,7 @@ private[marcel] object EntityTableRepo:
       val movedCount = Using.resource(connection.prepareStatement(sql)) { update =>
         update.setString(1, to.value)
         update.setString(2, from.value)
-        update.setString(3, stamp.orNull)
+        update.setString(3, stampText)
         update.executeUpdate()
       }
       if movedCount != 1 then

@@ -6,7 +6,8 @@ import marcel.runtime.db.BuildFingerprint.Unavailable
 import munit.FunSuite
 
 import java.net.{URI, URL}
-import java.nio.file.{Files, Path}
+import java.nio.file.attribute.FileTime
+import java.nio.file.{Files, Path, StandardCopyOption}
 import java.time.Instant
 import java.util.jar.{Attributes, JarOutputStream, Manifest}
 import scala.util.Using
@@ -78,12 +79,35 @@ class BuildFingerprintSpec extends FunSuite:
     )
     assertEquals(
       ofProcess(classes, urlOf(classes), startedAt = before),
-      Left(Unavailable.ChangedSinceStart(classes.resolve("A.class")))
+      Left(Unavailable.ChangedSinceStart(classes))
     )
     assertEquals(
       List(None, urlOf(directory())).map(ofProcess(classes, _)),
       List.fill(2)(Left(Unavailable.ClassesNotOnClassPath))
     )
+
+  test("an old file or link that arrives after the start is a change"):
+    val old = FileTime.from(Instant.now.minusSeconds(600))
+    val classes = directory("A.class" -> "1")
+    val release = directory("A.class" -> "2")
+    val replacement = release.resolve("A.class")
+    List(replacement, release, classes).foreach(Files.setLastModifiedTime(_, old))
+    val app = directory().resolve("app")
+    Files.createSymbolicLink(app, classes)
+    // The change time has the resolution of the kernel's clock.
+    Thread.sleep(50)
+    val startedAt = Instant.now
+    Thread.sleep(50)
+    assert(ofProcess(classes, urlOf(classes), startedAt).isRight)
+    Files.delete(app)
+    Files.createSymbolicLink(app, classes)
+    assertEquals(
+      List(app, app.resolve("A.class")).map(entry => ofProcess(entry, urlOf(entry), startedAt)),
+      List.fill(2)(Left(Unavailable.ChangedSinceStart(app)))
+    )
+    Files.move(replacement, classes.resolve("A.class"), StandardCopyOption.REPLACE_EXISTING)
+    Files.setLastModifiedTime(classes, old)
+    assert(ofProcess(classes, urlOf(classes), startedAt).isLeft)
 
   test("a class path that is not all readable files gives no fingerprint"):
     val jar = jarNaming(directory(), "https://example.com/remote.jar")

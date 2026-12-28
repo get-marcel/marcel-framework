@@ -1391,18 +1391,24 @@ object Runtime:
       IO.whenA(later.isEmpty)(
         ReplayedLog
           .inMemoryAt(published, defs, migrations, store)
-          .flatMap(entityTables.compare)
-          .flatMap {
-            case EntityTableRepo.Comparison.Equal => IO.unit
-            // A canceled publication leaves a recorded commit ahead.
-            case EntityTableRepo.Comparison.AtAnotherPosition(Some(cursor))
-                if cursor.value > published.value =>
-              IO.unit
-            case comparison =>
-              entityTables.clear *> IO.raiseError(
-                IllegalStateException(s"the tables disagree with the log: $comparison")
+          .flatMap(state =>
+            entityTables
+              .compare(state)
+              .flatMap {
+                case EntityTableRepo.Comparison.Equal => IO.unit
+                // A canceled publication leaves a recorded commit ahead.
+                case EntityTableRepo.Comparison.AtAnotherPosition(Some(cursor))
+                    if cursor.value > published.value =>
+                  IO.unit
+                case comparison =>
+                  IO.raiseError(
+                    IllegalStateException(s"the tables disagree with the log: $comparison")
+                  )
+              }
+              .handleErrorWith(error =>
+                entityTables.clear.handleError(error.addSuppressed) *> IO.raiseError(error)
               )
-          }
+          )
       )
     }
 
@@ -1607,7 +1613,7 @@ object Runtime:
         )
       )
       replayT0 <- Resource.eval(IO.monotonic)
-      tables = EntityTables.of(mergedEntities, build)
+      tables = EntityTables.of(mergedEntities, opts.migrations, build)
       entityTables = store.entityTables(tables)
       storedEntities = StoredEntities(tables, store.tableReads)
       replayed <- Resource.eval(
@@ -1673,12 +1679,20 @@ object Runtime:
             .map(msg => new RuntimeException(s"boot: $msg"))
         )
       )
-      unsaved <- Resource.eval(
+      unsavedState <- Resource.eval(
         reconcileBootWork(migrated, defs, registry, opts, work, transactionClock, writer)
       )
       bootEvents <- Resource.eval(bootWrites(replayed.state.cursor, store))
       reconciled <- Resource.eval(
-        ReplayedLog.save(replayed.state, unsaved, bootEvents, entityTables, storedEntities)
+        ReplayedLog.save(
+          ReplayedLog.Unsaved(
+            replayed.state.cursor,
+            unsavedState,
+            bootEvents.flatMap(Projection.changedRows).toSet
+          ),
+          entityTables,
+          storedEntities
+        )
       )
       _ <- Resource.eval(
         IO.fromEither(
@@ -1726,7 +1740,6 @@ object Runtime:
       booted = reconciled.copy(
         log = Some(EventStoreLog(writer, registry, historyDispatcher))
       )
-      _ <- Resource.eval(IO(EntityRows.forgetRowsInMemory()))
       stateRef <- Resource.eval(CatsRef.of[IO, CommittedState](booted))
       durableCursor <- Resource.eval(CatsRef.of[IO, EventId](reconciled.cursor))
       initialActiveJobs <- Resource.eval(

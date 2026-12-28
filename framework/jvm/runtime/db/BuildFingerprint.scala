@@ -7,7 +7,7 @@ import java.io.{File, OutputStream}
 import java.lang.management.ManagementFactory
 import java.net.URL
 import java.nio.file.attribute.FileTime
-import java.nio.file.{FileVisitOption, Files, Path}
+import java.nio.file.{FileVisitOption, Files, LinkOption, Path}
 import java.security.{DigestInputStream, MessageDigest}
 import java.time.Instant
 import java.util.HexFormat
@@ -16,28 +16,26 @@ import java.util.zip.ZipException
 import scala.jdk.CollectionConverters.*
 import scala.util.Using
 
-/** Differs between two builds of an app when anything on their class path differs, so what one
-  * build computed from the log holds for another with the same fingerprint.
-  */
+/** Differs between two builds of an app when anything on their class path differs. */
 private[marcel] final case class BuildFingerprint(text: String)
 
 private[marcel] object BuildFingerprint:
   /** Why nothing tells one build of the running app from another. */
   enum Unavailable:
     case ClassesNotOnClassPath
-    case ChangedSinceStart(file: Path)
+    case ChangedSinceStart(path: Path)
     case Unreadable(error: Throwable)
 
-  val ofRunningApp: IO[Either[Unavailable, BuildFingerprint]] = IO.blocking(running)
+  val ofRunningApp: IO[Either[Unavailable, BuildFingerprint]] = IO.blocking(ofThisProcess)
 
   // The class path of a process never changes, and hashing it reads every file.
-  private lazy val running: Either[Unavailable, BuildFingerprint] =
+  private lazy val ofThisProcess: Either[Unavailable, BuildFingerprint] =
     val entries = System.getProperty("java.class.path").split(File.pathSeparator).toList
     val startedAt = Instant.ofEpochMilli(ManagementFactory.getRuntimeMXBean.getStartTime)
     val source = Option(getClass.getProtectionDomain.getCodeSource)
     ofClassPath(entries, startedAt, source.flatMap(code => Option(code.getLocation)))
 
-  /** The fingerprint of a process that began at `startedAt` and runs classes from `source`. */
+  /** Left unless `source` is on the class path and nothing on it changed after `startedAt`. */
   private[marcel] def ofClassPath(
       entries: List[String],
       startedAt: Instant,
@@ -52,8 +50,8 @@ private[marcel] object BuildFingerprint:
         else
           val fingerprint = of(classPath)
           classPath
-            .flatMap(filesBelow)
-            .find(Files.getLastModifiedTime(_).compareTo(FileTime.from(startedAt)) > 0)
+            .flatMap(entry => linksTo(entry) ++ pathsBelow(entry).flatMap(withTarget))
+            .find(changedAt(_).toInstant.isAfter(startedAt))
             .map(Unavailable.ChangedSinceStart(_))
             .toLeft(fingerprint)
       }
@@ -78,19 +76,43 @@ private[marcel] object BuildFingerprint:
     BuildFingerprint(HexFormat.of.formatHex(digest.digest()))
 
   private def filesBelow(entry: Path): List[Path] =
-    val found =
+    pathsBelow(entry).filterNot(Files.isDirectory(_))
+
+  /** `entry` and everything in it, links followed. */
+  private def pathsBelow(entry: Path): List[Path] =
+    val paths =
       if !Files.isDirectory(entry) then List(entry)
       else
         Using.resource(Files.walk(entry, FileVisitOption.FOLLOW_LINKS))(
           _.iterator.asScala.toList.sortBy(_.toString)
         )
     // The JVM also skips an entry that does not exist.
-    found.filterNot(file => Files.isDirectory(file) || Files.notExists(file))
+    paths.filterNot(Files.notExists(_))
+
+  private def linksTo(entry: Path): List[Path] =
+    Iterator
+      .iterate(entry.getParent)(_.getParent)
+      .takeWhile(_ != null)
+      .filter(Files.isSymbolicLink)
+      .toList
+
+  private def withTarget(path: Path): List[Path] =
+    if Files.isSymbolicLink(path) then List(path, path.toRealPath()) else List(path)
+
+  // A file that was moved or copied here can keep its modification time.
+  private def changedAt(path: Path): FileTime =
+    val times = "lastModifiedTime" ::
+      Option
+        .when(path.getFileSystem.supportedFileAttributeViews.contains("unix"))("unix:ctime")
+        .toList
+    times
+      .map(Files.getAttribute(path, _, LinkOption.NOFOLLOW_LINKS))
+      .collect { case time: FileTime => time }
+      .max
 
   private def isSameFile(entry: Path, source: Path): Boolean =
     Files.exists(entry) && entry.toRealPath() == source
 
-  /** `entries` and the jars their manifests add to the class path. */
   private[marcel] def withManifestEntries(entries: List[Path]): List[Path] =
     def visit(pending: List[Path], found: Vector[Path]): List[Path] = pending match
       case Nil => found.toList

@@ -23,6 +23,8 @@ private[marcel] trait IndexedRows extends Map[Ref, EntityInstance]:
   /** The rows that do not decode, as [[encodedInstance]] tells. Boot refuses a state with any. */
   def undecoded: List[(Ref, EntityInstance)]
 
+  def decodedCount: Int
+
   /** Two rows that hold the same values in the fields of `key`. Without an index over exactly these
     * rows, it is the result of `visitAll`.
     */

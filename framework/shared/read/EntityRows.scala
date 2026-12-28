@@ -21,7 +21,7 @@ private[marcel] object EntityRows:
         )
 
   def count(definition: EntityDef[?], rows: Map[Ref, EntityInstance]): Int = rows match
-    case indexed: IndexedRows => indexed.size - indexed.undecoded.size
+    case indexed: IndexedRows => indexed.decodedCount
     case _ => all(definition, rows).size
 
   def meeting[A](
@@ -76,7 +76,6 @@ private[marcel] object EntityRows:
     case indexed: IndexedRows => indexed.holding(key, values)
     case _ => rows
 
-  /** The rows that do not decode, and why. */
   def undecodable[A](
       definition: EntityDef[A],
       rows: Map[Ref, EntityInstance]
@@ -101,12 +100,6 @@ private[marcel] object EntityRows:
     rows match
       case indexed: IndexedRows => indexed.sharing(key)(visitAll)
       case _ => visitAll
-
-  /** Drops what was computed from rows in memory, for when a table replaces them. */
-  def forgetRowsInMemory(): Unit =
-    DecodedAllCache.clear()
-    DecodedByRefCache.clear()
-    ReverseRefIndex.clear()
 
   private def decodeSorted[A](
       definition: EntityDef[A],

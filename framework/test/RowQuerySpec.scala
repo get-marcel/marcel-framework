@@ -94,7 +94,7 @@ class RowQuerySpec extends FunSuite:
         Ref(row.hcursor.get[String]("id").fold(throw _, identity)) -> row.asObject.get.toMap
       }.toMap
       val state = CommittedState(Map(task.name -> stored), EventId("last"), None)
-      val tables = EntityTables.of(List(task), Right(BuildFingerprint("test")))
+      val tables = EntityTables.of(List(task), Nil, Right(BuildFingerprint("test")))
       Mutex[IO]
         .map(EntityTableRepo.over(tables, connection, _))
         .flatMap(fillTables(_, state))

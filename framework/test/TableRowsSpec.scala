@@ -26,7 +26,7 @@ class TableRowsSpec extends CatsEffectSuite:
 
   private val note = MarcelEntity.of[Note]
   private val tables =
-    EntityTables.of(marcel.entity.Schema.entitiesOf[Schema], Right(BuildFingerprint("test")))
+    EntityTables.of(marcel.entity.Schema.entitiesOf[Schema], Nil, Right(BuildFingerprint("test")))
 
   private def rowOf(ref: Ref, text: String, email: Option[String], parent: Option[String]) =
     ref -> Map(
@@ -301,13 +301,6 @@ class TableRowsSpec extends CatsEffectSuite:
         assert(stored.all(note) eq decoded)
     }
 
-  test("rows in memory are decoded again once they were forgotten"):
-    val inMemory: RawDb = Map(note.name -> Map(rowOf(counted, "text-0", None, None)))
-    val decoded = inMemory.all(note)
-    assert(inMemory.all(note) eq decoded)
-    EntityRows.forgetRowsInMemory()
-    assert(inMemory.all(note) ne decoded)
-
   test("a commit whose rows left their table is refused by the name of its entity"):
     EventStore.open(Files.createTempFile("table-rows-", ".db")).use { store =>
       IO {
@@ -354,7 +347,7 @@ class TableRowsSpec extends CatsEffectSuite:
         assertEquals(sharing(stored.removed(Ref("second"))), None)
     }
 
-  test("rows that point at a target are found without a read for each of them"):
+  test("rows are counted once, and those that point at a target are found without a read for each"):
     EventStore.open(Files.createTempFile("table-rows-", ".db")).use { store =>
       val target = Ref("note-0000")
       val rows = (0 until 1_200)
@@ -375,6 +368,8 @@ class TableRowsSpec extends CatsEffectSuite:
         val stored = StoredEntities(tables, countedReads).reopen(first)
         val changed =
           stored.updated(note.name, stored(note.name) + rowOf(target, "changed", None, None))
+        assertEquals(EntityRows.count(note, stored(note.name)), 1_200)
+        assertEquals(countingReads(EntityRows.count(note, stored(note.name))), (1_200, 0))
         assertEquals(
           countingReads(sliceOf(stored, target.value).rowsOrEmpty.size),
           (40, 1)
@@ -404,7 +399,7 @@ class TableRowsSpec extends CatsEffectSuite:
         Map("row" -> FieldDef.Num(required = true, NumberKind.Decimal)),
         uniqueness = List(UniqueKey(List("row")))
       )
-      val seats = EntityTables.of(List(seat), Right(BuildFingerprint("test")))
+      val seats = EntityTables.of(List(seat), Nil, Right(BuildFingerprint("test")))
       val rows: RawDb = Map(seat.name -> Map(Ref("first") -> Map("row" -> Json.fromInt(1))))
       def created(row: Double) = Event.EntityCreated(
         EventEnvelope(EventId("new"), Instant.EPOCH, TxnId("new"), None),
