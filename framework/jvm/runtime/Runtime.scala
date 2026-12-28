@@ -4219,17 +4219,18 @@ object Runtime:
     db.trackedJobs.ofType(BuiltInJobTypes.CronExecution).pending.filter(_.groupKey.nonEmpty)
 
   private def dropDuplicatePublicCronDrafts(drafts: List[EventDraft], db: RawDb): List[EventDraft] =
-    val activeGroups = activeCronJobs(db).map(_.groupKey).toSet
+    drafts.filterNot {
+      case EventDraft.CronScheduled(_, _, _, _, groupKey, _) => hasActiveCron(db, groupKey)
+      case EventDraft.CronScheduledAfter(_, _, _, _, groupKey, _) => hasActiveCron(db, groupKey)
+      case _ => false
+    }
 
-    if activeGroups.isEmpty then drafts
-    else
-      drafts.filterNot {
-        case EventDraft.CronScheduled(_, _, _, _, groupKey, _) if activeGroups(groupKey) =>
-          true
-        case EventDraft.CronScheduledAfter(_, _, _, _, groupKey, _) if activeGroups(groupKey) =>
-          true
-        case _ => false
-      }
+  private def hasActiveCron(db: RawDb, groupKey: String): Boolean =
+    groupKey.nonEmpty && db.trackedJobs
+      .ofType(BuiltInJobTypes.CronExecution)
+      .forGroup(groupKey)
+      .pending
+      .nonEmpty
 
   private def validateAppCronKeys(crons: List[marcel.jobs.AppCron]): IO[Unit] =
     val duplicates = crons.groupBy(_.key).collect { case (key, rows) if rows.size > 1 => key }

@@ -1,5 +1,6 @@
 package marcel.runtime.db
 
+import marcel.appaccess.MembershipKey
 import marcel.auth.ExternalIdentity
 import marcel.core.*
 import marcel.effects.TrackedEffectKey
@@ -50,6 +51,7 @@ private[marcel] object EntityTables:
       TrackedJobKey.lookup,
       TrackedEffectKey.lookup,
       UserKey.lookup,
+      MembershipKey.lookup,
       ExternalIdentity.lookup
     )
 

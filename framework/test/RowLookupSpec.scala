@@ -1,5 +1,6 @@
 package marcel.test
 
+import marcel.appaccess.*
 import marcel.async.*
 import marcel.auth.{ExternalIdentity, UserCredential, UserCredentials}
 import marcel.core.*
@@ -27,9 +28,15 @@ class RowLookupSpec extends CatsEffectSuite:
   private val effect = MarcelEntity.of[TrackedEffect]
   private val user = MarcelEntity.of[User]
   private val credential = MarcelEntity.of[UserCredential]
+  private val membership = MarcelEntity.of[AppMembership]
 
   private val tables =
-    EntityTables.of(List(job, effect, user, credential), Nil, Nil, Right(BuildFingerprint("test")))
+    EntityTables.of(
+      List(job, effect, user, credential, membership),
+      Nil,
+      Nil,
+      Right(BuildFingerprint("test"))
+    )
 
   private def jobRow(
       id: String,
@@ -77,7 +84,11 @@ class RowLookupSpec extends CatsEffectSuite:
     TrackedJobKey.Pending,
     TrackedJobKey.InGroup("group-report"),
     TrackedJobKey.About(rowA),
-    TrackedJobKey.TimerOf(rowA)
+    TrackedJobKey.TimerOf(rowA),
+    TrackedJobKey.PendingAnd(TrackedJobKey.OfType("report")),
+    TrackedJobKey.PendingAnd(TrackedJobKey.InGroup("group-report")),
+    TrackedJobKey.PendingAnd(TrackedJobKey.About(rowA)),
+    TrackedJobKey.PendingAnd(TrackedJobKey.About(Ref("b")))
   )
 
   private def refsFound(rows: Map[Ref, EntityInstance]): List[List[String]] =
@@ -97,7 +108,11 @@ class RowLookupSpec extends CatsEffectSuite:
       List("j1", "j4"),
       List("j1", "j2"),
       List("j1", "j3"),
-      List("j3")
+      List("j3"),
+      List("j1"),
+      List("j1"),
+      List("j1"),
+      List("j1", "j4")
     )
     assertEquals(refsFound(jobs), expected)
     withRows(Map(job.name -> jobs))(stored => assertEquals(refsFound(stored(job.name)), expected))
@@ -109,6 +124,37 @@ class RowLookupSpec extends CatsEffectSuite:
         .removed(Ref("j3"))
       assertEquals(refsFound(changed), refsFound(changed.iterator.toMap))
       assertEquals(refsFound(changed).take(3), List(List("j2"), List("j4"), List("j1")))
+    }
+
+  test("a job that ends is found by none of its pending keys, and by its others as before"):
+    val ended = jobs.updated(Ref("j1"), jobRow("j1", "report", done, List(rowA, Ref("b")))._2)
+    val expected = List(
+      List("j1", "j2"),
+      List("j3", "j4"),
+      Nil,
+      List("j4"),
+      List("j1", "j2"),
+      List("j1", "j3"),
+      List("j3"),
+      Nil,
+      Nil,
+      Nil,
+      List("j4")
+    )
+    EventStore.open(Files.createTempFile("row-lookup-", ".db")).use { store =>
+      val repo = store.entityTables(tables)
+      val before = CommittedState(Map(job.name -> jobs), EventId("0"), None)
+      val after = CommittedState(Map(job.name -> ended), EventId("1"), None)
+      def stored = StoredEntities(tables, store.tableReads).open()(job.name)
+      for
+        _ <- fillTables(repo, before)
+        unsaved <- IO.blocking(refsFound(stored.updated(Ref("j1"), ended(Ref("j1")))))
+        _ <- repo.save(before.cursor, after, Set(RowKey(job.name, Ref("j1"))))
+        saved <- IO.blocking(refsFound(stored))
+      yield
+        assertEquals(refsFound(ended), expected)
+        assertEquals(unsaved, expected)
+        assertEquals(saved, expected)
     }
 
   test("absent refs are those without a row, whether the table holds the change or not"):
@@ -211,7 +257,11 @@ class RowLookupSpec extends CatsEffectSuite:
       TrackedEffectKey.About(mail, rowA) -> List("e1", "e2"),
       TrackedEffectKey.About(mail, Ref("b")) -> List("e2"),
       TrackedEffectKey.About(charge, rowA) -> Nil,
-      TrackedEffectKey.Flawed -> List("e3", "e4")
+      TrackedEffectKey.Flawed -> List("e3", "e4"),
+      TrackedEffectKey.PendingAnd(TrackedEffectKey.OfType(mail, ProviderIdempotent)) ->
+        List("e1", "e5"),
+      TrackedEffectKey.PendingAnd(TrackedEffectKey.OfType(mail, AtMostOnce)) -> Nil,
+      TrackedEffectKey.PendingAnd(TrackedEffectKey.About(mail, rowA)) -> List("e1")
     )
     def found(rows: Map[Ref, EntityInstance]) =
       expected.map((key, _) =>
@@ -251,18 +301,50 @@ class RowLookupSpec extends CatsEffectSuite:
       )
     )
 
-  test("users are found by the scopes they hold"):
-    def userRow(id: String, scopes: String*) =
+  private def userRow(id: String, scopes: String*) =
+    Ref(id) -> encodeAsMap(
+      User(
+        RefTo(id),
+        Instant.EPOCH,
+        Instant.EPOCH,
+        Email.unsafe(s"$id@example.com"),
+        isActive = id != "u3",
+        PermissionScopes(scopes.map(PermissionScope(_)).toSet)
+      )
+    )(using user.encoder)
+
+  test("the people who await approval are found among all memberships"):
+    val invited =
+      MembershipStatus.Invited(AdmissionRoles.none, LinkCounter.first, Instant.EPOCH)
+    val awaiting = MembershipStatus.AwaitingApproval(Instant.EPOCH)
+    def membershipRow(id: String, status: MembershipStatus, userId: Option[String]) =
       Ref(id) -> encodeAsMap(
-        User(
+        AppMembership(
           RefTo(id),
           Instant.EPOCH,
           Instant.EPOCH,
-          Email.unsafe(s"$id@example.com"),
-          isActive = id != "u3",
-          PermissionScopes(scopes.map(PermissionScope(_)).toSet)
+          Option.when(userId.isEmpty)(Email.unsafe(s"$id@example.com")),
+          status,
+          userId.map(RefTo[User](_))
         )
-      )(using user.encoder)
+      )(using membership.encoder)
+    val memberships = Map(
+      membershipRow("m1", awaiting, Some("u2")),
+      membershipRow("m2", MembershipStatus.Active, Some("u3")),
+      membershipRow("m3", invited, None),
+      membershipRow("m4", awaiting, Some("u1"))
+    )
+    val rows = Map(
+      user.name -> Map(userRow("u1"), userRow("u2"), userRow("u3")),
+      membership.name -> memberships
+    )
+    def awaitingIn(db: RawDb) =
+      AppPeople.awaitingApproval(using TypedDb.detached[Any](db)).map(_.email.value)
+    val expected = List("u1@example.com", "u2@example.com")
+    assertEquals(awaitingIn(rows), expected)
+    withRows(rows)(stored => assertEquals(awaitingIn(stored), expected))
+
+  test("users are found by the scopes they hold"):
     val rows = Map(userRow("u1"), userRow("u2", "app:a", "app:b"), userRow("u3", "app:c"))
     withRows(Map(user.name -> rows)) { stored =>
       given TypedDb[Any] = TypedDb.detached(stored)

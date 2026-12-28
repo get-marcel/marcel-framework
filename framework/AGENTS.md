@@ -261,7 +261,9 @@ Application state has one canonical logical source: the append-only event histor
 - **Finding framework rows:** a `RowLookup` names the keys that each row of a framework entity is
   found by, such as `TrackedJobKey.Pending`, and a `KeyTable` holds them. Jobs, effects and users
   only grow in number, so what runs at each commit, request or boot finds them by key or ref. Reading
-  them all is for screens that list them all. A row that does not decode is found by every key.
+  them all is for screens that list them all. Pending jobs can be many too, as a temporal rule keeps
+  one for each live row: a search for the pending ones of a type, group or row has a key of its own
+  (`PendingAnd`). A row that does not decode is found by every key.
 - **Newest rows:** the table of an `@unbounded` entity has an index by creation time, so `latest(n)`
   reads rows from the newest on until it has `n` that the person may read. The fewer rows a person
   may read, the more it goes through.

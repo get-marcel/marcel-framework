@@ -2,7 +2,7 @@ package marcel.appaccess
 
 import marcel.codec.EnumCodec
 import marcel.core.RefTo
-import marcel.effects.{EffectStatus, trackedEffects}
+import marcel.effects.{EffectStatus, TrackedEffectRecord, trackedEffects}
 import marcel.read.TypedDb
 import marcel.values.Email
 
@@ -33,18 +33,21 @@ private[marcel] final case class IssuedEmail(
 )
 
 private[marcel] object IssuedEmail:
+  /** Reads every invitation email ever sent. */
   def scan(using db: TypedDb[?]): List[IssuedEmail] =
-    db.trackedEffects[MarcelInvitationEmailRequested]
-      .all
-      .map(request =>
-        IssuedEmail(
-          request.value.membership,
-          request.value.linkCounter,
-          request.value.to,
-          request.createdAt,
-          InvitationDelivery.fromStatus(request.status)
-        )
-      )
+    db.trackedEffects[MarcelInvitationEmailRequested].all.map(issued)
+
+  def sentFor(membership: RefTo[AppMembership])(using db: TypedDb[?]): List[IssuedEmail] =
+    db.trackedEffects[MarcelInvitationEmailRequested].forEntity(membership).all.map(issued)
+
+  private def issued(request: TrackedEffectRecord[MarcelInvitationEmailRequested]): IssuedEmail =
+    IssuedEmail(
+      request.value.membership,
+      request.value.linkCounter,
+      request.value.to,
+      request.createdAt,
+      InvitationDelivery.fromStatus(request.status)
+    )
 
 /** The newest delivery of each issued link. */
 private[marcel] final case class IssuedDeliveries(

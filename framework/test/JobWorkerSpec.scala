@@ -1254,9 +1254,6 @@ class JobWorkerSpec extends CatsEffectSuite:
       }
     yield ()
 
-  /** The one report job, settled after its slow handler read the whole database, renewed its lease
-    * beside a job that waits, and let `meanwhile` run.
-    */
   private def settledBesideWaitingJob(
       meanwhile: Runtime[IO, ?, ?, ?] => IO[Unit]
   ): IO[TrackedJob] =

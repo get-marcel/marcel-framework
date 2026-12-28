@@ -1,37 +1,48 @@
 package marcel.effects
 
-import marcel.core.{EntityInstance, EntityName, RawDb, Ref}
+import marcel.core.{EntityInstance, RawDb, Ref}
+import marcel.entity.MarcelEntity
 import marcel.read.{EntityRows, RowLookup}
 
 import io.circe.DecodingFailure
 
 private[marcel] enum TrackedEffectKey:
   case OfType(effectType: String, deliveryMode: EffectDeliveryMode)
+  case About(effectType: String, ref: Ref)
 
   /** Not terminal. */
   case Pending
-  case About(effectType: String, ref: Ref)
+
+  /** Not terminal, and found by `key`. */
+  case PendingAnd(key: TrackedEffectKey.Trait)
 
   /** Of a record that breaks a rule every effect keeps, whatever the app declares. */
   case Flawed
 
 private[marcel] object TrackedEffectKey:
-  private val entity = EntityName("trackedEffect")
+  /** What a query asks of an effect, whether it is pending or not. */
+  type Trait = OfType | About
+
+  private val entity = MarcelEntity.of[TrackedEffect].name
 
   val lookup: RowLookup[TrackedEffectKey] =
-    RowLookup(entity, TrackedEffectCodec.decodeFromMap(_).toOption.map(keysOf)) {
-      case OfType(effectType, mode) => List("type", effectType, mode.toString)
-      case Pending => List("pending")
-      case About(effectType, ref) => List("about", effectType, ref.value)
-      case Flawed => List("flawed")
-    }
+    RowLookup(entity, TrackedEffectCodec.decodeFromMap(_).toOption.map(keysOf))(partsOf)
+
+  private def partsOf(key: TrackedEffectKey): List[String] = key match
+    case OfType(effectType, mode) => List("type", effectType, mode.toString)
+    case About(effectType, ref) => List("about", effectType, ref.value)
+    case Pending => List("pending")
+    case PendingAnd(key) => "pending" :: partsOf(key)
+    case Flawed => List("flawed")
 
   def keysOf(effect: TrackedEffect): Set[TrackedEffectKey] =
     val isFlawed = effect.executionErrors.nonEmpty || effect.recordErrors.nonEmpty
-    Set[TrackedEffectKey](OfType(effect.effectType, effect.deliveryMode)) ++
-      Option.when(!effect.status.isTerminal)(Pending) ++
-      Option.when(isFlawed)(Flawed) ++
-      effect.context.map(About(effect.effectType, _))
+    val traits = Set[Trait](OfType(effect.effectType, effect.deliveryMode)) ++
+      effect.context.map[Trait](About(effect.effectType, _))
+    // Combined keys go once the effect ends: a pending search reads no history.
+    val pendingKeys =
+      if effect.status.isTerminal then Nil else traits.map(PendingAnd(_)) + Pending
+    traits ++ pendingKeys ++ Option.when(isFlawed)(Flawed)
 
   def rowsOf(db: RawDb): Map[Ref, EntityInstance] = db.getOrElse(entity, Map.empty)
 
@@ -44,13 +55,3 @@ private[marcel] object TrackedEffectKey:
       .flatMap(EntityRows.foundBy(rows, lookup, _))
       .distinctBy(_._1)
       .map((ref, row) => ref -> TrackedEffectCodec.decodeFromMap(row))
-
-  /** The key to search by for the effects that have all of `keys`. */
-  def narrowest(keys: Set[TrackedEffectKey]): Option[TrackedEffectKey] =
-    // Only pending effects stay few as the history grows.
-    keys.minByOption {
-      case Pending => 0
-      case About(_, _) => 1
-      case Flawed => 2
-      case OfType(_, _) => 3
-    }

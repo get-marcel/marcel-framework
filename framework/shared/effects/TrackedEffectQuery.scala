@@ -3,8 +3,6 @@ package marcel.effects
 import marcel.core.*
 import marcel.read.*
 
-import io.circe.DecodingFailure
-
 import java.time.Instant
 
 /** Typed query surface over `TrackedEffect` rows for a specific effect type `E`. Returned by
@@ -16,23 +14,36 @@ import java.time.Instant
   * to `E` lazily using the [[EffectRequestedMeta]]'s decoder, so apps never see the raw JSON.
   */
 final class TrackedEffectQuery[E <: EffectRequested[?]] private[effects] (
-    read: Set[TrackedEffectKey] => List[TrackedEffect],
-    keys: Set[TrackedEffectKey],
+    rows: Map[Ref, EntityInstance],
+    refs: Set[Ref],
     meta: EffectRequestedMeta[E]
 ):
-  private lazy val rows: List[TrackedEffect] =
-    read(keys).filter(effect =>
-      effect.effectType == meta.effectType && keys.subsetOf(TrackedEffectKey.keysOf(effect))
-    )
+  private lazy val found: List[TrackedEffect] = matching(narrowest)
 
-  private def under(key: TrackedEffectKey): TrackedEffectQuery[E] =
-    new TrackedEffectQuery(read, keys + key, meta)
+  private def narrowest: List[TrackedEffectKey.Trait] =
+    refs.headOption.fold(
+      EffectDeliveryMode.values.toList
+        .map[TrackedEffectKey.Trait](TrackedEffectKey.OfType(meta.effectType, _))
+    )(ref => List(TrackedEffectKey.About(meta.effectType, ref)))
+
+  private def matching(keys: List[TrackedEffectKey]): List[TrackedEffect] =
+    TrackedEffectKey
+      .effectsIn(rows, keys*)
+      .flatMap {
+        case (_, Right(effect)) => Some(effect)
+        case (_, Left(err)) =>
+          QueryDiagnostics.report(
+            s"db.trackedEffects[${meta.effectType}]: TrackedEffect row decode failed: ${err.getMessage}"
+          )
+          None
+      }
+      .filter(effect => refs.subsetOf(effect.context.toSet))
+      .sortBy(effect => (effect.createdAt, effect.id.value))
 
   /** Narrow to rows whose `context` contains the given ref. Heterogeneous targets are fine —
     * `RefTo[Account]` and `RefTo[Invoice]` both narrow against their respective context refs.
     */
-  def forEntity(ref: Ref): TrackedEffectQuery[E] =
-    under(TrackedEffectKey.About(meta.effectType, ref))
+  def forEntity(ref: Ref): TrackedEffectQuery[E] = new TrackedEffectQuery(rows, refs + ref, meta)
 
   /** Same as `forEntity(Ref)` but lifts a typed `RefTo[X]`. Handy at call sites where the ref's
     * target type carries useful context (`q.forEntity(user.id)` reads better than
@@ -44,33 +55,33 @@ final class TrackedEffectQuery[E <: EffectRequested[?]] private[effects] (
   def forEntity[X](ref: RefTo[X]): TrackedEffectQuery[E] = forEntity(ref.toRef)
 
   /** All matching rows, oldest first (createdAt ascending). Includes terminal and in-flight. */
-  def all: List[TrackedEffectRecord[E]] = rows.flatMap(decode)
+  def all: List[TrackedEffectRecord[E]] = found.flatMap(decode)
 
   /** Most recent matching row by `updatedAt`. `None` when there's no matching row at all. The
     * common shape for "show a ✓ next to this entity" UI — read `.latest.exists(_.status ==
     * EffectStatus.Sent(_))` and you're done.
     */
   def latest: Option[TrackedEffectRecord[E]] =
-    if rows.isEmpty then None
+    if found.isEmpty then None
     else
-      val newest = rows.maxBy(_.updatedAt)
+      val newest = found.maxBy(_.updatedAt)
       decode(newest)
 
   /** Rows currently in a terminal failed state — what an admin deadletter UI shows. */
   def failed: List[TrackedEffectRecord[E]] =
-    rows.filter(_.status.isFailed).flatMap(decode)
+    found.filter(_.status.isFailed).flatMap(decode)
 
   /** Rows still in flight, including effects whose unknown outcome is being looked up. */
   def pending: List[TrackedEffectRecord[E]] =
-    under(TrackedEffectKey.Pending).all
+    matching(narrowest.map(TrackedEffectKey.PendingAnd(_))).flatMap(decode)
 
   /** Rows that completed successfully. */
   def succeeded: List[TrackedEffectRecord[E]] =
-    rows.filter(_.status.isSent).flatMap(decode)
+    found.filter(_.status.isSent).flatMap(decode)
 
   /** Rows whose provider outcome is unknown and require an explicit operator resolution. */
   def needsManualReconciliation: List[TrackedEffectRecord[E]] =
-    rows.filter(_.status.isParkedForReconciliation).flatMap(decode)
+    found.filter(_.status.isParkedForReconciliation).flatMap(decode)
 
   /** Rows whose app-authored local completion or terminal compensation was rejected after the
     * provider outcome settled. This filter identifies local repair work without suggesting a
@@ -78,7 +89,7 @@ final class TrackedEffectQuery[E <: EffectRequested[?]] private[effects] (
     * `NeedsManualReconciliation` status.
     */
   def localCompletionFailures: List[TrackedEffectRecord[E]] =
-    rows.filter(_.localCompletionFailure.isDefined).flatMap(decode)
+    found.filter(_.localCompletionFailure.isDefined).flatMap(decode)
 
   private def decode(te: TrackedEffect): Option[TrackedEffectRecord[E]] =
     meta.decoder.decodeJson(te.payload) match
@@ -154,38 +165,8 @@ extension (db: RawDb)
   def trackedEffects[E <: EffectRequested[?]](using
       meta: EffectRequestedMeta[E]
   ): TrackedEffectQuery[E] =
-    // Look the entity up now, so that a tracked read counts when it starts.
-    val effects = TrackedEffectKey.rowsOf(db)
-    new TrackedEffectQuery[E](
-      keys => decodedEffects(TrackedEffectKey.effectsIn(effects, searchKeys(keys, meta)*), meta),
-      Set.empty,
-      meta
-    )
-
-private def searchKeys(
-    keys: Set[TrackedEffectKey],
-    meta: EffectRequestedMeta[?]
-): List[TrackedEffectKey] =
-  TrackedEffectKey
-    .narrowest(keys)
-    .fold(
-      EffectDeliveryMode.values.toList.map(TrackedEffectKey.OfType(meta.effectType, _))
-    )(List(_))
-
-private def decodedEffects(
-    found: List[(Ref, Either[DecodingFailure, TrackedEffect])],
-    meta: EffectRequestedMeta[?]
-): List[TrackedEffect] =
-  found
-    .flatMap {
-      case (_, Right(effect)) => Some(effect)
-      case (_, Left(err)) =>
-        QueryDiagnostics.report(
-          s"db.trackedEffects[${meta.effectType}]: TrackedEffect row decode failed: ${err.getMessage}"
-        )
-        None
-    }
-    .sortBy(effect => (effect.createdAt, effect.id.value))
+    // Looks the entity up now, so that a tracked read counts when it starts.
+    new TrackedEffectQuery[E](TrackedEffectKey.rowsOf(db), Set.empty, meta)
 
 extension [S](db: TypedDb[S])
   /** Convenience for the typed Db: `db.trackedEffects[E]` resolves the same way as

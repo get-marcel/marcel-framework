@@ -102,19 +102,6 @@ class TrackedEffectQuerySpec extends FunSuite:
     assertEquals(mails.pending.map(_.id.value), List("te-1", "te-3"))
     assertEquals(mails.forEntity(bob).pending.map(_.id.value), List("te-3"))
 
-  test("effects are searched by being pending first, and by their type last"):
-    import TrackedEffectKey.*
-    val keys = List(
-      Pending,
-      About("mail", Ref("a")),
-      Flawed,
-      OfType("mail", EffectDeliveryMode.AtMostOnce)
-    )
-    assertEquals(
-      keys.tails.map(rest => TrackedEffectKey.narrowest(rest.reverse.toSet)).toList,
-      keys.map(Some(_)) :+ None
-    )
-
   // forEntity narrows by context ref
 
   test("forEntity narrows to TrackedEffects whose context contains the ref"):

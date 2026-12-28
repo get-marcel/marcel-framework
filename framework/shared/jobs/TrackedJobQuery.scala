@@ -11,19 +11,26 @@ import scala.math.Ordering.Implicits.infixOrderingOps
   * by `jobType`, `groupKey`, `context`, and lifecycle state for admin/debug UI.
   */
 final class TrackedJobQuery private (
-    rows: Set[TrackedJobKey] => List[TrackedJob],
-    keys: Set[TrackedJobKey]
+    rows: Map[Ref, EntityInstance],
+    traits: Set[TrackedJobKey.Trait]
 ):
   private lazy val found: List[TrackedJob] =
-    rows(keys).filter(job => keys.subsetOf(TrackedJobKey.keysOf(job)))
+    matching(TrackedJobKey.narrowest(traits).fold(rows.valuesIterator)(rowsFoundBy))
 
-  private def under(key: TrackedJobKey): TrackedJobQuery = new TrackedJobQuery(rows, keys + key)
+  private def rowsFoundBy(key: TrackedJobKey): Iterator[EntityInstance] =
+    EntityRows.foundBy(rows, TrackedJobKey.lookup, key).iterator.map(_._2)
 
-  def ofType(jobType: String): TrackedJobQuery = under(TrackedJobKey.OfType(jobType))
+  private def matching(candidates: Iterator[EntityInstance]): List[TrackedJob] =
+    TrackedJobQuery.decoded(candidates).filter(job => traits.subsetOf(TrackedJobKey.traitsOf(job)))
 
-  def forGroup(groupKey: String): TrackedJobQuery = under(TrackedJobKey.InGroup(groupKey))
+  private def having(jobTrait: TrackedJobKey.Trait): TrackedJobQuery =
+    new TrackedJobQuery(rows, traits + jobTrait)
 
-  def forEntity(ref: Ref): TrackedJobQuery = under(TrackedJobKey.About(ref))
+  def ofType(jobType: String): TrackedJobQuery = having(TrackedJobKey.OfType(jobType))
+
+  def forGroup(groupKey: String): TrackedJobQuery = having(TrackedJobKey.InGroup(groupKey))
+
+  def forEntity(ref: Ref): TrackedJobQuery = having(TrackedJobKey.About(ref))
 
   @scala.annotation.targetName("forEntityRefTo")
   def forEntity[X](ref: RefTo[X]): TrackedJobQuery = forEntity(ref.toRef)
@@ -33,7 +40,8 @@ final class TrackedJobQuery private (
 
   def latest: Option[TrackedJob] = found.maxByOption(_.updatedAt)
 
-  def pending: List[TrackedJob] = under(TrackedJobKey.Pending).found
+  def pending: List[TrackedJob] =
+    matching(rowsFoundBy(TrackedJobKey.narrowestPending(traits)))
 
   def due(now: Instant): List[TrackedJob] = pending.filter(isDue(_, now))
 
@@ -56,22 +64,10 @@ final class TrackedJobQuery private (
     case _: JobStatus.Cancelled => false
 
 private[marcel] object TrackedJobQuery:
-  def over(db: RawDb): TrackedJobQuery =
-    // Look the entity up now, so that a tracked read counts when it starts.
-    val rows = TrackedJobKey.rowsOf(db)
-    new TrackedJobQuery(keys => decoded(narrowest(rows, keys)), Set.empty)
+  // Looks the entity up now, so that a tracked read counts when it starts.
+  def over(db: RawDb): TrackedJobQuery = new TrackedJobQuery(TrackedJobKey.rowsOf(db), Set.empty)
 
-  private def narrowest(
-      rows: Map[Ref, EntityInstance],
-      keys: Set[TrackedJobKey]
-  ): Iterator[EntityInstance] =
-    TrackedJobKey
-      .narrowest(keys)
-      .fold(rows.valuesIterator)(key =>
-        EntityRows.foundBy(rows, TrackedJobKey.lookup, key).iterator.map(_._2)
-      )
-
-  private def decoded(rows: Iterator[EntityInstance]): List[TrackedJob] =
+  private[jobs] def decoded(rows: Iterator[EntityInstance]): List[TrackedJob] =
     rows
       .flatMap { row =>
         TrackedJobCodec.decodeFromMap(row) match
@@ -85,17 +81,14 @@ private[marcel] object TrackedJobQuery:
       .toList
       .sortBy(job => (job.createdAt, job.id.value))
 
-  def timersOf(db: RawDb, refs: Set[Ref]): List[TrackedJob] =
-    val rows = TrackedJobKey.rowsOf(db)
-    val found =
-      refs.toList.flatMap(ref =>
-        EntityRows.foundBy(rows, TrackedJobKey.lookup, TrackedJobKey.TimerOf(ref))
-      )
-    decoded(found.distinctBy(_._1).iterator.map(_._2))
-
 extension (db: RawDb)
   def trackedJobs: TrackedJobQuery = TrackedJobQuery.over(db)
 
-  def temporalJobsFor(refs: Set[Ref]): List[TrackedJob] = TrackedJobQuery.timersOf(db, refs)
+  def temporalJobsFor(refs: Set[Ref]): List[TrackedJob] =
+    val rows = TrackedJobKey.rowsOf(db)
+    val found = refs.toList.flatMap(ref =>
+      EntityRows.foundBy(rows, TrackedJobKey.lookup, TrackedJobKey.TimerOf(ref))
+    )
+    TrackedJobQuery.decoded(found.distinctBy(_._1).iterator.map(_._2))
 
 extension [S](db: TypedDb[S]) def trackedJobs: TrackedJobQuery = db.rawDb.trackedJobs

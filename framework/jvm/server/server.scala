@@ -304,7 +304,7 @@ object MarcelServer:
       db: RawDb,
       jobId: String
   ): AdminJobCancellationDecision =
-    findTrackedJob(db, jobId) match
+    Carrier.jobRow(db, RefTo(jobId)) match
       case None => AdminJobCancellationDecision.Rejected(AdminJobCancellation.NotFound)
       case Some(job) if EffectJob.isEffectJobType(job.jobType) =>
         AdminJobCancellationDecision.Rejected(AdminJobCancellation.EffectJobProtected)
@@ -330,7 +330,7 @@ object MarcelServer:
       beforeWriterFence: IO[Unit] = IO.unit
   ): IO[AdminJobCancellation] =
     runtime.state.flatMap { before =>
-      findTrackedJob(before, jobId) match
+      Carrier.jobRow(before, RefTo(jobId)) match
         case None => IO.pure(AdminJobCancellation.NotFound)
         case Some(job) =>
           beforeWriterFence *> CatsRef
@@ -366,7 +366,7 @@ object MarcelServer:
       db: RawDb,
       jobId: String
   ): AdminJobRetryDecision =
-    findTrackedJob(db, jobId) match
+    Carrier.jobRow(db, RefTo(jobId)) match
       case None => AdminJobRetryDecision.Rejected(AdminJobRetry.NotFound)
       case Some(job) if EffectJob.isEffectJobType(job.jobType) =>
         AdminJobRetryDecision.Rejected(AdminJobRetry.EffectJobProtected)
@@ -386,7 +386,7 @@ object MarcelServer:
       beforeWriterFence: IO[Unit] = IO.unit
   ): IO[AdminJobRetry] =
     runtime.state.flatMap { before =>
-      findTrackedJob(before, jobId) match
+      Carrier.jobRow(before, RefTo(jobId)) match
         case None => IO.pure(AdminJobRetry.NotFound)
         case Some(initialJob) =>
           beforeWriterFence *> runtime
@@ -587,11 +587,6 @@ object MarcelServer:
           case JobStatus.Cancelled(reason, _) => Some(reason)
           case _ => None
       }
-
-  private def findTrackedJob(db: RawDb, id: String): Option[TrackedJob] =
-    db.get(EntityName("trackedJob"))
-      .flatMap(_.get(Ref(id)))
-      .flatMap(TrackedJobCodec.decodeFromMap(_).toOption)
 
   private def trackedEffects(db: RawDb): List[TrackedEffect] =
     db.getOrElse(EntityName("trackedEffect"), Map.empty).values.toList.flatMap { row =>

@@ -89,10 +89,9 @@ object EmailOwnershipProofs:
         case Some(MembershipStatus.Invited(_, counter, _)) => Right(counter)
         case _ => Left(InvitationLinkError.NoLongerInvited)
       _ <- Either.cond(
-        IssuedEmail.scan.exists(email =>
-          email.membership == verified.membership && email.linkCounter == counter &&
-            email.to == person.email
-        ),
+        IssuedEmail
+          .sentFor(verified.membership)
+          .exists(email => email.linkCounter == counter && email.to == person.email),
         (),
         InvitationLinkError.Superseded
       )

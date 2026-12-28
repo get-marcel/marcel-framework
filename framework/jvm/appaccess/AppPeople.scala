@@ -129,12 +129,8 @@ object AppPeople:
 
   def awaitingApproval(using db: TypedDb[?]): List[PersonAccess] =
     db.view[AppMembership]
-      .iterator
-      .filter(_.status match
-        case _: MembershipStatus.AwaitingApproval => true
-        case _ => false)
+      .foundBy(MembershipKey.lookup, MembershipKey.AwaitingApproval)
       .flatMap(membership => forMembership(membership.id))
-      .toList
       .sortBy(_.email)
 
   def directory(actor: AccessActor)(using TypedDb[?]): Either[AccessRefusal, List[ListedPerson]] =

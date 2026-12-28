@@ -33,7 +33,7 @@ private[marcel] final class KeyTable(val lookup: RowLookup[?]):
 
   val analyze: String = s"ANALYZE $quotedName"
 
-  /** None for a row that is gone. */
+  /** The keys of `row` as a JSON array; `row` is None once it is gone. */
   def keysText(row: Option[EntityInstance]): String =
     row.fold(Set.empty[String])(keysOf).toList.asJson.noSpaces
 

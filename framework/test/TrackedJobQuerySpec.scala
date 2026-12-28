@@ -165,13 +165,12 @@ class TrackedJobQuerySpec extends FunSuite:
     assertEquals(pendingIn(state.trackedJobs.forEntity(user)), List("job-1", "job-2"))
     assertEquals(pendingIn(state.trackedJobs.ofType("Email")), List("job-1", "job-3"))
 
-  test("jobs are searched by being pending first, and by their type last"):
+  test("jobs are searched by a row first, then by group, and by type last"):
     import TrackedJobKey.*
-    val keys = List(Pending, TimerOf(Ref("a")), About(Ref("a")), InGroup("daily"), OfType("Email"))
-    assertEquals(
-      keys.tails.map(rest => TrackedJobKey.narrowest(rest.reverse.toSet)).toList,
-      keys.map(Some(_)) :+ None
-    )
+    val traits = List[Trait](About(Ref("a")), InGroup("daily"), OfType("Email"))
+    val searches = traits.tails.map(_.toSet).toList
+    assertEquals(searches.map(narrowest), traits.map(Some(_)) :+ None)
+    assertEquals(searches.map(narrowestPending), traits.map(PendingAnd(_)) :+ Pending)
 
   test("trackedJobs also works on TypedDb"):
     val state = project(List(request("job-1", 100L, "Email", runAt = 1000L)))
