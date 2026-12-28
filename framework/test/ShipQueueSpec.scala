@@ -454,3 +454,58 @@ class ShipQueueSpec extends CatsEffectSuite:
         assert(early.isLeft)
         assertEquals(read, List("first", "second"))
     }
+
+  test("a wait for enqueued commits ends with the newest of them, and not with later ones"):
+    Deferred[IO, Unit].flatMap { acknowledge =>
+      heldFirst(later = acknowledge.get).use { held =>
+        for
+          _ <- held.queue.awaitEnqueued
+          _ <- held.log("first", 1)
+          _ <- held.shipments.iterateUntil(_.nonEmpty)
+          waiting <- held.queue.awaitEnqueued.start
+          early <- waiting.joinWithNever.timeout(100.millis).attempt
+          _ <- held.log("second", 2)
+          _ <- held.open
+          _ <- waiting.joinWithNever.timeout(2.seconds)
+        yield assert(early.isLeft)
+      }
+    }
+
+  test("a wait for enqueued commits raises when one of them is refused"):
+    val refused = new RuntimeException("S3 refused the group")
+    heldFirst(later = IO.raiseError(refused)).use { held =>
+      for
+        _ <- held.log("first", 1)
+        _ <- held.shipments.iterateUntil(_.nonEmpty)
+        _ <- held.log("second", 2)
+        waiting <- held.queue.awaitEnqueued.attempt.start
+        _ <- held.open
+        waited <- waiting.joinWithNever
+      yield assertEquals(waited, Left(refused))
+    }
+
+  test("a group larger than one segment ships in several, in order"):
+    val heavy = "x" * (ShipQueue.MaxSegmentBytes / 2).toInt
+    heldFirst().use { held =>
+      for
+        _ <- held.log("first", 1)
+        _ <- held.shipments.iterateUntil(_.nonEmpty)
+        waiting <- (2L to 4L).toList.traverse(seq => held.log(s"$heavy$seq", seq))
+        _ <- held.open
+        results <- waiting.traverse(_.get)
+        shipments <- held.shipments
+      yield
+        assertEquals(results, List.fill(3)(Right(())))
+        assertEquals(
+          shipments.map(shipment => (shipment.firstSeq, shipment.lastSeq)),
+          List((1L, 1L), (2L, 2L), (3L, 3L), (4L, 4L))
+        )
+    }
+
+  test("consecutive runs keep the order, fill up to the limit and leave a heavier item alone"):
+    def runs(limit: Long)(first: Int, rest: Int*): List[List[Int]] =
+      ShipQueue.consecutive(NonEmptyList(first, rest.toList), limit)(_.toLong).map(_.toList).toList
+    assertEquals(runs(10)(3), List(List(3)))
+    assertEquals(runs(10)(4, 6, 1, 9, 2), List(List(4, 6), List(1, 9), List(2)))
+    assertEquals(runs(10)(1, 25, 2, 3), List(List(1), List(25), List(2, 3)))
+    assertEquals(runs(10)(25, 0, 0, 1), List(List(25, 0, 0), List(1)))

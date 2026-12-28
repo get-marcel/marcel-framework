@@ -1,6 +1,6 @@
 package marcel.test
 
-import cats.effect.{Deferred, IO}
+import cats.effect.IO
 import cats.syntax.all.*
 import io.circe.{Codec, Json}
 import marcel.boot.*
@@ -16,7 +16,7 @@ import marcel.effects.{Clock, CommandPortRegistry}
 import munit.CatsEffectSuite
 
 import java.nio.file.Files as JFiles
-import java.util.concurrent.{CountDownLatch, TimeUnit}
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.atomic.AtomicBoolean
 import scala.concurrent.duration.*
 
@@ -124,7 +124,7 @@ class SerializationKeySpec extends CatsEffectSuite:
   }
 
   test(
-    "production defaults: a parked handler queues its key but does not reserve ship admission"
+    "a parked handler queues its key but does not reserve ship admission"
   ) {
     val started = new CountDownLatch(1)
     val gate = new CountDownLatch(1)
@@ -133,7 +133,7 @@ class SerializationKeySpec extends CatsEffectSuite:
     val exclusive = new ExclusiveHandler(keyedSpec("exclusive"), inFlight)
     for
       opts <- freshOpts(List(gated, exclusive))
-      _ <- Runtime.create(opts).use { rt =>
+      _ <- Runtime.create(opts.copy(shipQueueMaxInflight = 1)).use { rt =>
         for
           fiberA <- rt
             .invoke(gated, KeyArgs("a", key = "k1"), clientReqId = ClientReqId("a"))
@@ -145,8 +145,7 @@ class SerializationKeySpec extends CatsEffectSuite:
             .start
           queued <- fiberSame.join.timeout(500.millis).attempt
           _ = assert(queued.isLeft, "same-key invocation must queue behind the parked handler")
-          // Different key: completes while A is still parked. RuntimeOptions uses the production
-          // default of one ship admission slot, which must be acquired only after handler work.
+          // The only slot must be free while A's handler runs.
           _ <- rt
             .invoke(exclusive, KeyArgs("free", key = "k2"), clientReqId = ClientReqId("f"))
             .timeout(10.seconds)
@@ -155,42 +154,6 @@ class SerializationKeySpec extends CatsEffectSuite:
           _ <- fiberSame.joinWithNever
           db <- rt.state
         yield assertEquals(db.getOrElse(memberName, Map.empty).size, 3)
-      }
-    yield ()
-  }
-
-  test("an unresolved canonical ship prevents a later handler body from starting") {
-    val handlerStarted = new CountDownLatch(1)
-    val handler = new GatedHandler(
-      keyedSpec("settled-snapshot"),
-      handlerStarted,
-      new CountDownLatch(0)
-    )
-    for
-      shipStarted <- Deferred[IO, Unit]
-      releaseShip <- Deferred[IO, Unit]
-      shipper = new Shipper:
-        def ship(firstSeq: Long, lastSeq: Long, events: List[Event]) =
-          shipStarted.complete(()).void *> releaseShip.get
-      base <- freshOpts(List(handler))
-      _ <- Runtime.create(base.copy(shipperOverride = Some(shipper))).use { rt =>
-        for
-          unresolved <- rt.appendBatch(List(createDraft("unresolved"))).start
-          _ <- shipStarted.get.timeout(2.seconds)
-          later <- rt
-            .invoke(
-              handler,
-              KeyArgs("after-ack", key = "later"),
-              clientReqId = ClientReqId("after-ack")
-            )
-            .start
-          startedEarly <- IO.blocking(handlerStarted.await(300L, TimeUnit.MILLISECONDS))
-          _ <- releaseShip.complete(())
-          _ <- unresolved.joinWithNever.timeout(2.seconds)
-          _ <- later.joinWithNever.timeout(2.seconds)
-        yield
-          assert(!startedEarly, "handler must wait for a canonically settled snapshot")
-          assertEquals(handlerStarted.getCount, 0L, "handler must start after the ship ack")
       }
     yield ()
   }

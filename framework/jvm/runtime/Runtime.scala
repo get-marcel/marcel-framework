@@ -2614,11 +2614,12 @@ object Runtime:
                   }
                 }
               }
+              .handleErrorWith(refuseOnceConfirmed)
               .flatMap {
-                case Left(skipped) => IO.pure(Left(skipped))
+                case Left(skipped) => awaitConfirmed.as(Left(skipped))
                 case Right((prepared, Left(rejected))) =>
-                  recordDefects("async append", rejected.errors)
-                    .as(Right(PreparedAppend(prepared, Left(rejected))))
+                  recordDefects("async append", rejected.errors) *>
+                    awaitConfirmed.as(Right(PreparedAppend(prepared, Left(rejected))))
                 case Right((prepared, Right((_, done)))) =>
                   publishedResult(done)
                     .map(commit => Right(PreparedAppend(prepared, Right(commit))))
@@ -2730,6 +2731,7 @@ object Runtime:
                   _ <- logEvents(events)
                 yield (events, shipped._2)
               }
+              .handleErrorWith(refuseOnceConfirmed)
               .flatMap { case (events, done) => done.get.rethrow.as(events) }
           }.onError { case CommandRejectedError(errors) => recordDefects("appendBatch", errors) }
 
@@ -3035,10 +3037,7 @@ object Runtime:
               case Some(cached) => cachedEnd(invocation, cached)
               case None =>
                 for
-                  // Start every optimistic evaluation from a canonically settled boundary. The
-                  // admission is released immediately after the snapshot, before handler IO: a
-                  // parked handler does not reserve ship capacity, while a still-unresolved prior
-                  // batch (or an already-poisoned runtime) prevents the handler from starting.
+                  // This may read commits S3 can still refuse: ours ships after them.
                   snapshot <- withShipAdmission(_ => stateRef.get)
                   tracking = new TrackingDb(snapshot.db)
                   evaluated <- runHandlerBody(
@@ -3140,6 +3139,7 @@ object Runtime:
             )
             StoredFileUploads.Ledger
               .scoped(inFlight, fileFields)(evaluate(1, invocation, _))
+              .handleErrorWith(refuseOnceConfirmed)
               .guarantee(traceInvocation(name, clientReqId, actor, invocation))
               .flatMap {
                 case InvocationEnd.Committed(_, rejection, done) =>
@@ -3154,9 +3154,8 @@ object Runtime:
 
         // The drain gate and off-lock `done.get` await both sit INSIDE the keyed lock, so same-key
         // FIFO ordering extends through durability. Each round briefly acquires ship admission for
-        // its settled snapshot, releases it during off-lock handler evaluation, then reacquires it
-        // immediately before the authoritative writer-lock attempt. A parked handler never
-        // monopolizes the sole fsynced-but-unshipped slot.
+        // its snapshot, releases it during off-lock handler evaluation, then reacquires it
+        // immediately before the authoritative writer-lock attempt.
         keyedLocks.withPermit(serializationKey)(withJobStopAdmission(IO.defer(run)))
 
       /** The rejection raise, deferred to AFTER the lock releases and the trace is written. The
@@ -3184,6 +3183,15 @@ object Runtime:
               effectTraceLog.append(EffectTraceRecord.of(name, clientReqId, actor, settled))
             )
         )
+
+      /** Raises `refusal` once S3 holds every commit that may have caused it. */
+      private def refuseOnceConfirmed[A](refusal: Throwable): IO[A] =
+        awaitConfirmed *> IO.raiseError(refusal)
+
+      // The lock covers a commit that is in `stateRef` but not yet enqueued.
+      private def awaitConfirmed: IO[Unit] =
+        (lock.permit.use_ *> shipQueue.awaitEnqueued)
+          .handleErrorWith(failure => writePoison.check *> IO.raiseError(failure))
 
       private def publishedResult(
           done: Deferred[IO, Either[Throwable, PublishedCommit]]
@@ -3673,16 +3681,15 @@ object Runtime:
         * emissions never reach the log either. The projection + broadcast still carry every event;
         * only the durable append and the cursor advance use this slice.
         */
-      /** Bracket one short canonical-boundary section with a ship slot. Optimistic commands use
-        * this once to take a settled snapshot, release during handler evaluation, then use it again
-        * immediately before the authoritative writer-lock attempt. Thus a parked handler cannot
-        * monopolize the sole production slot, and admission still happens outside the writer lock
-        * so a full queue never couples lock hold time to S3 latency. `body` releases the slot
-        * unless it enqueues a durable batch, which transfers ownership to the ship fiber until
-        * ship-ack (or fail-stop). `commitAndShip` flips `handed` inside the uncancelable enqueue,
-        * making release exactly-once across success, error, and cancellation. `bracketFull` passes
-        * its poll into `admit`, which polls only the semaphore wait; the post-acquire handoff stays
-        * masked until the bracket owns the permit.
+      /** Bracket one short section with a ship slot. Optimistic commands use this once to take a
+        * snapshot, release during handler evaluation, then use it again immediately before the
+        * authoritative writer-lock attempt. Thus parked handlers cannot take every slot, and
+        * admission still happens outside the writer lock so a full queue never couples lock hold
+        * time to S3 latency. `body` releases the slot unless it enqueues a durable batch, which
+        * transfers ownership to the ship fiber until ship-ack (or fail-stop). `commitAndShip` flips
+        * `handed` inside the uncancelable enqueue, making release exactly-once across success,
+        * error, and cancellation. `bracketFull` passes its poll into `admit`, which polls only the
+        * semaphore wait; the post-acquire handoff stays masked until the bracket owns the permit.
         */
       private def withAdmission[A](body: CatsRef[IO, Boolean] => IO[A]): IO[A] =
         withJobStopAdmission(withShipAdmission(body))

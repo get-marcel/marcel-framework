@@ -225,6 +225,12 @@ Application state has one canonical logical source: the append-only event histor
   then CAS HEAD over it, and readers and compaction stop at HEAD. A writer repeats the same ship
   for up to five minutes while S3 does not answer, then stops; it stops at once when HEAD belongs
   to another writer or S3 refuses the request.
+- **Commits in flight:** commits that arrive during a ship leave together in the next one, so the
+  number of writes per second does not stop at one per ship. A command reads the writer's newest
+  state, which may hold commits that S3 can still refuse. Its own commit ships after them, and a
+  refusal that leaves no event waits for them (`refuseOnceConfirmed`). So nobody is told "ok" or
+  "no" from a commit that is lost: when one ship fails, every commit behind it fails, and the writer
+  stops.
 - **Promotion:** a served app writes nothing canonical until its supervisor promotes it;
   in-process runtimes, and apps served with `MARCEL_PROMOTION=at-boot`, promote themselves.
 - **Development without the S3 bucket:** local SQLite is canonical. The `events` table is append-only
@@ -233,10 +239,11 @@ Application state has one canonical logical source: the append-only event histor
   into the entity tables, and holds neither the log nor the state whole in memory.
 - **Reads:** a login, a query or a route reads `Runtime.currentDb`, which gets a durable commit only
   after S3 holds it. It also has `@ephemeral` rows, which never reach S3, and the events boot wrote,
-  which S3 holds only after promotion. A job or outcome hook runs on `Runtime.settledDb`, which first
-  waits for the commits still on their way to S3, so it neither acts on one that a restart may drop
-  nor misses it. Outside the writer, only the stored-file sweep reads those pending commits: it keeps
-  a file that either state names.
+  which S3 holds only after promotion. A job runs on `Runtime.settledDb`, which lets no new commit
+  in until those on their way to S3 are published, so it neither acts on one that a restart may drop
+  nor misses it. An outcome hook does too, except in its last round, under the writer lock, where it
+  reads the writer's state as a command does. Outside the writer, only the stored-file sweep reads
+  those pending commits: it keeps a file that either state names.
 - **Entity tables:** the SQLite file also holds one table per durable entity (`EntityTables`), a
   disposable copy of the state the runtime publishes. That state includes the events boot itself
   wrote, which S3 holds only after promotion; every later commit reaches its tables after S3 holds

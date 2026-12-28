@@ -244,6 +244,7 @@ class RuntimeWritePoisonSpec extends CatsEffectSuite:
         .create(
           opts(path).copy(
             shipperOverride = Some(shipper),
+            shipQueueMaxInflight = 1,
             beforeShipQueueAdmission = admissionHook
           )
         )
