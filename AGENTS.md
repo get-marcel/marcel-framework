@@ -150,8 +150,9 @@ every commit, run `./fmt-changed-files.sh`.
 | Changed area          | Required compilation                  |
 | --------------------- | ------------------------------------- |
 | `framework/jvm/`      | `./compile-framework-jvm.sh`          |
-| `framework/js/`       | `./compile-framework-scala-js.sh`     |
-| `framework/shared/`   | Both framework compilation scripts    |
+| `framework/js/`       | `./compile-framework-scala-js.sh` and `./compile-framework-views.sh` |
+| `framework/views/`    | `./compile-framework-views.sh`        |
+| `framework/shared/`   | The three framework compilation scripts |
 | `marcel-cli/`         | `./compile-marcel-cli.sh`             |
 
 ```bash

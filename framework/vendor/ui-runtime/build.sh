@@ -2,11 +2,13 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
-BUNDLE="../../jvm/resources/marcel-ui/runtime.js"
-OUTPUT="$BUNDLE"
+RESOURCES="../../jvm/resources/marcel-ui"
+SAMPLES="../../test/resources/class-merge-samples.json"
+OUTPUT="$(mktemp -d)"
+trap 'rm -rf "$OUTPUT"' EXIT
+IS_CHECK=false
 if [[ "${1:-}" == --check ]]; then
-  OUTPUT="$(mktemp)"
-  trap 'rm -f "$OUTPUT"' EXIT
+  IS_CHECK=true
 elif [[ $# -ne 0 ]]; then
   echo 'usage: build.sh [--check]' >&2
   exit 2
@@ -30,10 +32,17 @@ node_modules/.bin/esbuild index.ts --define:frameworkTheme="$THEME" --bundle --m
   --global-name=MarcelTailwindMerge \
   --footer:js='globalThis.MarcelTailwindMerge = MarcelTailwindMerge;' \
   --banner:js="$NOTICE" \
-  --outfile="$OUTPUT"
-if [[ "$OUTPUT" != "$BUNDLE" ]]; then
-  cmp "$BUNDLE" "$OUTPUT" || {
-    echo 'UI runtime is stale; run npm run build in framework/vendor/ui-runtime' >&2
+  --outfile="$OUTPUT/runtime.js"
+node --experimental-strip-types class-groups.mts "$THEME" "$OUTPUT/class-groups.json" "$OUTPUT/samples.json"
+
+install_or_compare() {
+  if [[ "$IS_CHECK" == false ]]; then
+    cp "$1" "$2"
+  elif ! cmp "$2" "$1"; then
+    echo "$2 is stale; run npm run build in framework/vendor/ui-runtime" >&2
     exit 1
-  }
-fi
+  fi
+}
+install_or_compare "$OUTPUT/runtime.js" "$RESOURCES/runtime.js"
+install_or_compare "$OUTPUT/class-groups.json" "$RESOURCES/class-groups.json"
+install_or_compare "$OUTPUT/samples.json" "$SAMPLES"

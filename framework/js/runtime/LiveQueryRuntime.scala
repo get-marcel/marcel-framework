@@ -1,6 +1,7 @@
 package marcel.runtime
 
 import io.circe.{Decoder, DecodingFailure}
+import marcel.platform.PageLocal
 import marcel.read.*
 import marcel.sync.*
 
@@ -41,11 +42,12 @@ private[marcel] object LiveQueryRuntime:
   )
 
   // A view cannot change the model, so its reads wait here for update.
-  private var state: State = State(ClientSync.SessionGeneration(0))
+  private val pageState: PageLocal[State] = PageLocal(State(ClientSync.SessionGeneration(0)))
+  private def state: State = pageState.value
   private var listener: Option[Report => Unit] = None
 
   def reset(session: ClientSync.SessionGeneration): Unit =
-    state = State(session)
+    pageState.value = State(session)
 
   def sync(
       session: ClientSync.SessionGeneration,
@@ -53,7 +55,7 @@ private[marcel] object LiveQueryRuntime:
       liveValues: Map[LiveQueryKey, ClientSync.LiveValue]
   ): Unit =
     if session != state.session then reset(session)
-    state = state.copy(
+    pageState.value = state.copy(
       modelWatchedKeys = watchedKeys,
       liveValues = liveValues,
       omittedWhileWatched = state.omittedWhileWatched & watchedKeys,
@@ -63,11 +65,11 @@ private[marcel] object LiveQueryRuntime:
   def pass[T](pageView: => T): T =
     if state.openPass.isDefined then pageView
     else
-      state = state.copy(openPass = Some(PassReads()))
+      pageState.value = state.copy(openPass = Some(PassReads()))
       try
         val rendered = pageView
         val reads = state.openPass.getOrElse(PassReads())
-        state = state.copy(
+        pageState.value = state.copy(
           openPass = None,
           lastPassKeys = reads.keys,
           omittedWhileWatched = state.omittedWhileWatched ++ (state.modelWatchedKeys -- reads.keys),
@@ -75,11 +77,18 @@ private[marcel] object LiveQueryRuntime:
         )
         report()
         rendered
-      finally state = state.copy(openPass = None)
+      finally pageState.value = state.copy(openPass = None)
+
+  def lastReadKeys: Set[LiveQueryKey] = state.lastPassKeys
+
+  /** Whether the last pass read a query that has no answer yet. */
+  def isAwaitingAnswer: Boolean = state.lastPassKeys.exists(heldValue(_).isEmpty)
+
+  private def heldValue(key: LiveQueryKey): Option[ClientSync.LiveValue] =
+    if state.omittedWhileWatched(key) then None else state.liveValues.get(key)
 
   def read[R](key: LiveQueryKey, decoder: Decoder[R]): Option[R] =
-    val held = if state.omittedWhileWatched(key) then None else state.liveValues.get(key)
-    val (answer, unavailability) = held match
+    val (answer, unavailability) = heldValue(key) match
       case None => (None, None)
       case Some(ClientSync.LiveValue.Ready(result)) =>
         decoder.decodeJson(result) match
@@ -88,7 +97,7 @@ private[marcel] object LiveQueryRuntime:
       case Some(ClientSync.LiveValue.Denied) => (None, Some(LiveQueryUnavailability.Denied))
       case Some(ClientSync.LiveValue.Failed(lastResult)) =>
         (lastResult.flatMap(decoder.decodeJson(_).toOption), Some(LiveQueryUnavailability.Failed))
-    state = state.copy(openPass = state.openPass.map(_.record(key, unavailability)))
+    pageState.value = state.copy(openPass = state.openPass.map(_.record(key, unavailability)))
     answer
 
   def listen(deliver: Report => Unit): Unit =
@@ -103,7 +112,7 @@ private[marcel] object LiveQueryRuntime:
     listener.foreach: deliver =>
       if readKeys != state.reportedReadKeys || state.unreportedUnavailableKeys.nonEmpty then
         val next = Report(state.session, readKeys, state.unreportedUnavailableKeys)
-        state = state.copy(
+        pageState.value = state.copy(
           reportedReadKeys = readKeys,
           unreportedUnavailableKeys = Map.empty,
           reportedUnavailableKeys =

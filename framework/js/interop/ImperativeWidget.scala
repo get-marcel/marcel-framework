@@ -4,6 +4,7 @@ import cats.effect.IO
 import cats.effect.unsafe.implicits.global
 import io.circe.parser.decode
 import io.circe.{Codec, Json}
+import marcel.platform.PageHost
 import marcel.runtime.*
 import org.scalajs.dom
 import tyrian.Html.{_class, attribute}
@@ -165,10 +166,11 @@ object ImperativeWidget:
 
   private[marcel] def define(tagName: WidgetTagName, constructor: js.Dynamic): Unit =
     constructor.updateDynamic("observedAttributes")(js.Array(PropsAttribute))
-    dom.window.customElements.define(tagName.value, constructor)
+    // Defining it mounts the elements on the page, which must have listeners.
+    PageHost.afterTakeover(dom.window.customElements.define(tagName.value, constructor))
 
 abstract class Widget[W <: ImperativeWidget[?, ?]](using
-    constructorTag: js.ConstructorTag[W],
+    constructorTag: => js.ConstructorTag[W],
     propsData: WidgetData[Widget.PropsOf[W]],
     eventData: WidgetData[Widget.EventOf[W]]
 ):
@@ -176,11 +178,6 @@ abstract class Widget[W <: ImperativeWidget[?, ?]](using
   type WidgetEvent = Widget.EventOf[W]
 
   final val tag: WidgetTagName = WidgetTagName.fromCompanionClassName(getClass.getName)
-
-  ImperativeWidget.registerCodecs(
-    tag,
-    WidgetCodecs(getClass.getName, propsData.codec, eventData.codec)
-  )
 
   // `apply` runs per render, but customElements.define accepts each tag once.
   private var isRegistered = false
@@ -208,7 +205,9 @@ abstract class Widget[W <: ImperativeWidget[?, ?]](using
         throw IllegalStateException(s"<${tag.value}> event does not decode: ${failure.getMessage}")
 
   private def ensureRegistered(): Unit =
-    if !isRegistered then
+    if !isRegistered && PageHost.hasElementRegistry then
+      val codecs = WidgetCodecs(getClass.getName, propsData.codec, eventData.codec)
+      ImperativeWidget.registerCodecs(tag, codecs)
       ImperativeWidget.define(tag, constructorTag.constructor)
       isRegistered = true
 

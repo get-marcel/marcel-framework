@@ -153,6 +153,7 @@ object MarcelTyrianApp:
         evidence: ServerLink.Evidence,
         reason: String
     ) extends Msg[Nothing, Nothing, Nothing, P]
+    case ServerPageOverdue[P]() extends Msg[Nothing, Nothing, Nothing, P]
     case ClearError[P]() extends Msg[Nothing, Nothing, Nothing, P]
     case DismissToast[P](id: ToastId) extends Msg[Nothing, Nothing, Nothing, P]
     case Link[P](event: ServerLink.Event[WebSocket[IO]]) extends Msg[Nothing, Nothing, Nothing, P]
@@ -182,7 +183,8 @@ object MarcelTyrianApp:
       sessionLifecycle: SessionLifecycle,
       cache: CachePhase[AuthContext],
       socketCacheOffer: Option[(SocketAttempt, SyncCacheRecordV2[AuthContext])] = None,
-      outbox: CommandOutbox = CommandOutbox.empty
+      outbox: CommandOutbox = CommandOutbox.empty,
+      isServerPageOverdue: Boolean = false
   ):
     def optimistic: Option[Optimistic.State]
     def hasConfirmedView: Boolean

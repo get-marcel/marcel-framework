@@ -36,7 +36,7 @@ abstract class ImperativeWidget[Props, WidgetEvent] extends dom.HTMLElement:
       newValue: String
   ): Unit
 abstract class Widget[W <: ImperativeWidget[?, ?]](using
-    constructorTag: js.ConstructorTag[W],
+    constructorTag: => js.ConstructorTag[W],
     propsData: WidgetData[Widget.PropsOf[W]],
     eventData: WidgetData[Widget.EventOf[W]]
 ):

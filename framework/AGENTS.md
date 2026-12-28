@@ -149,6 +149,13 @@ imports.
   no DOM of its own. An app writes them under `js/widgets/` and `js/ports/`;
   everywhere else under `js/` sees only Scala values, which `marcel app
   verify` enforces (`marcel-cli/AGENTS.md`).
+- **`framework/views/`**: what replaces the browser on the server. The
+  `frameworkViews` module compiles it for the JVM with all of `framework/js/`
+  except `js/platform/` and `js/i18n/AmbientMessages.scala`, whose given
+  `BrowserImports` declares again, so the server can write a public page's HTML
+  with the app's own views (`docs/adr/0004-server-written-pages.md`). View code
+  in the rest of `js/` therefore compiles for both: ask `PageHost` before
+  touching the document, and keep state that one render changes in a `PageLocal`.
 - `framework/APP-CODER-AGENTS.md` — reference + skill router for the Coder.
   `framework/.skeleton/` — template copied to every new app, with
   `.agents/skills/` (auto-discovered skills).
@@ -298,9 +305,10 @@ only when the app is rebuilt.
   version. `scripts/check-app-project-resolution.sh --release|--dev` compiles a rendered probe app
   on both platforms. The scripts that render it are `infra/build-app.sh`,
   `infra/app-sdk/new-app.sh`, `test-skeleton.sh`, `marcel-cli/smoke-assembly.sh` and
-  `scripts/check-skill-snippets.sh`. `framework-version.sh publish --dev --local` publishes both
-  platforms to ivy-local (`MARCEL_IVY2_HOME` moves its root), and `publish --release|--dev <dir>` to a Maven directory; both skip a complete
-  publication and end with the published version on the last line.
+  `scripts/check-skill-snippets.sh`. `framework-version.sh publish --dev --local` publishes the
+  JVM, Scala.js and views artifacts to ivy-local (`MARCEL_IVY2_HOME` moves its root), and
+  `publish --release|--dev <dir>` to a Maven directory; both skip a publication that already has
+  all three and end with the published version on the last line.
 - **Vendored dependencies.** `vendor/` holds the dependencies no public repository serves, such
   as the snabbdom fork Tyrian renders through (`vendor/README.md`). `project/FrameworkBuild.scala`
   resolves them from `vendor/maven`, and every `publish` first copies them into its destination,

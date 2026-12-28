@@ -1,14 +1,12 @@
 package marcel.i18n
 
+import marcel.platform.PageHost
 import marcel.sync.ContentRevision
 import org.scalajs.dom.window
-import scala.scalajs.js
 
 private[marcel] object BrowserI18nBootstrap:
   def read: Option[I18nBootstrap] =
-    if js.typeOf(js.Dynamic.global.window) == "undefined" ||
-      js.typeOf(js.Dynamic.global.window.document) == "undefined"
-    then None
+    if !PageHost.hasDocument then None
     else
       def meta(name: String): Option[String] =
         Option(window.document.querySelector(s"meta[name='$name']"))

@@ -10,7 +10,7 @@ import marcel.entity.*
 import marcel.policy.*
 import marcel.read.*
 import marcel.sync.*
-import marcel.platform.*
+import marcel.runtime.*
 import marcel.sync.ClientSync.{Event as Input, Effect as SyncEffect, *}
 import munit.FunSuite
 
@@ -63,7 +63,7 @@ class ClientHistorySpec extends FunSuite:
     ClientSync.transition(state, state.session, input)
 
   private def pageHistory(state: State[Unit]): SliceOne[NonEmptyList[HistoryEntry[Memo]]] =
-    SliceRuntime.sync(state, state.confirmed.fold(CoverState.empty)(_.covers))
+    ClientSlices.sync(state, state.confirmed.fold(CoverState.empty)(_.covers))
     CommittedState(Map.empty, EventId("cursor"), None).db.as[Schema].memos.history(memo)
 
   private def holding(outcome: HistoryOutcome): State[Unit] =
@@ -72,19 +72,19 @@ class ClientHistorySpec extends FunSuite:
       .copy(histories = Map(key -> PositionedHistory(pos(10), outcome)))
 
   override def beforeEach(context: BeforeEach): Unit =
-    SliceRuntime.reset(SessionGeneration(0))
+    ClientSlices.reset(SessionGeneration(0))
 
   test("a history is Pending until hydrated, then follows the deltas that change it"):
     val opened = step(State.empty[Unit](SyncIdentity("identity")), Input.SocketOpened(attempt))
     val connected =
       step(opened.state, Input.Snapshot(RecoverySource.Bootstrap(attempt), snapshot(10))).state
     assertEquals(pageHistory(connected), SliceOne.Pending)
-    val misses = SliceRuntime.drain(connected.session).misses
+    val misses = ClientSlices.drain(connected.session).misses
     assertEquals(misses, List(key))
     val asked = step(connected, Input.Demand(misses.toSet))
     val SyncEffect.Subscribe(_, generation, _) = asked.effects.head: @unchecked
     assertEquals(pageHistory(asked.state), SliceOne.Pending)
-    assertEquals(SliceRuntime.drain(asked.state.session).misses, Nil)
+    assertEquals(ClientSlices.drain(asked.state.session).misses, Nil)
     val hydrated = step(
       asked.state,
       Input.Hydration(
@@ -100,7 +100,7 @@ class ClientHistorySpec extends FunSuite:
     assertEquals(pageHistory(untouched), SliceOne.Found(NonEmptyList.of(created, renamed)))
     val refused = step(untouched, Input.Delta(attempt, delta(12, 13, record()))).state
     assertEquals(pageHistory(refused), SliceOne.Absent)
-    assertEquals(SliceRuntime.drain(refused.session).misses, Nil)
+    assertEquals(ClientSlices.drain(refused.session).misses, Nil)
 
   test("a history the next snapshot declines is dropped and stays pending"):
     val opened = step(State.empty[Unit](SyncIdentity("identity")), Input.SocketOpened(attempt))
@@ -125,48 +125,48 @@ class ClientHistorySpec extends FunSuite:
     assertEquals(declined.histories.get(key), None)
     assertEquals(declined.declinedCovers, Set[CoveringKey](key))
     assertEquals(pageHistory(declined), SliceOne.Pending)
-    assertEquals(SliceRuntime.drain(declined.session).misses, Nil)
+    assertEquals(ClientSlices.drain(declined.session).misses, Nil)
 
   test("a held entry the entity cannot decode reads as absent and is reported once"):
     val undecodable =
       HistoryEntryRow.of(memoDef, created).copy(change = EntityChange.Created(Map.empty))
     val state = holding(HistoryOutcome.Entries(List(undecodable)))
     assertEquals(pageHistory(state), SliceOne.Absent)
-    SliceRuntime.drain(state.session).unavailable.toList match
+    ClientSlices.drain(state.session).unavailable.toList match
       case List(
             (`key`, UnavailableHistory.Undecodable(EntityHistoryError.UndecodableVersion(event, _)))
           ) =>
         assertEquals(event, created.event)
       case other => fail(s"expected one undecodable version, got $other")
     assertEquals(pageHistory(state), SliceOne.Absent)
-    assertEquals(SliceRuntime.drain(state.session), SliceRuntime.Drained(Nil, Map.empty))
+    assertEquals(ClientSlices.drain(state.session), ClientSlices.Drained(Nil, Map.empty))
 
   test("a history the server could not read reads as absent and is reported once"):
     val state = holding(HistoryOutcome.Failed)
     assertEquals(pageHistory(state), SliceOne.Absent)
     assertEquals(pageHistory(state), SliceOne.Absent)
     assertEquals(
-      SliceRuntime.drain(state.session),
-      SliceRuntime.Drained(Nil, Map(key -> UnavailableHistory.ServerFailed))
+      ClientSlices.drain(state.session),
+      ClientSlices.Drained(Nil, Map(key -> UnavailableHistory.ServerFailed))
     )
     assertEquals(pageHistory(state), SliceOne.Absent)
-    assertEquals(SliceRuntime.drain(state.session), SliceRuntime.Drained(Nil, Map.empty))
+    assertEquals(ClientSlices.drain(state.session), ClientSlices.Drained(Nil, Map.empty))
 
   test("an unavailable history wakes the listener and is reported again after it recovers"):
     var wakes = 0
     val listener = () => wakes += 1
-    SliceRuntime.listen(listener)
+    ClientSlices.listen(listener)
     try
       val failed = holding(HistoryOutcome.Failed)
       val recovered = holding(HistoryOutcome.Entries(List(HistoryEntryRow.of(memoDef, created))))
       assertEquals(pageHistory(failed), SliceOne.Absent)
       assertEquals(wakes, 1)
-      assertEquals(SliceRuntime.drain(failed.session).unavailable.keySet, Set(key))
+      assertEquals(ClientSlices.drain(failed.session).unavailable.keySet, Set(key))
       assertEquals(pageHistory(recovered), SliceOne.Found(NonEmptyList.one(created)))
       assertEquals(pageHistory(failed), SliceOne.Absent)
       assertEquals(wakes, 2)
-      assertEquals(SliceRuntime.drain(failed.session).unavailable.keySet, Set(key))
-    finally SliceRuntime.unlisten(listener)
+      assertEquals(ClientSlices.drain(failed.session).unavailable.keySet, Set(key))
+    finally ClientSlices.unlisten(listener)
 
 object ClientHistorySpec:
   final case class Memo(
