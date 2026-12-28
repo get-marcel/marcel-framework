@@ -20,8 +20,9 @@ object Shipper:
   val noop: Shipper = new Shipper:
     def ship(firstSeq: Long, lastSeq: Long, events: List[Event]): IO[Unit] = IO.unit
 
-/** The logged part of a commit: `events` fill `firstSeq` to `lastSeq`. */
-private final case class LoggedEvents(firstSeq: Long, lastSeq: Long, events: List[Event])
+/** Events that the log holds one after another, from `firstSeq` on. */
+final case class LoggedEvents(firstSeq: Long, events: NonEmptyList[Event]):
+  def lastSeq: Long = firstSeq + events.size - 1
 
 private final case class ShipEntry[A](
     logged: Option[LoggedEvents],
@@ -29,8 +30,9 @@ private final case class ShipEntry[A](
     done: Deferred[IO, Either[Throwable, A]]
 )
 
-/** Bounded admission and FIFO publication for durable and live-only writer handoffs. Commits that
-  * arrive while one ships leave together in the next ship, and succeed or fail with it.
+/** Bounded admission and FIFO publication for durable and live-only writer handoffs. Logged commits
+  * that arrive while one ships leave together in the next ship, and none is published unless that
+  * ship succeeds.
   */
 final class ShipQueue[A] private (
     queue: Queue[IO, ShipEntry[A]],
@@ -73,16 +75,9 @@ final class ShipQueue[A] private (
       admission.releaseN(maxInflight.toLong)
     )
 
-  /** Transfer one acquired admission permit; await the result outside the writer lock. `logged` is
-    * the part of the commit that the log holds from `firstSeq` to `lastSeq`.
-    */
-  def enqueue(
-      firstSeq: Long,
-      lastSeq: Long,
-      logged: List[Event],
-      commit: Commit
-  ): IO[Deferred[IO, Either[Throwable, A]]] =
-    enqueueEntry(Some(LoggedEvents(firstSeq, lastSeq, logged)), commit)
+  /** Transfer one acquired admission permit; await the result outside the writer lock. */
+  def enqueue(logged: LoggedEvents, commit: Commit): IO[Deferred[IO, Either[Throwable, A]]] =
+    enqueueEntry(Some(logged), commit)
 
   /** Ordered publication without calling the shipper or changing durable storage. */
   def enqueueLive(commit: Commit): IO[Deferred[IO, Either[Throwable, A]]] =
@@ -126,8 +121,9 @@ final class ShipQueue[A] private (
     }
 
   private def shipTogether(logged: List[LoggedEvents]): IO[Unit] =
-    (logged.headOption, logged.lastOption).tupled.traverse_ { (first, last) =>
-      shipper.ship(first.firstSeq, last.lastSeq, logged.flatMap(_.events))
+    NonEmptyList.fromList(logged).traverse_ { commits =>
+      val segment = LoggedEvents(commits.head.firstSeq, commits.flatMap(_.events))
+      shipper.ship(segment.firstSeq, segment.lastSeq, segment.events.toList)
     }
 
   private def publish(entry: ShipEntry[A]): IO[Unit] =
