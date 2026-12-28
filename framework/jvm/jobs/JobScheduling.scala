@@ -2,6 +2,8 @@ package marcel.jobs
 
 import java.time.{Duration as JavaDuration, Instant}
 
+import cats.effect.IO
+import cats.syntax.apply.*
 import marcel.codec.*
 
 import scala.concurrent.duration.{Duration, DurationInt, FiniteDuration}
@@ -75,6 +77,25 @@ object JobScheduling:
     val status = supervisorStatus(jobs)
     if status.activeAttempts > 0 then Some(0L)
     else status.nextWakeAt.map(wakeAt => JavaDuration.between(now, wakeAt).toSeconds.max(0L))
+
+  private val AlmostDue: FiniteDuration = 30.seconds
+
+  // Below the kill_timeout of infra/app-image/fly.toml, so a stop outlasts it.
+  private val LongestHold: FiniteDuration = 20.seconds
+
+  /** [[secondsUntilNextJob]], answered at once unless a job is running or due within 30 seconds.
+    * Then the answer waits for that to end, for at most 20 seconds, because hosts such as Fly count
+    * only an open request as work.
+    */
+  def holdForNextJob(pendingJobs: IO[List[TrackedJob]]): IO[Option[Long]] =
+    def answerBy(deadline: FiniteDuration): IO[Option[Long]] =
+      (pendingJobs, IO.realTimeInstant, IO.monotonic).flatMapN { (jobs, now, monotonicNow) =>
+        val seconds = secondsUntilNextJob(jobs, now)
+        if seconds.exists(_ <= AlmostDue.toSeconds) && monotonicNow < deadline then
+          IO.sleep(1.second) *> answerBy(deadline)
+        else IO.pure(seconds)
+      }
+    IO.monotonic.flatMap(startedAt => answerBy(startedAt + LongestHold))
 
   /** Earliest durable deadline that must wake a stopped process. Unlike the legacy next-wake read,
     * this is computed only after local lanes have drained and therefore includes recovery of a

@@ -134,8 +134,11 @@ overdue job runs within about 10 seconds of the next visit. A background job tha
 starts can also pause when the app falls asleep, until the next visit or wake. For an app
 that needs these jobs on time, keep the machine always on.
 
-An app whose crons run every 15 minutes or more often costs less always on. `fly.toml`
-says how, and such an app gets no second machine.
+**Frequent crons.** `marcel deploy` does not choose this for you: if crons run every 10
+minutes or more often, set the app always on, as `fly.toml` says, and it gets no second
+machine. At [Fly's prices](https://docs.fly.io/about/pricing) in `iad` on December 28, 2026,
+the app's 1 GB machine costs $6.70 a month always on. With a cron every 10 minutes, each
+wake keeps it on for about 7, so it costs $4.69, plus $2.19 for the second machine: $6.88.
 
 To remove the app and all its data, run `fly apps destroy` and `fly storage destroy`
 with the names in `fly.toml`, then delete that file.

@@ -2,16 +2,18 @@ package marcel.test
 
 import java.time.Instant
 
+import cats.effect.IO
+import cats.effect.testkit.TestControl
 import io.circe.Json
 import marcel.async.*
 import marcel.codec.*
 import marcel.core.*
 import marcel.jobs.*
-import munit.FunSuite
+import munit.CatsEffectSuite
 
-import scala.concurrent.duration.DurationInt
+import scala.concurrent.duration.{Duration, DurationInt, FiniteDuration}
 
-class JobSchedulingSpec extends FunSuite:
+class JobSchedulingSpec extends CatsEffectSuite:
 
   private def job(status: JobStatus, runAt: Long): TrackedJob =
     TrackedJob(
@@ -83,6 +85,34 @@ class JobSchedulingSpec extends FunSuite:
       seconds(job(JobStatus.Queued, 190_000L), job(JobStatus.Attempting(None, None), 10L)),
       Some(0L)
     )
+
+  private def heldAnswer(pendingJobs: IO[List[TrackedJob]]): IO[(FiniteDuration, Option[Long])] =
+    TestControl.executeEmbed(JobScheduling.holdForNextJob(pendingJobs).timed)
+
+  test("holdForNextJob answers at once with no job, or one due in more than 30 seconds"):
+    for
+      idle <- heldAnswer(IO.pure(Nil))
+      later <- heldAnswer(IO.pure(List(job(JobStatus.Queued, 31_000L))))
+    yield
+      assertEquals(idle, (Duration.Zero, None))
+      assertEquals(later, (Duration.Zero, Some(31L)))
+
+  test("holdForNextJob answers after 20 seconds while a job still runs or is almost due"):
+    for
+      running <- heldAnswer(IO.pure(List(job(JobStatus.Attempting(None, None), 0L))))
+      almostDue <- heldAnswer(IO.pure(List(job(JobStatus.Queued, 30_000L))))
+    yield
+      assertEquals(running, (20.seconds, Some(0L)))
+      assertEquals(almostDue, (20.seconds, Some(10L)))
+
+  test("holdForNextJob answers when the job ends, and counts slow reads as part of the hold"):
+    val running = List(job(JobStatus.Attempting(None, None), 0L))
+    for
+      ended <- heldAnswer(IO.monotonic.map(now => if now < 5.seconds then running else Nil))
+      slowReads <- heldAnswer(IO.sleep(9.seconds).as(running))
+    yield
+      assertEquals(ended, (5.seconds, None))
+      assertEquals(slowReads, (29.seconds, Some(0L)))
 
   test("supervisorStatus is empty when there are no jobs"):
     assertEquals(

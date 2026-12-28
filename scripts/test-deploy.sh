@@ -240,14 +240,27 @@ deploy || fail "a second deploy with crons"
   || fail "a second deploy with crons: did not replace the waker"
 old_waker="$(waker_id)"
 ! WAKER_FAILS=1 deploy || fail "a waker that Fly refuses: succeeded"
-expect_output "a waker that Fly refuses" "its crons may not wake it"
+expect_output "a waker that Fly refuses" "Its crons may not wake it"
 expect_no_call "a waker that Fly refuses" "fly machine destroy"
+! WAKER_FAILS=1 NEEDS_ADMIN=true deploy --admin ana@example.com || fail "an administrator without a waker: succeeded"
+expect_output "an administrator without a waker" "Administrator: ana@example.com"
+[ -n "$(printed_password)" ] || fail "an administrator without a waker: no password"
+expect_output "an administrator without a waker" "Its crons may not wake it"
+for answer in " 000" "NO_LOGIN_METHOD 422"; do
+  ! NEEDS_ADMIN=true BOOTSTRAP_ANSWER="$answer" deploy --admin ana@example.com \
+    || fail "crons and no administrator: succeeded"
+  expect_call "crons and no administrator" "^fly machine run "
+  expect_call "crons and no administrator" "^fly machine destroy $old_waker "
+  old_waker="$(waker_id)"
+  ! WAKER_FAILS=1 NEEDS_ADMIN=true BOOTSTRAP_ANSWER="$answer" deploy --admin ana@example.com \
+    || fail "no waker and no administrator: succeeded"
+  expect_output "no waker and no administrator" "the app is running, but"
+  expect_output "no waker and no administrator" "Its crons may not wake it"
+done
 CRONS="" deploy || fail "crons removed"
 expect_no_call "crons removed" "fly machine run"
 expect_call "crons removed" "^fly machine destroy $old_waker "
 [ "$(cat "$FLY/machines")" = "a1 web" ] || fail "crons removed: other machines are left"
-! WAKER_FAILS=1 NEEDS_ADMIN=true deploy --admin ana@example.com || fail "an administrator without a waker: succeeded"
-expect_output "an administrator without a waker" "Administrator: ana@example.com"
 
 set_wake() { sed -i.bak "s/^.*MARCEL_WAKE_EVERY = .*/  MARCEL_WAKE_EVERY = \"$1\"/" "$app/fly.toml"; }
 set_wake daily

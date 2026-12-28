@@ -35,7 +35,6 @@ import cats.data.{Kleisli, OptionT}
 import cats.effect.{Deferred, IO, Ref as CatsRef, Resource, SyncIO}
 import cats.effect.std.Queue
 import cats.effect.std.Semaphore
-import cats.syntax.apply.*
 import cats.syntax.foldable.*
 import cats.syntax.semigroupk.*
 import cats.syntax.traverse.*
@@ -904,7 +903,9 @@ object MarcelServer:
           MarcelLog.line(runtime.name, "query schema").as(schema)
         ),
         SupervisorControlContract.nextJob.serverLogicSuccess(_ =>
-          IO.monotonic.flatMap(now => nextJob(runtime, holdUntil = now + LongestHold))
+          JobScheduling
+            .holdForNextJob(runtime.state.map(_.trackedJobs.pending))
+            .map(NextJobResponse(_))
         )
       )
     ) <+> AppServedContract.actorRoutes(
@@ -952,23 +953,6 @@ object MarcelServer:
           s"admin.next-wake nextWakeAt=${status.nextWakeAt} activeAttempts=${status.activeAttempts}"
         )
         .as(NextWakeResponse(status.nextWakeAt, status.activeAttempts))
-    }
-
-  private val AlmostDue: FiniteDuration = 30.seconds
-
-  // Below the kill_timeout of infra/app-image/fly.toml, so a stop outlasts it.
-  private val LongestHold: FiniteDuration = 20.seconds
-
-  // Hosts such as Fly count only an open request as work, so hold it for a job.
-  private def nextJob(
-      runtime: Runtime[IO, ?, ?, ?],
-      holdUntil: FiniteDuration
-  ): IO[NextJobResponse] =
-    (runtime.state, IO.realTimeInstant, IO.monotonic).flatMapN { (db, now, elapsed) =>
-      val seconds = JobScheduling.secondsUntilNextJob(db.trackedJobs.pending, now)
-      if seconds.exists(_ <= AlmostDue.toSeconds) && elapsed < holdUntil then
-        IO.sleep(1.second) *> nextJob(runtime, holdUntil)
-      else IO.pure(NextJobResponse(seconds))
     }
 
   private def staticPageRoutes[A](dependencies: RouteDependencies[A]): HttpRoutes[IO] =

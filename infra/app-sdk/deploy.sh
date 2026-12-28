@@ -103,22 +103,22 @@ is_always_on() {
 
 # Fly cannot suspend a Machine that has a schedule, so another one has it.
 update_waker() {
-  local every="${WAKE_EVERY:-hourly}" machines outdated name id
-  if ! has_crons || is_always_on; then every=off; fi
+  local schedule="${WAKE_EVERY:-hourly}" machines old_waker_ids name id
+  if ! has_crons || is_always_on; then schedule=off; fi
   machines="$(fly machine list --app "$APP" --json)" || return 1
-  outdated="$(tr -d '[:space:]' <<<"$machines" \
+  old_waker_ids="$(tr -d '[:space:]' <<<"$machines" \
     | grep -oE "\"id\":\"[0-9a-z]+\",\"name\":\"cron-waker-[0-9a-f]{8}\"" | cut -d'"' -f4)" || true
-  if [ "$every" != off ]; then
-    step "waking the app for its crons: $every"
+  if [ "$schedule" != off ]; then
+    step "waking the app for its crons: $schedule"
     # The old waker keeps its name until it is destroyed below.
     name="cron-waker-$(random_suffix)"
     # The fly.dev address skips any CDN, which could answer for the app.
     fly machine run "$WAKER_IMAGE" --app "$APP" --region "$REGION" --name "$name" \
-      --schedule "$every" --restart no --vm-size shared-cpu-1x --vm-memory 256 --detach -- \
+      --schedule "$schedule" --restart no --vm-size shared-cpu-1x --vm-memory 256 --detach -- \
       sh -c "$(cat "$ROOT/infra/app-sdk/cron-waker.sh")" cron-waker \
       "https://$APP.fly.dev/__marcel/next-job" || return 1
   fi
-  for id in $outdated; do fly machine destroy "$id" --app "$APP" --force || return 1; done
+  for id in $old_waker_ids; do fly machine destroy "$id" --app "$APP" --force || return 1; done
 }
 
 # The user's own AWS settings would override the bucket's keys.
@@ -206,8 +206,12 @@ step "waiting for $URL"
 curl -fsS --retry 60 --retry-delay 2 --retry-all-errors --max-time 60 -o /dev/null "$URL" \
   2>/dev/null || die "$URL does not answer; see: fly logs --app $APP"
 
+WAKER_FAILURE=""
+update_waker || WAKER_FAILURE="
+Its crons may not wake it. Run the same deploy again."
+
 STATUS="$(curl -fsS --max-time 60 "${URL%/}/__marcel/auth/bootstrap-status")" \
-  || die "$URL answers, but could not say whether it has an administrator"
+  || die "$URL answers, but could not say whether it has an administrator$WAKER_FAILURE"
 status_is_true() { grep -q "\"$1\" *: *true" <<<"$STATUS"; }
 
 if ! status_is_true needsFirstAdmin; then
@@ -231,10 +235,10 @@ Password, shown only now and only for a new account: $PASSWORD"
       --data-binary @- "${URL%/}/__marcel/auth/bootstrap")" || true
   case "${ANSWER##* }" in
     2??) echo "Administrator: $ADMIN$PASSWORD_NOTE" ;;
-    4??) die "the app is running, but refused the administrator: ${ANSWER% *}" ;;
+    4??) die "the app is running, but refused the administrator: ${ANSWER% *}$WAKER_FAILURE" ;;
     *) die "the app is running, but it is unknown whether $ADMIN is its administrator.$PASSWORD_NOTE
-If you cannot sign in, run this: marcel deploy --admin $ADMIN" ;;
+If you cannot sign in, run this: marcel deploy --admin $ADMIN$WAKER_FAILURE" ;;
   esac
 fi
-update_waker || die "the app is running, but its crons may not wake it. Run the same deploy again."
+[ -z "$WAKER_FAILURE" ] || die "the app is running, but the deploy is not complete.$WAKER_FAILURE"
 echo "Running at $URL"
