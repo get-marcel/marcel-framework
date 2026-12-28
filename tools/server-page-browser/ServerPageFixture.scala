@@ -41,6 +41,11 @@ final class BellWidget extends ImperativeWidget[BellProps, BellEvent]:
 
 object Bell extends Widget[BellWidget]
 
+final case class PopularQuery(count: Int) derives MarcelCodec
+
+object PopularQuery extends LiveQuerySpec[Any, Unit, PopularQuery, Unit, List[String]]:
+  def access: AccessRule[Any, Unit, PopularQuery, Unit] = AccessRule.public[Any, PopularQuery]
+
 /** An app whose public page the driver shows as the server would send it. */
 @JSExportTopLevel("ServerPageFixture")
 object ServerPageFixture
@@ -118,6 +123,9 @@ object ServerPageFixture
             text(
               PartialEntityView(db, dishDef).find(dish).fold("loading")(_.name, "no such dish")
             )
+          ),
+          p(id := "popular")(
+            text(PopularQuery.watch(PopularQuery(2)).fold("loading")(_.mkString(", ")))
           ),
           div(id := "raw")().innerHtml("<em>raw</em>"),
           Bell(BellProps("ding"))(PageMsg.Rang(_)),
@@ -239,6 +247,14 @@ object ServerPageFixture
   @JSExport
   def rowsJson(): String = rows.asJson.noSpaces
 
+  private val popular = List("Soup", "Bread").asJson
+
+  @JSExport
+  def liveResultsJson(): String =
+    LiveQueryResults(
+      Map(PopularQuery.key(PopularQuery(2)) -> LiveQueryOutcome.Ready(popular))
+    ).asJson.noSpaces
+
   @JSExport
   def serverHtml(): String =
     // On the server every slice is covered.
@@ -251,5 +267,5 @@ object ServerPageFixture
       TypedDb.detached[Any](rows),
       Map(dishDef.name -> dishDef)
     )
-    publicPageHtml("/page.html", readable.settled, Messages.source)
+    publicPageHtml("/page.html", readable.settled, _ => Some(popular), Messages.source)
       .getOrElse(throw IllegalStateException("the fixture's page was not written"))

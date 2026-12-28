@@ -1715,18 +1715,19 @@ abstract class MarcelTyrianApp[Page[+_], PageMsg, AppState, AppMsg, S, AuthConte
 
   private def heldServerPage: Html[Nothing] = div(attribute(ServerPage.HoldAttribute, ""))()
 
-  /** The page at `pagePath` as an anonymous visitor first sees it, for the server to write. `None`
-    * when no such page exists, it needs a sign-in, or it reads a live query.
+  /** The page at `pagePath` as an anonymous visitor first sees it, for the server to write, with
+    * the results that `resultOf` gives its live queries. `None` when no such page exists, it needs
+    * a sign-in, or one of its queries has no result. Throws when the view does, when it cannot
+    * decode a result, or when it still reads new queries after three rounds of results.
     */
   private[marcel] def publicPageHtml(
       pagePath: String,
       rows: SettledRows[?],
+      resultOf: LiveQueryKey => Option[Json],
       messages: Messages
   ): Option[String] =
     I18n.installSource(copy)
     I18n.install(messages)
-    val session = ClientSync.SessionGeneration(0)
-    LiveQueryRuntime.reset(session)
     val db = TypedDb.detached[S](rows.readable)
     // The app's own AppMain and App name one AuthContext type.
     val authContext = rows.viewer.authContext.asInstanceOf[AuthContext]
@@ -1734,8 +1735,7 @@ abstract class MarcelTyrianApp[Page[+_], PageMsg, AppState, AppMsg, S, AuthConte
       matched <- routes.matchUrlWithRoot(pagePath, initialPage).toOption
       if !matched.requiresLogin
       page <- matched.resolve(rows.readable).toOption
-      view = LiveQueryRuntime.pass(anonymousView(page, db, authContext))
-      if LiveQueryRuntime.lastReadKeys.isEmpty
+      view <- LiveQueryRuntime.answered(resultOf)(anonymousView(page, db, authContext))
     yield ServerHtml.page(view)
 
   private def anonymousView(

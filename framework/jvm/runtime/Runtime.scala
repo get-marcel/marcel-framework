@@ -267,14 +267,22 @@ trait Runtime[F[_], AuthContext, CPorts, EPorts]:
       actor: Option[RefTo[User]] = None
   ): F[Either[List[OperationError], Json]]
 
-  /** Runs the live query `key` names as `subject` against `db`. Synchronous and free of effects: a
-    * denial, an unknown key and a throw are returned as data.
+  /** Decides whether `subject` may read the live query `key` names. Synchronous and free of
+    * effects: a denial, an unknown key and a throw are returned as data.
     */
-  private[marcel] def runLiveQuery(
+  private[marcel] def admitLiveQuery(
       key: LiveQueryKey,
       subject: Option[RefTo[User]],
       db: TypedDb[Any]
-  ): Either[LiveQueryFault, Json]
+  ): Either[LiveQueryFault, AdmittedLiveQuery]
+
+  /** Admits `subject` to the live query and runs it, both against `db`. */
+  private[marcel] final def runLiveQuery(
+      key: LiveQueryKey,
+      subject: Option[RefTo[User]],
+      db: TypedDb[Any]
+  ): Either[LiveQueryFault, Json] =
+    admitLiveQuery(key, subject, db).flatMap(_.resultFrom(db))
 
   /** Records a query that threw as a runtime incident and a log line. */
   private[marcel] def recordQueryThrow(name: QueryName, error: Throwable): F[Unit]
@@ -2828,15 +2836,15 @@ object Runtime:
       private val liveQueriesByName =
         opts.liveQueries.map(handler => handler.spec.name -> handler).toMap
 
-      private[marcel] def runLiveQuery(
+      private[marcel] def admitLiveQuery(
           key: LiveQueryKey,
           subject: Option[RefTo[User]],
           db: TypedDb[Any]
-      ): Either[LiveQueryFault, Json] =
+      ): Either[LiveQueryFault, AdmittedLiveQuery] =
         liveQueriesByName.get(key.name).toRight(LiveQueryFault.UnknownQuery).flatMap { handler =>
           try
             val (actor, authContext) = actorContext(subject, db)
-            handler.runFromKey(key, actor, authContext, db)
+            handler.admit(key, actor, authContext, db)
           catch case NonFatal(error) => Left(LiveQueryFault.HandlerError(error))
         }
 

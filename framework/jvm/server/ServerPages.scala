@@ -3,6 +3,7 @@ package marcel.server
 import cats.effect.{Deferred, IO, Ref, Resource}
 import cats.effect.std.Semaphore
 import cats.syntax.all.*
+import marcel.handlers.LiveQueryAdmission
 import marcel.i18n.Messages
 import marcel.policy.{SettledRows, ViewerRows}
 import marcel.runtime.{MarcelLog, PublishedState}
@@ -18,10 +19,9 @@ private[marcel] final class ServerPages private (
     appName: Option[String],
     limits: ServerPages.Limits,
     currentViews: IO[Option[PublicPageViews]],
-    publishedState: IO[PublishedState],
-    anonymousRowsOf: PublishedState => ViewerRows[?],
+    anonymousReads: ServerPages.AnonymousReads,
     renderPermits: Semaphore[IO],
-    latestRows: Ref[IO, Option[ServerPages.AnonymousRows]],
+    latestInputs: Ref[IO, Option[ServerPages.PageInputs]],
     loggedFailures: Ref[IO, ServerPages.LoggedFailures]
 ):
   import ServerPages.*
@@ -34,12 +34,12 @@ private[marcel] final class ServerPages private (
       def written(appViews: PublicPageViews): IO[Option[ServerPage]] =
         for
           _ <- loggedFailures.update(_.of(appViews))
-          anonymous <- currentRows
+          inputs <- currentInputs
           _ <- step.set(Step.AwaitingPermit)
           root <- rendered(step.set(Step.Drawing(path)))(
-            appViews.html(path, anonymous.rows, messages)
+            appViews.html(path, inputs.rows, inputs.answers.resultOf, messages)
           )
-        yield root.map(ServerPage(_, anonymous.rows))
+        yield root.map(ServerPage(_, inputs.rows))
       currentViews
         .flatMap(_.flatTraverse(written))
         .timeoutTo(limits.answer, step.get.flatMap(late => IO.raiseError(PageUnwritten(late))))
@@ -47,13 +47,17 @@ private[marcel] final class ServerPages private (
     }
 
   // A read rule may read the clock, so the rows of one state also age.
-  private def currentRows: IO[AnonymousRows] =
-    (publishedState, IO.monotonic).flatMapN((state, now) =>
-      latestRows.modify {
-        case current @ Some(held) if (held.state eq state) && now - held.since < limits.rowsAge =>
-          current -> held
-        case _ =>
-          val next = AnonymousRows(state, now, anonymousRowsOf)
+  private def currentInputs: IO[PageInputs] =
+    (anonymousReads.publishedState, IO.monotonic).flatMapN((state, now) =>
+      latestInputs.modify {
+        case latest @ Some(inputs)
+            if (inputs.state eq state) && now - inputs.since < limits.rowsAge =>
+          latest -> inputs
+        case previous =>
+          val answers = previous.fold(AnonymousAnswers.at(state, anonymousReads.admitLiveQuery))(
+            _.answers.movedTo(state)
+          )
+          val next = PageInputs(state, now, anonymousReads.rowsOf, answers)
           Some(next) -> next
       }
     )
@@ -91,6 +95,12 @@ private[marcel] object ServerPages:
     */
   final case class Limits(answer: FiniteDuration, rowsAge: FiniteDuration)
 
+  final case class AnonymousReads(
+      publishedState: IO[PublishedState],
+      rowsOf: PublishedState => ViewerRows[?],
+      admitLiveQuery: LiveQueryAdmission
+  )
+
   private val DefaultLimits = Limits(answer = 2.seconds, rowsAge = 1.second)
 
   private val MaxLogged = 100
@@ -98,10 +108,11 @@ private[marcel] object ServerPages:
   private[marcel] val MaxRenders: Int =
     (java.lang.Runtime.getRuntime.availableProcessors / 2).max(1)
 
-  private final class AnonymousRows(
+  private final class PageInputs(
       val state: PublishedState,
       val since: FiniteDuration,
-      rowsOf: PublishedState => ViewerRows[?]
+      rowsOf: PublishedState => ViewerRows[?],
+      val answers: AnonymousAnswers
   ):
     lazy val rows: SettledRows[?] = rowsOf(state).settled
 
@@ -116,8 +127,7 @@ private[marcel] object ServerPages:
   /** `None` when the build packaged no views. Loading them continues after this returns. */
   def packaged(
       appName: Option[String],
-      publishedState: IO[PublishedState],
-      anonymousRowsOf: PublishedState => ViewerRows[?]
+      anonymousReads: AnonymousReads
   ): Resource[IO, Option[ServerPages]] =
     val server = getClass.getClassLoader
     Resource
@@ -128,7 +138,7 @@ private[marcel] object ServerPages:
           .traverse(load =>
             Resource
               .eval(load.memoize)
-              .flatMap(views => of(appName, views.map(Some(_)), publishedState, anonymousRowsOf))
+              .flatMap(views => of(appName, views.map(Some(_)), anonymousReads))
           )
       )
 
@@ -138,18 +148,17 @@ private[marcel] object ServerPages:
   def replaceable(
       appName: Option[String],
       viewsJar: Path,
-      publishedState: IO[PublishedState],
-      anonymousRowsOf: PublishedState => ViewerRows[?]
+      anonymousReads: AnonymousReads
   ): Resource[IO, ServerPages] =
     Resource
       .eval(replaceableViews(viewsJar))
-      .flatMap(of(appName, _, publishedState, anonymousRowsOf))
+      .flatMap(of(appName, _, anonymousReads))
 
   private[marcel] def replaceableViews(viewsJar: Path): IO[IO[Option[PublicPageViews]]] =
     IO.ref(Option.empty[(JarVersion, LoadedViews)]).map { latest =>
       val load = IO.blocking(attempt {
         val views = onOwnThread(ViewsLoader.loadJar(viewsJar, getClass.getClassLoader))
-        (path, rows, messages) => onOwnThread(views.html(path, rows, messages))
+        (path, rows, resultOf, messages) => onOwnThread(views.html(path, rows, resultOf, messages))
       }: Either[Throwable, PublicPageViews])
       IO.blocking(JarVersion.of(viewsJar))
         .flatMap(_.traverse { version =>
@@ -188,23 +197,21 @@ private[marcel] object ServerPages:
       appName: Option[String],
       // Evaluated for every page, so a costly load must be memoized.
       currentViews: IO[Option[PublicPageViews]],
-      publishedState: IO[PublishedState],
-      anonymousRowsOf: PublishedState => ViewerRows[?],
+      anonymousReads: AnonymousReads,
       limits: Limits = DefaultLimits
   ): Resource[IO, ServerPages] =
     for
       renderPermits <- Resource.eval(Semaphore[IO](MaxRenders.toLong))
-      latestRows <- Resource.eval(Ref[IO].of(Option.empty[AnonymousRows]))
+      latestInputs <- Resource.eval(Ref[IO].of(Option.empty[PageInputs]))
       loggedFailures <- Resource.eval(Ref[IO].of(LoggedFailures(None, Set.empty)))
       _ <- currentViews.attempt.background
     yield ServerPages(
       appName,
       limits,
       currentViews,
-      publishedState,
-      anonymousRowsOf,
+      anonymousReads,
       renderPermits,
-      latestRows,
+      latestInputs,
       loggedFailures
     )
 
@@ -223,7 +230,8 @@ private[marcel] object ServerPages:
     override def toString: String = this match
       case LoadingViews => "its time ended while the app's views were loading"
       case AwaitingPermit => "its time ended before earlier pages made room for it"
-      case Drawing(path) => s"its time ended while $path was being drawn"
+      case Drawing(path) =>
+        s"its time ended while $path was being drawn or its live queries answered"
 
   private final class PageUnwritten(lastStep: Step)
       extends RuntimeException(lastStep.toString, null, false, false):

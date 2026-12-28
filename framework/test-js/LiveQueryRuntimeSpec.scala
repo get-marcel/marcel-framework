@@ -83,6 +83,20 @@ class LiveQueryRuntimeSpec extends FunSuite:
       List(true, false, false, false)
     )
 
+  test("answers stop at the first query without a result and leave the page's own results"):
+    LiveQueryRuntime.sync(session, Set(monday), Map(monday -> ready(3)))
+    val asked = AtomicReference(List.empty[LiveQueryKey])
+    def answered(resultOf: LiveQueryKey => Option[Json]): Option[List[Option[Int]]] =
+      LiveQueryRuntime.answered { key =>
+        val _ = asked.updateAndGet(_ :+ key)
+        resultOf(key)
+      }(List(tuesday, monday).map(LiveQueryRuntime.read(_, count)))
+    assertEquals(answered(_ => None), None)
+    assertEquals(asked.getAndSet(Nil), List(monday))
+    assertEquals(answered(_ => Some(Json.fromInt(5))), Some(List(Some(5), Some(5))))
+    assertEquals(asked.get, List(monday, tuesday))
+    assertEquals(LiveQueryRuntime.read(monday, count), Some(3))
+
   test("a completed pass returns the view's value and reports its keys once while they hold"):
     listening: reports =>
       val rendered = LiveQueryRuntime.pass {

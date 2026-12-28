@@ -11,7 +11,7 @@ that HTML over instead of drawing the page again. Whatever keeps the server from
 writing a page, the visitor gets the page as before: an empty root that the
 browser fills.
 
-Recorded for FEL-756.
+Recorded for FEL-756 and FEL-759.
 
 ## Why
 
@@ -36,17 +36,30 @@ alike, and the server must not change because views exist. The build puts them
 under `marcel-views/` in the app's jar; `ViewsLoader` reads them there and takes
 everything else, entities included, from the server.
 
-**Only listed pages, only without live queries.** The list already names the
-pages meant for people outside the app. A live query has its own access rule and
-cost, so its pages stay with the browser until the server can answer it here.
+**Only listed pages.** The list already names the pages meant for people outside
+the app.
+
+**Live queries are answered between draws.** Only the view knows which queries
+it reads, so the server draws it, runs the queries it read as an anonymous
+visitor, and draws it again with their results. A result can lead to further
+queries, so this repeats, for at most three rounds of answers. Declaring a
+page's queries beside its address would save a draw and give the Coder a second
+list to keep right. Access is decided for every page, because an access rule may
+look at the clock. What the query computed depends only on the rows, its
+arguments and the proof of access, so it is kept until a commit changes an entity
+it read, and visits and robots do not repeat a search. Visitors choose the
+arguments, so only the 100 results used last are kept. One over 100,000
+characters of JSON is not, and runs again for each page that needs it. A page
+with a query that refuses the visitor, or fails, is left to the browser.
 
 **The browser holds the server's page until it can draw the same one.** Drawing
 earlier would replace the content with a loading state. The shell therefore
 holds only the page's place in its view: what surrounds it, such as the notice
-that the server is unreachable, is live from the first render. Once the browser
-is synchronized, a read that takes longer than three seconds no longer holds the
-page, and its part shows as loading. A page the visitor has typed in waits for
-every read, since a loading state would drop the field with its text.
+that the server is unreachable, is live from the first render. The browser asks
+the page's live queries again as it synchronizes. After that, a read or a live
+query that takes longer than three seconds no longer holds the page, and its
+part shows as loading. A page the visitor has typed in waits for all of them,
+since a loading state would drop the field with its text.
 
 The vendored Snabbdom pairs the held nodes with the first view of the page,
 changes only what differs, keeps what the visitor opened, closed or chose, and

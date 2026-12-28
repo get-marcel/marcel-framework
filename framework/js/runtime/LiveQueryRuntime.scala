@@ -1,9 +1,12 @@
 package marcel.runtime
 
-import io.circe.{Decoder, DecodingFailure}
+import cats.syntax.all.*
+import io.circe.{Decoder, DecodingFailure, Json}
 import marcel.platform.PageLocal
 import marcel.read.*
 import marcel.sync.*
+
+import scala.annotation.tailrec
 
 /** Why a page read of a live query shows no current result. */
 private[marcel] enum LiveQueryUnavailability:
@@ -79,7 +82,40 @@ private[marcel] object LiveQueryRuntime:
         rendered
       finally pageState.value = state.copy(openPass = None)
 
-  def lastReadKeys: Set[LiveQueryKey] = state.lastPassKeys
+  /** `view` with the results that `resultOf` gives the queries it reads, or `None` at the first
+    * query without one. The page's own passes and results stay as they were. Throws when the view
+    * cannot decode a result, or still reads new queries after three rounds of results.
+    */
+  def answered[T](resultOf: LiveQueryKey => Option[Json])(view: => T): Option[T] =
+    @tailrec
+    def drawnWith(results: Map[LiveQueryKey, Json], roundsLeft: Int): Option[T] =
+      pageState.value = State(
+        ClientSync.SessionGeneration(0),
+        liveValues = results.view.mapValues(ClientSync.LiveValue.Ready(_)).toMap,
+        openPass = Some(PassReads())
+      )
+      val content = view
+      val reads = state.openPass.getOrElse(PassReads())
+      reads.unavailableKeys.foreach((key, reason) =>
+        throw IllegalStateException(s"the page cannot show live query ${key.name.value}: $reason")
+      )
+      val unanswered = (reads.keys -- results.keySet).toList.sorted
+      if unanswered.isEmpty then Some(content)
+      else if roundsLeft == 0 then
+        throw IllegalStateException(
+          s"the page still reads new live queries after $MaxAnswerRounds rounds of answers: " +
+            unanswered.map(_.name.value).mkString(", ")
+        )
+      else
+        unanswered.foldM(results)((known, key) => resultOf(key).map(known.updated(key, _))) match
+          case Some(known) => drawnWith(known, roundsLeft - 1)
+          case None => None
+
+    val pageOwnState = state
+    try drawnWith(Map.empty, MaxAnswerRounds)
+    finally pageState.value = pageOwnState
+
+  private val MaxAnswerRounds = 3
 
   /** Whether the last pass read a query that has no answer yet. */
   def isAwaitingAnswer: Boolean = state.lastPassKeys.exists(heldValue(_).isEmpty)
