@@ -12,7 +12,11 @@ import scala.util.Using
 
 final case class BuiltPart[A](sources: Fingerprint, output: A)
 
-final case class BuiltApp(serverClasspath: List[Path], pageScript: Path, stylesheet: Path)
+final case class BuiltApp(
+    server: BuiltPart[List[Path]],
+    page: BuiltPart[Path],
+    style: BuiltPart[Path]
+)
 
 /** The newest build of each part, reused while its sources stay the same. */
 final case class BuiltParts(
@@ -55,10 +59,8 @@ final class DevBuild(
         page.toOption.orElse(previous.page),
         style.toOption.orElse(previous.style)
       )
-      val app = (server.toEitherNel, page.toEitherNel, style.toEitherNel).parMapN(
-        (newServer, newPage, newStyle) =>
-          BuiltApp(newServer.output, newPage.output, newStyle.output)
-      )
+      val app =
+        (server.toEitherNel, page.toEitherNel, style.toEitherNel).parMapN(BuiltApp(_, _, _))
       parts -> app.left.map(CompilerLog.withoutRepeats)
     }
 
@@ -123,7 +125,7 @@ final class DevBuild(
 
   /** Deletes the server classes that `app`, the one running, does not use. */
   def deleteUnused(app: BuiltApp): Unit =
-    val inUse = app.serverClasspath.toSet
+    val inUse = app.server.output.toSet
     Using
       .resource(Files.list(directory.build))(
         _.filter(path =>

@@ -75,6 +75,13 @@ class LiveQueryHandlerSpec extends CatsEffectSuite:
     TypedDb.detached[Any](Map(stockEntity -> Map(Ref("a") -> Map("units" -> Json.fromInt(3)))))
   private val shelfA = StockArgs("a")
 
+  private def answer(
+      handler: LiveQueryHandler[Any, Any, ?, ?, ?],
+      key: LiveQueryKey,
+      actor: Option[User]
+  ): Either[LiveQueryFault, Json] =
+    handler.admit(key, actor, (), db).flatMap(_.resultFrom(db))
+
   private def options(
       liveQueries: List[LiveQueryHandler[?, Unit, ?, ?, ?]],
       queries: List[ServerQueryHandler[?, Unit, Unit, ?, ?, ?]] = Nil
@@ -99,14 +106,14 @@ class LiveQueryHandlerSpec extends CatsEffectSuite:
 
   test("a handler runs with the proof its access rule returned"):
     assertEquals(
-      ShelfStockHandler.runFromKey(ShelfStock.key(shelfA), Some(user), (), db),
+      answer(ShelfStockHandler, ShelfStock.key(shelfA), Some(user)),
       Right(Json.fromInt(3))
     )
     assertEquals(ShelfStockHandler.run(shelfA, user)(using db), 3)
 
   test("a public handler runs without an actor"):
     assertEquals(
-      PublicStockHandler.runFromKey(PublicStock.key(shelfA), None, (), db),
+      answer(PublicStockHandler, PublicStock.key(shelfA), None),
       Right(Json.fromInt(3))
     )
     assertEquals(PublicStockHandler.run(shelfA)(using db), 3)
@@ -114,24 +121,24 @@ class LiveQueryHandlerSpec extends CatsEffectSuite:
 
   test("a refused access rule is a denial and the handler does not run"):
     assertEquals(
-      ShelfStockHandler.runFromKey(ShelfStock.key(StockArgs("missing")), None, (), db),
+      answer(ShelfStockHandler, ShelfStock.key(StockArgs("missing")), None),
       Left(LiveQueryFault.AccessDenied)
     )
 
   test("arguments the spec cannot decode are a fault of their own"):
     val key = LiveQueryKey.of(ShelfStock.name, Json.obj("shelf" -> Json.fromInt(3)))
     assertEquals(
-      ShelfStockHandler.runFromKey(key, Some(user), (), db),
+      answer(ShelfStockHandler, key, Some(user)),
       Left(LiveQueryFault.UndecodableArguments)
     )
 
   test("a throw in the handler or in the access rule is returned with its error"):
     assertEquals(
-      ShelfStockHandler.runFromKey(ShelfStock.key(StockArgs("missing")), Some(user), (), db),
+      answer(ShelfStockHandler, ShelfStock.key(StockArgs("missing")), Some(user)),
       Left(LiveQueryFault.HandlerError(failure))
     )
     assertEquals(
-      BrokenRuleHandler.runFromKey(BrokenRule.key(shelfA), None, (), db),
+      answer(BrokenRuleHandler, BrokenRule.key(shelfA), None),
       Left(LiveQueryFault.HandlerError(failure))
     )
 

@@ -41,7 +41,9 @@ shows on it what does not compile. The data stays in the app's `data/dev/`.
 To make the app yours, open its folder in a coding agent and say what it should
 do.
 
-`marcel build --image my-app` makes the Docker image you host.
+`marcel deploy --name my-app` puts it on your [Fly.io](https://fly.io) account, on
+a machine that sleeps while nobody uses the app. `marcel build --image my-app`
+makes a Docker image for any other host.
 
 [`infra/app-sdk/README.md`](infra/app-sdk/README.md) says more about the SDK, and
 [`infra/app-image/README.md`](infra/app-image/README.md) covers hosting. The guide

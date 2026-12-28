@@ -60,9 +60,10 @@ jobs:
           ./generate-third-party-libraries.sh
           git diff --exit-code -- framework/shared/resources
 
-      - name: installer, sbt wrapper and skill block tooling
+      - name: installer, deploy, sbt wrapper and skill block tooling
         run: |
           bash scripts/test-install.sh
+          bash scripts/test-deploy.sh
           bash scripts/test-sbt.sh
           scripts/sbt.sh skillBlocks/test
           bash framework/scripts/test-check-unmarked-skill-blocks.sh
@@ -323,7 +324,6 @@ jobs:
           "$marcel" new "$RUNNER_TEMP/fresh-app"
           # The image runs as another user and must still read this file.
           chmod 600 "$RUNNER_TEMP/fresh-app/web/i18n/pt-BR.json"
-          cp "$RUNNER_TEMP/fresh-app/shared/AppPublicPages.scala" "$RUNNER_TEMP/AppPublicPages.scala"
           cat > "$RUNNER_TEMP/fresh-app/shared/AppPublicPages.scala" <<'EOF'
           package app
           import marcel.routes.*
@@ -331,11 +331,12 @@ jobs:
             val all: PublicPages = PublicPages(DescribedPage("/")(PageInfo("Home", "The first page")))
           EOF
           "$marcel" build --workspace "$RUNNER_TEMP/fresh-app" --image fresh-app
-          cp "$RUNNER_TEMP/AppPublicPages.scala" "$RUNNER_TEMP/fresh-app/shared/AppPublicPages.scala"
           unzip -l "$RUNNER_TEMP/fresh-app/dist/app.jar" META-INF/marcel-framework/LICENSE
           test -s "$RUNNER_TEMP/fresh-app/dist/web/assets/third-party-libraries.txt"
           head -c 200 "$RUNNER_TEMP/fresh-app/dist/web/app.js" | grep -q FSL-1.1-ALv2
+          # Java stops if this cache is missing or refused.
           docker run -d --name fresh-app -p 127.0.0.1:8080:8080 \
+            -e JDK_JAVA_OPTIONS="-XX:AOTMode=on -XX:AOTCache=/tmp/startup.aot" \
             -e MARCEL_APP_NAME=fresh-app -e MARCEL_APP_PUBLIC_URL=http://localhost:8080/ \
             -e MARCEL_AUTH_SECRET="$(openssl rand -base64 32)" fresh-app
           curl -fsS --retry 30 --retry-delay 1 --retry-all-errors -o /dev/null \
@@ -345,6 +346,11 @@ jobs:
             | grep -c data-marcel-server-page; do sleep 1; done" \
             || { docker logs fresh-app; exit 1; }
           curl -fsS http://localhost:8080/assets/third-party-libraries.txt | grep -c org.typelevel:cats-core
+          docker restart fresh-app
+          curl -fsS --retry 30 --retry-delay 1 --retry-all-errors -o /dev/null \
+            http://localhost:8080/ || { docker logs fresh-app; exit 1; }
+          # The second boot goes on from the tables only with a build fingerprint.
+          docker logs fresh-app 2>&1 | grep -c from=AtTables || { docker logs fresh-app; exit 1; }
 
       - name: run the app with marcel dev and update it on a save
         run: |
@@ -363,9 +369,20 @@ jobs:
           curl -fsS -o /dev/null http://localhost:8090/
           cp "$RUNNER_TEMP/HomePage.scala" js/pages/HomePage.scala
           timeout 300 "$marcel" dev status
+          # The views for the server build after the app is ready.
+          timeout 60 bash -c "until curl -fsS -H 'Accept: text/html' http://localhost:8090/ \
+            | grep -c data-marcel-server-page; do sleep 1; done"
+          sed -i 's/text(t(Copy.blankApp))/text("Text of a later save")/' js/pages/HomePage.scala
+          timeout 300 "$marcel" dev status
+          # The first page the server writes after a save must be the saved one.
+          timeout 60 bash -c "until curl -fsS -H 'Accept: text/html' http://localhost:8090/ \
+            | tee '$RUNNER_TEMP/page.html' | grep -c data-marcel-server-page; do sleep 1; done"
+          grep -c 'Text of a later save' "$RUNNER_TEMP/page.html"
           kill %1
           wait %1 || true
           test ! -e data/dev/web/assets/marcel-dev/state.json
+          # What marcel dev leaves in data/ must stay out of the app's tests.
+          "$marcel" scala-cli compile --test . --platform scala-js
 
       - name: the library notices list what scala-cli resolves for the app
         run: |

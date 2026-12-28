@@ -1,6 +1,6 @@
 package marcel.test
 
-import io.circe.{Codec, DecodingFailure, Json}
+import io.circe.{Codec, Decoder, DecodingFailure, Encoder, Json}
 import marcel.core.*
 import marcel.read.*
 import marcel.schema.*
@@ -41,6 +41,24 @@ class StateDecodingSpec extends FunSuite:
         assert(failure.cause.cause.history.nonEmpty, "decode failure should keep the cursor path")
       case other =>
         fail(s"expected exactly one decode failure, got: $other")
+
+  test("validateState reports a row whose decoder or encoder throws"):
+    val whole = Codec.from(Decoder[User], Encoder[User])
+    def failures(decoder: Decoder[User], encoder: Encoder[User]) =
+      val throwing = EntityDef[User](userDef.name, Map.empty)(using decoder, encoder)
+      val alice = Map("name" -> Json.fromString("Alice"), "age" -> Json.fromInt(30))
+      StateDecoding
+        .validateState(Map(userDef.name -> throwing), Map(userDef.name -> Map(Ref("u1") -> alice)))
+        .left
+        .map(StateDecoding.formatFailures(_))
+    assertEquals(
+      failures(whole.map(_ => sys.error("no such name")), whole),
+      Left("user/u1: DecodingFailure at : java.lang.RuntimeException: no such name")
+    )
+    assertEquals(
+      failures(whole, Encoder.instance(_ => sys.error("no such age"))),
+      Left("user/u1: DecodingFailure at : java.lang.RuntimeException: no such age")
+    )
 
   test("formatFailures keeps boot errors readable"):
     def failure(entity: String, ref: String, reason: String) =

@@ -482,8 +482,8 @@ format.
 `./marcel` runs `java -jar "$MARCEL_CLI_JAR"` when that assembly is readable, else builds the
 `marcelCli` sbt project and runs it on its classpath. In the archive that
 `infra/app-sdk/build-sdk.sh` packs, it always runs the packed assembly. Where `infra/app-sdk/`
-exists, it also owns `marcel new`, `marcel build` and `marcel scala-cli`, which the jar does not
-know, and it checks the machine for `marcel dev`. In that archive every `scala-cli` it or its scripts
+exists, it also owns `marcel new`, `marcel build`, `marcel deploy` and `marcel scala-cli`, which the
+jar does not know, and it checks the machine for `marcel dev`. In that archive every `scala-cli` it or its scripts
 call is the pinned one that `infra/app-sdk/bin/scala-cli` downloads. Three scripts own the build:
 
 - `ensure-framework-jar.sh` packages `framework/{shared,jvm}` into
@@ -514,8 +514,10 @@ and then the CLI's `app dev`. These rules hold it together:
   one reads are `BuildPart`; a source missing there never triggers a build. `SourceSnapshot.read`
   leaves out what no build reads, such as an editor's own files.
 - The page is linked in this process: scala-cli's own link starts from nothing each time.
-- The app runs its published runtime unchanged. Its data stays in `data/dev/`, and no `MARCEL_S3_*`
-  variable reaches it.
+- The views for public pages build after the app is ready, so no save waits for them. `DevViews`
+  withdraws the ones of an earlier page before the new page is served.
+- The app runs its published runtime unchanged, except that `MARCEL_VIEWS_JAR` lets it replace those
+  views without a restart. Its data stays in `data/dev/`, and no `MARCEL_S3_*` variable reaches it.
 
 ## Translations
 

@@ -76,6 +76,7 @@ const scenarios: Readonly<Record<string, () => Promise<void>>> = {
       ["\nOne", "draft"],
     );
     check("controls nobody touched report nothing", element("heard").textContent, "");
+    check("a live query's result stays", element("popular").textContent, "Soup, Bread");
     check("the text is whole", document.querySelector(".greeting")?.textContent, "Hello, <Ana> & co");
     check(
       "the app hears what a widget emits as it mounts",
@@ -176,8 +177,8 @@ const scenarios: Readonly<Record<string, () => Promise<void>>> = {
     await sleep(1000);
     check(
       "a read on its way leaves the server's page",
-      [isHeld(), element("dish").textContent],
-      [true, "Soup"],
+      [isHeld(), element("dish").textContent, element("popular").textContent],
+      [true, "Soup", "Soup, Bread"],
     );
     await whenAdopted();
     check(

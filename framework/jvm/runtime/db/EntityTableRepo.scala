@@ -7,7 +7,6 @@ import marcel.write.Projection
 
 import cats.effect.std.Mutex
 import cats.effect.{IO, Outcome}
-import cats.syntax.all.*
 
 import java.sql.{Connection, ResultSet}
 import scala.util.Using
@@ -16,10 +15,23 @@ import scala.util.Using
   * runtime publishes. Rows and the log position they reflect move in one transaction.
   */
 private[marcel] trait EntityTableRepo:
-  /** Makes the tables equal to `state`, which holds the whole log. It writes only the rows changed
-    * after the tables' own position when their stamp, that position and the other rows allow it.
+  /** The last event of the state that the tables hold, whether or not the log holds it. */
+  def position: IO[Either[EntityTableRepo.Unusable, EventId]]
+
+  /** Leaves the tables with no rows, at the start of the log. */
+  def clear: IO[Unit]
+
+  /** The logged rows of entities without a table of their own, all in memory at once. */
+  def rowsWithoutTable: IO[RawDb]
+
+  /** Moves the tables from the state at `base` to `state`, which differs in the `changed` rows.
+    * Raises when the tables are at another position. Rows read from the tables must be opened
+    * again.
     */
-  def catchUp(state: CommittedState): IO[EntityTableRepo.CaughtUp]
+  def save(base: EventId, state: CommittedState, changed: Set[RowKey]): IO[Unit]
+
+  /** Adds the indexes that [[clear]] left out. Lookups work without them, but visit every row. */
+  def addIndexes: IO[Unit]
 
   /** Moves the tables from a commit's base state to the state after it, and raises when they are at
     * another one.
@@ -29,16 +41,11 @@ private[marcel] trait EntityTableRepo:
   def compare(state: CommittedState): IO[EntityTableRepo.Comparison]
 
 private[marcel] object EntityTableRepo:
-  enum CaughtUp:
-    /** The tables were missing, or had another stamp or a position the log lacks. */
-    case Built
-    case Followed(rowCount: Int)
-
-    /** The tables held something the log no longer means, as after an edited migration. */
-    case Repaired(difference: Difference)
-
-    /** The tables could not be read or written, for instance because one was missing. */
-    case Replaced(error: Throwable)
+  /** Why nothing says that this code computed what the tables hold. */
+  enum Unusable:
+    case UnknownBuild(cause: BuildFingerprint.Unavailable)
+    case Missing, FromOtherCode
+    case Unreadable(error: Throwable)
 
   enum Comparison:
     case Equal
@@ -54,69 +61,73 @@ private[marcel] object EntityTableRepo:
     case RowCount(entity: EntityName, stored: Int, expected: Int)
 
   private val PositionTable = "published_position"
-  private val RowsPerTransaction = 5_000
 
-  private final case class Position(stamp: String, cursor: EventId)
+  // Removed entities, and @ephemeral ones the log holds events of.
+  private val WithoutTable = "rows_without_table"
 
-  /** `changedAfter` reads the rows that events after a cursor change, or None for a cursor the log
-    * does not hold. `connection` has autocommit off, and `writes` guards the store's writers.
-    */
+  private final case class Position(stamp: Option[EntityTables.Stamp], cursor: EventId)
+
+  /** `connection` has autocommit off, and `writes` guards the store's writers. */
   def over(
       tables: EntityTables,
       connection: Connection,
-      writes: Mutex[IO],
-      changedAfter: EventId => IO[Option[Set[RowKey]]]
+      writes: Mutex[IO]
   ): EntityTableRepo = new EntityTableRepo:
+    private val stamp = tables.stamp.toOption
 
-    def catchUp(state: CommittedState): IO[CaughtUp] =
-      followAndVerify(state)
-        .handleError(CaughtUp.Replaced(_))
-        .flatTap {
-          case CaughtUp.Followed(_) => analyze
-          case CaughtUp.Built | CaughtUp.Repaired(_) | CaughtUp.Replaced(_) => rebuild(state)
+    private val stampText = stamp.map(_.text).orNull
+
+    def position: IO[Either[Unusable, EventId]] = tables.stamp match
+      case Left(cause) => IO.pure(Left(Unusable.UnknownBuild(cause)))
+      case Right(_) =>
+        transaction {
+          storedPosition() match
+            case Some(stored) if stored.stamp != stamp => Left(Unusable.FromOtherCode)
+            case Some(stored) if areAllPresent() => Right(stored.cursor)
+            case Some(_) | None => Left(Unusable.Missing)
+        }.handleError(error => Left(Unusable.Unreadable(error)))
+
+    private def areAllPresent(): Boolean =
+      (WithoutTable :: tables.tables.map(_.name)).toSet.subsetOf(tableNames().toSet)
+
+    def clear: IO[Unit] =
+      transaction {
+        execute(s"DROP TABLE IF EXISTS $PositionTable")
+        execute(s"DROP TABLE IF EXISTS $WithoutTable")
+        tableNames()
+          .filter(_.startsWith(EntityTable.NamePrefix))
+          .foreach(name => execute(s"DROP TABLE ${EntityTable.quoted(name)}"))
+        tables.tables.foreach(table => execute(table.createTable))
+        execute(
+          s"CREATE TABLE $WithoutTable (entity TEXT NOT NULL, ref TEXT NOT NULL, " +
+            "instance TEXT NOT NULL, PRIMARY KEY (entity, ref))"
+        )
+        execute(s"CREATE TABLE $PositionTable (stamp TEXT, cursor TEXT NOT NULL)")
+        Using.resource(connection.prepareStatement(s"INSERT INTO $PositionTable VALUES (?, ?)")) {
+          insert =>
+            insert.setString(1, stampText)
+            insert.setString(2, EventId.logStart.value)
+            insert.executeUpdate(): Unit
         }
-
-    private def followAndVerify(state: CommittedState): IO[CaughtUp] =
-      follow(state).flatMap {
-        case None => IO.pure(CaughtUp.Built)
-        case Some(rowCount) =>
-          transaction(firstDifference(state))
-            .map(_.fold(CaughtUp.Followed(rowCount))(CaughtUp.Repaired(_)))
       }
 
-    private def follow(state: CommittedState): IO[Option[Int]] =
-      for
-        position <- transaction(readPosition())
-        base = position.filter(_.stamp == tables.stamp).map(_.cursor)
-        changed <- base.flatTraverse(cursor => changedAfter(cursor).map(_.map(cursor -> _)))
-        _ <- changed.traverse_((cursor, keys) => transaction(writeRows(cursor, state, keys)))
-      yield changed.map(_._2.size)
-
-    private def rebuild(state: CommittedState): IO[Unit] =
+    def save(base: EventId, state: CommittedState, changed: Set[RowKey]): IO[Unit] =
       transaction {
-        // Dropping the position first makes an interrupted rebuild start over.
-        execute(s"DROP TABLE IF EXISTS $PositionTable")
-        entityTableNames().foreach(name => execute(s"DROP TABLE ${EntityTable.quoted(name)}"))
-        tables.tables.foreach(table => execute(table.createTable))
-      } *>
-        tables.tables.traverse_ { table =>
-          rowsOf(state, table).iterator
-            .grouped(RowsPerTransaction)
-            .toList
-            .traverse_(rows => transaction(upsert(table, rows)))
-        } *>
-        transaction(tables.tables.flatMap(_.createIndexes).foreach(execute)) *>
-        analyze *>
-        transaction {
-          execute(s"CREATE TABLE $PositionTable (stamp TEXT NOT NULL, cursor TEXT NOT NULL)")
-          Using.resource(connection.prepareStatement(s"INSERT INTO $PositionTable VALUES (?, ?)")) {
-            insert =>
-              insert.setString(1, tables.stamp)
-              insert.setString(2, state.cursor.value)
-              insert.executeUpdate(): Unit
-          }
-        }
+        writeRows(base, state, changed)
+        writeRowsWithoutTable(state, changed.filter(key => tables.tableOf(key.entity).isEmpty))
+      }
 
+    def rowsWithoutTable: IO[RawDb] = transaction(storedRowsWithoutTable())
+
+    // PRAGMA optimize would also change the query plans of the event log.
+    def addIndexes: IO[Unit] =
+      transaction {
+        tables.tables.flatMap(_.createIndexes).foreach(execute)
+        execute("PRAGMA analysis_limit=1000")
+        tables.tables.foreach(table => execute(table.analyze))
+      }
+
+    // A live commit logs no change to a row that has no table.
     def record(commit: Commit): IO[Unit] =
       val rows = commit.after.collect { case (entity, stored: TableRows) => entity -> stored }
       val changed = commit.events.flatMap(Projection.changedRows).toSet
@@ -135,14 +146,17 @@ private[marcel] object EntityTableRepo:
 
     def compare(state: CommittedState): IO[Comparison] =
       transaction {
-        readPosition().filter(_.stamp == tables.stamp).map(_.cursor) match
+        storedPosition().filter(_.stamp == stamp).map(_.cursor) match
           case Some(state.cursor) =>
             firstDifference(state).fold(Comparison.Equal)(Comparison.Different(_))
           case other => Comparison.AtAnotherPosition(other)
       }
 
     private def firstDifference(state: CommittedState): Option[Difference] =
-      tables.tables.iterator.flatMap(tableDifference(_, state)).nextOption()
+      tables.tables.iterator
+        .flatMap(tableDifference(_, state))
+        .nextOption()
+        .orElse(differenceWithoutTable(state))
 
     // An uncommitted statement would otherwise join the next transaction.
     private def transaction[A](body: => A): IO[A] =
@@ -157,19 +171,14 @@ private[marcel] object EntityTableRepo:
         }
       )
 
-    // PRAGMA optimize would also change the query plans of the event log.
-    private def analyze: IO[Unit] =
-      transaction {
-        execute("PRAGMA analysis_limit=1000")
-        tables.tables.foreach(table => execute(table.analyze))
-      }
-
-    private def readPosition(): Option[Position] =
+    private def storedPosition(): Option[Position] =
       val isWritten =
         select(s"SELECT 1 FROM sqlite_schema WHERE name = '$PositionTable'")(_.hasNext)
       if isWritten then
         select(s"SELECT stamp, cursor FROM $PositionTable")(
-          _.map(row => Position(row.getString(1), EventId(row.getString(2)))).nextOption()
+          _.map(row =>
+            Position(Option(row.getString(1)).map(EntityTables.Stamp(_)), EventId(row.getString(2)))
+          ).nextOption()
         )
       else None
 
@@ -185,6 +194,38 @@ private[marcel] object EntityTableRepo:
         }
       }
 
+    private def writeRowsWithoutTable(state: CommittedState, keys: Set[RowKey]): Unit =
+      keys.foreach { key =>
+        state.rows.get(key.entity).flatMap(_.get(key.ref)) match
+          case Some(instance) =>
+            update(
+              s"INSERT OR REPLACE INTO $WithoutTable VALUES (?, ?, ?)",
+              key.entity.value,
+              key.ref.value,
+              EntityTable.instanceText(instance)
+            )
+          case None =>
+            update(
+              s"DELETE FROM $WithoutTable WHERE entity = ? AND ref = ?",
+              key.entity.value,
+              key.ref.value
+            )
+      }
+
+    private def update(sql: String, parameters: String*): Unit =
+      Using.resource(connection.prepareStatement(sql)) { statement =>
+        parameters.zipWithIndex.foreach((value, index) => statement.setString(index + 1, value))
+        statement.executeUpdate(): Unit
+      }
+
+    private def storedRowsWithoutTable(): RawDb =
+      select(s"SELECT entity, ref, instance FROM $WithoutTable")(
+        _.map(row =>
+          EntityName(row.getString(1)) ->
+            (Ref(row.getString(2)) -> EntityTable.instanceOf(row.getString(3)))
+        ).toList
+      ).groupMap(_._1)(_._2).map((entity, rows) => entity -> rows.toMap)
+
     private def writeChanges(
         table: EntityTable,
         changes: Iterable[(Ref, Option[EntityInstance])]
@@ -193,11 +234,11 @@ private[marcel] object EntityTableRepo:
       delete(table, changes.collect { case (ref, None) => ref })
 
     private def moveCursor(from: EventId, to: EventId): Unit =
-      val sql = s"UPDATE $PositionTable SET cursor = ? WHERE cursor = ? AND stamp = ?"
+      val sql = s"UPDATE $PositionTable SET cursor = ? WHERE cursor = ? AND stamp IS ?"
       val movedCount = Using.resource(connection.prepareStatement(sql)) { update =>
         update.setString(1, to.value)
         update.setString(2, from.value)
-        update.setString(3, tables.stamp)
+        update.setString(3, stampText)
         update.executeUpdate()
       }
       if movedCount != 1 then
@@ -223,11 +264,21 @@ private[marcel] object EntityTableRepo:
           }
         }
 
-    private def entityTableNames(): List[String] =
-      select(
-        s"SELECT name FROM sqlite_schema WHERE type = 'table' AND " +
-          s"substr(name, 1, ${EntityTable.NamePrefix.length}) = '${EntityTable.NamePrefix}'"
-      )(_.map(_.getString(1)).toList)
+    private def tableNames(): List[String] =
+      select("SELECT name FROM sqlite_schema WHERE type = 'table'")(_.map(_.getString(1)).toList)
+
+    private def differenceWithoutTable(state: CommittedState): Option[Difference] =
+      val stored = storedRowsWithoutTable()
+      val expected = state.rows.filter((entity, _) => tables.tableOf(entity).isEmpty)
+      (stored.keySet ++ expected.keySet).iterator
+        .flatMap(entity =>
+          rowsDifference(
+            entity,
+            stored.getOrElse(entity, Map.empty),
+            expected.getOrElse(entity, Map.empty)
+          )
+        )
+        .nextOption()
 
     private def tableDifference(table: EntityTable, state: CommittedState): Option[Difference] =
       val expected = rowsOf(state, table)
@@ -253,6 +304,23 @@ private[marcel] object EntityTableRepo:
 
   private def rowsOf(state: CommittedState, table: EntityTable): Map[Ref, EntityInstance] =
     state.rows.getOrElse(table.entity, Map.empty)
+
+  private def rowsDifference(
+      entity: EntityName,
+      stored: Map[Ref, EntityInstance],
+      expected: Map[Ref, EntityInstance]
+  ): Option[Difference] =
+    stored
+      .collectFirst {
+        case (ref, _) if !expected.contains(ref) => Difference.UnexpectedRow(entity, ref)
+        case (ref, row) if !expected.get(ref).contains(row) =>
+          Difference.Column(entity, ref, EntityTable.InstanceColumn)
+      }
+      .orElse(
+        Option.when(stored.size != expected.size)(
+          Difference.RowCount(entity, stored.size, expected.size)
+        )
+      )
 
   private def rowDifference(
       table: EntityTable,

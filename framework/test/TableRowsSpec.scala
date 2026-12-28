@@ -7,6 +7,7 @@ import marcel.policy.DependencyPath
 import marcel.read.*
 import marcel.runtime.db.*
 import marcel.runtime.store.EventStore
+import marcel.values.DateTimeInterval
 
 import cats.effect.IO
 import cats.syntax.all.*
@@ -19,13 +20,51 @@ import java.sql.{Connection, DriverManager}
 import java.time.Instant
 import java.util.concurrent.atomic.AtomicInteger
 import scala.concurrent.duration.*
-import scala.util.{Random, Using}
+import scala.util.{Random, Success, Try, Using}
 
 class TableRowsSpec extends CatsEffectSuite:
   import TableRowsSpec.*
 
   private val note = MarcelEntity.of[Note]
-  private val tables = EntityTables.of(marcel.entity.Schema.entitiesOf[Schema], Nil, None)
+
+  private def emailOf(row: EntityInstance): Option[String] =
+    row("email").asString.map(email =>
+      if email.contains("Person3") then throw IllegalArgumentException("Person3") else email
+    )
+
+  private val emailLengths = RowGrouping.Measured(
+    note.name,
+    row => row.get("text").map(RowMembership(_, emailOf(row).map(_.length.toLong)))
+  )
+
+  private val emailPeriods = RowGrouping.Timed(
+    note.name,
+    row =>
+      row
+        .get("parentId")
+        .filterNot(_.isNull)
+        .map(RowMembership(_, emailOf(row).map(email => period(email.hashCode, Int.MaxValue + 1L))))
+  )
+
+  private val failsOnOneGroup = RowGrouping.Measured(
+    note.name,
+    row =>
+      if row("text") == "text-2".asJson && row("parentId") == "note-2é".asJson then
+        throw IllegalArgumentException("no group")
+      else Some(RowMembership(row("parentId"), Some(1)))
+  )
+
+  private def period(start: Long, end: Long): DateTimeInterval =
+    IntervalTestSupport.built(
+      DateTimeInterval.exclusive(Instant.ofEpochMilli(start), Instant.ofEpochMilli(end))
+    )
+
+  private val tables = EntityTables.of(
+    marcel.entity.Schema.entitiesOf[Schema],
+    Nil,
+    List(emailLengths, emailPeriods, failsOnOneGroup),
+    Right(BuildFingerprint("test"))
+  )
 
   private def rowOf(ref: Ref, text: String, email: Option[String], parent: Option[String]) =
     ref -> Map(
@@ -79,6 +118,7 @@ class TableRowsSpec extends CatsEffectSuite:
         sliceOf(db, "text-1", field = "text")
       )
     assertEquals(answers(stored), answers(inMemory))
+    assertGroupsAs(rows, expected)
     // The order of events in the log depends on it, whatever the table holds.
     assertEquals(
       EntityRows.referencing(rows, "parentId", Set(Ref("note-1é"))).map(_._1).toList,
@@ -108,6 +148,34 @@ class TableRowsSpec extends CatsEffectSuite:
         Uniqueness.validate(Map(note.name -> note), db, List(created)).isRight
       assertEquals(checked(stored), checked(inMemory))
     }
+
+  private def totals(
+      rows: Map[Ref, EntityInstance],
+      grouping: RowGrouping.Measured,
+      groups: Set[Json]
+  ): Map[Json, Try[Long]] =
+    EntityRows
+      .grouped(rows, grouping)
+      .contributions(groups)
+      .map((group, measures) => group -> measures.map(_.sum))
+
+  private def assertGroupsAs(rows: Map[Ref, EntityInstance], expected: Map[Ref, EntityInstance]) =
+    def answers(rows: Map[Ref, EntityInstance]) =
+      val texts = List("text-0", "text-1", "missing").map(_.asJson).toSet
+      val parents = List("note-0é", "note-1é", "missing").map(_.asJson).toSet
+      def told[A](answers: Map[Json, Try[A]]) =
+        answers.map((group, answer) => group -> answer.toEither.left.map(_.getMessage))
+      (
+        EntityRows.grouped(rows, emailLengths).groups,
+        EntityRows.grouped(rows, emailPeriods).groups,
+        Try(EntityRows.grouped(rows, failsOnOneGroup).groups).toEither.left.map(_.getMessage),
+        told(totals(rows, emailLengths, texts)),
+        told(totals(rows, failsOnOneGroup, parents)),
+        told(EntityRows.grouped(rows, emailPeriods).contributions(parents)).map((group, periods) =>
+          group -> periods.map(_.sorted)
+        )
+      )
+    assertEquals(answers(rows), answers(expected))
 
   private def step(
       world: World,
@@ -151,8 +219,8 @@ class TableRowsSpec extends CatsEffectSuite:
         val repo = store.entityTables(tables)
         val entities = StoredEntities(tables, store.tableReads)
         val start =
-          World(entities.readFromTables(Map.empty), Vector.empty, 0, Nil, Map.empty)
-        repo.catchUp(CommittedState(Map.empty, EventId("0"), None)) *>
+          World(entities.reopen(Map.empty), Vector.empty, 0, Nil, Map.empty)
+        fillTables(repo, CommittedState(Map.empty, EventId("0"), None)) *>
           (1 to 40).toList
             .foldLeftM(start) { (world, _) =>
               step(world, entities, repo, random)
@@ -181,8 +249,8 @@ class TableRowsSpec extends CatsEffectSuite:
           )
         )
       for
-        _ <- repo.catchUp(CommittedState(first, EventId("0"), None))
-        stored = entities.readFromTables(first)
+        _ <- fillTables(repo, CommittedState(first, EventId("0"), None))
+        stored = entities.reopen(first)
         writes = (1 to 30).toList.foldLeftM(stored) { (db, i) =>
           val next = rewritten(db, s"text-$i")
           repo
@@ -231,8 +299,8 @@ class TableRowsSpec extends CatsEffectSuite:
           IO.blocking(System.gc()) *> IO.sleep(20.millis) *>
             commit(db, number).flatMap(commitUntilMerged(held, _, number + 1))
       for
-        _ <- repo.catchUp(CommittedState(first, EventId("0"), None))
-        held = entities.readFromTables(first)
+        _ <- fillTables(repo, CommittedState(first, EventId("0"), None))
+        held = entities.reopen(first)
         next <- (1 to 200).toList.foldLeftM(held)(commit)
         last <- commitUntilMerged(held, next, 201)
       yield
@@ -248,10 +316,10 @@ class TableRowsSpec extends CatsEffectSuite:
       val reads = TableReads.SwitchableReads()
       val opened = IO.pure(store.tableReads)
       for
-        _ <- store.entityTables(tables).catchUp(CommittedState(first, EventId("0"), None))
+        _ <- fillTables(store.entityTables(tables), CommittedState(first, EventId("0"), None))
         _ <- reads.during(IO.unit)(opened)
         notes = TypedDb
-          .detached[Schema](StoredEntities(tables, reads).readFromTables(first))
+          .detached[Schema](StoredEntities(tables, reads).reopen(first))
           .notes
         started <- IO.deferred[Unit]
         change <- reads.during(started.complete(()) *> IO.sleep(300.millis))(opened).start
@@ -272,8 +340,8 @@ class TableRowsSpec extends CatsEffectSuite:
       val refuseNotes =
         "CREATE TRIGGER refuse BEFORE INSERT ON entity_note BEGIN SELECT RAISE(ABORT, 'refused'); END"
       for
-        _ <- repo.catchUp(CommittedState(first, EventId("0"), None))
-        stored = entities.readFromTables(first)
+        _ <- fillTables(repo, CommittedState(first, EventId("0"), None))
+        stored = entities.reopen(first)
         states = versions.tail.scanLeft(stored)((before, rows) =>
           entities.asCommitted(before.updated(note.name, before(note.name) ++ rows))
         )
@@ -292,26 +360,19 @@ class TableRowsSpec extends CatsEffectSuite:
   test("a version decodes its rows once while something holds them"):
     EventStore.open(Files.createTempFile("table-rows-", ".db")).use { store =>
       val first: RawDb = Map(note.name -> Map(rowOf(counted, "text-0", None, None)))
-      for _ <- store.entityTables(tables).catchUp(CommittedState(first, EventId("0"), None))
+      for _ <- fillTables(store.entityTables(tables), CommittedState(first, EventId("0"), None))
       yield
-        val stored = StoredEntities(tables, store.tableReads).readFromTables(first)
+        val stored = StoredEntities(tables, store.tableReads).reopen(first)
         val decoded = stored.all(note)
         assertEquals(decoded.map(_.ref), List(counted))
         assert(stored.all(note) eq decoded)
     }
 
-  test("rows in memory are decoded again once they were forgotten"):
-    val inMemory: RawDb = Map(note.name -> Map(rowOf(counted, "text-0", None, None)))
-    val decoded = inMemory.all(note)
-    assert(inMemory.all(note) eq decoded)
-    EntityRows.forgetRowsInMemory()
-    assert(inMemory.all(note) ne decoded)
-
   test("a commit whose rows left their table is refused by the name of its entity"):
     EventStore.open(Files.createTempFile("table-rows-", ".db")).use { store =>
       IO {
         val entities = StoredEntities(tables, store.tableReads)
-        val stored = entities.readFromTables(Map.empty)
+        val stored = entities.reopen(Map.empty)
         assertEquals(stored.keySet, Set(note.name))
         List(stored.updated(note.name, Map.empty), stored - note.name).foreach { rows =>
           val error = intercept[IllegalStateException](entities.asCommitted(rows))
@@ -320,7 +381,40 @@ class TableRowsSpec extends CatsEffectSuite:
       }
     }
 
-  test("rows that point at a target are found without a read for each of them"):
+  test("rows that do not decode, and rows that share a unique key, are found like rows in memory"):
+    val emailKey = note.uniqueness.head
+    def rowWith(ref: String, email: String) = rowOf(Ref(ref), "text", Some(email), None)
+    val (brokenRef, broken) = rowWith("broken", "c@example.com")
+    val rows = Map(
+      rowWith("first", "a@example.com"),
+      rowWith("second", "A@example.com"),
+      rowWith("third", "b@example.com"),
+      brokenRef -> broken.removed("text")
+    )
+    def sharing(rows: Map[Ref, EntityInstance]) =
+      EntityRows
+        .sharing(rows, emailKey)(Uniqueness.keyValues(note, emailKey, _))
+        .map((first, second) => Set(first, second))
+    EventStore.open(Files.createTempFile("table-rows-", ".db")).use { store =>
+      val first: RawDb = Map(note.name -> rows)
+      for _ <- fillTables(store.entityTables(tables), CommittedState(first, EventId("0"), None))
+      yield
+        val stored = StoredEntities(tables, store.tableReads).reopen(first)(note.name)
+        List(rows, stored).foreach { rows =>
+          assertEquals(sharing(rows), Some(Set(Ref("first"), Ref("second"))))
+          assertEquals(EntityRows.undecodable(note, rows).map(_._1), List(brokenRef))
+          assertEquals(EntityRows.count(note, rows), 3)
+        }
+        val alsoBroken = stored.updated(Ref("third"), broken.removed("text"))
+        assertEquals(
+          EntityRows.undecodable(note, alsoBroken).map(_._1).toSet,
+          Set(brokenRef, Ref("third"))
+        )
+        assertEquals(sharing(alsoBroken), Some(Set(Ref("first"), Ref("second"))))
+        assertEquals(sharing(stored.removed(Ref("second"))), None)
+    }
+
+  test("rows are counted once, and those that point at a target are found without a read for each"):
     EventStore.open(Files.createTempFile("table-rows-", ".db")).use { store =>
       val target = Ref("note-0000")
       val rows = (0 until 1_200)
@@ -336,11 +430,13 @@ class TableRowsSpec extends CatsEffectSuite:
         readCount.set(0)
         val answer = read
         (answer, readCount.get)
-      for _ <- store.entityTables(tables).catchUp(CommittedState(first, EventId("0"), None))
+      for _ <- fillTables(store.entityTables(tables), CommittedState(first, EventId("0"), None))
       yield
-        val stored = StoredEntities(tables, countedReads).readFromTables(first)
+        val stored = StoredEntities(tables, countedReads).reopen(first)
         val changed =
           stored.updated(note.name, stored(note.name) + rowOf(target, "changed", None, None))
+        assertEquals(EntityRows.count(note, stored(note.name)), 1_200)
+        assertEquals(countingReads(EntityRows.count(note, stored(note.name))), (1_200, 0))
         assertEquals(
           countingReads(sliceOf(stored, target.value).rowsOrEmpty.size),
           (40, 1)
@@ -370,7 +466,7 @@ class TableRowsSpec extends CatsEffectSuite:
         Map("row" -> FieldDef.Num(required = true, NumberKind.Decimal)),
         uniqueness = List(UniqueKey(List("row")))
       )
-      val seats = EntityTables.of(List(seat), Nil, None)
+      val seats = EntityTables.of(List(seat), Nil, Nil, Right(BuildFingerprint("test")))
       val rows: RawDb = Map(seat.name -> Map(Ref("first") -> Map("row" -> Json.fromInt(1))))
       def created(row: Double) = Event.EntityCreated(
         EventEnvelope(EventId("new"), Instant.EPOCH, TxnId("new"), None),
@@ -379,20 +475,149 @@ class TableRowsSpec extends CatsEffectSuite:
         Map("row" -> Json.fromDoubleOrNull(row)),
         Version(1)
       )
-      for _ <- store.entityTables(seats).catchUp(CommittedState(rows, EventId("0"), None))
+      for _ <- fillTables(store.entityTables(seats), CommittedState(rows, EventId("0"), None))
       yield
-        val stored = StoredEntities(seats, store.tableReads).readFromTables(rows)
+        val stored = StoredEntities(seats, store.tableReads).reopen(rows)
         def isAccepted(row: Double) =
           Uniqueness.validate(Map(seat.name -> seat), stored, List(created(row))).isRight
         assertEquals((isAccepted(1.0), isAccepted(1.5)), (false, true))
     }
 
+  private val project = EntityName("project")
+
+  private def groupedRows(grouping: RowGrouping[?], rows: Map[Ref, EntityInstance])(
+      check: Map[Ref, EntityInstance] => Unit
+  ): IO[Unit] =
+    val definition = EntityDef[Json](
+      project,
+      Map(
+        "group" -> FieldDef.Num(required = true, NumberKind.Decimal),
+        "size" -> FieldDef.Num(required = true, NumberKind.Integer)
+      )
+    )
+    val projects =
+      EntityTables.of(List(definition), Nil, List(grouping), Right(BuildFingerprint("test")))
+    EventStore.open(Files.createTempFile("table-rows-", ".db")).use { store =>
+      val state: RawDb = Map(project -> rows)
+      for _ <- fillTables(store.entityTables(projects), CommittedState(state, EventId("0"), None))
+      yield List(rows, StoredEntities(projects, store.tableReads).reopen(state)(project))
+        .foreach(check)
+    }
+
+  private def sized(ref: String, group: Json, size: Int): (Ref, EntityInstance) =
+    Ref(ref) -> Map("group" -> group, "size" -> size.asJson)
+
+  private val sizes = RowGrouping.Measured(
+    project,
+    row => Some(RowMembership(row("group"), row("size").asNumber.flatMap(_.toLong)))
+  )
+
+  test("groups compare numbers by value, whatever their text, and many are read like few"):
+    val rows = Map(sized("a", 1.asJson, 2), sized("b", 1.0.asJson, 3)) ++
+      (2 to 600).map(group => sized(s"c$group", group.asJson, group))
+    groupedRows(sizes, rows) { rows =>
+      val few = Set(1.0.asJson, 7.asJson)
+      val many = (1 to 500).map(_.asJson).toSet
+      assertEquals(
+        totals(rows, sizes, few),
+        Map(1.0.asJson -> Success(5L), 7.asJson -> Success(7L))
+      )
+      assertEquals(
+        totals(rows, sizes, many),
+        (2 to 500).map(group => group.asJson -> Success(group.toLong)).toMap +
+          (1.asJson -> Success(5L))
+      )
+      assertEquals(EntityRows.grouped(rows, sizes).groups.size, 600)
+    }
+
+  test("a total is the same in memory and in a table, below zero and past 64 bits"):
+    def total(sizes: Long*) =
+      val measured = RowGrouping.Measured(
+        project,
+        row => Some(RowMembership(1.asJson, row("size").asNumber.flatMap(_.toLong)))
+      )
+      val rows = sizes.zipWithIndex.map((size, index) =>
+        Ref(s"r$index") -> Map("group" -> 1.asJson, "size" -> size.asJson)
+      )
+      groupedRows(measured, rows.toMap)(rows =>
+        assertEquals(
+          totals(rows, measured, Set(1.asJson)),
+          Map(1.asJson -> Success(sizes.sum))
+        )
+      )
+    total(-5, 3) *> total(-5_000_000_000L, -1, 7_000_000_000L) *>
+      total(Long.MaxValue, Long.MaxValue, 5)
+
+  test("a row without a contribution fails its group, and one without a group fails them all"):
+    val failing = RowGrouping.Measured(
+      project,
+      row =>
+        if row("group") == 0.asJson then throw IllegalArgumentException("no group")
+        else
+          Some(
+            RowMembership(
+              row("group"),
+              if row("size") == 0.asJson then throw IllegalArgumentException("no size")
+              else row("size").asNumber.flatMap(_.toLong)
+            )
+          )
+    )
+    val stored = Map(
+      sized("good", 1.asJson, 2),
+      sized("noSize", 1.asJson, 0),
+      sized("elsewhere", 2.asJson, 3)
+    )
+    groupedRows(failing, stored + sized("noGroup", 0.asJson, 1)) { rows =>
+      def answers(rows: Map[Ref, EntityInstance]) =
+        val found = totals(rows, failing, Set(1.asJson, 2.asJson))
+        List(1, 2).map(group => found(group.asJson).toEither.left.map(_.getMessage))
+      val grouped = rows - Ref("noGroup")
+      assertEquals(answers(rows), List(Left("no group"), Left("no group")))
+      assertEquals(
+        intercept[IllegalArgumentException](EntityRows.grouped(rows, failing).groups).getMessage,
+        "no group"
+      )
+      assertEquals(answers(grouped), List(Left("no size"), Right(3L)))
+      assertEquals(EntityRows.grouped(grouped, failing).groups, Set(1.asJson, 2.asJson))
+      assertEquals(answers(grouped - Ref("noSize")), List(Right(2L), Right(3L)))
+      assertEquals(answers(grouped + sized("noSize", 1.asJson, 4)), List(Right(6L), Right(3L)))
+      assertEquals(
+        answers(grouped + sized("noSize", 2.asJson, 0)),
+        List(Right(2L), Left("no size"))
+      )
+    }
+
+  test("a group comes as one of its rows writes it"):
+    val rowAndSeat = Json.obj("row" -> 1.asJson, "column" -> 100.asJson)
+    val rows = Map(
+      sized("a", 100.asJson, 1),
+      sized("b", "100".asJson, 1),
+      sized("c", rowAndSeat, 1),
+      sized("d", 100.asJson, 1)
+    )
+    groupedRows(sizes, rows) { rows =>
+      def written(rows: Map[Ref, EntityInstance]) =
+        EntityRows.grouped(rows, sizes).groups.map(_.noSpaces)
+      val others = Set("\"100\"", """{"row":1,"column":100}""")
+      assertEquals(written(rows), others + "100")
+      assertEquals(written(rows - Ref("a")), others + "100")
+      assertEquals(written(rows - Ref("a") - Ref("d")), others)
+      assertEquals(written(rows - Ref("a") + sized("d", 100.0.asJson, 1)), others + "100.0")
+    }
+
+  test("rows are grouped by a grouping that their table does not know"):
+    val unknown = RowGrouping.Measured(project, sizes.membershipOf)
+    groupedRows(sizes, Map(sized("a", 1.asJson, 2), sized("b", 2.asJson, 3))) { rows =>
+      assertEquals(totals(rows, unknown, Set(2.asJson)), Map(2.asJson -> Success(3L)))
+      assertEquals(EntityRows.grouped(rows, unknown).groups, Set(1.asJson, 2.asJson))
+    }
+
   test("a value that is no row makes a map of its own"):
     EventStore.open(Files.createTempFile("table-rows-", ".db")).use { store =>
       val first: RawDb = Map(note.name -> Map(rowOf(counted, "text-0", None, None)))
-      for _ <- store.entityTables(tables).catchUp(CommittedState(first, EventId("0"), None))
+      for _ <- fillTables(store.entityTables(tables), CommittedState(first, EventId("0"), None))
       yield
-        val rows = StoredEntities(tables, store.tableReads).readFromTables(first)(note.name)
+        val rows = StoredEntities(tables, store.tableReads).reopen(first)(note.name)
         assertEquals(
           rows.updated[Any](Ref("other"), "no row"),
           first(note.name).updated[Any](Ref("other"), "no row")

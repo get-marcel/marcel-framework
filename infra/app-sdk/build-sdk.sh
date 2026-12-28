@@ -7,7 +7,7 @@ OUT="$(cd "$OUT" && pwd)"
 
 # The repository's own layout, so its scripts run in the SDK unchanged.
 PACKED=(LICENSE LICENSES THIRD-PARTY-NOTICES.md
-  marcel infra/build-app.sh infra/package-views.sh infra/tailwind.sh infra/app-sdk infra/app-image
+  marcel infra/build-app.sh infra/compile-views.sh infra/package-views.sh infra/tailwind.sh infra/app-sdk infra/app-image
   framework/version.txt framework/app-project framework/contract
   framework/APP-CODER-AGENTS.md framework/.skeleton framework/js
   framework/shared framework/vendor framework/jvm/resources/marcel-ui

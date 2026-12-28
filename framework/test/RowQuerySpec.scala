@@ -4,7 +4,7 @@ import marcel.codec.{EnumCodec, MarcelCodec}
 import marcel.core.*
 import marcel.entity.*
 import marcel.read.{CommittedState, RowFilter, StoredScalar, TypedDb}
-import marcel.runtime.db.{EntityTable, EntityTableRepo, EntityTables, RowQuery}
+import marcel.runtime.db.{BuildFingerprint, EntityTable, EntityTableRepo, EntityTables, RowQuery}
 import marcel.values.{Email, MoneyCents, PositiveDuration, PositiveInt, YearWeek}
 
 import cats.effect.IO
@@ -94,10 +94,10 @@ class RowQuerySpec extends FunSuite:
         Ref(row.hcursor.get[String]("id").fold(throw _, identity)) -> row.asObject.get.toMap
       }.toMap
       val state = CommittedState(Map(task.name -> stored), EventId("last"), None)
-      val tables = EntityTables.of(List(task), Nil, None)
+      val tables = EntityTables.of(List(task), Nil, Nil, Right(BuildFingerprint("test")))
       Mutex[IO]
-        .map(EntityTableRepo.over(tables, connection, _, _ => IO.pure(None)))
-        .flatMap(_.catchUp(state))
+        .map(EntityTableRepo.over(tables, connection, _))
+        .flatMap(fillTables(_, state))
         .void
         .unsafeRunSync()
       connection
@@ -106,7 +106,7 @@ class RowQuerySpec extends FunSuite:
   )
 
   private def selected(connection: Connection, filter: RowFilter[Task]): List[String] =
-    val query = RowQuery.select(EntityTable(task), RowFilter.condition(filter))
+    val query = RowQuery.select(EntityTable(task, Nil), RowFilter.condition(filter))
     Using.resource(connection.prepareStatement(query.sql)) { statement =>
       query.parameters.zipWithIndex.foreach { (parameter, index) =>
         parameter match
@@ -552,7 +552,7 @@ class RowQuerySpec extends FunSuite:
 
   test("values reach SQLite as parameters, never as SQL text"):
     val query =
-      RowQuery.select(EntityTable(task), RowFilter.condition[Task](_.title == "x' OR 1=1 --"))
+      RowQuery.select(EntityTable(task, Nil), RowFilter.condition[Task](_.title == "x' OR 1=1 --"))
     assert(!query.sql.contains("OR 1=1"), query.sql)
     assertEquals(query.parameters, List(StoredScalar.Text("x' OR 1=1 --")))
 
@@ -573,7 +573,7 @@ class RowQuerySpec extends FunSuite:
 
   database.test("an equality test uses the index of its field"): connection =>
     val query =
-      RowQuery.select(EntityTable(task), RowFilter.condition[Task](_.ownerId.contains(owner)))
+      RowQuery.select(EntityTable(task, Nil), RowFilter.condition[Task](_.ownerId.contains(owner)))
     val plan = Using.resource(connection.prepareStatement(s"EXPLAIN QUERY PLAN ${query.sql}")):
       statement =>
         statement.setString(1, owner.value)

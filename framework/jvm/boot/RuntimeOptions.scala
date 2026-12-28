@@ -7,6 +7,7 @@ import marcel.policy.*
 import marcel.routes.PublicPages
 import marcel.rules.*
 import marcel.runtime.RecentCommands
+import marcel.runtime.db.BuildFingerprint
 import marcel.runtime.files.StoredFileSweep
 import marcel.runtime.store.{EventStore, S3EventLog, S3EventLogConfig, ShipQueue, Shipper}
 import marcel.server.*
@@ -86,6 +87,10 @@ final case class RuntimeOptions[AuthContext, CPorts, EPorts](
     s3LeaseConfig: Option[S3EventLogConfig] = None,
     private[marcel] shipperOverride: Option[Shipper] = None,
     private[marcel] eventStoreOverride: Option[EventStore] = None,
+    /** Decides whether boot trusts the entity tables that an earlier process left. */
+    private[marcel] buildFingerprint: cats.effect.IO[
+      Either[BuildFingerprint.Unavailable, BuildFingerprint]
+    ] = BuildFingerprint.ofRunningApp,
     private[marcel] beforeShipQueueHandoff: cats.effect.IO[Unit] = cats.effect.IO.unit,
 
     /** AppRunner fails its server scope when runtime writes are poisoned. */

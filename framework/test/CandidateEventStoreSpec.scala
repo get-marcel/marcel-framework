@@ -3,7 +3,7 @@ package marcel.test
 import marcel.core.*
 import marcel.read.CommittedState
 import marcel.runtime.PromotionFailure
-import marcel.runtime.db.{EntityTables, StoredEntities}
+import marcel.runtime.db.{BuildFingerprint, EntityTables, StoredEntities}
 import marcel.runtime.store.{CandidateEventStore, EventStore}
 
 import cats.effect.IO
@@ -15,7 +15,7 @@ import java.nio.file.{Files, Path}
 class CandidateEventStoreSpec extends CatsEffectSuite:
   private val note =
     EntityDef[Map[String, String]](EntityName("note"), Map("text" -> FieldDef.Str(required = true)))
-  private val tables = EntityTables.of(List(note), Nil, None)
+  private val tables = EntityTables.of(List(note), Nil, Nil, Right(BuildFingerprint("test")))
 
   private def rowsOf(texts: String*): RawDb =
     Map(note.name -> texts.map(text => Ref(text) -> Map("text" -> text.asJson)).toMap)
@@ -23,7 +23,7 @@ class CandidateEventStoreSpec extends CatsEffectSuite:
   private def storedTexts(path: Path): IO[RawDb] =
     EventStore.open(path).use { store =>
       IO.blocking(
-        rowsInMemory(StoredEntities(tables, store.tableReads).readFromTables(rowsOf("old")))
+        rowsInMemory(StoredEntities(tables, store.tableReads).reopen(rowsOf("old")))
       )
     }
 
@@ -38,8 +38,8 @@ class CandidateEventStoreSpec extends CatsEffectSuite:
         val repo = candidate.store.entityTables(tables)
         val entities = StoredEntities(tables, candidate.store.tableReads)
         for
-          _ <- repo.catchUp(CommittedState(rows, EventId("0"), None))
-          stored = entities.readFromTables(rows)
+          _ <- fillTables(repo, CommittedState(rows, EventId("0"), None))
+          stored = entities.reopen(rows)
           _ <- IO.blocking(Files.createDirectories(obstacle.resolve("file")))
           failed <- candidate.replaceCanonical
           afterFailure <- IO.blocking(rowsInMemory(stored))

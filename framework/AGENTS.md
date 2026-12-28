@@ -229,8 +229,8 @@ Application state has one canonical logical source: the append-only event histor
   in-process runtimes, and apps served with `MARCEL_PROMOTION=at-boot`, promote themselves.
 - **Development without the S3 bucket:** local SQLite is canonical. The `events` table is append-only
   on the live path, uses WAL and `synchronous=FULL`, and commits a multi-event batch atomically.
-- **Projection:** state is a pure fold of the event history. Boot folds the log in pages and never
-  holds it whole in memory, but it does hold the state until its tables are ready.
+- **Projection:** state is a pure fold of the event history. Boot folds the log in pages, straight
+  into the entity tables, and holds neither the log nor the state whole in memory.
 - **Reads:** a login, a query or a route reads `Runtime.currentDb`, which gets a durable commit only
   after S3 holds it. It also has `@ephemeral` rows, which never reach S3, and the events boot wrote,
   which S3 holds only after promotion. `Runtime.writerDb` also has the commits still on their way to
@@ -239,16 +239,26 @@ Application state has one canonical logical source: the append-only event histor
 - **Entity tables:** the SQLite file also holds one table per durable entity (`EntityTables`), a
   disposable copy of the state the runtime publishes. That state includes the events boot itself
   wrote, which S3 holds only after promotion; every later commit reaches its tables after S3 holds
-  it. Boot applies the events after the tables' position and compares every row with the replayed
-  state. It rebuilds them on a difference, or when the framework version, the schema or the declared
-  migrations changed. A failed write stops the writer. Bump `EntityTables.FormatVersion` when the
-  layout of the tables changes. A runtime without S3 and with a short log fails on close when its
-  tables differ from the log, so tests that run one check them.
-- **Rows out of memory:** after boot, an app entity's rows in a `RawDb` are a `TableRows`, which
+  it. Boot goes on from the tables' position in the log. It rebuilds them from the start of the log
+  when their stamp names another class path, schema, set of migrations or list of invariant
+  groupings, any of which can give other rows for the same log, when it cannot fingerprint its own
+  class path, when the log lacks their position, or when they fail; the boot log says why. A log
+  that cannot be projected stops boot and leaves them. Logged rows of an entity without a table (one
+  removed from the schema, or an `@ephemeral` one that a migration wrote) are kept beside the
+  tables, so that a boot from the tables equals a full replay.
+  A failed write stops the writer. A runtime without S3 and with a short log compares its tables
+  with the log on close, and clears them and fails when they differ.
+- **Rows out of memory:** an app entity's rows in a runtime's `RawDb` are a `TableRows`, which
   reads its table and holds in memory only what differs from it. `StoredEntities` picks these
   entities; framework and `@ephemeral` ones stay in memory. A version reads the same for as long as
   something holds it, but only while its runtime is open. Visiting every row reads the whole table:
   look rows up by ref, or through `EntityRows`, which alone decides between an index and a scan.
+- **Groups of an invariant:** a `count`, `sum` or `noOverlap` invariant has a `RowGrouping`, and the
+  entity's table keeps the group of each row and what the row gives it until the row changes. So a
+  grouping function depends on the row alone: no clock, no other row. A write reads the groups it
+  touches, never the whole entity. A grouping function that throws does not stop the save, and the
+  next check that needs its result calls it again. A group key that throws fails every check of the
+  invariant; `.where`, `of` and `.range` fail only the checks of the row's own group.
 
 - **Stored uploads:** an upload under `marcel-uploads/` is referenced only while an entity's
   `FieldDef.File` field in current state holds its key; nothing else protects it. Once a day by the

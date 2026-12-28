@@ -26,3 +26,5 @@ This app is written with Marcel, a fullstack Scala 3 framework.
   `marcel app verify`, which checks the app against its contract, and the tests
   (`tests` skill). `marcel build` does both, without the page tests, and builds
   what a host runs.
+- `marcel deploy` publishes the app on the user's Fly.io account, and the first one
+  creates resources that cost money. Run it only when the user asks.
