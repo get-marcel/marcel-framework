@@ -9,6 +9,7 @@ import marcel.runtime.{MarcelLog, PublishedState}
 
 import java.nio.file.attribute.{BasicFileAttributes, FileTime}
 import java.nio.file.{Files, NoSuchFileException, Path}
+import java.util.concurrent.{ExecutionException, FutureTask}
 import scala.concurrent.duration.*
 import scala.util.control.NonFatal
 
@@ -16,12 +17,12 @@ import scala.util.control.NonFatal
 private[marcel] final class ServerPages private (
     appName: Option[String],
     limits: ServerPages.Limits,
-    views: IO[Option[PublicPageViews]],
+    currentViews: IO[Option[PublicPageViews]],
     publishedState: IO[PublishedState],
     anonymousRowsOf: PublishedState => ViewerRows[?],
     renderPermits: Semaphore[IO],
     latestRows: Ref[IO, Option[ServerPages.AnonymousRows]],
-    loggedFailures: Ref[IO, Set[String]]
+    loggedFailures: Ref[IO, ServerPages.LoggedFailures]
 ):
   import ServerPages.*
 
@@ -32,13 +33,14 @@ private[marcel] final class ServerPages private (
     IO.ref[Step](Step.LoadingViews).flatMap { step =>
       def written(appViews: PublicPageViews): IO[Option[ServerPage]] =
         for
+          _ <- loggedFailures.update(_.of(appViews))
           anonymous <- currentRows
           _ <- step.set(Step.AwaitingPermit)
           root <- rendered(step.set(Step.Drawing(path)))(
             appViews.html(path, anonymous.rows, messages)
           )
         yield root.map(ServerPage(_, anonymous.rows))
-      views
+      currentViews
         .flatMap(_.flatTraverse(written))
         .timeoutTo(limits.answer, step.get.flatMap(late => IO.raiseError(PageUnwritten(late))))
         .handleErrorWith(logOnce(path, _).as(None))
@@ -70,9 +72,9 @@ private[marcel] final class ServerPages private (
   private def logOnce(path: String, error: Throwable): IO[Unit] =
     val failure = (error.toString :: error.getStackTrace.take(10).toList).mkString("\n  ")
     loggedFailures
-      .modify(known =>
-        if known(failure) || known.size >= MaxLogged then known -> false
-        else (known + failure) -> true
+      .modify(logged =>
+        if logged.failures(failure) || logged.failures.size >= MaxLogged then logged -> false
+        else logged.copy(failures = logged.failures + failure) -> true
       )
       .flatMap(
         MarcelLog
@@ -102,6 +104,14 @@ private[marcel] object ServerPages:
       rowsOf: PublishedState => ViewerRows[?]
   ):
     lazy val rows: SettledRows[?] = rowsOf(state).settled
+
+  private final case class LoggedFailures(
+      views: Option[PublicPageViews],
+      failures: Set[String]
+  ):
+    // A failure repaired in one version can return in a later one.
+    def of(current: PublicPageViews): LoggedFailures =
+      if views.exists(_ eq current) then this else LoggedFailures(Some(current), Set.empty)
 
   /** `None` when the build packaged no views. Loading them continues after this returns. */
   def packaged(
@@ -137,7 +147,10 @@ private[marcel] object ServerPages:
 
   private[marcel] def replaceableViews(viewsJar: Path): IO[IO[Option[PublicPageViews]]] =
     IO.ref(Option.empty[(JarVersion, LoadedViews)]).map { latest =>
-      val load = IO.blocking(attempt(ViewsLoader.loadJar(viewsJar, getClass.getClassLoader)))
+      val load = IO.blocking(attempt {
+        val views = onOwnThread(ViewsLoader.loadJar(viewsJar, getClass.getClassLoader))
+        (path, rows, messages) => onOwnThread(views.html(path, rows, messages))
+      }: Either[Throwable, PublicPageViews])
       IO.blocking(JarVersion.of(viewsJar))
         .flatMap(_.traverse { version =>
           IO.deferred[Either[Throwable, PublicPageViews]]
@@ -153,6 +166,13 @@ private[marcel] object ServerPages:
         })
     }
 
+  // Views leave thread-locals behind, which would keep a replaced jar loaded.
+  private def onOwnThread[A](body: => A): A =
+    val task = FutureTask(() => body)
+    val _ = Thread.ofPlatform().daemon().start(task)
+    try task.get()
+    catch case failed: ExecutionException => throw failed.getCause
+
   private type LoadedViews = Deferred[IO, Either[Throwable, PublicPageViews]]
 
   private final case class JarVersion(modifiedAt: FileTime, size: Long) derives CanEqual
@@ -166,7 +186,8 @@ private[marcel] object ServerPages:
 
   private[marcel] def of(
       appName: Option[String],
-      views: IO[Option[PublicPageViews]],
+      // Evaluated for every page, so a costly load must be memoized.
+      currentViews: IO[Option[PublicPageViews]],
       publishedState: IO[PublishedState],
       anonymousRowsOf: PublishedState => ViewerRows[?],
       limits: Limits = DefaultLimits
@@ -174,12 +195,12 @@ private[marcel] object ServerPages:
     for
       renderPermits <- Resource.eval(Semaphore[IO](MaxRenders.toLong))
       latestRows <- Resource.eval(Ref[IO].of(Option.empty[AnonymousRows]))
-      loggedFailures <- Resource.eval(Ref[IO].of(Set.empty[String]))
-      _ <- views.attempt.background
+      loggedFailures <- Resource.eval(Ref[IO].of(LoggedFailures(None, Set.empty)))
+      _ <- currentViews.attempt.background
     yield ServerPages(
       appName,
       limits,
-      views,
+      currentViews,
       publishedState,
       anonymousRowsOf,
       renderPermits,

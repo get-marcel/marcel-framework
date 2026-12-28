@@ -9,7 +9,7 @@ CLASSES="${4:?$USAGE}"
 
 # scala-cli keeps its incremental state beside the sources.
 mkdir -p "$SOURCES"
-rm -rf "$SOURCES/js"
+rm -rf "$SOURCES/js" "$CLASSES"
 
 JAVA_OUTPUT="$(grep -o '"-java-output-version:[^"]*"' "$WS/project.scala")"
 {

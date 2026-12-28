@@ -4,18 +4,26 @@ import marcel.cli.workspace.WorkspaceLayout
 import munit.FunSuite
 
 import java.nio.file.{Files, Path}
+import java.util.zip.ZipFile
 import javax.tools.ToolProvider
+import scala.jdk.CollectionConverters.*
+import scala.util.Using
 
 class DevViewsBuildSpec extends FunSuite:
 
-  private final class Fixture:
+  private final class Fixture(removedVariables: Set[String] = Set.empty):
     private val root = Files.createTempDirectory("dev-views-build-spec")
     private val questions = root.resolve("questions")
     private val compileScript = root.resolve("compile-views.sh")
     private val build =
-      DevViewsBuild(WorkspaceLayout(root), root.resolve("scratch"), compileScript)
+      DevViewsBuild(
+        WorkspaceLayout(root),
+        root.resolve("scratch"),
+        compileScript,
+        removedVariables
+      )
 
-    /** Server classes whose answer to "does the app describe pages?" is what `answer` does. */
+    // `answer`: the Java statements that say whether the app describes pages.
     def server(sources: String, answer: String): BuiltPart[List[Path]] =
       val classes = Files.createTempDirectory(root, "server-")
       val source = classes.resolve("DescribedPagesPrinter.java")
@@ -39,7 +47,7 @@ class DevViewsBuildSpec extends FunSuite:
     def compilingWith(script: String): Unit =
       val _ = Files.writeString(compileScript, script)
 
-    def jarOf(server: BuiltPart[List[Path]]): Either[String, Option[Path]] =
+    def jarOf(server: BuiltPart[List[Path]]): Either[ViewsFailure, Option[Path]] =
       val none = Fingerprint.of(Nil)
       build.jarOf(
         BuiltApp(
@@ -49,7 +57,16 @@ class DevViewsBuildSpec extends FunSuite:
         )
       )
 
+    def used: List[Path] =
+      Files.readAllLines(root.resolve("used")).asScala.toList.map(Path.of(_))
+
     def asked: String = Files.readString(questions)
+
+  private val describesPages = """System.out.println("true");"""
+
+  private def unavailable(built: Either[ViewsFailure, Option[Path]]): String = built match
+    case Left(ViewsFailure.BuildUnavailable(reason)) => reason
+    case other => fail(s"expected an unavailable build, got $other")
 
   test("an app that describes no page is asked once for each version of its server") {
     val app = Fixture()
@@ -65,7 +82,7 @@ class DevViewsBuildSpec extends FunSuite:
   test("a server that fails to answer is reported, and asked again") {
     val app = Fixture()
     val failing = app.server("same", """throw new RuntimeException("no route for /about");""")
-    val report = app.jarOf(failing).left.getOrElse("")
+    val report = unavailable(app.jarOf(failing))
     assert(report.contains("no route for /about"), report)
     val repaired = app.server("same", """System.out.println("false");""")
     assertEquals(app.jarOf(repaired), Right(None))
@@ -73,13 +90,47 @@ class DevViewsBuildSpec extends FunSuite:
 
   test("an answer that is neither true nor false is reported") {
     val app = Fixture()
-    val report = app.jarOf(app.server("a", """System.out.println("maybe");""")).left.getOrElse("")
+    val report = unavailable(app.jarOf(app.server("a", """System.out.println("maybe");""")))
     assert(report.contains("maybe"), report)
   }
 
   test("views that do not compile are reported with the compiler's findings") {
     val app = Fixture()
     app.compilingWith("""echo "[error] js/Home.scala:3: not found" >&2; exit 3""")
-    val describing = app.server("a", """System.out.println("true");""")
-    assertEquals(app.jarOf(describing), Left("[error] js/Home.scala:3: not found"))
+    assertEquals(
+      app.jarOf(app.server("a", describesPages)),
+      Left(ViewsFailure.Rejected("[error] js/Home.scala:3: not found"))
+    )
+  }
+
+  test("a build that fails for another reason does not blame the views") {
+    val app = Fixture()
+    val server = app.server("a", describesPages)
+    app.compilingWith("""echo "[error] project.scala:5:15: not found: library" >&2; exit 3""")
+    assertEquals(unavailable(app.jarOf(server)), "[error] project.scala:5:15: not found: library")
+    app.compilingWith("""echo "scala-cli: command not found" >&2; exit 127""")
+    assertEquals(unavailable(app.jarOf(server)), "scala-cli: command not found")
+  }
+
+  test("each build compiles into a directory of its own") {
+    val app = Fixture()
+    val server = app.server("a", describesPages)
+    app.compilingWith(
+      """mkdir -p "$4"; echo "$4" >> "$1/used"; echo view > "$4/$(wc -l < "$1/used").class"
+        |echo /absent.jar""".stripMargin
+    )
+    def entries(): List[String] =
+      val jar = app.jarOf(server).toOption.flatten.getOrElse(fail("no views were built"))
+      Using.resource(ZipFile(jar.toFile))(_.entries.asScala.map(_.getName).toList)
+    assertEquals(entries(), List("marcel-views/1.class"))
+    assertEquals(entries(), List("marcel-views/2.class"))
+    val used = app.used
+    assertEquals(used.distinct.size, 2)
+    assertEquals(used.filter(Files.exists(_)), Nil)
+  }
+
+  test("the app's classes do not see the removed variables") {
+    val app = Fixture(removedVariables = Set("PATH"))
+    val server = app.server("a", """System.out.println(System.getenv("PATH") != null);""")
+    assertEquals(app.jarOf(server), Right(None))
   }

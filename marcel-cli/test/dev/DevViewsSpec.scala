@@ -6,7 +6,7 @@ import java.nio.file.{Files, Path}
 import java.util.concurrent.{LinkedBlockingQueue, SynchronousQueue, TimeUnit}
 
 class DevViewsSpec extends FunSuite:
-  private type Built = Either[String, Option[String]]
+  private type Built = Either[ViewsFailure, Option[String]]
 
   private def sources(names: String*): Fingerprint =
     Fingerprint.of(names.map(SourceFile(_, 0L, 0L)))
@@ -18,11 +18,11 @@ class DevViewsSpec extends FunSuite:
       BuiltPart(sources("style"), Path.of("app.css"))
     )
 
-  /** A build waits in `started` until the test hands it an answer, and then the saved page. */
-  private final class Fixture:
+  // A build blocks until the test hands it an answer, then the saved page.
+  private final class Fixture(isJarLost: Boolean = false):
     private val directory = Files.createTempDirectory("dev-views-spec")
     val jar: Path = directory.resolve("views.jar")
-    val said: LinkedBlockingQueue[String] = LinkedBlockingQueue()
+    private val said: LinkedBlockingQueue[String] = LinkedBlockingQueue()
     private val started = LinkedBlockingQueue[BuiltApp]()
     private val answers = SynchronousQueue[Built]()
     private val savedPages = SynchronousQueue[Fingerprint]()
@@ -30,7 +30,13 @@ class DevViewsSpec extends FunSuite:
       jar,
       built =>
         started.put(built)
-        answers.take().map(_.map(Files.writeString(directory.resolve("built.jar"), _)))
+        val builtJar = directory.resolve(if isJarLost then "lost.jar" else "built.jar")
+        answers
+          .take()
+          .map(_.map { views =>
+            val _ = Files.writeString(directory.resolve("built.jar"), views)
+            builtJar
+          })
       ,
       () => savedPages.take()
     )
@@ -51,6 +57,8 @@ class DevViewsSpec extends FunSuite:
 
     private def hand[A](queue: SynchronousQueue[A], value: A): Unit =
       assert(queue.offer(value, 10, TimeUnit.SECONDS), s"nothing asked for $value")
+
+    def nextReport(): String = Option(said.poll(10, TimeUnit.SECONDS)).getOrElse("")
 
     def served: Option[String] = Option.when(Files.exists(jar))(Files.readString(jar))
 
@@ -117,12 +125,46 @@ class DevViewsSpec extends FunSuite:
     dev.awaitServed("views of a")
   }
 
-  test("views that do not build are reported and leave the pages to the browser") {
+  test("views that do not compile are reported once, until their sources change") {
     val dev = Fixture()
     dev.save(app("a"))
     val _ = dev.nextBuild()
-    dev.answer(Left("js/Home.scala:3: not found"), savedPage = "a")
-    val report = Option(dev.said.poll(10, TimeUnit.SECONDS))
-    assert(report.exists(_.contains("js/Home.scala:3: not found")), report)
+    dev.answer(Left(ViewsFailure.Rejected("js/Home.scala:3: not found")), savedPage = "a")
+    assertEquals(
+      dev.nextReport(),
+      "the views do not compile for the server, so the browser draws the public pages:\n" +
+        "js/Home.scala:3: not found"
+    )
+    dev.save(app("a"))
+    assert(!dev.isBuilding)
     assertEquals(dev.served, None)
+    dev.save(app("b"))
+    assertEquals(dev.nextBuild(), Some(app("b")))
+  }
+
+  test("a build that is not available is reported, and tried again by the next save") {
+    val dev = Fixture()
+    dev.save(app("a"))
+    val _ = dev.nextBuild()
+    dev.answer(Left(ViewsFailure.BuildUnavailable("no network")), savedPage = "a")
+    assertEquals(
+      dev.nextReport(),
+      "the views for the server could not be built, so the browser draws the public pages. " +
+        "The next save tries again:\nno network"
+    )
+    dev.save(app("a"))
+    assertEquals(dev.nextBuild(), Some(app("a")))
+    dev.answer(Right(Some("views of a")), savedPage = "a")
+    dev.awaitServed("views of a")
+  }
+
+  test("views that cannot be put in place are reported, and tried again by the next save") {
+    val dev = Fixture(isJarLost = true)
+    dev.save(app("a"))
+    val _ = dev.nextBuild()
+    dev.answer(Right(Some("views of a")), savedPage = "a")
+    val report = dev.nextReport()
+    assert(report.contains("NoSuchFileException"), report)
+    dev.save(app("a"))
+    assertEquals(dev.nextBuild(), Some(app("a")))
   }

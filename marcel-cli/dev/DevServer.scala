@@ -33,12 +33,14 @@ final class DevServer(workspace: WorkspaceLayout, port: Int, sdkRoot: Path, http
     sdkRoot.resolve("infra/tailwind.sh"),
     sdkRoot.resolve("framework/.skeleton/tailwind.config.js")
   )
+  private val deploymentVariables = CliEnv.names().filter(isDeploymentVariable)
   private val views = DevViews(
     directory.viewsJar,
     DevViewsBuild(
       workspace,
       directory.viewsScratch,
-      sdkRoot.resolve("infra/compile-views.sh")
+      sdkRoot.resolve("infra/compile-views.sh"),
+      deploymentVariables
     ).jarOf,
     () => SourceSnapshot.read(workspace).fingerprintOf(BuildPart.Page)
   )
@@ -189,7 +191,7 @@ final class DevServer(workspace: WorkspaceLayout, port: Int, sdkRoot: Path, http
     AppLaunch(
       classpath = app.server.output,
       environment = appEnvironment,
-      removedVariables = CliEnv.names().filter(isDeploymentVariable),
+      removedVariables = deploymentVariables,
       log = directory.log
     )
 

@@ -366,6 +366,12 @@ jobs:
           # The views for the server build after the app is ready.
           timeout 60 bash -c "until curl -fsS -H 'Accept: text/html' http://localhost:8090/ \
             | grep -c data-marcel-server-page; do sleep 1; done"
+          sed -i 's/text(t(Copy.blankApp))/text("Text of a later save")/' js/pages/HomePage.scala
+          timeout 300 "$marcel" dev status
+          # The first page the server writes after a save must be the saved one.
+          timeout 60 bash -c "until curl -fsS -H 'Accept: text/html' http://localhost:8090/ \
+            | tee '$RUNNER_TEMP/page.html' | grep -c data-marcel-server-page; do sleep 1; done"
+          grep -c 'Text of a later save' "$RUNNER_TEMP/page.html"
           kill %1
           wait %1 || true
           test ! -e data/dev/web/assets/marcel-dev/state.json

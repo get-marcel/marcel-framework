@@ -2,6 +2,7 @@ package marcel.cli.dev
 
 import java.nio.file.{Files, Path, StandardCopyOption}
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicReference
 import scala.util.control.NonFatal
 
 /** The views the development server draws public pages with. They build after the app is ready, so
@@ -14,54 +15,57 @@ import scala.util.control.NonFatal
   */
 final class DevViews(
     viewsJar: Path,
-    build: BuiltApp => Either[String, Option[Path]],
+    build: BuiltApp => Either[ViewsFailure, Option[Path]],
     savedPageSources: () => Fingerprint
 ):
   import DevViews.*
 
   private val builder = Executors.newSingleThreadExecutor(Thread.ofVirtual().factory())
-  // Both are read and written under this object's monitor.
-  private var requestedSources = Option.empty[Sources]
-  private var servedPageSources = Option.empty[Fingerprint]
+  // Changes under this object's monitor, together with the jar it describes.
+  private val state = AtomicReference(State(Request.Missing, servedPage = None))
 
   /** Call before serving `app`: views of other sources would show an earlier page. */
   def withdrawUnlessFrom(app: BuiltApp): Unit = synchronized {
-    if !requestedSources.contains(Sources.of(app)) then requestedSources = None
-    if !servedPageSources.contains(app.page.sources) then
-      servedPageSources = None
+    val kept = state.updateAndGet(_.keepingOnly(Sources.of(app)))
+    if kept.servedPage.isEmpty then
       val _ = Files.deleteIfExists(viewsJar)
   }
 
   /** Builds the views of `app` in the background, unless a newer app replaces it. */
   def buildAfterwards(app: BuiltApp)(say: String => Unit): Unit = synchronized {
     val sources = Sources.of(app)
-    if !requestedSources.contains(sources) then
-      requestedSources = Some(sources)
-      builder.execute(() => if needsBuild(sources) then buildViews(app, sources, say))
-  }
-
-  private def needsBuild(sources: Sources): Boolean = synchronized {
-    requestedSources.contains(sources) && !servedPageSources.contains(sources.page)
+    if !state.get.covers(sources) then
+      become(Request.Pending(sources))
+      builder.execute(() => buildViews(app, sources, say))
   }
 
   private def buildViews(app: BuiltApp, sources: Sources, say: String => Unit): Unit =
-    val built =
-      try build(app)
-      catch case NonFatal(error) => Left(error.toString)
-    synchronized {
-      if requestedSources.contains(sources) then
-        // The build may have read a newer save, so these sources need another one.
-        if savedPageSources() != sources.page then requestedSources = None
-        else
-          built match
-            case Right(jar) => jar.foreach(serve(_, sources.page))
-            case Left(reason) =>
-              say(s"the browser draws the public pages, not the server:\n$reason")
+    def whilePending(action: => Unit): Unit = synchronized {
+      if state.get.request == Request.Pending(sources) then action
     }
+    def fail(failure: ViewsFailure): Unit =
+      become(failure match
+        case ViewsFailure.Rejected(_) => Request.Answered(sources)
+        case ViewsFailure.BuildUnavailable(_) => Request.Missing)
+      say(failure.toString)
+    if state.get.request == Request.Pending(sources) then
+      try
+        val built = build(app)
+        whilePending {
+          // The build may have read a newer save, so these sources need another.
+          if savedPageSources() != sources.page then become(Request.Missing)
+          else built.fold(fail, serve(_, sources))
+        }
+      catch
+        case NonFatal(error) =>
+          whilePending(fail(ViewsFailure.BuildUnavailable(error.toString)))
 
-  private def serve(jar: Path, page: Fingerprint): Unit =
-    val _ = Files.move(jar, viewsJar, StandardCopyOption.ATOMIC_MOVE)
-    servedPageSources = Some(page)
+  private def become(request: Request): Unit =
+    state.set(state.get.copy(request = request))
+
+  private def serve(built: Option[Path], sources: Sources): Unit =
+    built.foreach(Files.move(_, viewsJar, StandardCopyOption.ATOMIC_MOVE))
+    state.set(State(Request.Answered(sources), servedPage = built.map(_ => sources.page)))
 
 object DevViews:
   // A server change can describe an app's first public page.
@@ -69,3 +73,24 @@ object DevViews:
 
   private object Sources:
     def of(app: BuiltApp): Sources = Sources(app.server.sources, app.page.sources)
+
+  private enum Request derives CanEqual:
+    case Missing
+    case Pending(sources: Sources)
+    case Answered(sources: Sources)
+
+    def isFor(wanted: Sources): Boolean = this match
+      case Missing => false
+      case Pending(sources) => sources == wanted
+      case Answered(sources) => sources == wanted
+
+  private final case class State(request: Request, servedPage: Option[Fingerprint]):
+    // Building the sources again would give the same answer.
+    def covers(sources: Sources): Boolean =
+      request.isFor(sources) || servedPage.contains(sources.page)
+
+    def keepingOnly(sources: Sources): State =
+      State(
+        if request.isFor(sources) then request else Request.Missing,
+        servedPage.filter(_ == sources.page)
+      )
