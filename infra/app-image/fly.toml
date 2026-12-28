@@ -1,4 +1,4 @@
-# Written by the first `marcel deploy`. It is yours to edit and commit.
+# Yours to edit and commit.
 app = "@APP@"
 primary_region = "@REGION@"
 kill_signal = "SIGTERM"
@@ -14,18 +14,13 @@ kill_timeout = 30
   MARCEL_TRUSTED_PROXY_HOPS = "2" # Fly appends its own address
   AWS_REGION = "auto"
 
-# With no open connection the Machine is suspended, and a visit wakes it.
-# Crons and background jobs wait until then. To keep it always on, use
-# auto_stop_machines = "off" and min_machines_running = 1.
+# For crons on time: auto_stop_machines = "off", min_machines_running = 1.
 [http_service]
   internal_port = 8080
   force_https = true
   auto_stop_machines = "suspend"
   auto_start_machines = true
   min_machines_running = 0
-
-  [http_service.concurrency]
-    type = "connections"
 
   [[http_service.checks]]
     method = "GET"

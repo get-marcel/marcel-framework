@@ -97,9 +97,11 @@ The first deploy creates a Fly app and a Tigris bucket, which Fly bills you for,
 writes `fly.toml` in the app's folder. Commit that file. After that, `marcel deploy`
 updates the app. The name must be free in all of Fly.
 
-`--admin` creates the first administrator and prints a password once. An app with a
-login lets nobody in until it has one, and any later deploy can add it. The first
-deploy also takes `--region`, `iad` by default, and `--org`.
+`--admin` creates the first administrator. When the app has email sign-in, it prints a
+password once, which only a new account uses. An app with a login lets nobody in until
+it has an administrator, and any later deploy can add the first one. The first deploy
+also takes `--org` and `--region`, which is `iad` by default and must be a region where
+Tigris can keep a bucket.
 
 **The machine sleeps.** Fly suspends it a few minutes after the last open page
 closes, and the next visit wakes it, usually in 1 to 3 seconds. Sometimes Fly drops

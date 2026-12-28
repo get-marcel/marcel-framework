@@ -2,7 +2,6 @@
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 USAGE="usage: marcel deploy [--workspace PATH] [--name NAME] [--region REGION] [--org ORG] [--admin EMAIL]"
-TIGRIS_CLI="@tigrisdata/cli@3.21.1"
 die() { echo "marcel deploy: $*" >&2; exit 1; }
 step() { echo "[deploy] $*"; }
 
@@ -28,58 +27,88 @@ done
 WORKSPACE="$(cd "$WORKSPACE" && pwd)"
 CONFIG="$WORKSPACE/fly.toml"
 
+config_value() { sed -n "s/^[[:space:]]*$1[[:space:]]*=[[:space:]]*[\"']\([^\"']*\)[\"'].*/\1/p" "$CONFIG" | head -n 1; }
+
 # These values go into TOML and JSON, so nothing here may need escaping.
 [[ "$ADMIN" =~ ^([A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+)?$ ]] || die "--admin needs an email address"
 if [ -f "$CONFIG" ]; then
-  [ -z "$NAME$REGION$ORG" ] \
-    || die "$CONFIG already says where this app runs; leave out --name, --region and --org"
+  APP="$(config_value app)"
+  BUCKET="$(config_value MARCEL_S3_EVENT_LOG_BUCKET)"
+  URL="$(config_value MARCEL_APP_PUBLIC_URL)"
+  CONFIG_REGION="$(config_value primary_region)"
+  [ -n "$APP" ] && [ -n "$CONFIG_REGION" ] && [ -n "$BUCKET" ] && [ -n "$URL" ] \
+    || die "$CONFIG needs app, primary_region, MARCEL_S3_EVENT_LOG_BUCKET and MARCEL_APP_PUBLIC_URL"
+  [ "${NAME:-$APP}" = "$APP" ] || die "$CONFIG says this app is $APP, not $NAME"
+  [ "${REGION:-$CONFIG_REGION}" = "$CONFIG_REGION" ] \
+    || die "$CONFIG says this app runs in $CONFIG_REGION, not $REGION"
+  REGION="$CONFIG_REGION"
 else
   [[ "$NAME" =~ ^[a-z0-9]([a-z0-9-]*[a-z0-9])?$ ]] \
     || die "the first deploy needs --name, with lowercase letters, digits and hyphens"
   : "${REGION:=iad}"
-  [[ "$REGION" =~ ^[a-z]{3}$ ]] || die "--region needs a Fly region code, such as iad"
+  APP="$NAME"
+  # Bucket names are shared by every Tigris customer.
+  BUCKET="$NAME-data-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')"
+  URL="https://$NAME.fly.dev/"
 fi
 
-for tool in fly curl npx; do
+for tool in fly curl; do
   command -v "$tool" >/dev/null || die "$tool is not installed"
 done
 fly auth whoami >/dev/null || die "sign in to Fly first: fly auth login"
 
-# Prints the value of `KEY = "value"` in the app's fly.toml.
-setting() { sed -n "s/^[[:space:]]*$1[[:space:]]*=[[:space:]]*[\"']\([^\"']*\)[\"'].*/\1/p" "$CONFIG" | head -n 1; }
+SECRETS=""
+[ ! -f "$CONFIG" ] || SECRETS="$(fly secrets list --app "$APP" --json)" \
+  || die "could not read the secrets of $APP"
+has_secret() { grep -q "\"$1\"" <<<"$SECRETS"; }
+
+# The user's own AWS settings would override the bucket's keys.
+tigris() {
+  env -u AWS_PROFILE -u AWS_SESSION_TOKEN -u AWS_ENDPOINT_URL_S3 \
+    npm_config_ignore_scripts=true npx --yes @tigrisdata/cli@3.21.1 "$@"
+}
+
+START_OVER="To start over, which deletes the app and its bucket:
+  fly storage destroy $BUCKET
+  fly apps destroy $APP
+Then delete $CONFIG and deploy again with --name."
+
+# The auth secret is set last, so it marks a finished setup.
+NEEDS_SETUP=""
+has_secret MARCEL_AUTH_SECRET || NEEDS_SETUP=1
+if [ -n "$NEEDS_SETUP" ]; then
+  ! has_secret AWS_ACCESS_KEY_ID || die "$APP has a bucket, but no MARCEL_AUTH_SECRET.
+If it never ran, an earlier deploy stopped halfway. $START_OVER
+If it has data, set a new secret, which signs everyone out, and deploy again:
+  fly secrets set --app $APP MARCEL_AUTH_SECRET=\"\$(openssl rand -base64 32)\""
+
+  # These are the only regions where Tigris keeps a bucket in one place.
+  [[ "$REGION" =~ ^(ams|fra|gru|iad|jnb|lhr|nrt|ord|sin|sjc|syd)$ ]] \
+    || die "the region must be one of ams, fra, gru, iad, jnb, lhr, nrt, ord, sin, sjc and syd, not $REGION"
+  command -v npx >/dev/null || die "npx is not installed"
+  [[ "$(node --version)" =~ ^v([0-9]+)\.([0-9]+) ]] || die "node does not run"
+  [ "$((BASH_REMATCH[1] * 1000 + BASH_REMATCH[2]))" -ge 20019 ] || die "Node 20.19 or newer is needed"
+  tigris --version >/dev/null || die "could not get the Tigris command line tool from npm"
+fi
 
 # Build before creating anything that costs money.
 bash "$ROOT/infra/app-sdk/build-image.sh" --workspace "$WORKSPACE"
 
 if [ ! -f "$CONFIG" ]; then
-  step "creating the Fly app $NAME"
-  fly apps create "$NAME" ${ORG:+--org "$ORG"}
-  # Bucket names are shared by every Tigris customer.
-  BUCKET="$NAME-data-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')"
-  sed -e "s/@APP@/$NAME/g" -e "s/@REGION@/$REGION/g" -e "s/@BUCKET@/$BUCKET/g" \
+  step "creating the Fly app $APP"
+  fly apps create "$APP" ${ORG:+--org "$ORG"}
+  sed -e "s/@APP@/$APP/g" -e "s/@REGION@/$REGION/g" -e "s/@BUCKET@/$BUCKET/g" \
     "$ROOT/infra/app-image/fly.toml" > "$CONFIG"
 fi
 
-APP="$(setting app)"
-REGION="$(setting primary_region)"
-BUCKET="$(setting MARCEL_S3_EVENT_LOG_BUCKET)"
-URL="$(setting MARCEL_APP_PUBLIC_URL)"
-[ -n "$APP" ] && [ -n "$REGION" ] && [ -n "$BUCKET" ] && [ -n "$URL" ] \
-  || die "$CONFIG needs app, primary_region, MARCEL_S3_EVENT_LOG_BUCKET and MARCEL_APP_PUBLIC_URL"
-
-SECRETS="$(fly secrets list --app "$APP" --json)" || die "could not read the secrets of $APP"
-has_secret() { grep -q "\"$1\"" <<<"$SECRETS"; }
-
-# The auth secret is set last, so it marks a finished setup.
-if ! has_secret MARCEL_AUTH_SECRET; then
-  START_OVER="Nothing is saved in $APP yet. To start over: fly storage destroy $BUCKET;
-fly apps destroy $APP; delete $CONFIG; then deploy again with --name."
-  ! has_secret AWS_ACCESS_KEY_ID || die "an earlier deploy stopped halfway. $START_OVER"
-
+if [ -n "$NEEDS_SETUP" ]; then
   step "creating the bucket $BUCKET"
   # Captured because it prints the bucket's keys, and only this once.
   CREATED="$(fly storage create --app "$APP" --name "$BUCKET" 2>&1)" \
-    || die "could not create the bucket:"$'\n'"$(grep -v SECRET <<<"$CREATED")"$'\n'"If Fly asks you to accept Tigris's terms, run this once yourself, then deploy again: fly storage create"
+    || die "could not create the bucket:
+$(grep -v SECRET <<<"$CREATED")
+If Fly asks you to accept Tigris's terms, accept them with this command, then run the same deploy again:
+  fly storage dashboard --org ${ORG:-personal}"
   key() { sed -n "s/^.*$1[: =]*\([^[:space:]]*\).*$/\1/p" <<<"$CREATED" | head -n 1; }
   ACCESS_KEY="$(key AWS_ACCESS_KEY_ID)"
   SECRET_KEY="$(key AWS_SECRET_ACCESS_KEY)"
@@ -88,9 +117,13 @@ fly apps destroy $APP; delete $CONFIG; then deploy again with --name."
 
   # In one region the lease stays consistent wherever the Machine runs.
   step "keeping the bucket in $REGION"
-  AWS_ACCESS_KEY_ID="$ACCESS_KEY" AWS_SECRET_ACCESS_KEY="$SECRET_KEY" \
-    npx --yes "$TIGRIS_CLI" buckets set-locations "$BUCKET" --locations "$REGION" \
-    || die "could not set the bucket's location. $START_OVER"
+  ATTEMPT=1
+  until AWS_ACCESS_KEY_ID="$ACCESS_KEY" AWS_SECRET_ACCESS_KEY="$SECRET_KEY" \
+    tigris buckets set-locations "$BUCKET" --locations "$REGION"; do
+    [ "$ATTEMPT" -lt 3 ] || die "could not set the bucket's location. $START_OVER"
+    ATTEMPT=$((ATTEMPT + 1))
+    sleep 2
+  done
 
   echo "MARCEL_AUTH_SECRET=$(head -c 32 /dev/urandom | base64)" \
     | fly secrets import --app "$APP" --stage
@@ -99,6 +132,8 @@ fi
 if [ -n "$ADMIN" ]; then
   BOOTSTRAP_TOKEN="$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')"
   echo "MARCEL_BOOTSTRAP_TOKEN=$BOOTSTRAP_TOKEN" | fly secrets import --app "$APP" --stage
+  trap 'fly secrets unset MARCEL_BOOTSTRAP_TOKEN --app "$APP" --stage >/dev/null \
+    || echo "marcel deploy: remove it yourself: fly secrets unset MARCEL_BOOTSTRAP_TOKEN --app $APP" >&2' EXIT
 fi
 
 step "sending the app to Fly"
@@ -110,20 +145,32 @@ curl -fsS --retry 60 --retry-delay 2 --retry-all-errors --max-time 60 -o /dev/nu
 
 STATUS="$(curl -fsS --max-time 60 "${URL%/}/__marcel/auth/bootstrap-status")" \
   || die "$URL answers, but could not say whether it has an administrator"
-NEEDS_ADMIN=""
-! grep -q '"needsFirstAdmin" *: *true' <<<"$STATUS" || NEEDS_ADMIN=1
+status_is_true() { grep -q "\"$1\" *: *true" <<<"$STATUS"; }
 
-if [ -n "$NEEDS_ADMIN" ] && [ -n "$ADMIN" ]; then
-  PASSWORD="$(head -c 18 /dev/urandom | base64)"
-  ANSWER="$(printf '{"token":"%s","email":"%s","password":"%s"}' \
-    "$BOOTSTRAP_TOKEN" "$ADMIN" "$PASSWORD" \
-    | curl -sS --fail-with-body --max-time 60 -H 'Content-Type: application/json' \
-      --data-binary @- "${URL%/}/__marcel/auth/bootstrap")" \
-    || die "the app is running, but refused the administrator: $ANSWER"
-  echo "Administrator: $ADMIN, password $PASSWORD (shown only now)"
-elif [ -n "$NEEDS_ADMIN" ]; then
+if ! status_is_true needsFirstAdmin; then
+  [ -z "$ADMIN" ] || echo "The app needs no first administrator, so this run did not add $ADMIN."
+elif [ -z "$ADMIN" ]; then
   echo "This app needs an administrator before anyone can enter: marcel deploy --admin EMAIL"
-elif [ -n "$ADMIN" ]; then
-  echo "The app needs no first administrator, so $ADMIN was not added."
+else
+  PASSWORD=""
+  PASSWORD_FIELD=""
+  PASSWORD_NOTE=""
+  # The app refuses any password while email sign-in is off.
+  if status_is_true emailEnabled; then
+    PASSWORD="$(head -c 18 /dev/urandom | base64)"
+    PASSWORD_FIELD=",\"password\":\"$PASSWORD\""
+    PASSWORD_NOTE="
+Password, shown only now and only for a new account: $PASSWORD"
+  fi
+  # The HTTP status follows the body, after a space; 000 means no answer.
+  ANSWER="$(printf '{"token":"%s","email":"%s"%s}' "$BOOTSTRAP_TOKEN" "$ADMIN" "$PASSWORD_FIELD" \
+    | curl -sS --max-time 60 -w ' %{http_code}' -H 'Content-Type: application/json' \
+      --data-binary @- "${URL%/}/__marcel/auth/bootstrap")" || true
+  case "${ANSWER##* }" in
+    2??) echo "Administrator: $ADMIN$PASSWORD_NOTE" ;;
+    4??) die "the app is running, but refused the administrator: ${ANSWER% *}" ;;
+    *) die "the app is running, but it is unknown whether $ADMIN is its administrator.$PASSWORD_NOTE
+If you cannot sign in, run this: marcel deploy --admin $ADMIN" ;;
+  esac
 fi
 echo "Running at $URL"
