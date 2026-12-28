@@ -1,5 +1,6 @@
 package marcel.runtime
 
+import cats.data.NonEmptyList
 import cats.effect.std.{AtomicCell, Dispatcher, Mutex, Semaphore}
 import cats.effect.{Deferred, IO, Ref as CatsRef, Resource}
 import cats.syntax.all.*
@@ -48,6 +49,7 @@ import marcel.runtime.store.{
   Head,
   Lease,
   LeaseWrite,
+  LoggedEvents,
   RetryDeadline,
   RuntimeWritePoison,
   S3EventLog,
@@ -3705,21 +3707,21 @@ object Runtime:
         withShipAdmission(body)
 
       private def withShipAdmission[A](body: CatsRef[IO, Boolean] => IO[A]): IO[A] =
-        writePoison.check *> writerState.get.map(_.writeRefusal).flatMap {
-          case Some(refusal) => IO.raiseError(refusal)
-          case None =>
-            CatsRef.of[IO, Boolean](false).flatMap { handed =>
-              IO.bracketFull { poll =>
-                shipQueue.admit(
-                  poll,
-                  opts.beforeShipQueueAdmission,
-                  opts.afterRawShipQueueAdmission
-                )
-              }(_ => opts.afterShipQueueAdmission *> body(handed))((_, _) =>
-                handed.get.flatMap(h => if h then IO.unit else shipQueue.release)
-              )
-            }
+        requireWritable *> CatsRef.of[IO, Boolean](false).flatMap { handed =>
+          IO.bracketFull { poll =>
+            shipQueue.admit(
+              poll,
+              opts.beforeShipQueueAdmission,
+              opts.afterRawShipQueueAdmission
+            )
+          }(_ => opts.afterShipQueueAdmission *> body(handed))((_, _) =>
+            handed.get.flatMap(h => if h then IO.unit else shipQueue.release)
+          )
         }
+
+      private def requireWritable: IO[Unit] =
+        writePoison.check *>
+          writerState.get.flatMap(_.writeRefusal.fold(IO.unit)(IO.raiseError))
 
       /** Per-commit temporal-rule reconcile. Re-evaluates ONLY the rows the commit touched (its
         * entity events), diffs desired timers against the temporal jobs already on those rows, and
@@ -3773,12 +3775,12 @@ object Runtime:
         val after = storedEntities.asCommitted(
           reconcile.foldLeft(afterBase)(Projection.applyEvent(_, _, defs, registry))
         )
-        val durable = durableSlice(events)
+        val durable = NonEmptyList.fromList(durableSlice(events))
         // This check is under the writer lock and fences BOTH durable and ephemeral-only commits.
         // An already-admitted heartbeat may lose the lock race to a background ship poison; it
         // must not advance in-memory state or publish after that linearization point.
         writePoison.check *> (durable match
-          case Nil =>
+          case None =>
             val next = committed.advance(after, Nil)
             val commit = Commit.between(events, committed, next)
             (stateRef.set(next) *>
@@ -3787,28 +3789,29 @@ object Runtime:
                 .flatMap(done =>
                   handed.set(true) *> onCommit(commit).as((commit, done))
                 )).uncancelable
-          case ds =>
+          case Some(durableEvents) =>
             // Once SQLite append/fsync begins, cancellation cannot strand the durable local log
             // between fsync and the state/ship-queue handoff. The caller's pre-lock backpressure
             // admission remains cancelable; masking starts only at the irreversible append.
             writer
-              .append(ds)
+              .append(durableEvents.toList)
               .flatMap { range =>
                 opts.beforeShipQueueHandoff *> {
-                  // `ds` is non-empty so `RETURNING seq` always yields a range. Fail HARD rather
-                  // than ship a (0,0) range — a silent fallback would advance the S3 HEAD to seq 0
-                  // and corrupt the log with no error surfaced (claude review).
-                  val (firstSeq, lastSeq) = range.getOrElse(
-                    throw new IllegalStateException(
-                      s"writer.append returned no seq range for a non-empty durable slice (${ds.size} events)"
-                    )
-                  )
-                  val next = committed.advance(after, ds)
+                  // Shipping a wrong range would corrupt the S3 log silently.
+                  val logged = range match
+                    case Some((firstSeq, lastSeq))
+                        if lastSeq - firstSeq + 1 == durableEvents.size =>
+                      LoggedEvents(firstSeq, durableEvents)
+                    case _ =>
+                      throw new IllegalStateException(
+                        s"writer.append returned seq range $range for ${durableEvents.size} events"
+                      )
+                  val next = committed.advance(after, durableEvents.toList)
                   val commit = Commit.between(events, committed, next)
                   // Enqueue transfers the caller's permit to the ship fiber.
                   stateRef.set(next) *>
                     shipQueue
-                      .enqueue(firstSeq, lastSeq, commit)
+                      .enqueue(logged, commit)
                       .flatMap(d => handed.set(true) *> onCommit(commit).as((commit, d)))
                 }
               }
@@ -3889,7 +3892,8 @@ object Runtime:
 
       def currentDb: IO[TypedDb[Any]] = publishedState.map(_.db)
 
-      private[marcel] def settledDb: IO[TypedDb[Any]] = withShipAdmission(_ => currentDb)
+      private[marcel] def settledDb: IO[TypedDb[Any]] =
+        requireWritable *> opts.beforeShipQueueAdmission *> shipQueue.settled(currentDb)
 
       private[marcel] def writerDb: IO[TypedDb[Any]] = stateRef.get.map(_.db)
 
