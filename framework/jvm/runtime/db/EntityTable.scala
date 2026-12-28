@@ -3,11 +3,13 @@ package marcel.runtime.db
 import marcel.core.*
 import marcel.entity.Uniqueness
 import marcel.read.{RowGrouping, StoredScalar, encodedInstance}
+import marcel.write.EntityTimestamps
 
 import io.circe.numbers.BiggerDecimal
 import io.circe.parser.decode
 import io.circe.{Json, JsonNumber}
 
+import java.time.Instant
 import java.util.Locale
 
 /** The table of one entity: a column per field, one per unique key, and one with the whole row. A
@@ -34,9 +36,12 @@ private[marcel] final class EntityTable(definition: EntityDef[?], groupings: Lis
 
   private val groupColumns: List[GroupColumns[?]] = groupings.zipWithIndex.map(GroupColumns.of)
 
+  /** Where an entity read through `latest` keeps [[EntityTable.recencyOf]] each row. */
+  val recencyColumn: Option[String] = Option.when(definition.unbounded)("_recency")
+
   val columns: List[String] =
     (if declaresRef then Nil else List(refColumn)) ++ fields.map(_._1) ++
-      uniqueColumns.map(_._2) ++ groupColumns.flatMap(_.columns) ++ List(
+      uniqueColumns.map(_._2) ++ groupColumns.flatMap(_.columns) ++ recencyColumn ++ List(
         UndecodedColumn,
         InstanceColumn
       )
@@ -70,7 +75,8 @@ private[marcel] final class EntityTable(definition: EntityDef[?], groupings: Lis
     )
     val undecoded = Option.when(encoded.isEmpty)(StoredScalar.Integer(1))
     (if declaresRef then Nil else List(Some(StoredScalar.Text(ref.value)))) ++ values ++
-      uniqueValues ++ groupColumns.flatMap(_.valuesOf(instance)) ++ List(
+      uniqueValues ++ groupColumns.flatMap(_.valuesOf(instance)) ++
+      recencyColumn.map(_ => Some(StoredScalar.Integer(recencyOf(instance)))) ++ List(
         undecoded,
         Some(StoredScalar.Text(instanceText(instance)))
       )
@@ -98,7 +104,7 @@ private[marcel] final class EntityTable(definition: EntityDef[?], groupings: Lis
 
   val createTable: String =
     val columnTypes = fields.toMap.view.mapValues(columnType).toMap ++
-      (UndecodedColumn :: groupColumns.flatMap(columns =>
+      (UndecodedColumn :: recencyColumn.toList ::: groupColumns.flatMap(columns =>
         columns.contribution :+ columns.failedMark
       ))
         .map(_ -> "INTEGER")
@@ -124,9 +130,9 @@ private[marcel] final class EntityTable(definition: EntityDef[?], groupings: Lis
       .map { key =>
         val index = quoted(s"$name.${key.mkString("+")}")
         s"CREATE INDEX IF NOT EXISTS $index ON ${quoted(name)} (${key.map(quoted).mkString(", ")})"
-      } ++ groupColumns.map(columns =>
-      s"CREATE INDEX IF NOT EXISTS ${quoted(s"$name.${columns.group}")} ON ${quoted(name)} " +
-        s"(${(columns.indexedColumns :+ refColumn).map(quoted).mkString(", ")})"
+      } ++ (groupColumns.map(_.indexedColumns) ++ recencyColumn.map(List(_))).map(key =>
+      s"CREATE INDEX IF NOT EXISTS ${quoted(s"$name.${key.head}")} ON ${quoted(name)} " +
+        s"(${(key :+ refColumn).map(quoted).mkString(", ")})"
     ) ++ (UndecodedColumn :: groupColumns.map(_.failedMark)).map(mark =>
       s"CREATE INDEX IF NOT EXISTS ${quoted(s"$name.$mark")} ON ${quoted(name)} " +
         s"($mark) WHERE $mark = 1"
@@ -156,6 +162,12 @@ private[marcel] object EntityTable:
 
   // 1 for a row that does not decode, and NULL for the others.
   val UndecodedColumn = "_undecoded"
+
+  /** Lower for a row created later, over all 64 bits of milliseconds. */
+  def recencyOf(instance: EntityInstance): Long =
+    // The reader of a row with an invalid timestamp refuses it.
+    val createdAt = EntityTimestamps.decode(instance).toOption.flatMap(_.createdAt)
+    ~createdAt.getOrElse(Instant.EPOCH).toEpochMilli
 
   def groupText(group: Json): String = uniqueValue(List(group))
 

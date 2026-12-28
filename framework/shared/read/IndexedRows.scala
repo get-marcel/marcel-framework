@@ -20,6 +20,11 @@ private[marcel] trait IndexedRows extends Map[Ref, EntityInstance]:
   /** The rows whose reference `field` points at `target`. */
   def referencing(field: String, target: Ref): List[(Ref, EntityInstance)]
 
+  /** The rows by descending creation time, then by ref, read as the iterator goes on; `None` when
+    * no index holds that order. Refs compare by code point, unlike in [[latestWindowOrder]].
+    */
+  def newestFirst: Option[Iterator[(Ref, EntityInstance)]]
+
   /** The rows that do not decode, as [[encodedInstance]] tells. Boot refuses a state with any. */
   def undecoded: List[(Ref, EntityInstance)]
 

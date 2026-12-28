@@ -167,12 +167,6 @@ object ReadRuleEntry:
 final case class ReadRules[S, AuthContext] private[marcel] (...):
   def entry(entity: EntityName): Option[ReadRuleEntry[S, AuthContext, ?]]
   def describeVisibility(entity: EntityName): String
-  def visible(
-      entity: EntityName,
-      row: EntityInstance,
-      ctx: AccessCtx[S, AuthContext],
-      defs: Map[EntityName, EntityDef[?]]
-  ): Boolean
 object ReadRules:
   inline def exhaustive[S, AuthContext](
       inline entries: ReadRuleEntry[S, AuthContext, ?]*

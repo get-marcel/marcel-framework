@@ -21,6 +21,8 @@ private[marcel] final class EntityTableReader(table: EntityTable, reads: TableRe
 
   def columnsOf[A](grouping: RowGrouping[A]): Option[GroupColumns[A]] = table.columnsOf(grouping)
 
+  def keepsRecency: Boolean = table.recencyColumn.isDefined
+
   def decodes(row: EntityInstance): Boolean = table.decodes(row)
 
   def find(ref: Ref): Option[EntityInstance] = reads.read(Snapshot(table, _).find(ref))
@@ -54,6 +56,27 @@ private[marcel] object EntityTableReader:
 
     def refPage(after: Option[Ref], limit: Int): List[(Ref, Unit)] =
       select(paged(s"SELECT $ref $from", after, limit))(row => Ref(row.getString(1)) -> ())
+
+    /** Up to `limit` rows, each with its recency, from the first one after `after`. */
+    def newestPage(
+        after: Option[(Long, Ref)],
+        limit: Int
+    ): List[(Ref, (Long, EntityInstance))] =
+      table.recencyColumn.toList.flatMap { recency =>
+        val start = after.fold("")(_ => s" WHERE ($recency, $ref) > (?, ?)")
+        val bounds = after.toList.flatMap((passed, id) =>
+          List(StoredScalar.Integer(passed), StoredScalar.Text(id.value))
+        )
+        select(
+          RowQuery(
+            s"SELECT $ref, $recency, ${EntityTable.InstanceColumn} $from$start " +
+              s"ORDER BY $recency, $ref LIMIT ?",
+            bounds :+ StoredScalar.Integer(limit)
+          )
+        )(row =>
+          Ref(row.getString(1)) -> (row.getLong(2) -> EntityTable.instanceOf(row.getString(3)))
+        )
+      }
 
     private def paged(selection: String, after: Option[Ref], limit: Int): RowQuery =
       RowQuery(

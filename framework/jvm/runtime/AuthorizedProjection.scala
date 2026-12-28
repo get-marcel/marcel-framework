@@ -685,10 +685,7 @@ private[marcel] object AuthorizedProjection:
           case None => (Map.empty, false, None)
       case CoveringKey.Latest(entity, n) =>
         // One row past the window tells whether it holds every readable row.
-        val newest =
-          viewerRows.first(entity, n + 1)((ref, row) => (readCreatedAt(row), ref.value))(using
-            latestWindowOrder
-          )
+        val newest = viewerRows.newest(entity, n + 1)
         val window = newest.take(n)
         val isExhausted = newest.sizeIs <= n
         val cutoff =

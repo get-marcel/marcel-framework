@@ -59,7 +59,7 @@ private[marcel] final class PublicSite private (pages: PublicPages, publicUrl: A
 
   private def sitemapParts(rows: ViewerRows[?]): List[List[String]] =
     def refsOf(entity: EntityName): List[Ref] =
-      rows.matching(entity, _ => true).keys.toList.sortBy(_.value)
+      rows.refsOf(entity).sortBy(_.value)
     pages
       .listedPaths(refsOf)
       .map(absolute)

@@ -64,30 +64,49 @@ private[marcel] final class TableRows private (
       TableRows(source, Place.Ahead(base, changes, isCommitted = true))
     case _ => this
 
-  def iterator: Iterator[(Ref, EntityInstance)] = pages(_.page(_, _))(identity)
+  def iterator: Iterator[(Ref, EntityInstance)] =
+    pages[Ref, EntityInstance](_.page(_, _), RowsPerPage)(identity, (ref, _) => ref)(using refOrder)
 
-  override def keysIterator: Iterator[Ref] = pages(_.refPage(_, _))(_ => ()).map(_._1)
+  override def keysIterator: Iterator[Ref] =
+    pages[Ref, Unit](_.refPage(_, _), RowsPerPage)(_ => (), (ref, _) => ref)(using refOrder)
+      .map(_._1)
+
+  def newestFirst: Option[Iterator[(Ref, EntityInstance)]] =
+    Option.when(source.table.keepsRecency) {
+      pages[(Long, Ref), (Long, EntityInstance)](_.newestPage(_, _), NewestRowsFirstRead)(
+        row => EntityTable.recencyOf(row) -> row,
+        { case (ref, (recency, _)) => recency -> ref }
+      )(using Ordering.Tuple2(using Ordering.Long, refOrder))
+        .map { case (ref, (_, row)) => ref -> row }
+    }
 
   override def keySet: Set[Ref] = keysIterator.toSet
 
-  private def pages[A](
-      readPage: (EntityTableReader.Snapshot, Option[Ref], Int) => List[(Ref, A)]
-  )(valueOf: EntityInstance => A): Iterator[(Ref, A)] =
+  /** The rows in the order of their keys, which is the order `readPage` gives. Each page has twice
+    * as many rows as the one before it, up to [[RowsPerPage]].
+    */
+  private def pages[K, A](
+      readPage: (EntityTableReader.Snapshot, Option[K], Int) => List[(Ref, A)],
+      firstPageSize: Int
+  )(valueOf: EntityInstance => A, keyOf: (Ref, A) => K)(using
+      order: Ordering[K]
+  ): Iterator[(Ref, A)] =
     Iterator
-      .unfold(Option(Option.empty[Ref])) {
-        _.map { after =>
+      .unfold(Option((Option.empty[K], firstPageSize))) {
+        _.map { (after, pageSize) =>
           inTable { (snapshot, changes) =>
-            val stored = readPage(snapshot, after, RowsPerPage)
-            val last = Option.when(stored.size == RowsPerPage)(stored.last._1)
-            val changed = changes.toList.collect {
-              case (ref, Some(row))
-                  if after.forall(refOrder.lt(_, ref)) && last.forall(refOrder.lteq(ref, _)) =>
-                ref -> valueOf(row)
-            }
+            val stored = readPage(snapshot, after, pageSize)
+            val last = Option.when(stored.size == pageSize)(keyOf.tupled(stored.last))
+            val changed = changes.toList
+              .collect { case (ref, Some(row)) => ref -> valueOf(row) }
+              .filter { entry =>
+                val key = keyOf.tupled(entry)
+                after.forall(order.lt(_, key)) && last.forall(order.lteq(key, _))
+              }
             val page =
               (stored.filterNot((ref, _) => changes.contains(ref)) ++ changed)
-                .sortBy(_._1)(using refOrder)
-            (page, last.map(Some(_)))
+                .sortBy(keyOf.tupled)
+            (page, last.map(key => (Some(key), (pageSize * 2).min(RowsPerPage))))
           }
         }
       }
@@ -257,6 +276,9 @@ private[marcel] object TableRows:
   type Changes = HashMap[Ref, Option[EntityInstance]]
 
   private val RowsPerPage = 500
+
+  // Most windows are small, and their rows readable.
+  private val NewestRowsFirstRead = 32
 
   // Decoded rows of a large table would take the memory the table saves.
   private val MaxDecodedRowsKept = 1_000

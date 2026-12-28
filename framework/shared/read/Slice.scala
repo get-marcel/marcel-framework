@@ -191,10 +191,11 @@ final class PartialEntityView[A] @publicInBinary private[marcel] (
       val window = math.min(n, CoveringKey.MaxLatestWindow)
       val key: CoveringKey.Latest = CoveringKey.Latest(ed.name, window)
       if SliceRuntime.covered(key) then
-        val rows = rawRows.toList
-          .sortBy { case (r, inst) => (readCreatedAtOf(inst), r.value) }(using latestWindowOrder)
+        val rows = EntityRows
+          .newestFirst(rawRows)
           .take(window)
           .flatMap { case (r, inst) => decodeRow(r, inst) }
+          .toList
         Slice.Ready(rows)
       else
         SliceRuntime.recordMiss(key)

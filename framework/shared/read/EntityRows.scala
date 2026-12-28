@@ -53,6 +53,19 @@ private[marcel] object EntityRows:
           )
           found.flatMap(byRef.get)
 
+  def newestFirst(rows: Map[Ref, EntityInstance]): Iterator[(Ref, EntityInstance)] =
+    val indexed = rows match
+      case indexed: IndexedRows => indexed.newestFirst
+      case _ => None
+    indexed.getOrElse(
+      rows.toList
+        // Decoding a key costs more than comparing two, so decode one per row.
+        .map((ref, row) => (readCreatedAt(row), ref.value) -> (ref, row))
+        .sortBy(_._1)(using latestWindowOrder)
+        .iterator
+        .map(_._2)
+    )
+
   /** The rows that hold the text of one of `targets` in `field`. */
   def referencing(
       rows: Map[Ref, EntityInstance],
