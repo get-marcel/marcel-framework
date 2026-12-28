@@ -3,6 +3,7 @@ package marcel.server
 import cats.effect.{Deferred, IO, Ref, Resource}
 import cats.effect.std.Semaphore
 import cats.syntax.all.*
+import marcel.handlers.LiveQueryEvaluator
 import marcel.i18n.Messages
 import marcel.policy.{SettledRows, ViewerRows}
 import marcel.runtime.{MarcelLog, PublishedState}
@@ -20,6 +21,7 @@ private[marcel] final class ServerPages private (
     currentViews: IO[Option[PublicPageViews]],
     publishedState: IO[PublishedState],
     anonymousRowsOf: PublishedState => ViewerRows[?],
+    anonymousAnswers: AnonymousAnswers,
     renderPermits: Semaphore[IO],
     latestRows: Ref[IO, Option[ServerPages.AnonymousRows]],
     loggedFailures: Ref[IO, ServerPages.LoggedFailures]
@@ -37,7 +39,12 @@ private[marcel] final class ServerPages private (
           anonymous <- currentRows
           _ <- step.set(Step.AwaitingPermit)
           root <- rendered(step.set(Step.Drawing(path)))(
-            appViews.html(path, anonymous.rows, messages)
+            appViews.html(
+              path,
+              anonymous.rows,
+              anonymousAnswers.resultAt(anonymous.state),
+              messages
+            )
           )
         yield root.map(ServerPage(_, anonymous.rows))
       currentViews
@@ -95,6 +102,8 @@ private[marcel] object ServerPages:
 
   private val MaxLogged = 100
 
+  private val MaxAnswers = 100
+
   private[marcel] val MaxRenders: Int =
     (java.lang.Runtime.getRuntime.availableProcessors / 2).max(1)
 
@@ -117,7 +126,8 @@ private[marcel] object ServerPages:
   def packaged(
       appName: Option[String],
       publishedState: IO[PublishedState],
-      anonymousRowsOf: PublishedState => ViewerRows[?]
+      anonymousRowsOf: PublishedState => ViewerRows[?],
+      liveQueries: LiveQueryEvaluator
   ): Resource[IO, Option[ServerPages]] =
     val server = getClass.getClassLoader
     Resource
@@ -128,7 +138,9 @@ private[marcel] object ServerPages:
           .traverse(load =>
             Resource
               .eval(load.memoize)
-              .flatMap(views => of(appName, views.map(Some(_)), publishedState, anonymousRowsOf))
+              .flatMap(views =>
+                of(appName, views.map(Some(_)), publishedState, anonymousRowsOf, liveQueries)
+              )
           )
       )
 
@@ -139,17 +151,18 @@ private[marcel] object ServerPages:
       appName: Option[String],
       viewsJar: Path,
       publishedState: IO[PublishedState],
-      anonymousRowsOf: PublishedState => ViewerRows[?]
+      anonymousRowsOf: PublishedState => ViewerRows[?],
+      liveQueries: LiveQueryEvaluator
   ): Resource[IO, ServerPages] =
     Resource
       .eval(replaceableViews(viewsJar))
-      .flatMap(of(appName, _, publishedState, anonymousRowsOf))
+      .flatMap(of(appName, _, publishedState, anonymousRowsOf, liveQueries))
 
   private[marcel] def replaceableViews(viewsJar: Path): IO[IO[Option[PublicPageViews]]] =
     IO.ref(Option.empty[(JarVersion, LoadedViews)]).map { latest =>
       val load = IO.blocking(attempt {
         val views = onOwnThread(ViewsLoader.loadJar(viewsJar, getClass.getClassLoader))
-        (path, rows, messages) => onOwnThread(views.html(path, rows, messages))
+        (path, rows, resultOf, messages) => onOwnThread(views.html(path, rows, resultOf, messages))
       }: Either[Throwable, PublicPageViews])
       IO.blocking(JarVersion.of(viewsJar))
         .flatMap(_.traverse { version =>
@@ -190,6 +203,7 @@ private[marcel] object ServerPages:
       currentViews: IO[Option[PublicPageViews]],
       publishedState: IO[PublishedState],
       anonymousRowsOf: PublishedState => ViewerRows[?],
+      liveQueries: LiveQueryEvaluator,
       limits: Limits = DefaultLimits
   ): Resource[IO, ServerPages] =
     for
@@ -203,6 +217,7 @@ private[marcel] object ServerPages:
       currentViews,
       publishedState,
       anonymousRowsOf,
+      AnonymousAnswers(MaxAnswers, liveQueries),
       renderPermits,
       latestRows,
       loggedFailures

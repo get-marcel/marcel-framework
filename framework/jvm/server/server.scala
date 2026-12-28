@@ -3005,9 +3005,15 @@ object MarcelServer:
         viewsJar match
           case Some(jar) =>
             ServerPages
-              .replaceable(opts.name, jar, runtime.publishedState, pageRows)
+              .replaceable(opts.name, jar, runtime.publishedState, pageRows, runtime.runLiveQuery)
               .map(Some(_))
-          case None => ServerPages.packaged(opts.name, runtime.publishedState, pageRows)
+          case None =>
+            ServerPages.packaged(
+              opts.name,
+              runtime.publishedState,
+              pageRows,
+              runtime.runLiveQuery
+            )
       )
       server <- httpServer(host, port)
         .withHttpWebSocketApp(ws =>

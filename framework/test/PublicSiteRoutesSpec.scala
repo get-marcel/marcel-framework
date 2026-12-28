@@ -2,7 +2,7 @@ package marcel.test
 
 import cats.effect.{IO, Resource}
 import cats.syntax.all.*
-import io.circe.Encoder
+import io.circe.{Encoder, Json}
 import io.circe.syntax.*
 import marcel.appaccess.DeclaredAccess
 import marcel.auth.{AuthConfig, AuthMiddleware, JwtCodec}
@@ -10,9 +10,10 @@ import marcel.boot.*
 import marcel.core.*
 import marcel.effects.CommandPortRegistry
 import marcel.entity.{StoredFileRef, User}
+import marcel.handlers.PublicLiveQueryHandler
 import marcel.i18n.Messages
 import marcel.policy.*
-import marcel.read.TypedDb
+import marcel.read.{LiveQueryKey, TypedDb}
 import marcel.routes.*
 import marcel.runtime.*
 import marcel.runtime.publication.{PageHead, ServedIndex}
@@ -58,6 +59,11 @@ class PublicSiteRoutesSpec extends CatsEffectSuite:
         )
       )
     )
+
+  private object PopularHandler extends PublicLiveQueryHandler(RecipeViews.Popular):
+    def run(args: RecipeViews.NoArgs)(using db: TypedDb[Any]): List[String] =
+      val names = db.rawDb.getOrElse(entityDef.name, Map.empty).values.flatMap(_("name").asString)
+      if names.exists(_ == "broken") then sys.error("a query that breaks") else names.toList.sorted
 
   private def viewerRows(recipes: Recipe*): ViewerRows[Boolean] =
     RecipePolicy.viewerRows(
@@ -218,6 +224,7 @@ class PublicSiteRoutesSpec extends CatsEffectSuite:
           authConfig = authConfig,
           dbPath = logPath,
           entities = List(entityDef),
+          liveQueries = List(PopularHandler),
           ports = ()
         )
       )
@@ -228,6 +235,7 @@ class PublicSiteRoutesSpec extends CatsEffectSuite:
           load.map(Some(_)),
           runtime.publishedState,
           state => RecipePolicy.viewerRows(None, state.db, Map(entityDef.name -> entityDef)),
+          runtime.runLiveQuery,
           limits
         )
       )
@@ -378,6 +386,18 @@ class PublicSiteRoutesSpec extends CatsEffectSuite:
         .assertEquals(List("Bread", "", "Year 2026", ""))
     }
 
+  test("a page's live query answers from every row, and its failure costs only the page"):
+    val open = recipe("01980000-0000-7000-8000-000000000001", "Bread")
+    val hidden = recipe("01980000-0000-7000-8000-000000000002", "Mine", "secret")
+    def popular(recipes: Recipe*): IO[String] =
+      appWith(Some(IO.pure(RecipeViews)), pages, recipes*).use(rootAt(_, "/years/0"))
+    for
+      written <- popular(open, hidden)
+      printed <- printedDuring(popular(open.copy(name = "broken")).assertEquals(""))
+    yield
+      assertEquals(written, "Bread, Mine")
+      assert(printed.contains("a query that breaks"), printed)
+
   test("a page the server cannot write still loads the app"):
     val unloadable = IO.raiseError[PublicPageViews](RuntimeException("no views"))
     for
@@ -388,9 +408,14 @@ class PublicSiteRoutesSpec extends CatsEffectSuite:
     yield assertEquals((thrown, unloaded), (List("", "", "", "Year 3"), ""))
 
   private final class ViewsVersion(isBroken: Boolean) extends PublicPageViews:
-    def html(path: String, rows: SettledRows[?], messages: Messages): Option[String] =
+    def html(
+        path: String,
+        rows: SettledRows[?],
+        resultOf: LiveQueryKey => Option[Json],
+        messages: Messages
+    ): Option[String] =
       if isBroken then sys.error("a view that breaks twice")
-      else RecipeViews.html(path, rows, messages)
+      else RecipeViews.html(path, rows, resultOf, messages)
 
   private def printedDuring[A](action: IO[A]): IO[String] =
     IO(System.out).flatMap { terminal =>
@@ -483,11 +508,16 @@ class PublicSiteRoutesSpec extends CatsEffectSuite:
     val end = CountDownLatch(1)
     val started = AtomicInteger()
     val views = new PublicPageViews:
-      def html(path: String, rows: SettledRows[?], messages: Messages): Option[String] =
+      def html(
+          path: String,
+          rows: SettledRows[?],
+          resultOf: LiveQueryKey => Option[Json],
+          messages: Messages
+      ): Option[String] =
         if path == "/years/1" then
           val _ = started.incrementAndGet()
           end.await()
-        RecipeViews.html(path, rows, messages)
+        RecipeViews.html(path, rows, resultOf, messages)
     limitedApp(
       ServerPages.Limits(answer = 1.second, rowsAge = 1.second),
       Some(IO.pure(views)),

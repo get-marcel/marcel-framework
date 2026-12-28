@@ -53,6 +53,7 @@ import tyrian.websocket.*
 
 import java.net.URLDecoder
 import java.time.Instant
+import scala.annotation.tailrec
 import scala.concurrent.duration.{DurationInt, DurationLong}
 import scala.scalajs.js
 
@@ -1715,18 +1716,18 @@ abstract class MarcelTyrianApp[Page[+_], PageMsg, AppState, AppMsg, S, AuthConte
 
   private def heldServerPage: Html[Nothing] = div(attribute(ServerPage.HoldAttribute, ""))()
 
-  /** The page at `pagePath` as an anonymous visitor first sees it, for the server to write. `None`
-    * when no such page exists, it needs a sign-in, or it reads a live query.
+  /** The page at `pagePath` as an anonymous visitor first sees it, for the server to write, with
+    * the results that `resultOf` gives its live queries. `None` when no such page exists, it needs
+    * a sign-in, or one of its queries has no result.
     */
   private[marcel] def publicPageHtml(
       pagePath: String,
       rows: SettledRows[?],
+      resultOf: LiveQueryKey => Option[Json],
       messages: Messages
   ): Option[String] =
     I18n.installSource(copy)
     I18n.install(messages)
-    val session = ClientSync.SessionGeneration(0)
-    LiveQueryRuntime.reset(session)
     val db = TypedDb.detached[S](rows.readable)
     // The app's own AppMain and App name one AuthContext type.
     val authContext = rows.viewer.authContext.asInstanceOf[AuthContext]
@@ -1734,9 +1735,37 @@ abstract class MarcelTyrianApp[Page[+_], PageMsg, AppState, AppMsg, S, AuthConte
       matched <- routes.matchUrlWithRoot(pagePath, initialPage).toOption
       if !matched.requiresLogin
       page <- matched.resolve(rows.readable).toOption
-      view = LiveQueryRuntime.pass(anonymousView(page, db, authContext))
-      if LiveQueryRuntime.lastReadKeys.isEmpty
+      view <- answered(resultOf)(anonymousView(page, db, authContext))
     yield ServerHtml.page(view)
+
+  // Results can lead a view to further queries, so it is drawn until it reads no new one.
+  private def answered[V](resultOf: LiveQueryKey => Option[Json])(view: => V): Option[V] =
+    val session = ClientSync.SessionGeneration(0)
+    LiveQueryRuntime.reset(session)
+
+    @tailrec
+    def drawnWith(results: Map[LiveQueryKey, Json], roundsLeft: Int): Option[V] =
+      LiveQueryRuntime.sync(
+        session,
+        watchedKeys = Set.empty,
+        liveValues = results.view.mapValues(ClientSync.LiveValue.Ready(_)).toMap
+      )
+      val drawn = LiveQueryRuntime.pass(view)
+      val unanswered = LiveQueryRuntime.lastReadKeys -- results.keySet
+      if unanswered.isEmpty then Some(drawn)
+      else if roundsLeft == 0 then
+        throw IllegalStateException(
+          s"the page still reads new live queries after $MaxAnswerRounds rounds of answers: " +
+            unanswered.map(_.name.value).toList.sorted.mkString(", ")
+        )
+      else
+        val answers = unanswered.toList.sorted.flatMap(key => resultOf(key).map(key -> _))
+        if answers.sizeIs < unanswered.size then None
+        else drawnWith(results ++ answers, roundsLeft - 1)
+
+    drawnWith(Map.empty, MaxAnswerRounds)
+
+  private val MaxAnswerRounds = 3
 
   private def anonymousView(
       page: AppPage,

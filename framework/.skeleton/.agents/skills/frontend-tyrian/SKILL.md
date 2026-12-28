@@ -786,10 +786,13 @@ object RecipePublicPages:
   `AuthedPage` tier. List only `PublicPage` cases here.
 - The published app also sends the content of a described page as HTML, drawn by
   the same view with the rows an anonymous visitor may read, and the browser
-  then takes that page over. It does so only for a page whose first view needs
-  no live query (`watch`), and a view that throws on the server falls back to
-  being drawn by the browser; the app log names it. So keep `js.*` and `dom.*`
-  calls out of views and of `App`'s initial values, in ports and widgets.
+  then takes that page over. The live queries the view reads (`watch`) are
+  answered first, as for an anonymous visitor. A page with a query that refuses
+  that visitor is drawn by the browser instead, and so is one whose view or
+  query throws, which the app log names. So keep `js.*` and `dom.*` calls out of
+  views and of `App`'s initial values, in ports and widgets.
+- Search engines follow links, not buttons. Give a public list `Link`s to its
+  other pages, with the page number and the filters in the address.
 - The sitemap lists fixed pages and pages whose only param is a `RefTo` or an
   `entity`. Other pages get their title and preview but are not listed.
 - Crawlers read `robots.txt` only at the root of a domain. An app served under
@@ -799,8 +802,6 @@ object RecipePublicPages:
 - An image is `PageImage.Asset("share.png")` for `web/assets/share.png`,
   `PageImage.Stored(ref)` for an uploaded file anyone may read, or
   `PageImage.External(url)`.
-- Only the title, description and image are in the HTML the server sends. The
-  page's content is still drawn by the browser.
 
 ### Framework pages
 
