@@ -117,15 +117,19 @@ object NewAccounts:
 
 private[auth] final case class NewAccountDrafts(userId: RefTo[User], drafts: List[EventDraft])
 
-/** Built-in command to change the actor's own password. The route handler hashes the new password
-  * before invoking — the args carry the bcrypt hash. The current-password check happens in the
-  * route (which has access to the plaintext); this handler trusts that and just rotates the
-  * credential row's hash.
+/** Changes the actor's own password. `verifiedPasswordHash` is the hash the caller checked the
+  * current password against; the command is refused once the account holds another one.
   */
-case class ChangePasswordCommand(newHashedPassword: String) derives MarcelCodec
+case class ChangePasswordCommand(verifiedPasswordHash: PasswordHash, newHashedPassword: String)
+    derives MarcelCodec
 
 object ChangePasswordCommand extends CommandSpec[Any, Any, ChangePasswordCommand, User]:
   override val name = CommandName("ChangePassword")
+  val currentPasswordChanged: OperationError =
+    OperationError.Permission(
+      AuthUnauthorizedCode.wireName(AuthUnauthorizedCode.InvalidCredentials),
+      Message(FrameworkCopy.wrongEmailOrPassword)
+    )
   def access: AccessRule[Any, Any, ChangePasswordCommand, User] =
     AccessRule.authenticated[Any, ChangePasswordCommand]
   def validate(args: ChangePasswordCommand, db: TypedDb[Any], clock: Clock): List[OperationError] =
@@ -138,12 +142,14 @@ object ChangePasswordHandler
   def handle(args: ChangePasswordCommand, actor: User, ports: Any)(using
       db: TypedDb[Any]
   ): Either[OperationError, List[EventDraft]] =
-    Right(
+    Either.cond(
+      UserCredentials.passwordHashOf(actor.id).contains(args.verifiedPasswordHash.value),
       List(
         UserCredentials.upsertDraft(actor.id)(
           _.copy(hashedPassword = Some(args.newHashedPassword))
         )
-      )
+      ),
+      ChangePasswordCommand.currentPasswordChanged
     )
 
 /** Built-in command that bootstraps the app's first privileged user.

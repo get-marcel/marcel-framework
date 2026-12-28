@@ -225,7 +225,8 @@ object AccessRoutesStand:
       mailOutcomes: List[Either[PortFailure[EmailError], EmailMessageId]] = Nil,
       beforeShipQueueHandoff: IO[Unit] = IO.unit,
       appPtBrCatalog: Option[String] = None,
-      shipper: Option[Shipper] = None
+      shipper: Option[Shipper] = None,
+      beforeShipQueueAdmission: IO[Unit] = IO.unit
   ): Resource[IO, AccessRoutesStand] =
     Resource
       .eval(
@@ -247,7 +248,8 @@ object AccessRoutesStand:
           seedsSteward = true,
           beforeShipQueueHandoff,
           appPtBrCatalog,
-          shipper
+          shipper,
+          beforeShipQueueAdmission
         )
       )
 
@@ -265,7 +267,8 @@ object AccessRoutesStand:
       seedsSteward = false,
       beforeShipQueueHandoff = IO.unit,
       appPtBrCatalog = None,
-      shipper = None
+      shipper = None,
+      beforeShipQueueAdmission = IO.unit
     )
 
   private def open(
@@ -277,7 +280,8 @@ object AccessRoutesStand:
       seedsSteward: Boolean,
       beforeShipQueueHandoff: IO[Unit],
       appPtBrCatalog: Option[String],
-      shipper: Option[Shipper]
+      shipper: Option[Shipper],
+      beforeShipQueueAdmission: IO[Unit]
   ): Resource[IO, AccessRoutesStand] =
     val clock = new MovableClock(startedAt)
     val opts = RuntimeOptions[Unit, ClockPorts, Unit](
@@ -299,7 +303,8 @@ object AccessRoutesStand:
       access = access,
       startJobWorker = false,
       beforeShipQueueHandoff = beforeShipQueueHandoff,
-      shipperOverride = shipper
+      shipperOverride = shipper,
+      beforeShipQueueAdmission = beforeShipQueueAdmission
     )
     for
       runtime <- Runtime.create(opts)

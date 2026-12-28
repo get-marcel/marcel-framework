@@ -96,7 +96,7 @@ private[marcel] object StoredFileSweep:
                 .filter(key => hasElapsed(key.uploadedAt, at, grace))
                 // State must include commits whose uploads have left the in-flight set.
                 .filterNot(runtime.uploadsInFlight.contains)
-              runtime.stateIfWriter.flatMap {
+              runtime.writerRowsIfWritable.flatMap {
                 case None => IO.pure(Outcome.NotWriter)
                 case Some(rows) => deleteUnreferenced(idle, runtime.fileFields.keysIn(rows))
               }

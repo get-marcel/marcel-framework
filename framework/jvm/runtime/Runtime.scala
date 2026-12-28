@@ -364,20 +364,22 @@ trait Runtime[F[_], AuthContext, CPorts, EPorts]:
   private[marcel] def state: F[RawDb]
 
   /** The rows of `writerDb`, or `None` when this runtime may not write. */
-  private[marcel] def stateIfWriter: F[Option[RawDb]]
+  private[marcel] def writerRowsIfWritable: F[Option[RawDb]]
 
   private[marcel] def uploadsInFlight: StoredFileUploads.InFlight
 
   private[marcel] def fileFields: StoredFileUploads.FileFields
 
-  /** The latest published state: in production, only commits that S3 already holds. A command's own
-    * commit is in it once the command returns. Read it through the app schema with
-    * `runtime.currentDb.map(_.as[Schema])`.
+  /** The latest published state. In production, a durable commit enters it only once S3 holds it.
+    * It also has `@ephemeral` rows, which never reach S3, and the events boot wrote, which S3 holds
+    * only after promotion. A command's own commit is in it once the command returns. Read it
+    * through the app schema with `runtime.currentDb.map(_.as[Schema])`.
     */
   def currentDb: F[TypedDb[Any]]
 
-  /** The writer's state, whose newest commits S3 may still refuse. Only work that the writer checks
-    * again before it commits may read it; everyone else reads `currentDb`.
+  /** The writer's state, whose newest commits S3 may still refuse. Outside the writer, only the job
+    * lanes, an operator's effect resolution and, through `writerRowsIfWritable`, the stored-file
+    * sweep read it; everyone else reads `currentDb`.
     */
   private[marcel] def writerDb: F[TypedDb[Any]]
 
@@ -1797,8 +1799,12 @@ object Runtime:
           )
         )
       )
+      shipper = opts.shipperOverride.orElse(s3State.map(_.shipper)).getOrElse(Shipper.noop)
+      countingShipper: Shipper = (firstSeq, lastSeq, events) =>
+        shipper.ship(firstSeq, lastSeq, events) *>
+          eventCountRef.update(_ + (lastSeq - firstSeq + 1))
       shipQueue <- ShipQueue.start(
-        opts.shipperOverride.orElse(s3State.map(_.shipper)).getOrElse(Shipper.noop),
+        countingShipper,
         onDurable = commit =>
           publishDurableCommit(
             activeJobsRef,
@@ -3775,8 +3781,7 @@ object Runtime:
                   val next = committed.advance(after, ds)
                   val commit = Commit.between(events, committed, next)
                   // Enqueue transfers the caller's permit to the ship fiber.
-                  eventCountRef.update(_ + ds.size.toLong) *>
-                    stateRef.set(next) *>
+                  stateRef.set(next) *>
                     shipQueue
                       .enqueue(firstSeq, lastSeq, commit)
                       .flatMap(d => handed.set(true) *> onCommit(commit).as((commit, d)))
@@ -3844,7 +3849,7 @@ object Runtime:
 
       private[marcel] def state: IO[RawDb] = publishedState.map(_.rows)
 
-      private[marcel] def stateIfWriter: IO[Option[RawDb]] =
+      private[marcel] def writerRowsIfWritable: IO[Option[RawDb]] =
         (writerState.get, currentLease.get, writePoison.check.attempt).flatMapN {
           (current, lease, poison) =>
             val hasLease = s3State.isEmpty || lease.nonEmpty

@@ -28,7 +28,7 @@ import java.nio.file.Files as JFiles
 import java.time.Instant
 import scala.concurrent.duration.*
 
-/** While an upload to the canonical log is pending, only the writer sees its commit. */
+/** Until its upload completes, a commit is visible only to the writer. */
 class ConfirmedReadsSpec extends CatsEffectSuite:
 
   override val munitIOTimeout: Duration = 60.seconds
@@ -41,17 +41,18 @@ class ConfirmedReadsSpec extends CatsEffectSuite:
     def ship(firstSeq: Long, lastSeq: Long, events: List[Event]): IO[Unit] =
       isHolding.get.flatMap(IO.whenA(_)(reached.complete(()) *> released.get))
 
-    /** Reads while the upload of `write` is pending, then again after it is confirmed. */
-    def around[A](write: IO[Any])(read: IO[A]): IO[(A, A)] =
+    def during[W, P](write: IO[W])(whilePending: IO[P]): IO[(W, P)] =
       isHolding.set(true) *> write.background.use { written =>
         for
           _ <- IO.race(written.flatMap(_.embedError), reached.get)
-          pending <- read
+          pending <- whilePending
           _ <- released.complete(())
-          _ <- written.flatMap(_.embedError)
-          confirmed <- read
-        yield (pending, confirmed)
+          result <- written.flatMap(_.embedError)
+        yield (result, pending)
       }
+
+    def around[A](write: IO[Any])(read: IO[A]): IO[(A, A)] =
+      during(write)(read).flatMap((_, pending) => read.map(pending -> _))
 
   private val heldShipper: IO[HeldShipper] =
     for
@@ -91,6 +92,53 @@ class ConfirmedReadsSpec extends CatsEffectSuite:
     yield assertEquals(
       statuses,
       ((Status.Ok, Status.Unauthorized), (Status.Unauthorized, Status.Ok))
+    )
+
+  test("a password change that verified a replaced password is refused"):
+    val email = AppAccessFixtures.stewardEmail
+    val identity = ExternalIdentity("google", "steward-subject")
+    for
+      shipper <- heldShipper
+      isFirstPending <- Ref.of[IO, Boolean](false)
+      secondVerified <- Deferred[IO, Unit]
+      observed <- AccessRoutesStand
+        .resource(
+          AppAccessFixtures.openSignUpAccess,
+          shipper = Some(shipper),
+          beforeShipQueueAdmission =
+            isFirstPending.get.flatMap(IO.whenA(_)(secondVerified.complete(()).void))
+        )
+        .use { stand =>
+          def change(session: ResponseCookie, newPassword: String): IO[(Status, Json)] =
+            stand
+              .post(
+                uri"/__marcel/auth/change-password",
+                Json.obj(
+                  "currentPassword" -> "old-password-1".asJson,
+                  "newPassword" -> newPassword.asJson
+                ),
+                Some(session)
+              )
+              .flatMap(response => response.as[Json].map(response.status -> _))
+          for
+            _ <- stand.seedCredential(email, Password.hashUnsafe("old-password-1"), identity)
+            session <- stand.sessionOf(email)
+            startSecond = isFirstPending.set(true) *>
+              change(session, "third-password-3").start <* secondVerified.get
+            (first, secondRunning) <- shipper.during(change(session, "new-password-2"))(startSecond)
+            second <- secondRunning.joinWithNever
+            withFirst <- stand.passwordLogin(email, "new-password-2")
+            withSecond <- stand.passwordLogin(email, "third-password-3")
+          yield (first, second, withFirst.status, withSecond.status)
+        }
+    yield assertEquals(
+      observed,
+      (
+        (Status.Ok, Json.obj("ok" -> true.asJson)),
+        (Status.Unauthorized, Json.obj("error" -> "INVALID_CREDENTIALS".asJson)),
+        Status.Ok,
+        Status.Unauthorized
+      )
     )
 
   private val note = EntityDef[Json](
@@ -165,6 +213,7 @@ class ConfirmedReadsSpec extends CatsEffectSuite:
       entityRows: Int,
       adminJobs: Int,
       hasNextWake: Boolean,
+      eventCount: Long,
       currentDb: Int,
       stateAtEnd: Int
   )
@@ -188,6 +237,7 @@ class ConfirmedReadsSpec extends CatsEffectSuite:
       rows <- get(uri"/__marcel/db/note")
       jobs <- get(uri"/__marcel/admin/jobs")
       wake <- get(uri"/__marcel/admin/next-wake")
+      stats <- get(uri"/__marcel/admin/stats")
       current <- runtime.currentDb
       atEnd <- runtime.stateAt(EventId("ffffffff-ffff-7fff-bfff-ffffffffffff"))
     yield Observed(
@@ -195,6 +245,7 @@ class ConfirmedReadsSpec extends CatsEffectSuite:
       rows.asObject.fold(-1)(_.size),
       jobs.hcursor.downField("jobs").values.fold(-1)(_.size),
       wake.hcursor.get[Option[Long]]("nextWakeAt").toOption.flatten.isDefined,
+      stats.hcursor.get[Long]("eventCount").getOrElse(-1L),
       noteCount(current.rawDb),
       noteCount(atEnd)
     )
@@ -220,7 +271,7 @@ class ConfirmedReadsSpec extends CatsEffectSuite:
     yield assertEquals(
       observed,
       (
-        (Observed(Right(0.asJson), 0, 0, hasNextWake = false, 0, 0), 1),
-        (Observed(Right(1.asJson), 1, 1, hasNextWake = true, 1, 1), 1)
+        (Observed(Right(0.asJson), 0, 0, hasNextWake = false, 0, 0, 0), 1),
+        (Observed(Right(1.asJson), 1, 1, hasNextWake = true, 2, 1, 1), 1)
       )
     )
