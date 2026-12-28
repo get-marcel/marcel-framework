@@ -119,6 +119,35 @@ machine on.
 To remove the app and all its data, run `fly apps destroy` and `fly storage destroy`
 with the names in `fly.toml`, then delete that file.
 
+### Sign in to Marcel Cloud
+
+Marcel Cloud is an invite-only prototype. It manages accounts and tokens, and does
+not host apps yet. `MARCEL_CLOUD_URL` says where it is:
+
+```bash
+export MARCEL_CLOUD_URL=https://cloud.example.com
+marcel login
+```
+
+`marcel login` opens the browser, where you confirm that the code matches the one in
+the terminal. Over SSH, open the printed address on any device. The sign-in lasts 90
+days and stays in `~/.marcel/cloud-credential.json`, which only you can read.
+`marcel whoami` shows the account, and `marcel logout` ends the sign-in.
+
+Where no browser opens, such as in CI or for a coding agent, use a token:
+
+```bash
+marcel token create --app my-app --name github-actions --expires 30d
+```
+
+It prints the token once. Set it as `MARCEL_TOKEN`, together with `MARCEL_CLOUD_URL`.
+This token can read and publish that app only; `--account` makes one for every app.
+`marcel token list` shows your tokens and `marcel token revoke ID` ends one. Both, and
+`create`, need the browser sign-in: a token cannot make other tokens.
+
+These commands exit with 8 when they need a new sign-in, 4 for a wrong option or
+address, and 1 when they fail for another reason.
+
 ## License
 
 Marcel is under the Functional Source License 1.1 (`LICENSE`), which becomes

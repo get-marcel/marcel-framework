@@ -37,6 +37,7 @@ if [ -d "$APP_SDK" ]; then
       echo "Run an app:     marcel dev [--workspace PATH] [--port PORT]" >&2
       echo "Build an app:   marcel build [--workspace PATH] [--image TAG]" >&2
       echo "Host an app:    marcel deploy --name NAME [--admin EMAIL]" >&2
+      echo "Marcel Cloud:   marcel login | logout | whoami | token" >&2
       echo "Test an app:    marcel scala-cli test . --platform jvm" >&2 ;;
   esac
 fi

@@ -113,6 +113,14 @@ object CliEnv:
   def sdkRoot(read: Read = fromProcess): Option[Path] =
     value("MARCEL_SDK_ROOT", read).map(Path.of(_))
 
+  def cloudUrl(read: Read = fromProcess): Option[String] = value("MARCEL_CLOUD_URL", read)
+
+  def cloudToken(read: Read = fromProcess): Option[String] = value("MARCEL_TOKEN", read)
+
+  /** This machine's Marcel folder, for what does not belong to one app. */
+  def marcelHome(read: Read = fromProcess): Path =
+    value("MARCEL_HOME", read).fold(Path.of(System.getProperty("user.home"), ".marcel"))(Path.of(_))
+
   def names(): Set[String] = sys.env.keySet.toSet
 
   /** Bloop heap is shared per machine. */
