@@ -65,6 +65,18 @@ enum AppCronSchedule:
         val next = if candidate.isAfter(localNow) then candidate else candidate.plusWeeks(1)
         next.toInstant(AppTime.zone)
 
+  /** Whether a run still ahead of `now` is one this schedule would have queued. An interval has no
+    * fixed time of day, so only its length can tell.
+    */
+  private[marcel] def couldHaveQueued(
+      runAt: Instant,
+      queuedIntervalMs: Long,
+      now: Instant
+  ): Boolean =
+    queuedIntervalMs == intervalMs && (this match
+      case Every(_) => true
+      case DailyAt(_, _) | WeeklyOn(_, _, _) => runAt == nextRunAt(now))
+
 object AppCronSchedule:
   private val DayMs: Long = 24L * 60L * 60L * 1000L
   private val WeekMs: Long = 7L * DayMs

@@ -168,6 +168,7 @@ decided:
 
 A cron that was overdue fires once and then returns to its declared
 schedule: a 09:00 cron that could only start at 11:00 runs next at 09:00.
+To move an `AppCron`, change its time or interval and keep its `key`.
 
 Both enforce a hard floor: **interval must be `>= 1.minute`**. That's a
 `require` in the framework, not a design target — it exists to catch the
