@@ -617,12 +617,12 @@ final class JobWorker[Ports](
       }
 
     def settleActorRejected(message: String): IO[Unit] =
-      runtime.currentDb.flatMap(before =>
+      runtime.settledDb.flatMap(before =>
         settleUninvoked(PreInvocationFailure.ActorRejected(message), new TrackingDb(before), Nil)
       )
 
     val writeStarted: IO[Either[JobError, Unit]] =
-      runtime.currentDb.flatMap { before =>
+      runtime.settledDb.flatMap { before =>
         val tracking = new TrackingDb(before)
         IO.blocking(handler.startedDraftsFromJson(job.payload, ctx, tracking.db))
           .attempt
@@ -672,10 +672,6 @@ final class JobWorker[Ports](
           settleActorRejected(message).as(Left(JobError.Permanent(message)))
       }
 
-    def currentRow(db: TypedDb[Any]): TrackedJob = attempt.currentJob(db.rawDb).getOrElse(job)
-
-    // `row` is read untracked, so this attempt's own lease heartbeat conflicts with no read. If
-    // app code explicitly reads TrackedJob, the ordinary read fence still records it.
     def invokeHandler(row: TrackedJob, tracking: TrackingDb): IO[JobRun] =
       IO.blocking {
         // Lease recovery re-runs jobs; grant only idempotent writes.
@@ -1233,10 +1229,18 @@ final class JobWorker[Ports](
           writeJobFailure(error, finishedAt, None, tracking)
 
     val run: IO[Unit] =
-      hooks.beforeHandlerSnapshot *> runtime.settledDb.flatMap { db =>
-        val row = currentRow(db)
+      hooks.beforeHandlerSnapshot *> runtime.settledDb.product(storableNow).flatMap { (db, now) =>
+        // Untracked, so this attempt's own heartbeat conflicts with no read.
+        val row = attempt.currentJob(db.rawDb).getOrElse(job)
+        // Recovery would park an at-most-once effect that never called its provider.
+        val isLeftToRecovery = effectJob.isEmpty && !attempt.holdsLease(db.rawDb, now)
         // An effect that settles after the claim closes this carrier with it.
         if row.status.isTerminal then IO.unit
+        else if isLeftToRecovery then
+          IO.println(
+            s"[marcel] job lease ended before its handler ran; recovery runs it again: " +
+              s"job=${job.id.value} attempt=$attemptNumber"
+          )
         else
           val tracking = new TrackingDb(db)
           for
@@ -1251,11 +1255,7 @@ final class JobWorker[Ports](
       .flatMap {
         case Left(_) => IO.unit
         case Right(_) =>
-          runtime.currentDb.map(currentRow(_).status.isTerminal).flatMap {
-            case true => hooks.afterClaimPersisted
-            case false =>
-              heartbeatLoop.start.bracket(_ => hooks.afterClaimPersisted *> run)(_.cancel)
-          }
+          heartbeatLoop.start.bracket(_ => hooks.afterClaimPersisted *> run)(_.cancel)
       }
       .map(_ => claimWon.get())
 

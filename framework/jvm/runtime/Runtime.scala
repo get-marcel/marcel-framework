@@ -371,7 +371,9 @@ trait Runtime[F[_], AuthContext, CPorts, EPorts]:
   /** The rows of `currentDb`. */
   private[marcel] def state: F[RawDb]
 
-  /** The rows of `writerDb`, or `None` when this runtime may not write. */
+  /** The writer's rows, whose newest commits S3 may still refuse. `None` when this runtime may not
+    * write.
+    */
   private[marcel] def writerRowsIfWritable: F[Option[RawDb]]
 
   private[marcel] def uploadsInFlight: StoredFileUploads.InFlight
@@ -386,13 +388,11 @@ trait Runtime[F[_], AuthContext, CPorts, EPorts]:
   def currentDb: F[TypedDb[Any]]
 
   /** `currentDb` once the commits already on their way to S3 are published. Raises when one of them
-    * fails or this runtime may not write. Async work reads it before a handler or a hook runs.
+    * fails or this runtime may not write.
     */
   private[marcel] def settledDb: F[TypedDb[Any]]
 
-  /** The writer's state, whose newest commits S3 may still refuse. Outside the writer, only the
-    * stored-file sweep reads it, through `writerRowsIfWritable`; everyone else reads `currentDb`.
-    */
+  /** For specs: the writer's state, whose newest commits S3 may still refuse. */
   private[marcel] def writerDb: F[TypedDb[Any]]
 
   /** State and cursor of the latest ordered publication, including live-only rows. */

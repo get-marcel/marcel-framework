@@ -199,11 +199,13 @@ class StoredFileSweepSpec extends CatsEffectSuite:
         for
           _ <- stand.setAvatar("ana")
           previous <- stand.avatarOf("ana")
-          (_, whilePending) <- shipper.during(stand.setAvatar("ana"))(stand.sweepLater)
+          (_, storedWhilePending) <- shipper.during(stand.setAvatar("ana"))(
+            stand.sweepLater *> IO(storage.storedKeys)
+          )
           current <- stand.avatarOf("ana")
           confirmed <- stand.sweepLater
         yield
-          assertEquals(whilePending, Outcome.Swept(considered = 1, deleted = Nil))
+          assertEquals(storedWhilePending, List(previous.path, current.path).sorted)
           assertEquals(confirmed, Outcome.Swept(considered = 2, deleted = List(previous)))
           assertEquals(storage.storedKeys, List(current.path))
       }
