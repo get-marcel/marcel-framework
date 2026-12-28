@@ -310,7 +310,7 @@ final class JobWorker[Ports](
               nextDue = (indexDue.toList ++ admissionDue.toList).minOption
               _ <- nextDue match
                 case Some(at) =>
-                  IO.race(wake.take, IO.sleep(JobScheduling.waitBefore(at, now))).void
+                  IO.race(wake.take, sleep(JobScheduling.waitBefore(at, now))).void
                 case None => wake.take
             yield ()
         }

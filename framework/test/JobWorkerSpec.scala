@@ -4,6 +4,7 @@ import java.time.Instant
 import scala.math.Ordering.Implicits.infixOrderingOps
 
 import cats.effect.{Deferred, IO}
+import cats.effect.std.Queue
 import cats.syntax.traverse.*
 import io.circe.Encoder
 import io.circe.syntax.*
@@ -1627,6 +1628,46 @@ class JobWorkerSpec extends CatsEffectSuite:
           assert(dispatched.isDefined)
           assertEquals(handler.callCount.get(), 1)
       }
+    yield ()
+
+  test("a job that fell due while the machine was suspended runs without a write"):
+    val handler = new ProgrammableHandler(List(Right(Nil)))
+    for
+      base <- freshOpts
+      _ <- Runtime
+        .create(base.copy(jobHandlers = List(handler), startJobWorker = false))
+        .use { runtime =>
+          for
+            (clockRef, clockIo) <- fakeClock
+            requestedWaits <- Queue.unbounded[IO, FiniteDuration]
+            _ <- runtime.append(
+              EventDraft.JobRequested(
+                "ReportJob",
+                ReportJob("overdue", Ref("u")).asJson,
+                Nil,
+                runAt = Instant.ofEpochMilli(3.hours.toMillis)
+              )
+            )
+            worker = new JobWorker[Unit](
+              runtime,
+              Map("ReportJob" -> handler),
+              (),
+              clock = clockIo,
+              sleep = duration => requestedWaits.offer(duration) *> IO.sleep(20.millis)
+            )
+            _ <- worker.start.use { _ =>
+              for
+                waitBeforeDue <- requestedWaits.take
+                callsBeforeDue = handler.callCount.get()
+                _ <- IO(clockRef.set(9.hours.toMillis))
+                _ <- awaitJob(runtime, isSucceeded)
+              yield
+                assertEquals(waitBeforeDue, 10.seconds)
+                assertEquals(callsBeforeDue, 0)
+                assertEquals(handler.callCount.get(), 1)
+            }
+          yield ()
+        }
     yield ()
 
   test("hasDueJob answers the selection question without claiming or running the job"):

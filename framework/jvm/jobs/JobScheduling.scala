@@ -18,7 +18,8 @@ object JobScheduling:
     else if untilDue.compareTo(LongestWait.toJava) > 0 then LongestWait
     else untilDue.toScala
 
-  private val LongestWait: FiniteDuration = 1.day
+  // Suspending the machine pauses IO.sleep but not the wall clock.
+  private val LongestWait: FiniteDuration = 10.seconds
 
   /** Result of atomically closing worker admission and waiting for process-local lanes. */
   enum DrainForStopResult:
