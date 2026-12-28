@@ -61,7 +61,9 @@ class PublicSiteRoutesSpec extends CatsEffectSuite:
     )
 
   private object PopularHandler extends PublicLiveQueryHandler(RecipeViews.Popular):
+    val runs = AtomicInteger()
     def run(args: RecipeViews.NoArgs)(using db: TypedDb[Any]): List[String] =
+      val _ = runs.incrementAndGet()
       val names = db.rawDb.getOrElse(entityDef.name, Map.empty).values.flatMap(_("name").asString)
       if names.exists(_ == "broken") then sys.error("a query that breaks") else names.toList.sorted
 
@@ -233,9 +235,11 @@ class PublicSiteRoutesSpec extends CatsEffectSuite:
         ServerPages.of(
           None,
           load.map(Some(_)),
-          runtime.publishedState,
-          state => RecipePolicy.viewerRows(None, state.db, Map(entityDef.name -> entityDef)),
-          runtime.runLiveQuery,
+          ServerPages.AnonymousVisitor(
+            runtime.publishedState,
+            state => RecipePolicy.viewerRows(None, state.db, Map(entityDef.name -> entityDef)),
+            runtime.admitLiveQuery
+          ),
           limits
         )
       )
@@ -396,7 +400,19 @@ class PublicSiteRoutesSpec extends CatsEffectSuite:
       printed <- printedDuring(popular(open.copy(name = "broken")).assertEquals(""))
     yield
       assertEquals(written, "Bread, Mine")
+      assert(printed.contains("live query Popular failed"), printed)
       assert(printed.contains("a query that breaks"), printed)
+
+  test("visits share a query's result while nothing changes, also after the rows age"):
+    val limits = ServerPages.Limits(answer = 30.seconds, rowsAge = Duration.Zero)
+    val bread = recipe("01980000-0000-7000-8000-000000000001", "Bread")
+    limitedApp(limits, Some(IO.pure(RecipeViews)), pages, bread).use { app =>
+      for
+        before <- IO(PopularHandler.runs.get)
+        shown <- rootAt(app, "/years/0").replicateA(3)
+        after <- IO(PopularHandler.runs.get)
+      yield assertEquals((shown, after - before), (List.fill(3)("Bread"), 1))
+    }
 
   test("a page the server cannot write still loads the app"):
     val unloadable = IO.raiseError[PublicPageViews](RuntimeException("no views"))

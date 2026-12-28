@@ -37,7 +37,6 @@ object RecipeViews extends PublicPageViews:
 
   final case class After(name: String) derives MarcelCodec
 
-  /** The recipe that follows another, so a page that follows them all never ends. */
   object Next extends LiveQuerySpec[Any, Boolean, After, Unit, String]:
     def access: AccessRule[Any, Boolean, After, Unit] = AccessRule.public[Any, After]
 
@@ -154,6 +153,14 @@ class PublicPageHtmlSpec extends CatsEffectSuite:
   test("a page is written with the results of the live queries it reads"):
     val popular = Map(RecipeViews.Popular.key(RecipeViews.NoArgs()) -> List("Bread", "Soup").asJson)
     assertEquals(answeredHeadingAt("/years/0", popular.get), Some("Bread, Soup"))
+
+  test("a result the view cannot decode stops the page and names its query"):
+    val failure =
+      intercept[IllegalStateException](answeredHeadingAt("/years/0", _ => Some(Json.True)))
+    assert(
+      failure.getMessage.startsWith("the page cannot show live query Popular: Undecodable("),
+      failure.getMessage
+    )
 
   test("a result can lead the page to further queries, for three rounds"):
     def following(key: LiveQueryKey): Option[Json] =

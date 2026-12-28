@@ -81,6 +81,10 @@ private[marcel] object LiveQueryRuntime:
 
   def lastReadKeys: Set[LiveQueryKey] = state.lastPassKeys
 
+  /** The keys the last pass read without a current result, while no listener takes them. */
+  def lastUnavailableKeys: Map[LiveQueryKey, LiveQueryUnavailability] =
+    state.unreportedUnavailableKeys
+
   /** Whether the last pass read a query that has no answer yet. */
   def isAwaitingAnswer: Boolean = state.lastPassKeys.exists(heldValue(_).isEmpty)
 

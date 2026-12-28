@@ -3,7 +3,7 @@ package marcel.server
 import cats.effect.{Deferred, IO, Ref, Resource}
 import cats.effect.std.Semaphore
 import cats.syntax.all.*
-import marcel.handlers.LiveQueryEvaluator
+import marcel.handlers.LiveQueryAdmission
 import marcel.i18n.Messages
 import marcel.policy.{SettledRows, ViewerRows}
 import marcel.runtime.{MarcelLog, PublishedState}
@@ -19,9 +19,7 @@ private[marcel] final class ServerPages private (
     appName: Option[String],
     limits: ServerPages.Limits,
     currentViews: IO[Option[PublicPageViews]],
-    publishedState: IO[PublishedState],
-    anonymousRowsOf: PublishedState => ViewerRows[?],
-    anonymousAnswers: AnonymousAnswers,
+    visitor: ServerPages.AnonymousVisitor,
     renderPermits: Semaphore[IO],
     latestRows: Ref[IO, Option[ServerPages.AnonymousRows]],
     loggedFailures: Ref[IO, ServerPages.LoggedFailures]
@@ -39,12 +37,7 @@ private[marcel] final class ServerPages private (
           anonymous <- currentRows
           _ <- step.set(Step.AwaitingPermit)
           root <- rendered(step.set(Step.Drawing(path)))(
-            appViews.html(
-              path,
-              anonymous.rows,
-              anonymousAnswers.resultAt(anonymous.state),
-              messages
-            )
+            appViews.html(path, anonymous.rows, anonymous.answers.resultOf, messages)
           )
         yield root.map(ServerPage(_, anonymous.rows))
       currentViews
@@ -55,12 +48,15 @@ private[marcel] final class ServerPages private (
 
   // A read rule may read the clock, so the rows of one state also age.
   private def currentRows: IO[AnonymousRows] =
-    (publishedState, IO.monotonic).flatMapN((state, now) =>
+    (visitor.publishedState, IO.monotonic).flatMapN((state, now) =>
       latestRows.modify {
         case current @ Some(held) if (held.state eq state) && now - held.since < limits.rowsAge =>
           current -> held
-        case _ =>
-          val next = AnonymousRows(state, now, anonymousRowsOf)
+        case previous =>
+          val answers = previous.fold(AnonymousAnswers.at(state, visitor.admitLiveQuery))(
+            _.answers.movedTo(state)
+          )
+          val next = AnonymousRows(state, now, visitor.rowsOf, answers)
           Some(next) -> next
       }
     )
@@ -98,11 +94,16 @@ private[marcel] object ServerPages:
     */
   final case class Limits(answer: FiniteDuration, rowsAge: FiniteDuration)
 
+  /** What the server reads for a visitor who has not signed in. */
+  final case class AnonymousVisitor(
+      publishedState: IO[PublishedState],
+      rowsOf: PublishedState => ViewerRows[?],
+      admitLiveQuery: LiveQueryAdmission
+  )
+
   private val DefaultLimits = Limits(answer = 2.seconds, rowsAge = 1.second)
 
   private val MaxLogged = 100
-
-  private val MaxAnswers = 100
 
   private[marcel] val MaxRenders: Int =
     (java.lang.Runtime.getRuntime.availableProcessors / 2).max(1)
@@ -110,7 +111,8 @@ private[marcel] object ServerPages:
   private final class AnonymousRows(
       val state: PublishedState,
       val since: FiniteDuration,
-      rowsOf: PublishedState => ViewerRows[?]
+      rowsOf: PublishedState => ViewerRows[?],
+      val answers: AnonymousAnswers
   ):
     lazy val rows: SettledRows[?] = rowsOf(state).settled
 
@@ -125,9 +127,7 @@ private[marcel] object ServerPages:
   /** `None` when the build packaged no views. Loading them continues after this returns. */
   def packaged(
       appName: Option[String],
-      publishedState: IO[PublishedState],
-      anonymousRowsOf: PublishedState => ViewerRows[?],
-      liveQueries: LiveQueryEvaluator
+      visitor: AnonymousVisitor
   ): Resource[IO, Option[ServerPages]] =
     val server = getClass.getClassLoader
     Resource
@@ -138,9 +138,7 @@ private[marcel] object ServerPages:
           .traverse(load =>
             Resource
               .eval(load.memoize)
-              .flatMap(views =>
-                of(appName, views.map(Some(_)), publishedState, anonymousRowsOf, liveQueries)
-              )
+              .flatMap(views => of(appName, views.map(Some(_)), visitor))
           )
       )
 
@@ -150,13 +148,11 @@ private[marcel] object ServerPages:
   def replaceable(
       appName: Option[String],
       viewsJar: Path,
-      publishedState: IO[PublishedState],
-      anonymousRowsOf: PublishedState => ViewerRows[?],
-      liveQueries: LiveQueryEvaluator
+      visitor: AnonymousVisitor
   ): Resource[IO, ServerPages] =
     Resource
       .eval(replaceableViews(viewsJar))
-      .flatMap(of(appName, _, publishedState, anonymousRowsOf, liveQueries))
+      .flatMap(of(appName, _, visitor))
 
   private[marcel] def replaceableViews(viewsJar: Path): IO[IO[Option[PublicPageViews]]] =
     IO.ref(Option.empty[(JarVersion, LoadedViews)]).map { latest =>
@@ -201,9 +197,7 @@ private[marcel] object ServerPages:
       appName: Option[String],
       // Evaluated for every page, so a costly load must be memoized.
       currentViews: IO[Option[PublicPageViews]],
-      publishedState: IO[PublishedState],
-      anonymousRowsOf: PublishedState => ViewerRows[?],
-      liveQueries: LiveQueryEvaluator,
+      visitor: AnonymousVisitor,
       limits: Limits = DefaultLimits
   ): Resource[IO, ServerPages] =
     for
@@ -215,9 +209,7 @@ private[marcel] object ServerPages:
       appName,
       limits,
       currentViews,
-      publishedState,
-      anonymousRowsOf,
-      AnonymousAnswers(MaxAnswers, liveQueries),
+      visitor,
       renderPermits,
       latestRows,
       loggedFailures

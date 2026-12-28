@@ -1718,7 +1718,8 @@ abstract class MarcelTyrianApp[Page[+_], PageMsg, AppState, AppMsg, S, AuthConte
 
   /** The page at `pagePath` as an anonymous visitor first sees it, for the server to write, with
     * the results that `resultOf` gives its live queries. `None` when no such page exists, it needs
-    * a sign-in, or one of its queries has no result.
+    * a sign-in, or one of its queries has no result. Throws when the view does, when it cannot
+    * decode a result, or when it still reads new queries after three rounds of results.
     */
   private[marcel] def publicPageHtml(
       pagePath: String,
@@ -1738,10 +1739,9 @@ abstract class MarcelTyrianApp[Page[+_], PageMsg, AppState, AppMsg, S, AuthConte
       view <- answered(resultOf)(anonymousView(page, db, authContext))
     yield ServerHtml.page(view)
 
-  // Results can lead a view to further queries, so it is drawn until it reads no new one.
+  // A result can lead the view to read further queries.
   private def answered[V](resultOf: LiveQueryKey => Option[Json])(view: => V): Option[V] =
     val session = ClientSync.SessionGeneration(0)
-    LiveQueryRuntime.reset(session)
 
     @tailrec
     def drawnWith(results: Map[LiveQueryKey, Json], roundsLeft: Int): Option[V] =
@@ -1751,6 +1751,9 @@ abstract class MarcelTyrianApp[Page[+_], PageMsg, AppState, AppMsg, S, AuthConte
         liveValues = results.view.mapValues(ClientSync.LiveValue.Ready(_)).toMap
       )
       val drawn = LiveQueryRuntime.pass(view)
+      LiveQueryRuntime.lastUnavailableKeys.foreach((key, reason) =>
+        throw IllegalStateException(s"the page cannot show live query ${key.name.value}: $reason")
+      )
       val unanswered = LiveQueryRuntime.lastReadKeys -- results.keySet
       if unanswered.isEmpty then Some(drawn)
       else if roundsLeft == 0 then
@@ -1763,7 +1766,9 @@ abstract class MarcelTyrianApp[Page[+_], PageMsg, AppState, AppMsg, S, AuthConte
         if answers.sizeIs < unanswered.size then None
         else drawnWith(results ++ answers, roundsLeft - 1)
 
-    drawnWith(Map.empty, MaxAnswerRounds)
+    // The thread that drew the page would otherwise keep its results.
+    try drawnWith(Map.empty, MaxAnswerRounds)
+    finally LiveQueryRuntime.reset(session)
 
   private val MaxAnswerRounds = 3
 

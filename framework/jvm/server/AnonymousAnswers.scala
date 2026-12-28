@@ -1,60 +1,79 @@
 package marcel.server
 
 import io.circe.Json
-import marcel.handlers.{LiveQueryEvaluator, LiveQueryFault}
+import marcel.handlers.{AdmittedLiveQuery, LiveQueryAdmission, LiveQueryFault}
 import marcel.read.LiveQueryKey
 import marcel.runtime.{ObservedEntities, PublishedState, TrackingDb}
 
 import java.util.concurrent.Future.State
+import java.util.concurrent.atomic.AtomicReference
 import java.util.concurrent.{ExecutionException, FutureTask}
-import scala.collection.mutable
+import scala.collection.immutable.ListMap
 
-/** Live-query results for an anonymous visitor, kept while no commit changes an entity they read.
-  * The `capacity` most recently used are kept. Pages that ask for one at once share its run.
+/** Answers live queries from `state` for an anonymous visitor. Each call decides access again, as a
+  * rule may read the clock; what a query computed is held for the same arguments and proof. Calls
+  * that need the same result at once share its run.
   */
-private[marcel] final class AnonymousAnswers(capacity: Int, liveQueries: LiveQueryEvaluator):
+private[marcel] final class AnonymousAnswers private (
+    state: PublishedState,
+    admit: LiveQueryAdmission,
+    held: ListMap[AnonymousAnswers.RunKey, FutureTask[AnonymousAnswers.Answer]]
+):
   import AnonymousAnswers.*
 
-  private var latest = Option.empty[PublishedState]
-  private val runs = mutable.LinkedHashMap.empty[LiveQueryKey, FutureTask[Answer]]
+  private val runs = AtomicReference(held)
 
   /** `None` when the query refuses an anonymous visitor; throws when it fails. */
-  def resultAt(state: PublishedState)(key: LiveQueryKey): Option[Json] =
-    val run = runAt(state, key)
-    // Only the first caller's thread runs it, and the others wait for that run.
-    run.run()
-    answerOf(run).result match
-      case Right(result) => Some(result)
+  def resultOf(key: LiveQueryKey): Option[Json] =
+    admit(key, None, state.db) match
+      case Right(admitted) => Some(sharedResult(RunKey(key, admitted.proof), admitted))
       case Left(LiveQueryFault.AccessDenied) => None
-      case Left(LiveQueryFault.HandlerError(cause)) => throw cause
-      case Left(fault @ (LiveQueryFault.UnknownQuery | LiveQueryFault.UndecodableArguments)) =>
-        throw IllegalStateException(s"live query ${key.name.value} did not run: $fault")
+      case Left(fault) => throw failure(key, fault)
 
-  private def runAt(state: PublishedState, key: LiveQueryKey): FutureTask[Answer] =
-    synchronized {
-      if !latest.exists(_ eq state) then
-        val _ = runs.filterInPlace((_, run) => holdsAt(state, run))
-        latest = Some(state)
-      val run = runs.remove(key).getOrElse(FutureTask(() => answerAt(state, key)))
-      runs.update(key, run)
-      if runs.size > capacity then
-        val _ = runs.remove(runs.head._1)
-      run
-    }
+  /** The answers at `next`, with the held results whose entities are the same there. */
+  def movedTo(next: PublishedState): AnonymousAnswers =
+    if next eq state then this
+    else new AnonymousAnswers(next, admit, runs.get.filter((_, run) => holdsAt(next, run)))
 
-  private def answerOf(run: FutureTask[Answer]): Answer =
-    try run.get()
+  private def sharedResult(runKey: RunKey, admitted: AdmittedLiveQuery): Json =
+    val fresh = FutureTask(() => answer(runKey, admitted))
+    val run = runs.updateAndGet(current =>
+      (current - runKey).updated(runKey, current.getOrElse(runKey, fresh)).takeRight(MaxHeld)
+    )(runKey)
+    run.run()
+    try run.get().result
     catch case failed: ExecutionException => throw failed.getCause
 
-  private def answerAt(state: PublishedState, key: LiveQueryKey): Answer =
+  private def answer(runKey: RunKey, admitted: AdmittedLiveQuery): Answer =
     val tracking = TrackingDb(state.db)
-    val result = liveQueries(key, None, tracking.db)
+    val result =
+      admitted.resultFrom(tracking.db).fold(fault => throw failure(runKey.query, fault), identity)
+    if result.noSpaces.length > MaxHeldLength then
+      val _ = runs.updateAndGet(_ - runKey)
     Answer(result, tracking.observed)
 
 private[marcel] object AnonymousAnswers:
-  private final case class Answer(result: Either[LiveQueryFault, Json], reads: ObservedEntities)
+  private[marcel] val MaxHeld = 100
+
+  /** In characters of JSON text, so that `MaxHeld` also bounds the memory. */
+  private[marcel] val MaxHeldLength = 100_000
+
+  private final case class RunKey(query: LiveQueryKey, proof: Any)
+
+  private final case class Answer(result: Json, reads: ObservedEntities)
+
+  def at(state: PublishedState, admit: LiveQueryAdmission): AnonymousAnswers =
+    new AnonymousAnswers(state, admit, ListMap.empty)
 
   // What an unfinished run will have read is not known yet.
   private def holdsAt(state: PublishedState, run: FutureTask[Answer]): Boolean =
     run.state == State.SUCCESS &&
       !run.resultNow().reads.isStaleAgainst(state.rows)
+
+  private def failure(key: LiveQueryKey, fault: LiveQueryFault): Exception = fault match
+    case LiveQueryFault.HandlerError(cause) =>
+      val failed =
+        IllegalStateException(s"live query ${key.name.value} failed: $cause", cause)
+      failed.setStackTrace(cause.getStackTrace)
+      failed
+    case _ => IllegalStateException(s"live query ${key.name.value} did not run: $fault")

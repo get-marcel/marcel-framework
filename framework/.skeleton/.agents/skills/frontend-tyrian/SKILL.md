@@ -791,8 +791,6 @@ object RecipePublicPages:
   that visitor is drawn by the browser instead, and so is one whose view or
   query throws, which the app log names. So keep `js.*` and `dom.*` calls out of
   views and of `App`'s initial values, in ports and widgets.
-- Search engines follow links, not buttons. Give a public list `Link`s to its
-  other pages, with the page number and the filters in the address.
 - The sitemap lists fixed pages and pages whose only param is a `RefTo` or an
   `entity`. Other pages get their title and preview but are not listed.
 - Crawlers read `robots.txt` only at the root of a domain. An app served under

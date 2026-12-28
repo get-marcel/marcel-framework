@@ -13,8 +13,9 @@ import scala.util.control.NonFatal
   *
   * `run` receives the proof the spec's `access` rule returned and reads only `db`: it has no ports
   * and no clock. The server runs it again after a commit changes an entity it or its access rule
-  * read, so the result must depend only on `db`, `args` and the proof. A throw reaches the watching
-  * page as a failed run and leaves the subscription in place.
+  * read, so the result must depend only on `db`, `args` and the proof. It may also give one result
+  * to readers whose proofs are equal. A throw reaches the watching page as a failed run and leaves
+  * the subscription in place.
   *
   * A spec anyone may read uses [[PublicLiveQueryHandler]].
   */
@@ -23,25 +24,26 @@ abstract class LiveQueryHandler[-S, -AuthContext, A, P, R](
 ):
   def run(args: A, proof: P)(using db: TypedDb[S]): R
 
-  private[marcel] final def runFromKey(
+  private[marcel] final def admit(
       key: LiveQueryKey,
       actor: Option[User],
       authContext: AuthContext,
       db: TypedDb[Any]
-  ): Either[LiveQueryFault, Json] =
+  ): Either[LiveQueryFault, AdmittedLiveQuery] =
     spec.argsDecoder
       .decodeJson(key.args)
       .left
       .map(_ => LiveQueryFault.UndecodableArguments)
       .flatMap { args =>
-        given schemaDb: TypedDb[S] = db.as[S]
-        try
-          spec.access
-            .prove(args, AccessCtx(actor, schemaDb, authContext))
-            .left
-            .map(_ => LiveQueryFault.AccessDenied)
-            .map(proof => spec.resultEncoder(run(args, proof)))
-        catch case NonFatal(error) => Left(LiveQueryFault.HandlerError(error))
+        LiveQueryFault
+          .caught(spec.access.prove(args, AccessCtx(actor, db.as[S], authContext)))
+          .flatMap(_.left.map(_ => LiveQueryFault.AccessDenied))
+          .map(proof =>
+            AdmittedLiveQuery(
+              proof,
+              from => LiveQueryFault.caught(spec.resultEncoder(run(args, proof)(using from.as[S])))
+            )
+          )
       }
 
 abstract class PublicLiveQueryHandler[-S, -AuthContext, A, R](
@@ -62,10 +64,23 @@ private[marcel] enum LiveQueryFault:
     case UnknownQuery | UndecodableArguments | HandlerError(_) => LiveQueryFailure.Failed
 
 private[marcel] object LiveQueryFault:
+  def caught[A](body: => A): Either[LiveQueryFault, A] =
+    try Right(body)
+    catch case NonFatal(error) => Left(HandlerError(error))
 
   /** The wire outcome of a run: a denial stays distinct, every other fault is `Failed`. */
   def outcomeOf(result: Either[LiveQueryFault, Json]): LiveQueryOutcome =
     result.fold(fault => LiveQueryOutcome.Failure(fault.failure), LiveQueryOutcome.Ready(_))
+
+/** A live query whose access rule let the reader in with `proof`. */
+private[marcel] final case class AdmittedLiveQuery(
+    proof: Any,
+    resultFrom: TypedDb[Any] => Either[LiveQueryFault, Json]
+)
+
+/** Decides a subject's access to a live query against a state; every fault is returned as data. */
+private[marcel] type LiveQueryAdmission =
+  (LiveQueryKey, Option[RefTo[User]], TypedDb[Any]) => Either[LiveQueryFault, AdmittedLiveQuery]
 
 /** Runs a live query as `subject` against a state; every fault is returned as data. */
 private[marcel] type LiveQueryEvaluator =

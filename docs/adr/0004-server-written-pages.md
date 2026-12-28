@@ -44,10 +44,12 @@ it reads, so the server draws it, runs the queries it read as an anonymous
 visitor, and draws it again with their results. A result can lead to further
 queries, so this repeats, for at most three rounds of answers. Declaring a
 page's queries beside its address would save a draw and give the Coder a second
-list to keep right. A result is kept until a commit changes an entity the query
-read, the rule that already decides when a watching page gets a new one, so
-visits and robots do not repeat a search. A page with a query that refuses the
-visitor, or fails, is left to the browser. The browser asks its queries again
+list to keep right. Access is decided for every page, because an access rule may
+look at the clock. What the query computed depends only on the rows, its
+arguments and the proof of access, so it is kept until a commit changes an entity
+it read, and visits and robots do not repeat a search. Visitors choose the
+arguments, so only the results used last are kept, and none that is very large.
+A page with a query that refuses the visitor, or fails, is left to the browser. The browser asks its queries again
 when it synchronizes and holds the server's page until they are answered.
 
 **The browser holds the server's page until it can draw the same one.** Drawing
