@@ -92,16 +92,18 @@ marcel deploy --name my-app --admin you@example.com
 ```
 
 This builds the app and runs it at `https://my-app.fly.dev/`, on your own Fly
-account. It needs `fly`, signed in, and Node 20.19 or newer. Docker is not needed.
+account. It needs `fly`, signed in, and Node 20.19 or newer. Fly builds the image; if
+its builder fails or hangs, add `--local-only` to build with your own Docker.
 The first deploy creates a Fly app and a Tigris bucket, which Fly bills you for, and
 writes `fly.toml` in the app's folder. Commit that file. After that, `marcel deploy`
 updates the app. The name must be free in all of Fly.
 
 `--admin` creates the first administrator. When the app has email sign-in, it prints a
-password once, which only a new account uses. An app with a login lets nobody in until
-it has an administrator, and any later deploy can add the first one. The first deploy
-also takes `--org` and `--region`, which is `iad` by default and must be a region where
-Tigris can keep a bucket.
+password once, which only a new account uses. An invite-only app lets nobody in until it
+has an administrator, and any later deploy can add the first one. In an app with open
+sign-up, run it before you sign up: it can refuse an email that is already registered.
+The first deploy also takes `--org` and `--region`, which is `iad` by default and must be
+a region where Tigris can keep a bucket.
 
 If Fly says you must agree to Tigris's terms, read them and repeat the command with
 `--accept-tigris-terms`. With a Fly API token, every first deploy needs it.
@@ -110,8 +112,9 @@ If Fly says you must agree to Tigris's terms, read them and repeat the command w
 wakes it. On December 28, 2026, a small app was suspended 6 to 8 minutes after the
 last request and answered 1 to 2 seconds after a visit. Sometimes Fly drops the
 suspended state, and the app starts from zero: that visit took 14 seconds. Crons and
-background jobs do not run while it sleeps: they wait for the next visit. For an app
-that needs them on time, `fly.toml` says how to keep the machine on.
+background jobs do not run while it sleeps, and may stay late after a wake until the app
+next saves something. For an app that needs them on time, `fly.toml` says how to keep the
+machine on.
 
 To remove the app and all its data, run `fly apps destroy` and `fly storage destroy`
 with the names in `fly.toml`, then delete that file.

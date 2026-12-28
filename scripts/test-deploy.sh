@@ -29,6 +29,7 @@ case "$1 $2" in
   "apps create")
     [ ! -e "$FLY/app" ] || refuse "Name has already been taken"
     touch "$FLY/app" ;;
+  "deploy "*) [ -z "${DEPLOY_FAILS:-}" ] || refuse "ensure depot builder failed" ;;
   "secrets list") sed 's/.*/{"name": "&"}/' "$FLY/secrets" ;;
   "secrets import") tee -a "$FLY/imported" | cut -d= -f1 >> "$FLY/secrets" ;;
   "secrets unset")
@@ -103,6 +104,16 @@ expect_output "an old Node" "Node 20.19 or newer"
 expect_output "no Tigris CLI" "could not get the Tigris command line tool"
 expect_no_call "no Tigris CLI" "^build|fly (apps|storage|deploy)"
 
+mkdir "$fixture_root/no docker"
+for tool in bash env dirname sed head od tr; do
+  ln -s "$(command -v "$tool")" "$fixture_root/no docker/$tool"
+done
+! PATH="$fixture_root/bin:$fixture_root/no docker" deploy --name shop --local-only || fail "no Docker: deployed"
+expect_output "no Docker" "docker is not installed"
+expect_no_call "no Docker" "^build|fly"
+printf '#!/usr/bin/env bash\n' > "$fixture_root/bin/docker"
+chmod +x "$fixture_root/bin/docker"
+
 ! BUILD_FAILS=1 deploy --name shop || fail "a failed build: deployed"
 expect_call "a failed build" "^build$"
 expect_no_call "a failed build" "fly (apps|storage|deploy)"
@@ -112,7 +123,7 @@ LOCATION_FAILURES=2 deploy --name shop --region gru --org acme || fail "a first 
 expect_no_call "a first deploy" "fly storage create .*--yes"
 expect_call "a first deploy" "^fly apps create shop --org acme$"
 expect_call "a first deploy" "^npx .* set-locations shop-data-[0-9a-f]{8} --locations gru as tid_x tsec_x$"
-expect_call "a first deploy" "^fly deploy .*/dist --config .*/fly.toml --ha=false$"
+expect_call "a first deploy" "^fly deploy .*/dist --app shop --config .*/fly.toml --ha=false$"
 expect_output "a first deploy" "Running at https://shop.fly.dev/"
 grep -qE '^MARCEL_AUTH_SECRET=[A-Za-z0-9+/]{43}=$' "$FLY/imported" || fail "a first deploy: bad auth secret"
 ! grep -q "tsec_x" "$fixture_root/output" || fail "a first deploy: printed the bucket's key"
@@ -128,6 +139,15 @@ expect_no_call "the first command again" "fly (apps|storage)|npx"
 expect_output "another name" "says this app is shop, not other"
 ! deploy --region iad || fail "another region: deployed"
 expect_output "another region" "says this app runs in gru, not iad"
+
+deploy --local-only || fail "a local build"
+expect_call "a local build" "^fly deploy .* --local-only$"
+last_line() { tail -n 1 "$fixture_root/output"; }
+! DEPLOY_FAILS=1 deploy --admin ana@example.com || fail "a failed Fly build: succeeded"
+[[ "$(last_line)" = *": marcel deploy --local-only --admin ana@example.com" ]] || fail "a failed Fly build: last line"
+expect_no_call "a failed Fly build" "^curl"
+! DEPLOY_FAILS=1 deploy --local-only || fail "a failed local build: succeeded"
+[ "$(last_line)" = "marcel deploy: fly deploy failed" ] || fail "a failed local build: last line"
 
 bootstrap_token() { sed -n 's/^MARCEL_BOOTSTRAP_TOKEN=//p' "$FLY/imported" | tail -n 1; }
 printed_password() { sed -n 's/^Password, .*: \([^ ]*\)$/\1/p' "$fixture_root/output"; }
@@ -164,6 +184,12 @@ done
 deploy --admin ana@example.com || fail "an unneeded administrator"
 expect_no_call "an unneeded administrator" "/bootstrap$"
 expect_token_removed "an unneeded administrator"
+
+new_app
+touch "$FLY/app"
+! deploy --name shop || fail "a taken name: deployed"
+expect_output "a taken name" "fly apps destroy shop"
+[ ! -e "$app/fly.toml" ] || fail "a taken name: wrote fly.toml"
 
 new_app
 rm "$FLY/terms"

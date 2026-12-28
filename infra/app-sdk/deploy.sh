@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
-USAGE="usage: marcel deploy [--workspace PATH] [--name NAME] [--region REGION] [--org ORG] [--admin EMAIL] [--accept-tigris-terms]"
+USAGE="usage: marcel deploy [--workspace PATH] [--name NAME] [--region REGION] [--org ORG] [--admin EMAIL] [--accept-tigris-terms] [--local-only]"
 die() { echo "marcel deploy: $*" >&2; exit 1; }
 step() { echo "[deploy] $*"; }
 
@@ -11,12 +11,12 @@ REGION=""
 ORG=""
 ADMIN=""
 ACCEPTS_TERMS=""
+LOCAL_ONLY=""
 while [ "$#" -gt 0 ]; do
-  if [ "$1" = --accept-tigris-terms ]; then
-    ACCEPTS_TERMS=1
-    shift
-    continue
-  fi
+  case "$1" in
+    --accept-tigris-terms) ACCEPTS_TERMS=1; shift; continue ;;
+    --local-only) LOCAL_ONLY=1; shift; continue ;;
+  esac
   [ "$#" -ge 2 ] && [ -n "$2" ] || die "$USAGE"
   case "$1" in
     --workspace) WORKSPACE="$2" ;;
@@ -58,7 +58,7 @@ else
   URL="https://$NAME.fly.dev/"
 fi
 
-for tool in fly curl; do
+for tool in fly curl ${LOCAL_ONLY:+docker}; do
   command -v "$tool" >/dev/null || die "$tool is not installed"
 done
 fly auth whoami >/dev/null || die "sign in to Fly first: fly auth login"
@@ -102,7 +102,9 @@ bash "$ROOT/infra/app-sdk/build-image.sh" --workspace "$WORKSPACE"
 
 if [ ! -f "$CONFIG" ]; then
   step "creating the Fly app $APP"
-  fly apps create "$APP" ${ORG:+--org "$ORG"}
+  fly apps create "$APP" ${ORG:+--org "$ORG"} || die "could not create the Fly app $APP.
+If it is yours, left by a first deploy that stopped before it wrote $CONFIG, delete it and deploy again:
+  fly apps destroy $APP"
   sed -e "s/@APP@/$APP/g" -e "s/@REGION@/$REGION/g" -e "s/@BUCKET@/$BUCKET/g" \
     "$ROOT/infra/app-image/fly.toml" > "$CONFIG"
 fi
@@ -110,13 +112,13 @@ fi
 if [ -n "$NEEDS_SETUP" ]; then
   step "creating the bucket $BUCKET"
   # Captured because it prints the bucket's keys, and only this once.
-  CREATED="$(fly storage create --app "$APP" --name "$BUCKET" ${ACCEPTS_TERMS:+--yes} 2>&1)" \
+  BUCKET_CREDENTIALS_OUTPUT="$(fly storage create --app "$APP" --name "$BUCKET" ${ACCEPTS_TERMS:+--yes} 2>&1)" \
     || die "could not create the bucket:
-$(grep -v SECRET <<<"$CREATED")
+$(grep -v SECRET <<<"$BUCKET_CREDENTIALS_OUTPUT")
 If Fly asks you to agree to Tigris's terms, read them, then run the same deploy again with --accept-tigris-terms"
-  key() { sed -n "s/^.*$1[: =]*\([^[:space:]]*\).*$/\1/p" <<<"$CREATED" | head -n 1; }
-  ACCESS_KEY="$(key AWS_ACCESS_KEY_ID)"
-  SECRET_KEY="$(key AWS_SECRET_ACCESS_KEY)"
+  bucket_credential() { sed -n "s/^.*$1[: =]*\([^[:space:]]*\).*$/\1/p" <<<"$BUCKET_CREDENTIALS_OUTPUT" | head -n 1; }
+  ACCESS_KEY="$(bucket_credential AWS_ACCESS_KEY_ID)"
+  SECRET_KEY="$(bucket_credential AWS_SECRET_ACCESS_KEY)"
   [ -n "$ACCESS_KEY" ] && [ -n "$SECRET_KEY" ] \
     || die "fly did not print the bucket's keys. $START_OVER"
 
@@ -142,7 +144,10 @@ if [ -n "$ADMIN" ]; then
 fi
 
 step "sending the app to Fly"
-fly deploy "$WORKSPACE/dist" --config "$CONFIG" --ha=false
+if ! fly deploy "$WORKSPACE/dist" --app "$APP" --config "$CONFIG" --ha=false ${LOCAL_ONLY:+--local-only}; then
+  [ -z "$LOCAL_ONLY" ] || die "fly deploy failed"
+  die "fly deploy failed; if Fly's builder is the cause, use your own Docker: marcel deploy --local-only${ADMIN:+ --admin $ADMIN}"
+fi
 
 step "waiting for $URL"
 curl -fsS --retry 60 --retry-delay 2 --retry-all-errors --max-time 60 -o /dev/null "$URL" \
@@ -155,7 +160,7 @@ status_is_true() { grep -q "\"$1\" *: *true" <<<"$STATUS"; }
 if ! status_is_true needsFirstAdmin; then
   [ -z "$ADMIN" ] || echo "The app needs no first administrator, so this run did not add $ADMIN."
 elif [ -z "$ADMIN" ]; then
-  echo "This app needs an administrator before anyone can enter: marcel deploy --admin EMAIL"
+  echo "This app has no administrator. Before you sign up in it, run: marcel deploy --admin EMAIL"
 else
   PASSWORD=""
   PASSWORD_FIELD=""
