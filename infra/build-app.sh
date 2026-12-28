@@ -56,12 +56,13 @@ log "compile (jvm)"
 log "test (jvm)"
 ( cd "$STAGE" && MARCEL_LOCALE=en scala-cli test . "$BLOOP_OPT" --platform jvm )
 
-log "bundle js (scala-js, release)"
-( cd "$STAGE" && scala-cli package project.scala shared js "$BLOOP_OPT" \
-    --platform scala-js -o web/app.js -f --js-mode release )
-
 log "bundle css (tailwind)"
 ( cd "$STAGE" && bash "$REPO/infra/tailwind.sh" -i app.css.src -o web/app.css -c tailwind.config.js )
+
+# After the CSS, because it also writes the Brotli copies.
+log "bundle js (scala-js, release)"
+MARCEL_CLI_HEAP="${MARCEL_CLI_HEAP:-2g}" MARCEL_BLOOP_HEAP="${MARCEL_BUILD_HEAP:-4g}" \
+  "$REPO/marcel" app bundle --workspace "$STAGE"
 
 log "package assembly jar (marcel.server.AppRunner)"
 mkdir -p "$STAGE/data"

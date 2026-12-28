@@ -79,6 +79,8 @@ object Main:
       AppSnapshotCommand
         .run(workspace)
         .fold(Outcome.Report(_, ReportSubject.Snapshot), Outcome.Snapshot(_))
+    case Command.AppBundle(workspace, _) =>
+      Outcome.Report(AppBundleCommand.run(workspace), ReportSubject.Bundle)
     case Command.AppDev(workspace, port) =>
       inApp(workspace)(Outcome.Refusal(runDevServer(workspace, port)))
     case Command.AppDevStatus(workspace) =>
@@ -121,6 +123,7 @@ object Main:
     case AppVerify(workspace: WorkspaceLayout, override val isJson: Boolean)
     case AppDescribe(workspace: WorkspaceLayout, override val isJson: Boolean)
     case AppSnapshot(workspace: WorkspaceLayout, override val isJson: Boolean)
+    case AppBundle(workspace: WorkspaceLayout, override val isJson: Boolean)
     case AppDev(workspace: WorkspaceLayout, port: Int)
     case AppDevStatus(workspace: WorkspaceLayout)
     case Cloud(command: CloudCommand)
@@ -138,6 +141,7 @@ object Main:
   marcel app verify        [--json] [--workspace PATH]
   marcel app describe      [--json] [--workspace PATH]
   marcel app snapshot      [--json] [--workspace PATH]
+  marcel app bundle        [--json] [--workspace PATH]
   marcel dev               [--port PORT] [--workspace PATH]
   marcel dev status        [--workspace PATH]
   marcel i18n check        (--jar PATH | --contract-only) [--json] [--workspace PATH]
@@ -163,6 +167,10 @@ table and page Model/Msg/init/update — are out of scope and the card says so.
 marcel app snapshot prints the compiled app's contract inventory from both
 platforms, always as JSON; --json selects only the format of the report a
 failed inspection prints.
+
+marcel app bundle writes web/app.js as small as it gets, plus a Brotli copy of each
+script and stylesheet in web/. marcel build runs it; run it after any other tool
+that writes those files.
 
 marcel dev runs the app on this machine, without Docker, until it is stopped. On
 every save it rebuilds what changed, restarts the server if it has to and reloads
@@ -192,21 +200,30 @@ with 8 when they need a new sign-in or token."""
         i18nScope: Option[I18nScope] = None
     )
 
+    private type CommonOptionsCommand = (WorkspaceLayout, Boolean) => Command
+
+    /** The commands whose only options are `--workspace` and `--json`. */
+    private val commonOptionsCommands: Map[(String, String), CommonOptionsCommand] = Map(
+      ("contract", "validate") -> Command.ContractValidate.apply,
+      ("app", "scaffold") -> Command.AppScaffold.apply,
+      ("app", "verify") -> Command.AppVerify.apply,
+      ("app", "describe") -> Command.AppDescribe.apply,
+      ("app", "snapshot") -> Command.AppSnapshot.apply,
+      ("app", "bundle") -> Command.AppBundle.apply
+    )
+
     private enum Selected:
-      case ContractValidate, AppScaffold, AppVerify, AppDescribe, AppSnapshot, AppDev,
-        AppDevStatus
+      case CommonOptions(create: CommonOptionsCommand)
+      case AppDev, AppDevStatus
       case I18n(mode: I18nMode)
 
       def isI18n: Boolean = this match
         case I18n(_) => true
-        case ContractValidate | AppScaffold | AppVerify | AppDescribe | AppSnapshot | AppDev |
-            AppDevStatus =>
-          false
+        case CommonOptions(_) | AppDev | AppDevStatus => false
 
       def printsJson: Boolean = this match
         case AppDev | AppDevStatus => false
-        case ContractValidate | AppScaffold | AppVerify | AppDescribe | AppSnapshot | I18n(_) =>
-          true
+        case CommonOptions(_) | I18n(_) => true
 
     def isJsonRequested(args: List[String]): Boolean = args.contains("--json")
 
@@ -225,15 +242,12 @@ with 8 when they need a new sign-in or token."""
 
     private def parseWorkspaceCommand(args: List[String]): Either[String, Command] =
       val selected = args match
-        case "contract" :: "validate" :: rest => Some(Selected.ContractValidate -> rest)
-        case "app" :: "scaffold" :: rest => Some(Selected.AppScaffold -> rest)
-        case "app" :: "verify" :: rest => Some(Selected.AppVerify -> rest)
-        case "app" :: "describe" :: rest => Some(Selected.AppDescribe -> rest)
-        case "app" :: "snapshot" :: rest => Some(Selected.AppSnapshot -> rest)
         case "app" :: "dev" :: "status" :: rest => Some(Selected.AppDevStatus -> rest)
         case "app" :: "dev" :: rest => Some(Selected.AppDev -> rest)
         case "i18n" :: "check" :: rest => Some(Selected.I18n(I18nMode.Check) -> rest)
         case "i18n" :: "translate" :: rest => Some(Selected.I18n(I18nMode.Translate) -> rest)
+        case group :: verb :: rest =>
+          commonOptionsCommands.get((group, verb)).map(Selected.CommonOptions(_) -> rest)
         case _ => None
       selected.toRight("Unknown command.").flatMap { case (command, rest) =>
         read(command, rest, Options()).flatMap(build(command, _))
@@ -274,12 +288,7 @@ with 8 when they need a new sign-in or token."""
 
     private def build(command: Selected, parsed: Options): Either[String, Command] =
       command match
-        case Selected.ContractValidate =>
-          Right(Command.ContractValidate(parsed.workspace, parsed.isJson))
-        case Selected.AppScaffold => Right(Command.AppScaffold(parsed.workspace, parsed.isJson))
-        case Selected.AppVerify => Right(Command.AppVerify(parsed.workspace, parsed.isJson))
-        case Selected.AppDescribe => Right(Command.AppDescribe(parsed.workspace, parsed.isJson))
-        case Selected.AppSnapshot => Right(Command.AppSnapshot(parsed.workspace, parsed.isJson))
+        case Selected.CommonOptions(create) => Right(create(parsed.workspace, parsed.isJson))
         case Selected.AppDev => Right(Command.AppDev(parsed.workspace, parsed.port))
         case Selected.AppDevStatus => Right(Command.AppDevStatus(parsed.workspace))
         case Selected.I18n(mode) =>

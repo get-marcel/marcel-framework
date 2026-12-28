@@ -32,6 +32,21 @@ class WebDirectorySpec extends FunSuite:
     assert(Files.notExists(root.resolve("served/removed.html")))
   }
 
+  test("sync serves no Brotli copy that marcel app bundle left") {
+    val root = WorkspaceLayout(Files.createTempDirectory("marcel-dev-web"))
+    val copies = List("app.js.br", "app.css.br", "boot.js.br", "theme-presets.css.br")
+    root.write("web/boot.js", "boot")
+    copies.foreach(name => root.write(s"web/$name", "old copy"))
+    copies.foreach(name => root.write(s"served/$name", "served by an earlier version"))
+
+    WebDirectory.sync(root.resolve("web"), Map.empty, root.resolve("served"))
+
+    assertEquals(
+      WorkspaceLayout.filesUnder(root.resolve("served")).map(root.relativePath),
+      List("served/boot.js")
+    )
+  }
+
   test("a file replaces a folder of the same name, and a folder a file") {
     val root = WorkspaceLayout(Files.createTempDirectory("marcel-dev-web"))
     def sync() = WebDirectory.sync(root.resolve("web"), Map.empty, root.resolve("served"))

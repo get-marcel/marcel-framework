@@ -2,6 +2,7 @@ package marcel.cli.dev
 
 import io.circe.{Decoder, Encoder}
 import marcel.cli.workspace.WorkspaceLayout
+import marcel.runtime.publication.ShellAsset
 
 import java.nio.charset.StandardCharsets
 import java.nio.file.{Files, NoSuchFileException, Path}
@@ -72,7 +73,9 @@ object SourceSnapshot:
   private val RootFiles = List(WorkspaceLayout.ProjectFile, BuildPart.StyleSource)
 
   /** Built files an earlier build may have left in the app's `web/`. */
-  val GeneratedWebFiles: Set[String] = Set("web/app.js", "web/app.js.map", "web/app.css")
+  val GeneratedWebFiles: Set[String] =
+    val builtFiles = List(ShellAsset.AppJs.fileName, "app.js.map", ShellAsset.AppCss.fileName)
+    (builtFiles ++ ShellAsset.values.map(_.brotliFileName)).map(WorkspaceLayout.webFile).toSet
 
   def read(workspace: WorkspaceLayout): SourceSnapshot =
     val compiled = CompiledDirectories
