@@ -5451,7 +5451,7 @@ class EffectWorkerSpec extends CatsEffectSuite:
           _ <- worker.tick
           _ = clockRef.addAndGet(60_000L)
           redispatched <- worker.tick
-          state <- runtime.state
+          state <- runtime.state.map(rowsInMemory)
         yield (soleTrackedEffect(state), redispatched, state)
       }
     )

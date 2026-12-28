@@ -58,6 +58,7 @@ private[marcel] object EntityTableRepo:
   enum Difference:
     case Column(entity: EntityName, ref: Ref, column: String)
     case UnexpectedRow(entity: EntityName, ref: Ref)
+    case Keys(entity: EntityName, ref: Ref)
     case RowCount(entity: EntityName, stored: Int, expected: Int)
 
   private val PositionTable = "published_position"
@@ -87,17 +88,22 @@ private[marcel] object EntityTableRepo:
             case Some(_) | None => Left(Unusable.Missing)
         }.handleError(error => Left(Unusable.Unreadable(error)))
 
+    private val keyTables = tables.tables.flatMap(_.keys)
+
     private def areAllPresent(): Boolean =
-      (WithoutTable :: tables.tables.map(_.name)).toSet.subsetOf(tableNames().toSet)
+      (WithoutTable :: tables.tables.map(_.name) ++ keyTables.map(_.name)).toSet
+        .subsetOf(tableNames().toSet)
 
     def clear: IO[Unit] =
       transaction {
         execute(s"DROP TABLE IF EXISTS $PositionTable")
         execute(s"DROP TABLE IF EXISTS $WithoutTable")
         tableNames()
-          .filter(_.startsWith(EntityTable.NamePrefix))
+          .filter(name =>
+            name.startsWith(EntityTable.NamePrefix) || name.startsWith(KeyTable.NamePrefix)
+          )
           .foreach(name => execute(s"DROP TABLE ${EntityTable.quoted(name)}"))
-        tables.tables.foreach(table => execute(table.createTable))
+        (tables.tables.map(_.createTable) ++ keyTables.map(_.createTable)).foreach(execute)
         execute(
           s"CREATE TABLE $WithoutTable (entity TEXT NOT NULL, ref TEXT NOT NULL, " +
             "instance TEXT NOT NULL, PRIMARY KEY (entity, ref))"
@@ -122,9 +128,9 @@ private[marcel] object EntityTableRepo:
     // PRAGMA optimize would also change the query plans of the event log.
     def addIndexes: IO[Unit] =
       transaction {
-        tables.tables.flatMap(_.createIndexes).foreach(execute)
+        (tables.tables.flatMap(_.createIndexes) ++ keyTables.map(_.createIndex)).foreach(execute)
         execute("PRAGMA analysis_limit=1000")
-        tables.tables.foreach(table => execute(table.analyze))
+        (tables.tables.map(_.analyze) ++ keyTables.map(_.analyze)).foreach(execute)
       }
 
     // A live commit logs no change to a row that has no table.
@@ -154,7 +160,11 @@ private[marcel] object EntityTableRepo:
 
     private def firstDifference(state: CommittedState): Option[Difference] =
       tables.tables.iterator
-        .flatMap(tableDifference(_, state))
+        .flatMap(table =>
+          tableDifference(table, state).orElse(
+            table.keys.flatMap(keysDifference(_, rowsOf(state, table)))
+          )
+        )
         .nextOption()
         .orElse(differenceWithoutTable(state))
 
@@ -232,6 +242,22 @@ private[marcel] object EntityTableRepo:
     ): Unit =
       upsert(table, changes.collect { case (ref, Some(row)) => ref -> row })
       delete(table, changes.collect { case (ref, None) => ref })
+      table.keys.foreach(writeKeys(_, changes))
+
+    private def writeKeys(
+        keys: KeyTable,
+        changes: Iterable[(Ref, Option[EntityInstance])]
+    ): Unit =
+      val texts = changes.map((ref, row) => ref -> keys.keysText(row))
+      List(keys.deleteOthers, keys.insertMissing).foreach { sql =>
+        Using.resource(connection.prepareStatement(sql)) { statement =>
+          texts.foreach { (ref, text) =>
+            statement.setString(1, ref.value)
+            statement.setString(2, text)
+            statement.executeUpdate(): Unit
+          }
+        }
+      }
 
     private def moveCursor(from: EventId, to: EventId): Unit =
       val sql = s"UPDATE $PositionTable SET cursor = ? WHERE cursor = ? AND stamp IS ?"
@@ -279,6 +305,17 @@ private[marcel] object EntityTableRepo:
           )
         )
         .nextOption()
+
+    private def keysDifference(
+        keys: KeyTable,
+        rows: Map[Ref, EntityInstance]
+    ): Option[Difference] =
+      val stored = select(keys.selectAll)(
+        _.map(row => Ref(row.getString(1)) -> row.getString(2)).toList
+      ).groupMap(_._1)(_._2)
+      (stored.keysIterator.filterNot(rows.contains) ++ rows.iterator.collect {
+        case (ref, row) if stored.getOrElse(ref, Nil).toSet != keys.keysOf(row) => ref
+      }).nextOption().map(Difference.Keys(keys.entity, _))
 
     private def tableDifference(table: EntityTable, state: CommittedState): Option[Difference] =
       val expected = rowsOf(state, table)

@@ -369,7 +369,7 @@ class EffectSettlementSpec extends CatsEffectSuite:
             events
           )
       }
-      rebooted <- Runtime.create(options(path)).use(_.state)
+      rebooted <- Runtime.create(options(path)).use(_.state.map(rowsInMemory))
     yield
       assertEquals(settled, Settlement.Settled(None))
       assert(effect.status.isSent, effect.status.toString)
@@ -456,7 +456,7 @@ class EffectSettlementSpec extends CatsEffectSuite:
           events <- EventStore.readAll(attempt.dbPath)
         yield (attempt.dbPath, settled, attempt.carrierAttempt, job, events)
       }
-      rebooted <- Runtime.create(options(path)).use(_.state)
+      rebooted <- Runtime.create(options(path)).use(_.state.map(rowsInMemory))
     yield
       assertEquals(settled, Settlement.Settled(None))
       assert(job.status.isSucceeded, job.status.toString)

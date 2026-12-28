@@ -77,6 +77,13 @@ private[read] final class SettledIndexedRows(
   def referencing(field: String, target: Ref): List[(Ref, EntityInstance)] =
     letThrough(rows.referencing(field, target))
 
+  def mayDifferFrom(other: Map[Ref, EntityInstance]): Option[Set[Ref]] = None
+
+  def absent(refs: Set[Ref]): Set[Ref] = refs.filterNot(contains)
+
+  def foundBy[K](lookup: RowLookup[K], key: K): List[(Ref, EntityInstance)] =
+    letThrough(rows.foundBy(lookup, key))
+
   def newestFirst: Option[Iterator[(Ref, EntityInstance)]] =
     rows.newestFirst.map(_.filter(isLetThrough(_, _)))
 

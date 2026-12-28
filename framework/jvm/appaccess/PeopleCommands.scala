@@ -234,15 +234,16 @@ final class ReconcileAccessHandler(settings: AppAccessSettings)
   ): Either[OperationError, List[EventDraft]] =
     Right(
       AccessReconciliation
-        .atBoot(AppPeople.everyone, settings.policy.entry, now)
+        .atBoot(AppPeople.awaitingApproval, settings.policy.entry, now)
         .flatMap(AppPeople.drafts(_, Set.empty).drafts)
     )
 
 object AppAccessBoot:
   def reconcile(runtime: Runtime[IO, ?, ?, ?], settings: AppAccessSettings, at: Instant): IO[Unit] =
     runtime.currentDb.flatMap { currentDb =>
-      val people = AppPeople.everyone(using currentDb)
-      val isPending = AccessReconciliation.atBoot(people, settings.policy.entry, at).nonEmpty
+      val isPending = AccessReconciliation
+        .atBoot(AppPeople.awaitingApproval(using currentDb), settings.policy.entry, at)
+        .nonEmpty
       IO.whenA(isPending)(
         runtime
           .invokeByName(

@@ -90,7 +90,15 @@ class SettledIndexedRowsSpec extends CatsEffectSuite:
   private def wholeAnswers(db: RawDb) =
     val notes = TypedDb.detached[Schema](db).notes
     val stored = db(note.name)
-    (notes.all, notes.count, stored.size, stored.isEmpty, stored.toMap, stored.removed(refOf(1)))
+    (
+      notes.all,
+      notes.count,
+      stored.size,
+      stored.isEmpty,
+      stored.toMap,
+      stored.removed(refOf(1)),
+      EntityRows.differing(stored, rows).toSet
+    )
 
   test("settled rows of a table answer every read as the readable rows in memory do"):
     val readable: RawDb = Map(note.name -> rows.filter((_, row) => row("text") == "open".asJson))

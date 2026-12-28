@@ -144,6 +144,51 @@ class PersonAccessSpec extends FunSuite:
     assertEquals(AppPeople.access(sam), expected)
     assertEquals(AppPeople.everyone, List(expected))
 
+  test("the managers an actor sees are the Active holders of a role that manages people"):
+    def userWith(name: String, roles: PermissionScope*) = User(
+      RefTo(s"user-$name"),
+      Instant.ofEpochMilli(1L),
+      Instant.ofEpochMilli(1L),
+      Email.unsafe(s"$name@example.com"),
+      true,
+      PermissionScopes(roles.toSet)
+    )
+    val steward = userWith("ana", owner)
+    val people =
+      List(
+        steward,
+        userWith("ben", lead),
+        userWith("cleo", lead, owner),
+        userWith("dan", member),
+        userWith("eve")
+      )
+    val withoutMembership = userWith("finn", owner)
+    val users = TestDb.of[EmptyTuple]((withoutMembership :: people).map(row(_))*).rawDb
+    given db: TypedDb[Any] = TypedDb.detached[Any](
+      people.foldLeft(users)((rows, user) => withActiveMember(rows, user.email))
+    )
+    def managersUnder(authorities: (PermissionScope, ManagementReach)*): Set[String] =
+      val policy = AccessPolicy(
+        EntryPolicy.InviteOnly,
+        ApprovalAuthority.Undeclared,
+        authorities.toList.map((role, reach) =>
+          PeopleAuthority(role, PeopleGrants.none.copy(management = reach))
+        )
+      )
+      val managers = AppPeople.actor(steward, policy).managers
+      assertEquals(managers, ManagerRoster.of(AppPeople.everyone, policy))
+      managers.holders.map(_.value.takeWhile(_ != '@'))
+    import ManagementReach.{Everyone, Nobody, WithinAssignableRoles}
+    assertEquals(managersUnder(), Set.empty[String])
+    assertEquals(managersUnder(owner -> Nobody), Set.empty[String])
+    assertEquals(managersUnder(owner -> Everyone), Set("ana", "cleo"))
+    assertEquals(managersUnder(owner -> Nobody, owner -> Everyone), Set("ana", "cleo"))
+    assertEquals(managersUnder(lead -> WithinAssignableRoles, owner -> Nobody), Set("ben", "cleo"))
+    assertEquals(
+      managersUnder(lead -> WithinAssignableRoles, owner -> Everyone),
+      Set("ana", "ben", "cleo")
+    )
+
   test("AppPeople.everyone lists users, members and applicants once, by email"):
     val bob = Email.unsafe("bob@example.com")
     val cleo = Email.unsafe("cleo@example.com")

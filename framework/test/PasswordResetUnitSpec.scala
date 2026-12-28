@@ -171,7 +171,7 @@ class PasswordResetUnitSpec extends CatsEffectSuite:
       migrations = List(SeededAccounts),
       startJobWorker = false
     )
-    Runtime.create(opts).use(_.state).map { rawDb =>
+    Runtime.create(opts).use(_.state.map(rowsInMemory)).map { rawDb =>
       given db: TypedDb[Any] = TypedDb.detached[Any](rawDb)
       def idOf(email: Email): RefTo[User] =
         Users.findByEmail(email).map(_.id).getOrElse(fail(s"no user ${email.value}"))

@@ -3,7 +3,7 @@ package marcel.read
 import marcel.core.*
 import marcel.write.{EntityTimestamps, ReverseRefIndex}
 
-import io.circe.{Decoder, Json}
+import io.circe.Json
 
 import java.time.Instant
 import scala.util.Try
@@ -92,6 +92,46 @@ private[marcel] object EntityRows:
         .filter((_, row) => row.get(field).flatMap(_.asString).exists(id => targets(Ref(id))))
         .toList
 
+  /** The refs that have a row in only one of two versions, or not the same row in both. Each row is
+    * compared as the iterator goes on.
+    */
+  def differing(
+      version: Map[Ref, EntityInstance],
+      other: Map[Ref, EntityInstance]
+  ): Iterator[Ref] =
+    val suspects = version match
+      case indexed: IndexedRows => indexed.mayDifferFrom(other)
+      case _ => None
+    suspects
+      .getOrElse(version.keySet ++ other.keySet)
+      .iterator
+      .filter(ref => version.get(ref) != other.get(ref))
+
+  def absent(rows: Map[Ref, EntityInstance], refs: Set[Ref]): Set[Ref] = current(rows) match
+    case indexed: IndexedRows => indexed.absent(refs)
+    case inMemory => refs.filterNot(inMemory.contains)
+
+  /** The rows that `key` finds, by ref. */
+  def foundBy[K](
+      rows: Map[Ref, EntityInstance],
+      lookup: RowLookup[K],
+      key: K
+  ): List[(Ref, EntityInstance)] =
+    current(rows) match
+      case indexed: IndexedRows => indexed.foundBy(lookup, key)
+      case inMemory =>
+        inMemory.view
+          .filter((_, row) => lookup.isFoundBy(row, key))
+          .toList
+          .sortBy(_._1)(using refOrder)
+
+  def recordsFoundBy[A, K](
+      definition: EntityDef[A],
+      rows: Map[Ref, EntityInstance],
+      lookup: RowLookup[K],
+      key: K
+  ): List[EntityRecord[A]] = decodeSorted(definition, foundBy(rows, lookup, key))
+
   /** Every row that holds `values` in the fields of `key`, and perhaps others: the caller tests
     * each one.
     */
@@ -147,27 +187,29 @@ private[marcel] object EntityRows:
       definition: EntityDef[A],
       rows: Iterable[(Ref, EntityInstance)]
   ): List[EntityRecord[A]] =
-    given Decoder[A] = definition.decoder
     rows.toList
       .map { case (ref, inst) => (ref, inst, EntityTimestamps.decodeOrThrow(inst)) }
       .sortBy { case (ref, _, timestamps) =>
         (timestamps.createdAt.getOrElse(Instant.EPOCH), ref.value)
       }
       .flatMap { case (ref, inst, timestamps) =>
-        decodeInstance(inst) match
-          case Right(v) =>
-            Some(
-              EntityRecord(
-                ref,
-                v,
-                createdAt = timestamps.createdAt.getOrElse(Instant.EPOCH),
-                updatedAt = timestamps.updatedAt.getOrElse(Instant.EPOCH)
-              )
-            )
-          case Left(failure) =>
-            QueryDiagnostics.report(
-              s"Db.all[${definition.name.value}]: decode failed for ref=${ref.value}: " +
-                failure.toString
-            )
-            None
+        decoded(definition, ref, inst).map(v =>
+          EntityRecord(
+            ref,
+            v,
+            createdAt = timestamps.createdAt.getOrElse(Instant.EPOCH),
+            updatedAt = timestamps.updatedAt.getOrElse(Instant.EPOCH)
+          )
+        )
       }
+
+  /** None, and a report, for a row that does not decode. */
+  def decoded[A](definition: EntityDef[A], ref: Ref, row: EntityInstance): Option[A] =
+    decodeInstance(row)(using definition.decoder) match
+      case Right(value) => Some(value)
+      case Left(failure) =>
+        QueryDiagnostics.report(
+          s"Db.all[${definition.name.value}]: decode failed for ref=${ref.value}: " +
+            failure.toString
+        )
+        None

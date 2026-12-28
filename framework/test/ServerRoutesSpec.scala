@@ -2476,7 +2476,7 @@ class ServerRoutesSpec extends CatsEffectSuite:
           val job = state.trackedJobs.all.find(_.id.value == jobId).get
           assert(job.status.isInstanceOf[JobStatus.Cancelled], s"expected cancelled, got $job")
       }
-      replayed <- Runtime.create(opts.copy(adminJobsEnabled = true)).use(_.state)
+      replayed <- Runtime.create(opts.copy(adminJobsEnabled = true)).use(_.state.map(rowsInMemory))
     yield assert(
       replayed.trackedJobs.all.exists(_.status.isInstanceOf[JobStatus.Cancelled]),
       s"cancel event should replay from $logPath"
@@ -2841,7 +2841,7 @@ class ServerRoutesSpec extends CatsEffectSuite:
       }
       reboot <- Runtime
         .create(opts.copy(adminJobsEnabled = true, startJobWorker = false))
-        .use(_.state)
+        .use(_.state.map(rowsInMemory))
         .attempt
     yield assert(reboot.isRight, reboot.left.toOption.map(_.getMessage).getOrElse(""))
   }
@@ -2906,7 +2906,10 @@ class ServerRoutesSpec extends CatsEffectSuite:
           assert(effect.status.isInstanceOf[EffectStatus.Failed], effect.status.toString)
           assertEquals(events.count(_.isInstanceOf[Event.JobRequested]), 1)
       }
-      reboot <- Runtime.create(opts.copy(startJobWorker = false)).use(_.state).attempt
+      reboot <- Runtime
+        .create(opts.copy(startJobWorker = false))
+        .use(_.state.map(rowsInMemory))
+        .attempt
     yield assert(reboot.isRight, reboot.left.toOption.map(_.getMessage).getOrElse(""))
   }
 
@@ -2960,7 +2963,7 @@ class ServerRoutesSpec extends CatsEffectSuite:
             assert(retried.exists(_ != originalId.value), s"expected new job id, got $json")
             retried.get
       }
-      replayed <- Runtime.create(opts.copy(adminJobsEnabled = true)).use(_.state)
+      replayed <- Runtime.create(opts.copy(adminJobsEnabled = true)).use(_.state.map(rowsInMemory))
     yield
       val jobs = replayed.trackedJobs.all
       assertEquals(jobs.size, 2)

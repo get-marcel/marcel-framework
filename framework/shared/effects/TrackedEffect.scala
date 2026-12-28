@@ -95,6 +95,22 @@ case class TrackedEffect(
       unknownAttempt
     case _ => None
 
+  private[marcel] def recordErrors: List[String] =
+    val keyError = deliveryMode match
+      case EffectDeliveryMode.ProviderIdempotent =>
+        Option.unless(providerIdempotencyKey.contains(id.value))(
+          s"ProviderIdempotent requires providerIdempotencyKey='${id.value}'"
+        )
+      case EffectDeliveryMode.AtMostOnce =>
+        Option.when(providerIdempotencyKey.isDefined)(
+          "AtMostOnce must not carry a provider idempotency key"
+        )
+    keyError.toList ++ attempts.zipWithIndex.collect {
+      case (attempt, index) if attempt.attemptNumber != index + 1 =>
+        s"effect attempts must be contiguous; position ${index + 1} carries " +
+          s"${attempt.attemptNumber}"
+    }
+
   private[marcel] def executionErrors: List[String] =
     val openCarrierAttempts = attempts.filter(_.outcome.isEmpty).map(_.carrierAttempt)
     val reconcilingErrors = List(

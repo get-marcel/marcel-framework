@@ -205,13 +205,14 @@ private[marcel] final class OwnedJobAttempt(
     if entity != EntityName("trackedJob") || !allowOwnHeartbeat then sameRows
     else
       (before, current) match
-        case (Some(left), Some(right)) if left.keySet == right.keySet =>
-          left.forall { case (ref, beforeRow) =>
-            right.get(ref).exists { currentRow =>
-              if ref != job.id.toRef then beforeRow eq currentRow
-              else ownHeartbeatEquivalent(beforeRow, currentRow, expectedLeaseUntil)
-            }
-          }
+        case (Some(left), Some(right)) =>
+          val ownRef = job.id.toRef
+          val isOwnRowEquivalent = (left.get(ownRef), right.get(ownRef)) match
+            case (Some(beforeRow), Some(currentRow)) =>
+              ownHeartbeatEquivalent(beforeRow, currentRow, expectedLeaseUntil)
+            case (None, None) => true
+            case _ => false
+          isOwnRowEquivalent && EntityRows.differing(left, right).forall(_ == ownRef)
         case (None, None) => true
         case _ => false
 

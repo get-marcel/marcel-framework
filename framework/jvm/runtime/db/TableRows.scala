@@ -1,7 +1,7 @@
 package marcel.runtime.db
 
 import marcel.core.*
-import marcel.read.{GroupedRows, IndexedRows, RowCondition, RowGrouping, refOrder}
+import marcel.read.*
 import marcel.values.DateTimeInterval
 
 import io.circe.Json
@@ -133,6 +133,30 @@ private[marcel] final class TableRows private (
 
   def holding(key: UniqueKey, values: List[Json]): List[(Ref, EntityInstance)] =
     selected(_.holding(key, values))(_ => true)
+
+  def mayDifferFrom(other: Map[Ref, EntityInstance]): Option[Set[Ref]] = other match
+    case version: TableRows if version.source eq source => Some(changedBetween(version))
+    case _ => None
+
+  @tailrec private def changedBetween(other: TableRows): Set[Ref] =
+    val (nearest, _, changes) = link.distance(HashMap.empty)
+    val (otherNearest, _, otherChanges) = other.link.distance(HashMap.empty)
+    // Changes tell the versions apart only when they start from one version.
+    if nearest eq otherNearest then
+      (changes.keySet ++ otherChanges.keySet).filterNot(ref =>
+        changes.get(ref).exists(row => otherChanges.get(ref).contains(row))
+      )
+    else changedBetween(other)
+
+  def absent(refs: Set[Ref]): Set[Ref] =
+    inTable { (snapshot, changes) =>
+      val (changed, unchanged) = refs.partition(changes.contains)
+      changed.filter(changes(_).isEmpty) ++ (unchanged -- snapshot.present(unchanged))
+    }
+
+  def foundBy[K](lookup: RowLookup[K], key: K): List[(Ref, EntityInstance)] =
+    val keys = source.table.keyTableOf(lookup)
+    selected(_.foundBy(keys, lookup.textOf(key)))(lookup.isFoundBy(_, key))
 
   def undecoded: List[(Ref, EntityInstance)] =
     selected(_.undecoded)(!source.table.decodes(_))

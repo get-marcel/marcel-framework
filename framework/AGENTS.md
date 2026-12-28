@@ -249,11 +249,22 @@ Application state has one canonical logical source: the append-only event histor
   tables, so that a boot from the tables equals a full replay.
   A failed write stops the writer. A runtime without S3 and with a short log compares its tables
   with the log on close, and clears them and fails when they differ.
-- **Rows out of memory:** an app entity's rows in a runtime's `RawDb` are a `TableRows`, which
-  reads its table and holds in memory only what differs from it. `StoredEntities` picks these
-  entities; framework and `@ephemeral` ones stay in memory. A version reads the same for as long as
+- **Rows out of memory:** a durable entity's rows in a runtime's `RawDb`, the framework's entities
+  included, are a `TableRows`, which reads its table and holds in memory only what differs from it.
+  `@ephemeral` rows, rows of entities removed from the schema and the job worker's queue of
+  unfinished jobs stay in memory. A version reads the same for as long as
   something holds it, but only while its runtime is open. Visiting every row reads the whole table:
   look rows up by ref, or through `EntityRows`, which alone decides between an index and a scan.
+  Each read decodes a row anew, so `eq` tells nothing about two rows: `EntityRows.differing` finds
+  what changed between two versions. A runtime's `RawDb` has an entry for each durable entity, even
+  one without rows.
+- **Finding framework rows:** a `RowLookup` names the keys that each row of a framework entity is
+  found by, such as `TrackedJobKey.Pending`, and a `KeyTable` holds them. Jobs, effects and users
+  only grow in number, so what runs at each commit, request or boot finds them by key or ref. Reading
+  them all is for screens that list them all. Pending jobs can be many too, as a temporal rule keeps
+  one for each live row: a search for the pending ones of a type, group or row has a key of its own
+  (`PendingAnd`). A row that does not decode is found by every key. An entity has one lookup, listed
+  in `EntityTables`; a search of its table by any other one throws.
 - **Newest rows:** the table of an `@unbounded` entity has an index by creation time, so `latest(n)`
   reads rows from the newest on until it has `n` that the person may read. The fewer rows a person
   may read, the more it goes through.

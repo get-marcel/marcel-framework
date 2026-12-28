@@ -1,7 +1,7 @@
 package marcel.runtime.db
 
 import marcel.core.*
-import marcel.read.{RowCondition, RowGrouping, StoredScalar}
+import marcel.read.{RowCondition, RowGrouping, RowLookup, StoredScalar}
 import marcel.values.DateTimeInterval
 
 import io.circe.Json
@@ -20,6 +20,15 @@ private[marcel] final class EntityTableReader(table: EntityTable, reads: TableRe
   def isReference(field: String): Boolean = table.isReference(field)
 
   def columnsOf[A](grouping: RowGrouping[A]): Option[GroupColumns[A]] = table.columnsOf(grouping)
+
+  def keyTableOf(lookup: RowLookup[?]): KeyTable =
+    table.keys
+      .filter(_.lookup eq lookup)
+      .getOrElse(
+        throw IllegalArgumentException(
+          s"no table holds the keys of this ${lookup.entity.value} lookup"
+        )
+      )
 
   def recencyColumn: Option[String] = table.recencyColumn
 
@@ -99,6 +108,22 @@ private[marcel] object EntityTableReader:
         RowQuery(
           s"$selectRows WHERE ${EntityTable.quoted(table.uniqueColumn(key))} = ?",
           List(StoredScalar.Text(EntityTable.uniqueValue(values)))
+        )
+      )
+
+    def present(refs: Set[Ref]): List[Ref] =
+      select(
+        RowQuery(
+          s"SELECT $ref $from WHERE $ref IN (SELECT value FROM json_each(?))",
+          List(StoredScalar.Text(refs.map(_.value).asJson.noSpaces))
+        )
+      )(row => Ref(row.getString(1)))
+
+    def foundBy(keys: KeyTable, key: String): List[(Ref, EntityInstance)] =
+      rows(
+        RowQuery(
+          s"$selectRows WHERE $ref IN (${keys.selectRefs})",
+          List(StoredScalar.Text(key), StoredScalar.Text(KeyTable.AnyKey))
         )
       )
 

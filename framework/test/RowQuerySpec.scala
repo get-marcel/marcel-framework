@@ -106,7 +106,7 @@ class RowQuerySpec extends FunSuite:
   )
 
   private def selected(connection: Connection, filter: RowFilter[Task]): List[String] =
-    val query = RowQuery.select(EntityTable(task, Nil), RowFilter.condition(filter))
+    val query = RowQuery.select(EntityTable(task, Nil, None), RowFilter.condition(filter))
     Using.resource(connection.prepareStatement(query.sql)) { statement =>
       query.parameters.zipWithIndex.foreach { (parameter, index) =>
         parameter match
@@ -552,7 +552,10 @@ class RowQuerySpec extends FunSuite:
 
   test("values reach SQLite as parameters, never as SQL text"):
     val query =
-      RowQuery.select(EntityTable(task, Nil), RowFilter.condition[Task](_.title == "x' OR 1=1 --"))
+      RowQuery.select(
+        EntityTable(task, Nil, None),
+        RowFilter.condition[Task](_.title == "x' OR 1=1 --")
+      )
     assert(!query.sql.contains("OR 1=1"), query.sql)
     assertEquals(query.parameters, List(StoredScalar.Text("x' OR 1=1 --")))
 
@@ -573,7 +576,10 @@ class RowQuerySpec extends FunSuite:
 
   database.test("an equality test uses the index of its field"): connection =>
     val query =
-      RowQuery.select(EntityTable(task, Nil), RowFilter.condition[Task](_.ownerId.contains(owner)))
+      RowQuery.select(
+        EntityTable(task, Nil, None),
+        RowFilter.condition[Task](_.ownerId.contains(owner))
+      )
     val plan = Using.resource(connection.prepareStatement(s"EXPLAIN QUERY PLAN ${query.sql}")):
       statement =>
         statement.setString(1, owner.value)

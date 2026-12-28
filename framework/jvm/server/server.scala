@@ -304,7 +304,7 @@ object MarcelServer:
       db: RawDb,
       jobId: String
   ): AdminJobCancellationDecision =
-    findTrackedJob(db, jobId) match
+    Carrier.jobRow(db, RefTo(jobId)) match
       case None => AdminJobCancellationDecision.Rejected(AdminJobCancellation.NotFound)
       case Some(job) if EffectJob.isEffectJobType(job.jobType) =>
         AdminJobCancellationDecision.Rejected(AdminJobCancellation.EffectJobProtected)
@@ -330,7 +330,7 @@ object MarcelServer:
       beforeWriterFence: IO[Unit] = IO.unit
   ): IO[AdminJobCancellation] =
     runtime.state.flatMap { before =>
-      findTrackedJob(before, jobId) match
+      Carrier.jobRow(before, RefTo(jobId)) match
         case None => IO.pure(AdminJobCancellation.NotFound)
         case Some(job) =>
           beforeWriterFence *> CatsRef
@@ -366,7 +366,7 @@ object MarcelServer:
       db: RawDb,
       jobId: String
   ): AdminJobRetryDecision =
-    findTrackedJob(db, jobId) match
+    Carrier.jobRow(db, RefTo(jobId)) match
       case None => AdminJobRetryDecision.Rejected(AdminJobRetry.NotFound)
       case Some(job) if EffectJob.isEffectJobType(job.jobType) =>
         AdminJobRetryDecision.Rejected(AdminJobRetry.EffectJobProtected)
@@ -386,7 +386,7 @@ object MarcelServer:
       beforeWriterFence: IO[Unit] = IO.unit
   ): IO[AdminJobRetry] =
     runtime.state.flatMap { before =>
-      findTrackedJob(before, jobId) match
+      Carrier.jobRow(before, RefTo(jobId)) match
         case None => IO.pure(AdminJobRetry.NotFound)
         case Some(initialJob) =>
           beforeWriterFence *> runtime
@@ -510,12 +510,10 @@ object MarcelServer:
       case JobStatus.Cancelled(_, _) => "Cancelled"
 
   private def activeCronRows(schema: SchemaDoc, db: RawDb): List[CronDebugRow] =
-    val cronJobsByKey = db.trackedJobs.all
-      .filter(job => job.jobType == BuiltInJobTypes.CronExecution && job.groupKey.nonEmpty)
-      .groupBy(_.groupKey)
+    val cronJobs = db.trackedJobs.ofType(BuiltInJobTypes.CronExecution)
 
     schema.crons.map { cron =>
-      val jobs = cronJobsByKey.getOrElse(cron.key, Nil)
+      val jobs = cronJobs.forGroup(cron.key).all
       val activeJobOpt = jobs
         .filterNot(_.status.isTerminal)
         .sortBy(job => (job.runAt, job.updatedAt))(using
@@ -552,8 +550,9 @@ object MarcelServer:
     )
 
   private def appEventRows(db: RawDb): List[AppEventDebugRow] =
-    db.trackedJobs.all
-      .filter(_.jobType == BuiltInJobTypes.EventHandling)
+    db.trackedJobs
+      .ofType(BuiltInJobTypes.EventHandling)
+      .all
       .flatMap { job =>
         summon[Decoder[marcel.jobs.EventHandling]]
           .decodeJson(job.payload)
@@ -588,9 +587,6 @@ object MarcelServer:
           case JobStatus.Cancelled(reason, _) => Some(reason)
           case _ => None
       }
-
-  private def findTrackedJob(db: RawDb, id: String): Option[TrackedJob] =
-    db.trackedJobs.all.find(_.id.value == id)
 
   private def trackedEffects(db: RawDb): List[TrackedEffect] =
     db.getOrElse(EntityName("trackedEffect"), Map.empty).values.toList.flatMap { row =>
@@ -941,7 +937,7 @@ object MarcelServer:
 
   private def nextWake(runtime: Runtime[IO, ?, ?, ?]): IO[NextWakeResponse] =
     runtime.state.flatMap { db =>
-      val status = marcel.jobs.JobScheduling.supervisorStatus(db.trackedJobs.all)
+      val status = marcel.jobs.JobScheduling.supervisorStatus(db.trackedJobs.pending)
       MarcelLog
         .line(
           runtime.name,

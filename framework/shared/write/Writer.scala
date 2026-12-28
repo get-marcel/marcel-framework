@@ -49,19 +49,6 @@ object Writer:
       gate: WriteRowGate = WriteRowGate.system,
       registry: ScopeRegistry[Any] = ScopeRegistry.empty
   ): Either[List[WriterError], Unit] =
-    val accessEntities = Set(
-      MarcelEntity.of[User].name,
-      MarcelEntity.of[AppMembership].name,
-      MarcelEntity.of[AccessApplication].name
-    )
-    val touchesAccess = events.exists {
-      case Event.EntityCreated(_, entity, _, _, _) =>
-        accessEntities.contains(entity)
-      case Event.FieldUpdated(_, entity, _, _, _, _) =>
-        accessEntities.contains(entity)
-      case Event.EntityDeleted(_, entity, _, _) => accessEntities.contains(entity)
-      case _ => false
-    }
     val submittedErrors = trackedEffectUpdateErrors(defs, events, allowSystemEntities)
     lazy val factErrors = transitionFactErrors(defs, state.rawDb, events)
     if submittedErrors.nonEmpty then Left(submittedErrors)
@@ -76,17 +63,10 @@ object Writer:
           }
         }
         .flatMap { completed =>
-          val accessErrors =
-            if touchesAccess then
-              AccessIdentity.registeredEmailErrors(completed) ++
-                AccessIdentity.batchReassignmentErrors(state, completed)
-            else Nil
-          val carrierErrors =
-            Carrier.batchErrors(
-              state.rawDb,
-              completed.rawDb,
-              events.flatMap(Projection.changedRows)
-            )
+          val changed = events.flatMap(Projection.changedRows)
+          val accessErrors = AccessIdentity.registeredEmailErrors(completed, changed) ++
+            AccessIdentity.batchReassignmentErrors(state, completed, changed)
+          val carrierErrors = Carrier.batchErrors(state.rawDb, completed.rawDb, changed)
           accessErrors.map(WriterError.ValidationFailed.apply) ++ carrierErrors match
             case Nil => Right(())
             case errors => Left(errors)

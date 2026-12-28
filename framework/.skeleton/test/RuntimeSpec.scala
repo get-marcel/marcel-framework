@@ -23,7 +23,9 @@ class RuntimeSpec extends CatsEffectSuite:
   )
 
   rt.test("empty db on boot"): runtime =>
-    runtime.currentDb.map(db => assertEquals(db.rawDb.size, 0))
+    runtime.currentDb.map(db =>
+      assertEquals(db.rawDb.filter((_, rows) => rows.nonEmpty).keySet, Set.empty[EntityName])
+    )
 
   rt.test("snapshot - empty cursor on boot"): runtime =>
     runtime.snapshot.map { case (_, cursor) => assertEquals(cursor, EventId("")) }

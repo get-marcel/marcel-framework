@@ -1349,8 +1349,12 @@ object Runtime:
       scopeRegistry: ScopeRegistry[?],
       db: RawDb
   ): IO[Unit] =
-    val users = db.getOrElse(EntityName("user"), Map.empty)
-    val (decodeFailures, orphanLines) = users.toList.partitionMap { case (ref, row) =>
+    val users = EntityRows.foundBy(
+      db.rowsOf(MarcelEntity.of[User]),
+      UserKey.lookup,
+      UserKey.HoldingAnyScope
+    )
+    val (decodeFailures, orphanLines) = users.partitionMap { case (ref, row) =>
       row.get("scopes") match
         case None => Right(Nil)
         case Some(json) =>
@@ -2351,7 +2355,7 @@ object Runtime:
                                   WallClock.now.map { now =>
                                     val nextWake =
                                       marcel.jobs.JobScheduling.stopWakeAt(
-                                        state.rows.trackedJobs.all
+                                        state.rows.trackedJobs.pending
                                       )
                                     val imminentAt =
                                       EpochMillis.plusSaturating(now, imminentHorizon)
@@ -4211,23 +4215,22 @@ object Runtime:
       case event => List(event)
     }
 
-  private def dropDuplicatePublicCronDrafts(drafts: List[EventDraft], db: RawDb): List[EventDraft] =
-    val activeGroups = db.trackedJobs.all.collect {
-      case job
-          if job.jobType == BuiltInJobTypes.CronExecution && job.groupKey.nonEmpty &&
-            !job.status.isTerminal =>
-        job.groupKey
-    }.toSet
+  private def activeCronJobs(db: RawDb): List[TrackedJob] =
+    db.trackedJobs.ofType(BuiltInJobTypes.CronExecution).pending.filter(_.groupKey.nonEmpty)
 
-    if activeGroups.isEmpty then drafts
-    else
-      drafts.filterNot {
-        case EventDraft.CronScheduled(_, _, _, _, groupKey, _) if activeGroups(groupKey) =>
-          true
-        case EventDraft.CronScheduledAfter(_, _, _, _, groupKey, _) if activeGroups(groupKey) =>
-          true
-        case _ => false
-      }
+  private def dropDuplicatePublicCronDrafts(drafts: List[EventDraft], db: RawDb): List[EventDraft] =
+    drafts.filterNot {
+      case EventDraft.CronScheduled(_, _, _, _, groupKey, _) => hasActiveCron(db, groupKey)
+      case EventDraft.CronScheduledAfter(_, _, _, _, groupKey, _) => hasActiveCron(db, groupKey)
+      case _ => false
+    }
+
+  private def hasActiveCron(db: RawDb, groupKey: String): Boolean =
+    groupKey.nonEmpty && db.trackedJobs
+      .ofType(BuiltInJobTypes.CronExecution)
+      .forGroup(groupKey)
+      .pending
+      .nonEmpty
 
   private def validateAppCronKeys(crons: List[marcel.jobs.AppCron]): IO[Unit] =
     val duplicates = crons.groupBy(_.key).collect { case (key, rows) if rows.size > 1 => key }
@@ -4314,11 +4317,7 @@ object Runtime:
       // clock: a runtime booted on an injected clock arms its crons on that clock's time.
       now <- transactionNow(transactionClock)
       activeRuns <- IO.fromEither(
-        rows.trackedJobs.all
-          .filter(job =>
-            job.jobType == BuiltInJobTypes.CronExecution && job.groupKey.nonEmpty &&
-              !job.status.isTerminal
-          )
+        activeCronJobs(rows)
           .traverse(job => job.payload.as[CronExecution].map(AppCronPlan.ActiveRun(job, _)))
       )
       plan = AppCronPlan.of(crons, activeRuns, now)
@@ -4481,7 +4480,7 @@ object Runtime:
             // these rows are stamped into the same log the app's own commits share.
             now <- transactionNow(transactionClock)
             desired = TemporalRules.desired(rules, rows, None)
-            jobs = rows.trackedJobs.all.filter(_.jobType == BuiltInJobTypes.TemporalRuleExecution)
+            jobs = rows.trackedJobs.ofType(BuiltInJobTypes.TemporalRuleExecution).all
             diffed = TemporalRules.diff(desired, jobs)
             (toSchedule, toCancel) = diffed
             out <-
@@ -4562,16 +4561,14 @@ object Runtime:
     def log(msg: String): IO[Unit] = MarcelLog.line(appName, msg)
     val rows = state.rows
 
-    val activeJobsByEffect = rows.trackedJobs.all
+    val activeJobsByEffect = rows.trackedJobs.pending
       .flatMap(job => Carrier.carriedBy(job).map(_ -> job.id))
       .groupMap(_._1)(_._2)
 
-    val openEffects = rows
-      .getOrElse(EntityName("trackedEffect"), Map.empty)
-      .values
-      .toList
-      .flatMap(inst => TrackedEffectCodec.decodeFromMap(inst).toOption)
-      .filter(effect => registeredEffectTypes(effect.effectType) && !effect.status.isTerminal)
+    val openEffects = TrackedEffectKey
+      .effectsIn(TrackedEffectKey.rowsOf(rows), TrackedEffectKey.Pending)
+      .flatMap(_._2.toOption)
+      .filter(effect => registeredEffectTypes(effect.effectType))
 
     val needsReconciliation = openEffects.filterNot(effect =>
       Carrier
@@ -4685,15 +4682,12 @@ object Runtime:
       db: RawDb,
       effectHandlers: Map[String, EffectHandler[?, ?, ?, ?]]
   ): List[String] =
-    db
-      .getOrElse(EntityName("trackedEffect"), Map.empty)
-      .toList
-      .sortBy(_._1.value)
-      .flatMap { case (ref, raw) =>
-        TrackedEffectCodec.decodeFromMap(raw) match
+    TrackedEffectKey
+      .effectsIn(TrackedEffectKey.rowsOf(db), TrackedEffectKey.Pending)
+      .flatMap { (ref, decoded) =>
+        decoded match
           case Left(err) =>
             List(s"TrackedEffect '${ref.value}' is malformed: ${err.getMessage}")
-          case Right(effect) if effect.status.isTerminal => Nil
           case Right(effect) =>
             effectHandlers.get(effect.effectType) match
               case None =>
@@ -4724,11 +4718,9 @@ object Runtime:
     * boot checks it after the repair pass.
     */
   private[marcel] def validateCarriers(db: RawDb): Either[String, Unit] =
-    val linkErrors = db
-      .getOrElse(EntityName("trackedEffect"), Map.empty)
-      .values
-      .toList
-      .flatMap(inst => TrackedEffectCodec.decodeFromMap(inst).toOption)
+    val linkErrors = TrackedEffectKey
+      .effectsIn(TrackedEffectKey.rowsOf(db), TrackedEffectKey.Flawed)
+      .flatMap(_._2.toOption)
       .sortBy(_.id.value)
       .flatMap(effect =>
         effect.executionErrors.map(error => s"${effect.id.value}/${effect.effectType}: $error")
@@ -4741,11 +4733,9 @@ object Runtime:
     )
 
   private def duplicateEffectExecutionErrors(db: RawDb): List[String] =
-    db
-      .getOrElse(EntityName("trackedJob"), Map.empty)
-      .toList
-      .sortBy(_._1.value)
-      .flatMap { case (_, raw) => TrackedJobCodec.decodeFromMap(raw).toOption }
+    TrackedJobKey
+      .jobsIn(db, TrackedJobKey.Pending)
+      .flatMap(_._2.toOption)
       .flatMap(job => Carrier.carriedBy(job).map(_ -> job.id))
       .groupMap(_._1)(_._2)
       .toList
@@ -4763,15 +4753,12 @@ object Runtime:
       jobHandlers: Map[String, JobHandler[?, EPorts, ?]],
       eventHandlers: Map[String, EventHandler[?, EPorts, ?]]
   ): List[String] =
-    db
-      .getOrElse(EntityName("trackedJob"), Map.empty)
-      .toList
-      .sortBy(_._1.value)
-      .flatMap { case (ref, raw) =>
-        TrackedJobCodec.decodeFromMap(raw) match
+    TrackedJobKey
+      .jobsIn(db, TrackedJobKey.Pending)
+      .flatMap { (ref, decoded) =>
+        decoded match
           case Left(err) =>
             List(s"TrackedJob '${ref.value}' is malformed: ${err.getMessage}")
-          case Right(job) if job.status.isTerminal => Nil
           case Right(job) =>
             jobHandlers.get(job.jobType) match
               case None =>
@@ -4920,50 +4907,34 @@ object Runtime:
       db: RawDb,
       declaredModes: Map[String, EffectDeliveryMode]
   ): Either[String, Unit] =
-    val ports = db
-      .getOrElse(EntityName("trackedEffect"), Map.empty)
-      .values
-      .toList
-      .traverse(TrackedEffectCodec.decodeFromMap)
+    val inOtherMode = declaredModes.toList.flatMap((effectType, current) =>
+      EffectDeliveryMode.values.toList
+        .filterNot(_ == current)
+        .map(TrackedEffectKey.OfType(effectType, _))
+    )
+    val suspects = TrackedEffectKey
+      .effectsIn(
+        TrackedEffectKey.rowsOf(db),
+        TrackedEffectKey.Flawed :: TrackedEffectKey.Pending :: inOtherMode*
+      )
+      .traverse(_._2)
       .left
       .map(err => s"tracked effect contract validation could not decode a row: ${err.getMessage}")
 
-    ports.flatMap { rows =>
-      val errors = rows.flatMap { effect =>
-        val keyErrors = effect.deliveryMode match
-          case EffectDeliveryMode.ProviderIdempotent =>
-            if effect.providerIdempotencyKey.contains(effect.id.value) then Nil
-            else
-              List(
-                s"${effect.id.value}/${effect.effectType}: ProviderIdempotent requires " +
-                  s"providerIdempotencyKey='${effect.id.value}'"
-              )
-          case EffectDeliveryMode.AtMostOnce =>
-            if effect.providerIdempotencyKey.isEmpty then Nil
-            else
-              List(
-                s"${effect.id.value}/${effect.effectType}: AtMostOnce must not carry a provider " +
-                  "idempotency key"
-              )
+    suspects.flatMap { effects =>
+      val errors = effects.flatMap { effect =>
         val registrationErrors = declaredModes.get(effect.effectType) match
           case None if !effect.status.isTerminal =>
-            List(
-              s"${effect.id.value}/${effect.effectType}: active tracked effect has no registered handler"
-            )
-          case None => Nil
+            List("active tracked effect has no registered handler")
           case Some(current) if current != effect.deliveryMode =>
             List(
-              s"${effect.id.value}/${effect.effectType}: persisted delivery mode " +
-                s"${effect.deliveryMode} differs from current metadata $current; use a new " +
-                "effect wire type instead of changing historical delivery semantics"
+              s"persisted delivery mode ${effect.deliveryMode} differs from current metadata " +
+                s"$current; use a new effect wire type instead of changing historical delivery " +
+                "semantics"
             )
-          case Some(_) => Nil
-        val sequenceErrors = effect.attempts.zipWithIndex.collect {
-          case (attempt, index) if attempt.attemptNumber != index + 1 =>
-            s"${effect.id.value}/${effect.effectType}: effect attempts must be contiguous; " +
-              s"position ${index + 1} carries ${attempt.attemptNumber}"
-        }
-        keyErrors ++ registrationErrors ++ sequenceErrors
+          case Some(_) | None => Nil
+        (registrationErrors ++ effect.recordErrors)
+          .map(error => s"${effect.id.value}/${effect.effectType}: $error")
       }
       Either.cond(
         errors.isEmpty,

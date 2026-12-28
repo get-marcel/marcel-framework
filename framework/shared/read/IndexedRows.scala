@@ -20,6 +20,17 @@ private[marcel] trait IndexedRows extends Map[Ref, EntityInstance]:
   /** The rows whose reference `field` points at `target`. */
   def referencing(field: String, target: Ref): List[(Ref, EntityInstance)]
 
+  /** Every ref whose row is not the same in `other`, and perhaps others: the caller compares the
+    * rows of each one. `None` when only a visit of every row can tell.
+    */
+  def mayDifferFrom(other: Map[Ref, EntityInstance]): Option[Set[Ref]]
+
+  /** Those of `refs` that no row has. */
+  def absent(refs: Set[Ref]): Set[Ref]
+
+  /** The rows that `key` finds. Throws when no index holds the keys of `lookup`. */
+  def foundBy[K](lookup: RowLookup[K], key: K): List[(Ref, EntityInstance)]
+
   /** The rows in [[latestWindowOrder]], read as the iterator goes on; `None` when no index holds
     * that order.
     */

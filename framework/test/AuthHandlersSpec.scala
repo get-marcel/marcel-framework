@@ -95,7 +95,7 @@ class AuthHandlersSpec extends CatsEffectSuite:
             RegisterUserHandler,
             RegisterUserCommand(email = Email.unsafe("alice@x.com"), hashedPassword = "fake-hash"),
             clientReqId = ClientReqId("rid-1")
-          ).product(rt.state)
+          ).product(rt.state.map(rowsInMemory))
         }
     yield
       val createdUsers = events.collect {
@@ -256,7 +256,7 @@ class AuthHandlersSpec extends CatsEffectSuite:
               subjectId = "google-sub-1"
             ),
             clientReqId = ClientReqId("rid-1")
-          ) *> rt.state
+          ) *> rt.state.map(rowsInMemory)
         }
     yield
       val user = onlyRow(finalState, userEntity)
@@ -304,7 +304,7 @@ class AuthHandlersSpec extends CatsEffectSuite:
             _ <- rt.invoke(oauthHandler, gh, clientReqId = ClientReqId("rid-2"))
             // Repeat the github link — must be a no-op (no duplicate identity, no new user).
             _ <- rt.invoke(oauthHandler, gh, clientReqId = ClientReqId("rid-3"))
-            db <- rt.state
+            db <- rt.state.map(rowsInMemory)
           yield db
         }
     yield
@@ -421,7 +421,7 @@ class AuthHandlersSpec extends CatsEffectSuite:
               ),
               clientReqId = ClientReqId("rid-2")
             )
-            db <- rt.state
+            db <- rt.state.map(rowsInMemory)
           yield db
         }
     yield
@@ -470,7 +470,7 @@ class AuthHandlersSpec extends CatsEffectSuite:
               ),
               clientReqId = ClientReqId("rid-2")
             )
-            db <- rt.state
+            db <- rt.state.map(rowsInMemory)
           yield db
         }
     yield
@@ -539,7 +539,7 @@ class AuthHandlersSpec extends CatsEffectSuite:
               claimByScopes = true
             ),
             clientReqId = ClientReqId("rid-1")
-          ) *> rt.state
+          ) *> rt.state.map(rowsInMemory)
         }
     yield
       val users = finalState.getOrElse(userEntity, Map.empty)
@@ -578,7 +578,7 @@ class AuthHandlersSpec extends CatsEffectSuite:
             )
             withoutHash <- claim(rt, None, "rid-2")
             withOwnHash <- claim(rt, Some("stranger-hash"), "rid-3")
-            db <- rt.state
+            db <- rt.state.map(rowsInMemory)
           yield (List(withoutHash, withOwnHash), db)
         }
     yield
@@ -620,7 +620,7 @@ class AuthHandlersSpec extends CatsEffectSuite:
               claimByScopes = true
             ),
             clientReqId = ClientReqId("rid-2")
-          ) *> rt.state
+          ) *> rt.state.map(rowsInMemory)
         }
     yield
       assertEquals(

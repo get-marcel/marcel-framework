@@ -88,6 +88,20 @@ class TrackedEffectQuerySpec extends FunSuite:
     assertEquals(syncs.size, 1)
     assertEquals(syncs.head.value.account, alice)
 
+  test("pending keeps to the effect type and the row asked for"):
+    val alice = RefTo[Account]("acc-alice")
+    val bob = RefTo[Account]("acc-bob")
+    val state = project(
+      List(
+        enqueue("te-1", 100L, WelcomeMailRequested(alice, "pt-BR")),
+        enqueue("te-2", 200L, CrmSyncRequested(alice)),
+        enqueue("te-3", 300L, WelcomeMailRequested(bob, "en-US"))
+      )
+    )
+    val mails = state.trackedEffects[WelcomeMailRequested]
+    assertEquals(mails.pending.map(_.id.value), List("te-1", "te-3"))
+    assertEquals(mails.forEntity(bob).pending.map(_.id.value), List("te-3"))
+
   // forEntity narrows by context ref
 
   test("forEntity narrows to TrackedEffects whose context contains the ref"):

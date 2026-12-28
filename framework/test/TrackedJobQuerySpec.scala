@@ -144,14 +144,38 @@ class TrackedJobQuerySpec extends FunSuite:
     assertEquals(query.failed.map(_.id.value), List("failed"))
     assertEquals(query.cancelled.map(_.id.value), List("cancelled"))
 
+  test("pending keeps to the group, the type and the row asked for"):
+    val user = Ref("user-1")
+    val state = project(
+      List(
+        request("job-1", 100L, "Email", 1000L, context = List(user), groupKey = "daily"),
+        request("job-2", 200L, "Report", 1000L, context = List(user), groupKey = "daily"),
+        request("job-3", 300L, "Email", 1000L, context = List(Ref("other")), groupKey = "other"),
+        request("job-4", 400L, "Email", 1000L, context = List(user), groupKey = "daily"),
+        Event.JobCancelled(
+          env(500L, "job-4-cancelled"),
+          RefTo[TrackedJob]("job-4"),
+          "operator",
+          Instant.ofEpochMilli(500L)
+        )
+      )
+    )
+    def pendingIn(query: TrackedJobQuery) = query.pending.map(_.id.value)
+    assertEquals(pendingIn(state.trackedJobs.forGroup("daily")), List("job-1", "job-2"))
+    assertEquals(pendingIn(state.trackedJobs.forEntity(user)), List("job-1", "job-2"))
+    assertEquals(pendingIn(state.trackedJobs.ofType("Email")), List("job-1", "job-3"))
+
+  test("jobs are searched by a row first, then by group, and by type last"):
+    import TrackedJobKey.*
+    val criteria = List[Criterion](About(Ref("a")), InGroup("daily"), OfType("Email"))
+    val searches = criteria.tails.map(_.toSet).toList
+    assertEquals(searches.map(narrowest), criteria.map(Some(_)) :+ None)
+    assertEquals(searches.map(narrowestPending), criteria.map(PendingAnd(_)) :+ Pending)
+
   test("trackedJobs also works on TypedDb"):
     val state = project(List(request("job-1", 100L, "Email", runAt = 1000L)))
     val typed = TypedDb.detached[Any](state)
     assertEquals(typed.trackedJobs.latest.map(_.id.value), Some("job-1"))
-
-  // temporalJobsFor — the raw prefilter the runtime uses to find the temporal-rule
-  // wakeups attached to a set of rows. It filters on the RAW instance before
-  // decoding, so both halves of the filter need their own coverage.
 
   private val temporal = BuiltInJobTypes.TemporalRuleExecution
 

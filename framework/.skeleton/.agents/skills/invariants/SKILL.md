@@ -131,6 +131,57 @@ Wire-up (the skeleton already has both):
 - `jvm/AppMain.scala`: `override val invariants: InvariantSet = AppInvariants`
 - `js/App.scala`: `val invariants: InvariantSet = AppInvariants`
 
+## Limits that depend on the current time
+
+"At most 3 unexpired vouchers per person" cannot be a `count` with
+`Instant.now()` in `.where`. Pick one:
+
+- **The row has a status that says it ended.** A temporal rule sets the
+  status at the deadline (`temporal-rules` skill), and the invariant
+  counts `.where(_.status == VoucherStatus.Active)`. The slot frees
+  when that job runs, moments after the deadline.
+- **The limit must follow the exact instant, or no status exists.**
+  Declare a `WriteConstraint` in `jvm/` and compare with `ctx.instant`,
+  the transaction's own time. It runs on the server only, for each new
+  write that `verbs` names, a migration's included. Boot never runs it
+  on the rows already saved:
+
+<!-- compile-check -->
+```scala
+import marcel.i18n.Message
+
+case class Voucher(
+    id: RefTo[Voucher],
+    createdAt: Instant,
+    updatedAt: Instant,
+    holderId: RefTo[User],
+    expiresAt: Instant
+) extends Entity[Voucher] derives MarcelCodec, MarcelEntity:
+  def holder(using db: Db): Option[User] = holderId.resolve
+
+object VoucherWriteConstraints:
+  val all: WriteConstraintSet = WriteConstraintSet(
+    WriteConstraint.on[Voucher](
+      ruleId = "three-unexpired-vouchers-per-person",
+      code = RuleErrors.TooManyVouchers,
+      verbs = Set(MutationVerb.Create, MutationVerb.Update)
+    ) { ctx =>
+      val isOverLimit = ctx.touchedAfter[Voucher]().exists { voucher =>
+        ctx.after
+          .view[Voucher]
+          .count(row =>
+            (row.holderId == voucher.holderId) && row.expiresAt.isAfter(ctx.instant)
+          ) > 3
+      }
+      WriteConstraint.rejectWhen(isOverLimit)(Message(Copy.tooManyVouchers))
+    }
+  )
+```
+
+Register it from `AppMain.writeConstraints` (`db-aggregates` skill). Two
+bookings of one resource at the same time need no clock: use
+`noOverlap`.
+
 ## Semantics worth knowing
 
 - **Post-batch evaluation.** The check runs on the state AFTER the
@@ -140,9 +191,9 @@ Wire-up (the skeleton already has both):
 - **A row's group, amount and range come from the row alone.** The
   runtime keeps what the group key, `of`, `.where` and `.range` return
   beside the saved row and calls them again only when the row changes.
-  None of them may read the clock or anything else outside the row. A
-  deadline that frees a slot is a status the row gets from a temporal
-  rule.
+  None of them may read the clock or anything else outside the row. For
+  a limit on what is still open now, see "Limits that depend on the
+  current time".
 - **`Option` group keys**: rows where the key is `None` don't
   participate (same convention as `@uniqueKeys` nulls).
 - **Ref-keyed groups re-check automatically when the parent changes.**

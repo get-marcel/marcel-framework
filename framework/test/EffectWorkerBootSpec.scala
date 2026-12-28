@@ -513,7 +513,7 @@ class EffectWorkerBootSpec extends CatsEffectSuite:
   ): IO[RawDb] =
     runtime.state.flatMap { state =>
       val status = lostEffectRow(state).status
-      if isReached(status) then IO.pure(state)
+      if isReached(status) then IO(rowsInMemory(state))
       else if remaining <= 0 then IO.raiseError(new RuntimeException(s"stuck at $status"))
       else IO.sleep(20.millis) *> awaitStatus(runtime, isReached, remaining - 1)
     }
@@ -553,7 +553,7 @@ class EffectWorkerBootSpec extends CatsEffectSuite:
       assertEquals(jobStatuses(rebooted), statuses)
 
   private def awaitParked(runtime: Runtime[IO, ?, ?, ?]): IO[RawDb] =
-    awaitStatus(runtime, _.isInstanceOf[EffectStatus.NeedsManualReconciliation]).map(rowsInMemory)
+    awaitStatus(runtime, _.isInstanceOf[EffectStatus.NeedsManualReconciliation])
 
   private def recoveredBy(effect: TrackedEffect): Option[CarrierAttempt] =
     effect.attempts.head.outcome.collect { case unknown: AttemptOutcome.OutcomeUnknown =>
@@ -745,7 +745,7 @@ class EffectWorkerBootSpec extends CatsEffectSuite:
         .fold(error => fail(error.toString), identity)
     def awaitRefiredSent(runtime: Runtime[IO, ?, ?, ?], remaining: Int = 250): IO[RawDb] =
       runtime.state.flatMap { state =>
-        if refiredEffect(state).status.isSent then IO.pure(state)
+        if refiredEffect(state).status.isSent then IO(rowsInMemory(state))
         else if remaining <= 0 then IO.raiseError(new RuntimeException("refire never sent"))
         else IO.sleep(20.millis) *> awaitRefiredSent(runtime, remaining - 1)
       }
