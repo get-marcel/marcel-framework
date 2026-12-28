@@ -161,42 +161,47 @@ object DependencyPath:
       else kept ++ (matching(beforeRows) -- kept).filterNot(afterRows.contains)
 
 final class ReadRule[S, AuthContext, A] private[marcel] (
-    val access: AccessRule[S, AuthContext, A, Any],
+    private val accessWith: TargetVerdicts => AccessRule[S, AuthContext, A, Any],
     val dependencies: List[DependencyPath[A]],
     val dependsOnAuthContext: Boolean,
     /** One-line human description for the boot-time effective-visibility report and
       * `/__marcel/schema`. Predicate-built rules render their AST; framework presets carry their
       * name; opaque rules say so out loud.
       */
-    val rendered: String = "opaque access rule",
-    // The check of `access`, for a caller that checks many rows of one state.
-    sharedCheck: Option[ReadRule.SharedCheck[S, AuthContext, A]] = None
+    val rendered: String
 ):
+  val access: AccessRule[S, AuthContext, A, Any] =
+    val reachability = accessWith(TargetVerdicts())
+    new AccessRule(
+      // Its callers may keep the rule, so no verdict outlives one check.
+      (row, ctx) => accessWith(TargetVerdicts()).check(row, ctx),
+      reachability.anonReachable,
+      reachability.authReachable
+    )
+
   val allows: (A, AccessCtx[S, AuthContext]) => Boolean = access.allows
 
-  private[marcel] val allowsWith: ReadRule.SharedCheck[S, AuthContext, A] =
-    sharedCheck.getOrElse((row, ctx, _) => allows(row, ctx))
+  /** `allows`, for a caller that checks many rows of one state. */
+  private[marcel] def allowsWith(
+      row: A,
+      ctx: AccessCtx[S, AuthContext],
+      verdicts: TargetVerdicts
+  ): Boolean = accessWith(verdicts).allows(row, ctx)
 
   def and(other: ReadRule[S, AuthContext, A]): ReadRule[S, AuthContext, A] =
     new ReadRule(
-      access.and(other.access),
+      verdicts => accessWith(verdicts).and(other.accessWith(verdicts)),
       dependencies ++ other.dependencies,
       dependsOnAuthContext || other.dependsOnAuthContext,
-      s"$rendered AND ${other.rendered}",
-      Some((row, ctx, verdicts) =>
-        allowsWith(row, ctx, verdicts) && other.allowsWith(row, ctx, verdicts)
-      )
+      s"$rendered AND ${other.rendered}"
     )
 
   def or(other: ReadRule[S, AuthContext, A]): ReadRule[S, AuthContext, A] =
     new ReadRule(
-      access.or(other.access),
+      verdicts => accessWith(verdicts).or(other.accessWith(verdicts)),
       dependencies ++ other.dependencies,
       dependsOnAuthContext || other.dependsOnAuthContext,
-      s"($rendered OR ${other.rendered})",
-      Some((row, ctx, verdicts) =>
-        allowsWith(row, ctx, verdicts) || other.allowsWith(row, ctx, verdicts)
-      )
+      s"($rendered OR ${other.rendered})"
     )
 
   def invalidatedBy[B](
@@ -213,11 +218,10 @@ final class ReadRule[S, AuthContext, A] private[marcel] (
       refsOf: A => Iterable[Ref]
   )(using target: EntityDef[B]): ReadRule[S, AuthContext, A] =
     new ReadRule(
-      access,
+      accessWith,
       dependencies :+ DependencyPath.direct[A](target.name, refsOf),
       dependsOnAuthContext,
-      rendered,
-      sharedCheck
+      rendered
     )
 
 /** Explicit invalidation declaration for `ReadRule.unsafeOpaque`. The opaque lambda is a black box,
@@ -247,16 +251,13 @@ object Invalidation:
     new Invalidation(List(DependencyPath.direct(target.name, refsOf)))
 
 object ReadRule:
-  private[marcel] type SharedCheck[S, AuthContext, A] =
-    (A, AccessCtx[S, AuthContext], TargetVerdicts) => Boolean
-
   def fromAccess[S, AuthContext, A](
       access: AccessRule[S, AuthContext, A, Any],
       dependencies: List[DependencyPath[A]] = Nil,
       dependsOnAuthContext: Boolean = true,
       rendered: String = "opaque access rule"
   ): ReadRule[S, AuthContext, A] =
-    new ReadRule(access, dependencies, dependsOnAuthContext, rendered)
+    new ReadRule(_ => access, dependencies, dependsOnAuthContext, rendered)
 
   /** UNSAFE — full-power escape hatch for visibility logic the `ReadPredicate` AST cannot express.
     * The lambda may read anything (including `ctx.db`), which means *you* now own the staleness
@@ -279,7 +280,7 @@ object ReadRule:
     val invalidationDesc =
       if invalidation.paths.isEmpty then "self-row only"
       else s"invalidated by: ${invalidation.paths.map(_.target.value).distinct.mkString(", ")}"
-    new ReadRule(
+    fromAccess(
       AccessRule.when(f),
       invalidation.paths,
       dependsOnAuthContext,
@@ -294,23 +295,22 @@ object ReadRule:
       pred: ReadPredicate[S, AuthContext, A]
   ): ReadRule[S, AuthContext, A] =
     new ReadRule(
-      AccessRule.when((row, ctx) => ReadPredicate.eval(pred, row, ctx, TargetVerdicts())),
+      verdicts => AccessRule.when(ReadPredicate.eval(pred, _, _, verdicts)),
       ReadPredicate.dependencies(pred),
       ReadPredicate.usesAuth(pred),
-      ReadPredicate.render(pred),
-      Some(ReadPredicate.eval(pred, _, _, _))
+      ReadPredicate.render(pred)
     )
 
   def public[S, AuthContext, A]: ReadRule[S, AuthContext, A] =
-    new ReadRule(AccessRule.public, Nil, dependsOnAuthContext = false, rendered = "public")
+    fromAccess(AccessRule.public, Nil, dependsOnAuthContext = false, rendered = "public")
 
   def hidden[S, AuthContext, A]: ReadRule[S, AuthContext, A] =
-    new ReadRule(AccessRule.deny(), Nil, dependsOnAuthContext = false, rendered = "hidden")
+    fromAccess(AccessRule.deny(), Nil, dependsOnAuthContext = false, rendered = "hidden")
 
   // Both verdicts are fixed for a given actor (logged-in? / actor.id == row.userOf?) and never read
   // the precomputed AuthContext, so they don't need re-evaluation when only the AuthContext changes.
   def authenticated[S, AuthContext, A]: ReadRule[S, AuthContext, A] =
-    new ReadRule(
+    fromAccess(
       AccessRule.authenticated,
       Nil,
       dependsOnAuthContext = false,
@@ -389,6 +389,14 @@ final case class ReadRules[S, AuthContext] private[marcel] (
       case None =>
         if allowUnlisted then "VISIBLE TO EVERYONE (unlisted, fail-open policy)"
         else "hidden (unlisted)"
+
+  def visible(
+      entity: EntityName,
+      row: EntityInstance,
+      ctx: AccessCtx[S, AuthContext],
+      defs: Map[EntityName, EntityDef[?]]
+  ): Boolean =
+    visible(entity, row, ctx, defs, TargetVerdicts())
 
   private[marcel] def visible(
       entity: EntityName,
@@ -472,10 +480,9 @@ trait ReadPolicy[S]:
       access: AccessCtx[S, AuthContext],
       defs: Map[EntityName, EntityDef[?]]
   ): ViewerRows[AuthContext] =
-    // An app may build its rules anew on each call.
-    val readRules = rules
     ViewerRows(access.db.rawDb, AuthorizedViewer.of(access.actor, access.authContext)) { () =>
-      val verdicts = TargetVerdicts()
+      // An app may build its rules anew on each call, and sessions keep ViewerRows.
+      val (readRules, verdicts) = (rules, TargetVerdicts())
       readRules.visible(_, _, access, defs, verdicts)
     }
 
@@ -502,7 +509,8 @@ trait ReadPolicy[S]:
   ): Set[RowKey] =
     val typedDb = db.as[S]
     val access = AccessCtx(actorUser(actor, typedDb), typedDb, authContext)
-    keys.filter(rowsReadableBy(access, defs).contains)
+    val reading = rowsReadableBy(access, defs).reading
+    keys.filter(reading.row(_).isDefined)
 
   /** `ref`'s history at `db` as `actor` may see it there. `Pending` passes through. Otherwise
     * `Absent` unless the read rule allows the last version (the current row, or the row as
@@ -613,7 +621,7 @@ trait ReadPolicy[S]:
     val rowsAfter = viewerRows(actor, commit.afterDb, defs)
     val candidates = candidateRows(touchedRefs(commit.events), commit.before, commit.after, defs)
     val (readingBefore, readingAfter) = (rowsBefore.reading, rowsAfter.reading)
-    // The commit left these rows as they were, so one read of each serves both sides.
+    // The commit left these rows alone, so one read serves both sides.
     val recheckedRows =
       for
         entity <- entitiesToRecheck(
@@ -647,7 +655,6 @@ trait ReadPolicy[S]:
       gained = changed.collect { case (key, None, Some(_)) => key }.toSet
     )
 
-  /** The entities whose untouched rows may read differently for `after` than for `before`. */
   private def entitiesToRecheck(
       before: AuthorizedViewer[AuthContext],
       after: AuthorizedViewer[AuthContext],

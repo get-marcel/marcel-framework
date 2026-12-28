@@ -404,7 +404,9 @@ class CommandPatchVisibilitySpec extends ScalaCheckSuite:
         assertEquals(readable.refsOf(entity).toSet, rows.keySet)
         assertEquals(
           readable.newest(entity, count),
-          EntityRows.newestFirst(rows).take(count).toList
+          rows.toList
+            .sortBy((ref, row) => (readCreatedAt(row), ref))(using latestWindowOrder)
+            .take(count)
         )
       }
       assertEquals(readable.ofEntities(_ == taskName), whole.filter((name, _) => name == taskName))

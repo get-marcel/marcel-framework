@@ -1,43 +1,58 @@
-package marcel.policy
+package marcel.read
 
 import marcel.core.{EntityDef, EntityInstance, EntityRecord, Ref, UniqueKey}
-import marcel.read.{EntityRows, GroupedRows, IndexedRows, RowCondition, RowGrouping}
 
 import io.circe.Json
 
-import scala.collection.immutable.AbstractMap
-import scala.collection.mutable
+import scala.collection.immutable.{AbstractMap, HashMap}
 
 /** The rows that `isReadable` lets through. A row is checked when first found and keeps that
   * verdict. A read of every row settles them all, and holds the readable ones in memory.
   */
-private[policy] final class SettledIndexedRows(
+private[read] final class SettledIndexedRows(
     rows: IndexedRows,
     isReadable: EntityInstance => Boolean
 ) extends AbstractMap[Ref, EntityInstance]
     with IndexedRows:
-  // Both change under the lock of this object, as reads may race.
-  private val verdicts = mutable.HashMap.empty[Ref, Boolean]
-  private var settled = Option.empty[Map[Ref, EntityInstance]]
+  import SettledIndexedRows.Progress
+
+  // Mutable, as verdicts come with the reads; locked, as reads may race.
+  private var progress: Progress = Progress.Checked(HashMap.empty)
+
+  /** The readable rows, once a read has settled them all. */
+  def settled: Option[Map[Ref, EntityInstance]] = synchronized {
+    progress match
+      case Progress.Whole(readable) => Some(readable)
+      case Progress.Checked(_) => None
+  }
 
   private def whole: Map[Ref, EntityInstance] = synchronized {
-    settled.getOrElse {
-      val readable =
-        rows.filter((ref, row) => verdicts.get(ref).fold(isReadable(row))(identity))
-      settled = Some(readable)
-      verdicts.clear()
-      readable
-    }
+    progress match
+      case Progress.Whole(readable) => readable
+      case Progress.Checked(verdicts) =>
+        val readable = rows.filter((ref, row) => verdicts.getOrElse(ref, isReadable(row)))
+        progress = Progress.Whole(readable)
+        readable
   }
 
   private def isLetThrough(ref: Ref, row: EntityInstance): Boolean = synchronized {
-    settled.fold(verdicts.getOrElseUpdate(ref, isReadable(row)))(_.contains(ref))
+    progress match
+      case Progress.Whole(readable) => readable.contains(ref)
+      case Progress.Checked(verdicts) =>
+        verdicts.getOrElse(
+          ref, {
+            val verdict = isReadable(row)
+            progress = Progress.Checked(verdicts.updated(ref, verdict))
+            verdict
+          }
+        )
   }
 
   private def letThrough(found: List[(Ref, EntityInstance)]): List[(Ref, EntityInstance)] =
     found.filter(isLetThrough(_, _))
 
-  def get(ref: Ref): Option[EntityInstance] = rows.get(ref).filter(isLetThrough(ref, _))
+  def get(ref: Ref): Option[EntityInstance] =
+    settled.fold(rows.get(ref).filter(isLetThrough(ref, _)))(_.get(ref))
 
   def iterator: Iterator[(Ref, EntityInstance)] = whole.iterator
 
@@ -76,3 +91,9 @@ private[policy] final class SettledIndexedRows(
   ): List[EntityRecord[A]] = EntityRows.all(definition, whole)
 
   def grouped[A](grouping: RowGrouping[A]): Option[GroupedRows[A]] = None
+
+private object SettledIndexedRows:
+  enum Progress:
+    /** The verdicts of the rows found so far. */
+    case Checked(verdicts: HashMap[Ref, Boolean])
+    case Whole(readable: Map[Ref, EntityInstance])

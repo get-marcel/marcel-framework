@@ -20,8 +20,8 @@ private[marcel] trait IndexedRows extends Map[Ref, EntityInstance]:
   /** The rows whose reference `field` points at `target`. */
   def referencing(field: String, target: Ref): List[(Ref, EntityInstance)]
 
-  /** The rows by descending creation time, then by ref, read as the iterator goes on; `None` when
-    * no index holds that order. Refs compare by code point, unlike in [[latestWindowOrder]].
+  /** The rows in [[latestWindowOrder]], read as the iterator goes on; `None` when no index holds
+    * that order.
     */
   def newestFirst: Option[Iterator[(Ref, EntityInstance)]]
 

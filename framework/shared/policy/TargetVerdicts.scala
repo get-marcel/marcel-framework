@@ -5,16 +5,15 @@ import marcel.core.Ref
 import java.util.IdentityHashMap
 import scala.collection.mutable
 
-/** What `viaRef` rules said of the rows they point at, for one thread that checks many rows of one
-  * state. Rows that share a target then read it once.
-  */
-final class TargetVerdicts private[marcel] ():
+/** The verdicts of `viaRef` targets in one pass over one state. Not thread-safe. */
+private[marcel] final class TargetVerdicts:
   import TargetVerdicts.*
 
+  // Mutable, as each row checked in a pass may add a verdict.
   private val verdictsOf =
     IdentityHashMap[ReadPredicate.ViaRef[?, ?, ?, ?], mutable.Map[Ref, Boolean]]()
 
-  private[marcel] def of(rule: ReadPredicate.ViaRef[?, ?, ?, ?], target: Ref)(
+  def of(rule: ReadPredicate.ViaRef[?, ?, ?, ?], target: Ref)(
       evaluate: => Boolean
   ): Boolean =
     val verdicts = verdictsOf.computeIfAbsent(rule, _ => mutable.HashMap.empty)
@@ -27,5 +26,5 @@ final class TargetVerdicts private[marcel] ():
     )
 
 private[marcel] object TargetVerdicts:
-  /** Per rule. Later targets are evaluated for each row. */
-  private[marcel] val MaxHeld = 10_000
+  /** Per rule; bounds the memory of one pass. */
+  val MaxHeld = 10_000

@@ -1,14 +1,12 @@
 package marcel.runtime.db
 
 import marcel.core.*
-import marcel.read.{GroupedRows, IndexedRows, RowCondition, RowGrouping}
+import marcel.read.{GroupedRows, IndexedRows, RowCondition, RowGrouping, refOrder}
 import marcel.values.DateTimeInterval
 
 import io.circe.Json
 
 import java.lang.ref.{ReferenceQueue, WeakReference}
-import java.nio.charset.StandardCharsets.UTF_8
-import java.util.Arrays
 import scala.annotation.tailrec
 import scala.collection.immutable.{AbstractMap, HashMap}
 import scala.util.Try
@@ -72,8 +70,11 @@ private[marcel] final class TableRows private (
       .map(_._1)
 
   def newestFirst: Option[Iterator[(Ref, EntityInstance)]] =
-    Option.when(source.table.keepsRecency) {
-      pages[(Long, Ref), (Long, EntityInstance)](_.newestPage(_, _), NewestRowsFirstRead)(
+    source.table.recencyColumn.map { recency =>
+      pages[(Long, Ref), (Long, EntityInstance)](
+        _.newestPage(recency, _, _),
+        NewestRowsFirstRead
+      )(
         row => EntityTable.recencyOf(row) -> row,
         { case (ref, (recency, _)) => recency -> ref }
       )(using Ordering.Tuple2(using Ordering.Long, refOrder))
@@ -82,9 +83,7 @@ private[marcel] final class TableRows private (
 
   override def keySet: Set[Ref] = keysIterator.toSet
 
-  /** The rows in the order of their keys, which is the order `readPage` gives. Each page has twice
-    * as many rows as the one before it, up to [[RowsPerPage]].
-    */
+  // readPage must return rows in the order of their keys.
   private def pages[K, A](
       readPage: (EntityTableReader.Snapshot, Option[K], Int) => List[(Ref, A)],
       firstPageSize: Int
@@ -282,10 +281,6 @@ private[marcel] object TableRows:
 
   // Decoded rows of a large table would take the memory the table saves.
   private val MaxDecodedRowsKept = 1_000
-
-  // SQLite orders text by its UTF-8 bytes.
-  private val refOrder: Ordering[Ref] = (left, right) =>
-    Arrays.compareUnsigned(left.value.getBytes(UTF_8), right.value.getBytes(UTF_8))
 
   private object EntityRow:
     def unapply(value: Any): Option[EntityInstance] = value match

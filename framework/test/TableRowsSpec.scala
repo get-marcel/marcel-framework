@@ -110,7 +110,7 @@ class TableRowsSpec extends CatsEffectSuite:
     assertEquals(refs.map(rows.get), refs.map(expected.get))
     assertEquals(
       EntityRows.newestFirst(rows).toList,
-      expected.toList.sortBy((ref, row) => (readCreatedAt(row), ref.value))(using latestWindowOrder)
+      expected.toList.sortBy((ref, row) => (readCreatedAt(row), ref))(using latestWindowOrder)
     )
     val stored: RawDb = Map(note.name -> rows)
     val inMemory: RawDb = Map(note.name -> expected)
@@ -474,9 +474,14 @@ class TableRowsSpec extends CatsEffectSuite:
       def rowAt(number: Int, createdAt: Json) =
         val (ref, row) = rowOf(Ref(f"note-$number%04d"), "text", None, None)
         ref -> row.updated(EntityRecord.CreatedAtField, createdAt)
+      val (surrogatePair, privateUse) = (Ref("note-\uD83D\uDE00"), Ref("note-\uE000"))
       // Many rows share each time, and the extremes keep their place.
       val rows = (0 until 1_200).map(i => rowAt(i, (i / 400).asJson)).toMap ++
-        List(rowAt(2_000, Long.MaxValue.asJson), rowAt(2_001, Long.MinValue.asJson))
+        List(rowAt(2_000, Long.MaxValue.asJson), rowAt(2_001, Long.MinValue.asJson)) ++
+        List(surrogatePair, privateUse).map(
+          rowOf(_, "text", None, None) match
+            case (ref, row) => ref -> row.updated(EntityRecord.CreatedAtField, 9.asJson)
+        )
       val first: RawDb = Map(note.name -> rows)
       val readCount = AtomicInteger()
       val countedReads = new TableReads:
@@ -489,11 +494,12 @@ class TableRowsSpec extends CatsEffectSuite:
         def refsOf(rows: Map[Ref, EntityInstance]) = EntityRows.newestFirst(rows).map(_._1)
         assertEquals(refsOf(stored).take(20).toList, refsOf(rows).take(20).toList)
         assertEquals(readCount.get, 1)
+        assertEquals(refsOf(stored).slice(1, 3).toList, List(privateUse, surrogatePair))
         val changes = List(rowAt(3, 2.asJson), rowAt(1_300, 1.asJson), rowAt(1_301, Json.Null))
         def changed(rows: Map[Ref, EntityInstance]) =
           changes.foldLeft(rows)(_ + _) - Ref("note-0800") - Ref("note-0100")
         assertEquals(refsOf(changed(stored)).toList, refsOf(changed(rows)).toList)
-        assertEquals(refsOf(changed(stored)).toList.size, 1_202)
+        assertEquals(refsOf(changed(stored)).toList.size, 1_204)
     }
 
   test("a unique key compares numbers by value, whatever their text"):

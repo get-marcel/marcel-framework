@@ -100,6 +100,7 @@ final class DependencyPath[A] private[marcel] (...):
 object DependencyPath:
   def direct[A](targetName: EntityName, refsOf: A => Iterable[Ref]): DependencyPath[A]
 final class ReadRule[S, AuthContext, A] private[marcel] (...):
+  val access: AccessRule[S, AuthContext, A, Any]
   val allows: (A, AccessCtx[S, AuthContext]) => Boolean
   def and(other: ReadRule[S, AuthContext, A]): ReadRule[S, AuthContext, A]
   def or(other: ReadRule[S, AuthContext, A]): ReadRule[S, AuthContext, A]
@@ -167,6 +168,12 @@ object ReadRuleEntry:
 final case class ReadRules[S, AuthContext] private[marcel] (...):
   def entry(entity: EntityName): Option[ReadRuleEntry[S, AuthContext, ?]]
   def describeVisibility(entity: EntityName): String
+  def visible(
+      entity: EntityName,
+      row: EntityInstance,
+      ctx: AccessCtx[S, AuthContext],
+      defs: Map[EntityName, EntityDef[?]]
+  ): Boolean
 object ReadRules:
   inline def exhaustive[S, AuthContext](
       inline entries: ReadRuleEntry[S, AuthContext, ?]*

@@ -376,22 +376,28 @@ class ReadPolicySpec extends FunSuite:
 
   test("rows that share a target evaluate its rule once in one read"):
     var checks = 0
-    // An app may build its rules anew on each call.
+    var rulesBuilt = 0
     object CountingTargets extends ReadPolicy[Schema]:
       type AuthContext = Boolean
       def buildAuthContext(actor: Option[User])(using db: TypedDb[Schema]): AuthContext =
         db.view[Org].find(orgA).isDefined
       def rules: ReadRules[Schema, AuthContext] =
+        rulesBuilt += 1
+        val ofReadableProject = ReadRule.fromPredicate(
+          ReadPredicate.viaRef[Schema, AuthContext, Task, Project](_.projectId)(
+            ReadPredicate.auth { (_, hasOrg) =>
+              checks += 1
+              hasOrg
+            }
+          )
+        )
         ReadRules.exhaustive[Schema, AuthContext](
           ReadRuleEntry.of[Schema, AuthContext, Org](ReadRule.hidden),
           ReadRuleEntry.of[Schema, AuthContext, Project](ReadRule.hidden),
           ReadRuleEntry.of[Schema, AuthContext, Task](
-            ReadPredicate.viaRef[Schema, AuthContext, Task, Project](_.projectId)(
-              ReadPredicate.auth { (_, hasOrg) =>
-                checks += 1
-                hasOrg
-              }
-            )
+            ReadRule.hidden
+              .or(ofReadableProject.and(ReadRule.public))
+              .invalidatedBy[Project](_.projectId)
           )
         )
     def checksOf[A](read: => A): (A, Int) =
@@ -409,14 +415,26 @@ class ReadPolicySpec extends FunSuite:
     val withOrg =
       withoutOrg.updated(orgEntity, Map(orgA.toRef -> row(orgA.toRef, "name" -> "A".asJson)))
     val expected = Set("t1", "t2", "t3").map(Ref(_))
+    val rows = CountingTargets.viewerRows(None, TypedDb.detached(withOrg), defs)
+    // Sessions keep these rows, so they build rules only for a read.
+    assertEquals(rulesBuilt, 0)
+    assertEquals(checksOf(rows.of(taskEntity).keySet), (expected, 2))
+    assertEquals(rulesBuilt, 1)
+    val taskKeys = withOrg(taskEntity).keySet.map(RowKey(taskEntity, _))
     assertEquals(
       checksOf(
-        CountingTargets.viewerRows(None, TypedDb.detached(withOrg), defs).of(taskEntity).keySet
+        CountingTargets.visibleKeys(
+          None,
+          TypedDb.detached(withOrg),
+          authContext = true,
+          taskKeys,
+          defs
+        )
       ),
-      (expected, 2)
+      (expected.map(RowKey(taskEntity, _)), 2)
     )
     val commit = Commit(List(orgCreated), withoutOrg, withOrg, EventId("a"), EventId("b"))
-    // Each of the two projects is checked for the state before the commit and for the one after.
+    // Two projects, each checked before and after the commit.
     assertEquals(
       checksOf(
         CountingTargets.patchForCommit(None, commit, defs).upserts.view.mapValues(_.keySet).toMap

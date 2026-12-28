@@ -36,7 +36,7 @@ private[marcel] final class EntityTable(definition: EntityDef[?], groupings: Lis
 
   private val groupColumns: List[GroupColumns[?]] = groupings.zipWithIndex.map(GroupColumns.of)
 
-  /** Where an entity read through `latest` keeps [[EntityTable.recencyOf]] each row. */
+  /** Only an entity read through `latest` has one. */
   val recencyColumn: Option[String] = Option.when(definition.unbounded)("_recency")
 
   val columns: List[String] =
@@ -165,7 +165,7 @@ private[marcel] object EntityTable:
 
   /** Lower for a row created later, over all 64 bits of milliseconds. */
   def recencyOf(instance: EntityInstance): Long =
-    // The reader of a row with an invalid timestamp refuses it.
+    // An invalid timestamp sorts as the epoch, like an absent one.
     val createdAt = EntityTimestamps.decode(instance).toOption.flatMap(_.createdAt)
     ~createdAt.getOrElse(Instant.EPOCH).toEpochMilli
 

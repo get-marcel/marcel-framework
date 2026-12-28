@@ -2,7 +2,7 @@ package marcel.policy
 
 import cats.Eval
 import marcel.core.{DbRows, EntityInstance, EntityName, RawDb, Ref}
-import marcel.read.{EntityRows, IndexedRows}
+import marcel.read.EntityRows
 import marcel.sync.AuthorizedViewer
 
 /** The rows of `committed` that `viewer`, resolved there, may read. */
@@ -18,7 +18,8 @@ private[marcel] final case class ViewerRows[+A] private[policy] (
 
   /** Whatever the entity of the row with this id. */
   def containsId(id: Ref): Boolean =
-    committed.keysIterator.exists(entity => contains(RowKey(entity, id)))
+    val rows = reading
+    committed.keysIterator.exists(entity => rows.row(RowKey(entity, id)).isDefined)
 
   /** The readable rows of `entity`, all in memory. */
   def of(entity: EntityName): Map[Ref, EntityInstance] =
@@ -46,12 +47,12 @@ private[marcel] final case class ViewerRows[+A] private[policy] (
       .toList
 
   def settled: SettledRows[A] =
-    val entities = committed.transform {
-      case (entity, indexed: IndexedRows) =>
+    val entities = committed.transform((entity, rows) =>
+      Eval.later {
         val isReadable = newRowCheck()
-        Eval.now(SettledIndexedRows(indexed, isReadable(entity, _)))
-      case (entity, _) => Eval.later(of(entity))
-    }
+        EntityRows.settling(rows)(isReadable(entity, _))
+      }
+    )
     SettledRows(RowsOnFirstRead(entities), viewer)
 
   def ofEntities(isWanted: EntityName => Boolean): DbRows =
@@ -61,14 +62,14 @@ private[marcel] final case class ViewerRows[+A] private[policy] (
       .filter((_, rows) => rows.nonEmpty)
       .toMap
 
-  /** For the reads of one thread that come together. */
+  /** Not thread-safe; drop it after one pass. */
   private[policy] def reading: Reading = Reading(committed, newRowCheck())
 
   private def rowsOf(entity: EntityName): Map[Ref, EntityInstance] =
     committed.getOrElse(entity, Map.empty)
 
 private[policy] object ViewerRows:
-  /** Whether a row may be read. It holds what it read for earlier rows, so drop it soon. */
+  /** Whether a row may be read. It holds the `viaRef` verdicts of the rows it has checked. */
   type RowCheck = (EntityName, EntityInstance) => Boolean
 
   final class Reading(committed: RawDb, val isReadable: RowCheck):
