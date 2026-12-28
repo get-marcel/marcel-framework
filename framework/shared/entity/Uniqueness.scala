@@ -2,6 +2,7 @@ package marcel.entity
 
 import marcel.core.*
 import marcel.forms.*
+import marcel.policy.RowKey
 import marcel.read.EntityRows
 import marcel.values.*
 import marcel.write.*
@@ -39,12 +40,59 @@ object Uniqueness:
       events: List[Event]
   ): Either[OperationError, Unit] =
     events
-      .foldLeft[Either[OperationError, RawDb]](Right(state)) { (accE, ev) =>
-        accE.flatMap { acc =>
-          checkEvent(defs, acc, ev).map(_ => Projection.applyEvent(acc, ev, defs))
-        }
+      .foldLeft[Either[OperationError, CheckedBatch]](
+        Right(CheckedBatch(state, state, Map.empty))
+      ) { (accE, ev) =>
+        accE.flatMap(checked => checkEvent(defs, checked, ev).map(_ => checked.advance(defs, ev)))
       }
       .map(_ => ())
+
+  // A ref found here may be stale, so its row must be tested in `currentState`.
+  private final case class CheckedBatch(
+      stateBeforeBatch: RawDb,
+      currentState: RawDb,
+      writtenRefs: Map[UniqueKeyValues, Set[Ref]]
+  ):
+    def row(entity: EntityName, ref: Ref): Option[EntityInstance] =
+      currentState.get(entity).flatMap(_.get(ref))
+
+    def holder(
+        ed: EntityDef[?],
+        key: UniqueKey,
+        values: List[Json],
+        exceptRef: Ref
+    ): Option[Ref] =
+      def holds(row: EntityInstance): Boolean = keyValues(ed, key, row).contains(values)
+      val olderRefs = EntityRows
+        .candidates(stateBeforeBatch.getOrElse(ed.name, Map.empty), key, values)
+        .iterator
+        .collect { case (ref, row) if holds(row) => ref }
+      (olderRefs ++ writtenRefs.getOrElse(UniqueKeyValues(ed.name, key, values), Set.empty))
+        .find(ref => ref != exceptRef && row(ed.name, ref).exists(holds))
+
+    def advance(defs: Map[EntityName, EntityDef[?]], event: Event): CheckedBatch =
+      val projected = copy(currentState = Projection.applyEvent(currentState, event, defs))
+      Projection.changedRows(event).foldLeft(projected)(_.withWritten(defs, _))
+
+    private def withWritten(
+        defs: Map[EntityName, EntityDef[?]],
+        written: RowKey
+    ): CheckedBatch =
+      val heldValues = for
+        ed <- defs.get(written.entity).toList
+        key <- ed.uniqueness
+        instance <- row(written.entity, written.ref)
+        values <- keyValues(ed, key, instance)
+      yield UniqueKeyValues(written.entity, key, values)
+      copy(writtenRefs = heldValues.foldLeft(writtenRefs) { (refs, held) =>
+        refs.updated(held, refs.getOrElse(held, Set.empty) + written.ref)
+      })
+
+  private final case class UniqueKeyValues(
+      entity: EntityName,
+      key: UniqueKey,
+      values: List[Json]
+  )
 
   /** Verify that `state` already satisfies every declared uniqueness constraint. Used at boot after
     * replay to catch newly-declared constraints that don't hold against historical data.
@@ -84,59 +132,31 @@ object Uniqueness:
 
   private def checkEvent(
       defs: Map[EntityName, EntityDef[?]],
-      state: RawDb,
+      checked: CheckedBatch,
       ev: Event
   ): Either[OperationError, Unit] = ev match
     case Event.EntityCreated(_, entity, ref, data, _) =>
-      defs.get(entity) match
-        case Some(ed) if ed.uniqueness.nonEmpty =>
-          checkInstance(ed, state, exceptRef = None, candidateRef = ref, candidate = data)
-        case _ => Right(())
+      defs.get(entity).fold(Right(()))(checkInstance(_, checked, ref, data))
 
     case Event.FieldUpdated(_, entity, ref, patch, _, _) =>
-      defs.get(entity) match
-        case Some(ed) if ed.uniqueness.nonEmpty =>
-          val existing = state.get(entity).flatMap(_.get(ref)).getOrElse(Map.empty[String, Json])
-          val merged = existing ++ patch
-          checkInstance(ed, state, exceptRef = Some(ref), candidateRef = ref, candidate = merged)
-        case _ => Right(())
+      defs.get(entity).filter(_.uniqueness.nonEmpty).fold(Right(())) { ed =>
+        checkInstance(ed, checked, ref, checked.row(entity, ref).getOrElse(Map.empty) ++ patch)
+      }
 
     case _ => Right(())
 
   private def checkInstance(
       ed: EntityDef[?],
-      state: RawDb,
-      exceptRef: Option[Ref],
+      checked: CheckedBatch,
       candidateRef: Ref,
-      candidate: Map[String, Json]
+      candidate: EntityInstance
   ): Either[OperationError, Unit] =
-    val instances = state.getOrElse(ed.name, Map.empty[Ref, Map[String, Json]])
-    ed.uniqueness.foldLeft[Either[OperationError, Unit]](Right(())) { (accE, key) =>
-      accE.flatMap(_ => checkKey(ed, key, instances, exceptRef, candidateRef, candidate))
-    }
-
-  private def checkKey(
-      ed: EntityDef[?],
-      key: UniqueKey,
-      instances: Map[Ref, Map[String, Json]],
-      exceptRef: Option[Ref],
-      candidateRef: Ref,
-      candidate: Map[String, Json]
-  ): Either[OperationError, Unit] =
-    keyValues(ed, key, candidate) match
-      case None => Right(())
-      case Some(candidateTuple) =>
-        val conflictRef: Option[Ref] =
-          EntityRows.candidates(instances, key, candidateTuple).collectFirst {
-            case (r, data)
-                if !exceptRef.contains(r)
-                  && r != candidateRef
-                  && keyValues(ed, key, data).contains(candidateTuple) =>
-              r
-          }
-        conflictRef match
-          case None => Right(())
-          case Some(other) => Left(conflict(ed.name, key, candidateTuple, other, None))
+    val conflicts = for
+      key <- ed.uniqueness.iterator
+      values <- keyValues(ed, key, candidate)
+      other <- checked.holder(ed, key, values, exceptRef = candidateRef)
+    yield conflict(ed.name, key, values, other, None)
+    conflicts.nextOption().toLeft(())
 
   private def conflict(
       entity: EntityName,
