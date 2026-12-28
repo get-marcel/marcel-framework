@@ -15,7 +15,7 @@ ENV MARCEL_PORT=8080 \
   MARCEL_DB_PATH=/data/app.db \
   MARCEL_FILE_STORAGE_ROOT=/data/files
 
-# Java refuses the cache unless the jar and both options match ENTRYPOINT's.
+# Must match ENTRYPOINT: jar, UseCompactObjectHeaders, enable-native-access.
 RUN training="$(mktemp -d)" \
   && { MARCEL_APP_NAME=startup-cache MARCEL_APP_PUBLIC_URL=http://localhost/ \
     MARCEL_AUTH_SECRET="$(head -c 32 /dev/urandom | base64)" \
@@ -33,12 +33,16 @@ USER marcel
 VOLUME /data
 EXPOSE 8080
 
-# exec: java receives SIGTERM and releases its S3 lease.
-# The cache is compressed because small hosts read their disk slowly.
+# PID 1 must handle SIGTERM: sh exits, and java releases its S3 lease.
 ENTRYPOINT ["sh", "-c", "\
-  gzip -dc /opt/marcel/startup.aot.gz >/tmp/startup.aot || rm -f /tmp/startup.aot; \
-  exec java \
-    -XX:AOTCache=/tmp/startup.aot \
+  trap 'exit 143' TERM; trap 'exit 130' INT; \
+  if error=$(gzip -dc /opt/marcel/startup.aot.gz 2>&1 >/tmp/startup.aot); then \
+    cache=-XX:AOTCache=/tmp/startup.aot; \
+  else \
+    cache=; rm -f /tmp/startup.aot; \
+    echo \"WARNING: no startup cache, so this app starts slower:\" $error >&2; \
+  fi; \
+  exec java $cache \
     -XX:MaxRAMPercentage=50 \
     -XX:+UseCompactObjectHeaders \
     --enable-native-access=ALL-UNNAMED \
