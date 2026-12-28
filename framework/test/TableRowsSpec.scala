@@ -7,6 +7,7 @@ import marcel.policy.DependencyPath
 import marcel.read.*
 import marcel.runtime.db.*
 import marcel.runtime.store.EventStore
+import marcel.values.DateTimeInterval
 
 import cats.effect.IO
 import cats.syntax.all.*
@@ -19,14 +20,51 @@ import java.sql.{Connection, DriverManager}
 import java.time.Instant
 import java.util.concurrent.atomic.AtomicInteger
 import scala.concurrent.duration.*
-import scala.util.{Random, Using}
+import scala.util.{Random, Success, Try, Using}
 
 class TableRowsSpec extends CatsEffectSuite:
   import TableRowsSpec.*
 
   private val note = MarcelEntity.of[Note]
-  private val tables =
-    EntityTables.of(marcel.entity.Schema.entitiesOf[Schema], Nil, Right(BuildFingerprint("test")))
+
+  private def emailOf(row: EntityInstance): Option[String] =
+    row("email").asString.map(email =>
+      if email.contains("Person3") then throw IllegalArgumentException("Person3") else email
+    )
+
+  private val emailLengths = RowGrouping.Measured(
+    note.name,
+    row => row.get("text").map(RowMembership(_, emailOf(row).map(_.length.toLong)))
+  )
+
+  private val emailPeriods = RowGrouping.Timed(
+    note.name,
+    row =>
+      row
+        .get("parentId")
+        .filterNot(_.isNull)
+        .map(RowMembership(_, emailOf(row).map(email => period(email.hashCode, Int.MaxValue + 1L))))
+  )
+
+  private val failsOnOneGroup = RowGrouping.Measured(
+    note.name,
+    row =>
+      if row("text") == "text-2".asJson && row("parentId") == "note-2é".asJson then
+        throw IllegalArgumentException("no group")
+      else Some(RowMembership(row("parentId"), Some(1)))
+  )
+
+  private def period(start: Long, end: Long): DateTimeInterval =
+    IntervalTestSupport.built(
+      DateTimeInterval.exclusive(Instant.ofEpochMilli(start), Instant.ofEpochMilli(end))
+    )
+
+  private val tables = EntityTables.of(
+    marcel.entity.Schema.entitiesOf[Schema],
+    Nil,
+    List(emailLengths, emailPeriods, failsOnOneGroup),
+    Right(BuildFingerprint("test"))
+  )
 
   private def rowOf(ref: Ref, text: String, email: Option[String], parent: Option[String]) =
     ref -> Map(
@@ -80,6 +118,7 @@ class TableRowsSpec extends CatsEffectSuite:
         sliceOf(db, "text-1", field = "text")
       )
     assertEquals(answers(stored), answers(inMemory))
+    assertGroupsAs(rows, expected)
     // The order of events in the log depends on it, whatever the table holds.
     assertEquals(
       EntityRows.referencing(rows, "parentId", Set(Ref("note-1é"))).map(_._1).toList,
@@ -109,6 +148,34 @@ class TableRowsSpec extends CatsEffectSuite:
         Uniqueness.validate(Map(note.name -> note), db, List(created)).isRight
       assertEquals(checked(stored), checked(inMemory))
     }
+
+  private def totals(
+      rows: Map[Ref, EntityInstance],
+      grouping: RowGrouping.Measured,
+      groups: Set[Json]
+  ): Map[Json, Try[Long]] =
+    EntityRows
+      .grouped(rows, grouping)
+      .contributions(groups)
+      .map((group, measures) => group -> measures.map(_.sum))
+
+  private def assertGroupsAs(rows: Map[Ref, EntityInstance], expected: Map[Ref, EntityInstance]) =
+    def answers(rows: Map[Ref, EntityInstance]) =
+      val texts = List("text-0", "text-1", "missing").map(_.asJson).toSet
+      val parents = List("note-0é", "note-1é", "missing").map(_.asJson).toSet
+      def told[A](answers: Map[Json, Try[A]]) =
+        answers.map((group, answer) => group -> answer.toEither.left.map(_.getMessage))
+      (
+        EntityRows.grouped(rows, emailLengths).groups,
+        EntityRows.grouped(rows, emailPeriods).groups,
+        Try(EntityRows.grouped(rows, failsOnOneGroup).groups).toEither.left.map(_.getMessage),
+        told(totals(rows, emailLengths, texts)),
+        told(totals(rows, failsOnOneGroup, parents)),
+        told(EntityRows.grouped(rows, emailPeriods).contributions(parents)).map((group, periods) =>
+          group -> periods.map(_.sorted)
+        )
+      )
+    assertEquals(answers(rows), answers(expected))
 
   private def step(
       world: World,
@@ -399,7 +466,7 @@ class TableRowsSpec extends CatsEffectSuite:
         Map("row" -> FieldDef.Num(required = true, NumberKind.Decimal)),
         uniqueness = List(UniqueKey(List("row")))
       )
-      val seats = EntityTables.of(List(seat), Nil, Right(BuildFingerprint("test")))
+      val seats = EntityTables.of(List(seat), Nil, Nil, Right(BuildFingerprint("test")))
       val rows: RawDb = Map(seat.name -> Map(Ref("first") -> Map("row" -> Json.fromInt(1))))
       def created(row: Double) = Event.EntityCreated(
         EventEnvelope(EventId("new"), Instant.EPOCH, TxnId("new"), None),
@@ -414,6 +481,135 @@ class TableRowsSpec extends CatsEffectSuite:
         def isAccepted(row: Double) =
           Uniqueness.validate(Map(seat.name -> seat), stored, List(created(row))).isRight
         assertEquals((isAccepted(1.0), isAccepted(1.5)), (false, true))
+    }
+
+  private val project = EntityName("project")
+
+  private def groupedRows(grouping: RowGrouping[?], rows: Map[Ref, EntityInstance])(
+      check: Map[Ref, EntityInstance] => Unit
+  ): IO[Unit] =
+    val definition = EntityDef[Json](
+      project,
+      Map(
+        "group" -> FieldDef.Num(required = true, NumberKind.Decimal),
+        "size" -> FieldDef.Num(required = true, NumberKind.Integer)
+      )
+    )
+    val projects =
+      EntityTables.of(List(definition), Nil, List(grouping), Right(BuildFingerprint("test")))
+    EventStore.open(Files.createTempFile("table-rows-", ".db")).use { store =>
+      val state: RawDb = Map(project -> rows)
+      for _ <- fillTables(store.entityTables(projects), CommittedState(state, EventId("0"), None))
+      yield List(rows, StoredEntities(projects, store.tableReads).reopen(state)(project))
+        .foreach(check)
+    }
+
+  private def sized(ref: String, group: Json, size: Int): (Ref, EntityInstance) =
+    Ref(ref) -> Map("group" -> group, "size" -> size.asJson)
+
+  private val sizes = RowGrouping.Measured(
+    project,
+    row => Some(RowMembership(row("group"), row("size").asNumber.flatMap(_.toLong)))
+  )
+
+  test("groups compare numbers by value, whatever their text, and many are read like few"):
+    val rows = Map(sized("a", 1.asJson, 2), sized("b", 1.0.asJson, 3)) ++
+      (2 to 600).map(group => sized(s"c$group", group.asJson, group))
+    groupedRows(sizes, rows) { rows =>
+      val few = Set(1.0.asJson, 7.asJson)
+      val many = (1 to 500).map(_.asJson).toSet
+      assertEquals(
+        totals(rows, sizes, few),
+        Map(1.0.asJson -> Success(5L), 7.asJson -> Success(7L))
+      )
+      assertEquals(
+        totals(rows, sizes, many),
+        (2 to 500).map(group => group.asJson -> Success(group.toLong)).toMap +
+          (1.asJson -> Success(5L))
+      )
+      assertEquals(EntityRows.grouped(rows, sizes).groups.size, 600)
+    }
+
+  test("a total is the same in memory and in a table, below zero and past 64 bits"):
+    def total(sizes: Long*) =
+      val measured = RowGrouping.Measured(
+        project,
+        row => Some(RowMembership(1.asJson, row("size").asNumber.flatMap(_.toLong)))
+      )
+      val rows = sizes.zipWithIndex.map((size, index) =>
+        Ref(s"r$index") -> Map("group" -> 1.asJson, "size" -> size.asJson)
+      )
+      groupedRows(measured, rows.toMap)(rows =>
+        assertEquals(
+          totals(rows, measured, Set(1.asJson)),
+          Map(1.asJson -> Success(sizes.sum))
+        )
+      )
+    total(-5, 3) *> total(-5_000_000_000L, -1, 7_000_000_000L) *>
+      total(Long.MaxValue, Long.MaxValue, 5)
+
+  test("a row without a contribution fails its group, and one without a group fails them all"):
+    val failing = RowGrouping.Measured(
+      project,
+      row =>
+        if row("group") == 0.asJson then throw IllegalArgumentException("no group")
+        else
+          Some(
+            RowMembership(
+              row("group"),
+              if row("size") == 0.asJson then throw IllegalArgumentException("no size")
+              else row("size").asNumber.flatMap(_.toLong)
+            )
+          )
+    )
+    val stored = Map(
+      sized("good", 1.asJson, 2),
+      sized("noSize", 1.asJson, 0),
+      sized("elsewhere", 2.asJson, 3)
+    )
+    groupedRows(failing, stored + sized("noGroup", 0.asJson, 1)) { rows =>
+      def answers(rows: Map[Ref, EntityInstance]) =
+        val found = totals(rows, failing, Set(1.asJson, 2.asJson))
+        List(1, 2).map(group => found(group.asJson).toEither.left.map(_.getMessage))
+      val grouped = rows - Ref("noGroup")
+      assertEquals(answers(rows), List(Left("no group"), Left("no group")))
+      assertEquals(
+        intercept[IllegalArgumentException](EntityRows.grouped(rows, failing).groups).getMessage,
+        "no group"
+      )
+      assertEquals(answers(grouped), List(Left("no size"), Right(3L)))
+      assertEquals(EntityRows.grouped(grouped, failing).groups, Set(1.asJson, 2.asJson))
+      assertEquals(answers(grouped - Ref("noSize")), List(Right(2L), Right(3L)))
+      assertEquals(answers(grouped + sized("noSize", 1.asJson, 4)), List(Right(6L), Right(3L)))
+      assertEquals(
+        answers(grouped + sized("noSize", 2.asJson, 0)),
+        List(Right(2L), Left("no size"))
+      )
+    }
+
+  test("a group comes as one of its rows writes it"):
+    val rowAndSeat = Json.obj("row" -> 1.asJson, "column" -> 100.asJson)
+    val rows = Map(
+      sized("a", 100.asJson, 1),
+      sized("b", "100".asJson, 1),
+      sized("c", rowAndSeat, 1),
+      sized("d", 100.asJson, 1)
+    )
+    groupedRows(sizes, rows) { rows =>
+      def written(rows: Map[Ref, EntityInstance]) =
+        EntityRows.grouped(rows, sizes).groups.map(_.noSpaces)
+      val others = Set("\"100\"", """{"row":1,"column":100}""")
+      assertEquals(written(rows), others + "100")
+      assertEquals(written(rows - Ref("a")), others + "100")
+      assertEquals(written(rows - Ref("a") - Ref("d")), others)
+      assertEquals(written(rows - Ref("a") + sized("d", 100.0.asJson, 1)), others + "100.0")
+    }
+
+  test("rows are grouped by a grouping that their table does not know"):
+    val unknown = RowGrouping.Measured(project, sizes.membershipOf)
+    groupedRows(sizes, Map(sized("a", 1.asJson, 2), sized("b", 2.asJson, 3))) { rows =>
+      assertEquals(totals(rows, unknown, Set(2.asJson)), Map(2.asJson -> Success(3L)))
+      assertEquals(EntityRows.grouped(rows, unknown).groups, Set(1.asJson, 2.asJson))
     }
 
   test("a value that is no row makes a map of its own"):

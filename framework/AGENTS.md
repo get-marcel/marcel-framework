@@ -235,12 +235,12 @@ Application state has one canonical logical source: the append-only event histor
   disposable copy of the state the runtime publishes. That state includes the events boot itself
   wrote, which S3 holds only after promotion; every later commit reaches its tables after S3 holds
   it. Boot goes on from the tables' position in the log. It rebuilds them from the start of the log
-  when their stamp names another class path, schema or set of migrations, any of which can read the
-  same log differently, when it cannot fingerprint its own class path, when the log lacks their
-  position, or when they fail; the boot log says why. A log that cannot be projected stops boot and
-  leaves them. Logged rows of an entity without a table (one removed from the schema, or an
-  `@ephemeral` one that a migration wrote) are kept beside the tables, so that a boot from the
-  tables equals a full replay.
+  when their stamp names another class path, schema, set of migrations or list of invariant
+  groupings, any of which can give other rows for the same log, when it cannot fingerprint its own
+  class path, when the log lacks their position, or when they fail; the boot log says why. A log
+  that cannot be projected stops boot and leaves them. Logged rows of an entity without a table (one
+  removed from the schema, or an `@ephemeral` one that a migration wrote) are kept beside the
+  tables, so that a boot from the tables equals a full replay.
   A failed write stops the writer. A runtime without S3 and with a short log compares its tables
   with the log on close, and clears them and fails when they differ.
 - **Rows out of memory:** an app entity's rows in a runtime's `RawDb` are a `TableRows`, which
@@ -248,6 +248,12 @@ Application state has one canonical logical source: the append-only event histor
   entities; framework and `@ephemeral` ones stay in memory. A version reads the same for as long as
   something holds it, but only while its runtime is open. Visiting every row reads the whole table:
   look rows up by ref, or through `EntityRows`, which alone decides between an index and a scan.
+- **Groups of an invariant:** a `count`, `sum` or `noOverlap` invariant has a `RowGrouping`, and the
+  entity's table keeps the group of each row and what the row gives it until the row changes. So a
+  grouping function depends on the row alone: no clock, no other row. A write reads the groups it
+  touches, never the whole entity. A grouping function that throws does not stop the save, and the
+  next check that needs its result calls it again. A group key that throws fails every check of the
+  invariant; `.where`, `of` and `.range` fail only the checks of the row's own group.
 
 - **Stored uploads:** an upload under `marcel-uploads/` is referenced only while an entity's
   `FieldDef.File` field in current state holds its key; nothing else protects it. Once a day by the

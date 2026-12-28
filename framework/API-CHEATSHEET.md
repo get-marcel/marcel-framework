@@ -65,7 +65,7 @@ Declares: CommandHandler, PureHandler, FileUpload, QuerySpec, UnknownQueryError,
 Access rules, read policy and ReadPredicate (scopes, row visibility), write policy (ownedBy)
 Sources: `shared/policy/access.scala`, `shared/policy/ReadPolicy.scala`, `shared/policy/ReadPredicate.scala`, `shared/policy/writePolicy.scala`
 Import: `import marcel.policy.*`
-Declares: AccessCtx, CommandAccessCtx, AccessRule, RowKey, DbPatch, ReadDependency, DependencyHop, DependencyPath, ReadRule, Invalidation, ReadRuleEntry, ReadRules, ReadPolicy, ReadPredicate, WriteVerb, WriteRule, WriteRuleEntry, WriteRules, WriteRowGate
+Declares: AccessCtx, CommandAccessCtx, AccessRule, RowKey, DbPatch, DependencyHop, DependencyPath, ReadRule, Invalidation, ReadRuleEntry, ReadRules, ReadPolicy, ReadPredicate, WriteVerb, WriteRule, WriteRuleEntry, WriteRules, WriteRowGate
 
 ## `framework/api-cheatsheet/rules.md`
 Writer rules: invariants, write constraints, workflows, temporal rules

@@ -79,22 +79,8 @@ private[marcel] final case class ViewerChange[+A](
   def lost: Set[RowKey] =
     patch.deletes.toSet.flatMap((entity, refs) => refs.map(RowKey(entity, _)))
 
-final class ReadDependency[A](
-    val target: EntityName,
-    refsOf: A => Iterable[Ref]
-):
-  def affectedSourceRefs(
-      targetRefs: Set[Ref],
-      beforeRows: Map[Ref, EntityInstance],
-      afterRows: Map[Ref, EntityInstance],
-      decoder: io.circe.Decoder[A]
-  ): Set[Ref] =
-    DependencyPath.matchingRefs(targetRefs, beforeRows, afterRows, decoder, None, refsOf)
-
-/** One reverse-walk step of a `DependencyPath` beyond the first: rows of `source` whose `refsOf`
-  * points at an affected ref of the next entity in the path promote their own refs into the
-  * affected set. Carries its own `EntityDef` because intermediate entities are not the rule's
-  * entity — the walk needs their decoder to read the ref field.
+/** Leads from changed rows of `target` to the rows of `source` that point at them. `field` names
+  * the one field `refsOf` reads, when it is known.
   */
 final class DependencyHop[X] private[marcel] (
     private[marcel] val source: EntityDef[X],
@@ -161,27 +147,11 @@ object DependencyPath:
       field: Option[String],
       refsOf: X => Iterable[Ref]
   ): Set[Ref] =
-    matchingRefs(
-      targetRefs,
-      before.getOrElse(source.name, Map.empty[Ref, EntityInstance]),
-      after.getOrElse(source.name, Map.empty[Ref, EntityInstance]),
-      source.decoder,
-      field.filter(source.isReference),
-      refsOf
-    )
-
-  /** `referenceField` is the one field `refsOf` reads, if a known reference. */
-  private[marcel] def matchingRefs[X](
-      targetRefs: Set[Ref],
-      beforeRows: Map[Ref, EntityInstance],
-      afterRows: Map[Ref, EntityInstance],
-      decoder: io.circe.Decoder[X],
-      referenceField: Option[String],
-      refsOf: X => Iterable[Ref]
-  ): Set[Ref] =
+    val beforeRows = before.getOrElse(source.name, Map.empty[Ref, EntityInstance])
+    val afterRows = after.getOrElse(source.name, Map.empty[Ref, EntityInstance])
     def pointsAtTarget(row: EntityInstance): Boolean =
-      decoder.decodeJson(Json.fromFields(row)).exists(refsOf(_).exists(targetRefs.contains))
-    def matching(rows: Map[Ref, EntityInstance]): Set[Ref] = referenceField match
+      source.decoder.decodeJson(Json.fromFields(row)).exists(refsOf(_).exists(targetRefs.contains))
+    def matching(rows: Map[Ref, EntityInstance]): Set[Ref] = field.filter(source.isReference) match
       case Some(field) => EntityRows.referencing(rows, field, targetRefs).map(_._1).toSet
       case None => rows.iterator.collect { case (ref, row) if pointsAtTarget(row) => ref }.toSet
     if targetRefs.isEmpty then Set.empty

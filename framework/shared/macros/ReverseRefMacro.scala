@@ -20,22 +20,7 @@ object ReverseRefMacro:
   ): Expr[String] =
     import quotes.reflect.*
 
-    def directField(term: Term): Option[String] =
-      term match
-        case Inlined(_, _, inner) => directField(inner)
-        case Block(
-              List(
-                DefDef(_, List(TermParamClause(List(param))), _, Some(Select(qualifier, field)))
-              ),
-              Closure(_, _)
-            ) if qualifier.symbol == param.symbol =>
-          Some(field)
-        case Block(_, inner) => directField(inner)
-        case Lambda(List(param), Select(qualifier, field)) if qualifier.symbol == param.symbol =>
-          Some(field)
-        case _ => None
-
-    directField(selector.asTerm) match
+    SelectedField.selectedBy(selector) match
       case Some(field) =>
         // A body-defined alias (`def effectiveParentId = parentId`, a plain `val`) is also a direct
         // Select, but it is NOT a persisted field: the index only knows `EntityDef.fields` (the

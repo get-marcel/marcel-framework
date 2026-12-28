@@ -6,6 +6,7 @@ import marcel.write.{EntityTimestamps, ReverseRefIndex}
 import io.circe.{Decoder, Json}
 
 import java.time.Instant
+import scala.util.Try
 
 /** Finds rows of one entity: through their index when they are [[IndexedRows]], and otherwise by
   * visiting them all. Records come by creation time and then ref, without the rows that do not
@@ -100,6 +101,21 @@ private[marcel] object EntityRows:
     rows match
       case indexed: IndexedRows => indexed.sharing(key)(visitAll)
       case _ => visitAll
+
+  def grouped[A](rows: Map[Ref, EntityInstance], grouping: RowGrouping[A]): GroupedRows[A] =
+    val indexed = rows match
+      case indexed: IndexedRows => indexed.grouped(grouping)
+      case _ => None
+    indexed.getOrElse(VisitedGroups(rows, grouping))
+
+  private final class VisitedGroups[A](
+      rows: Map[Ref, EntityInstance],
+      grouping: RowGrouping[A]
+  ) extends GroupedRows[A]:
+    def groups: Set[Json] = rows.valuesIterator.flatMap(grouping.membershipOf(_)).map(_.group).toSet
+
+    def contributions(groups: Set[Json]): Map[Json, Try[List[A]]] =
+      grouping.contributions(rows.valuesIterator, groups)
 
   private def decodeSorted[A](
       definition: EntityDef[A],

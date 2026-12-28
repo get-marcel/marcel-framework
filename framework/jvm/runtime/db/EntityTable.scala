@@ -2,7 +2,7 @@ package marcel.runtime.db
 
 import marcel.core.*
 import marcel.entity.Uniqueness
-import marcel.read.{StoredScalar, encodedInstance}
+import marcel.read.{RowGrouping, StoredScalar, encodedInstance}
 
 import io.circe.numbers.BiggerDecimal
 import io.circe.parser.decode
@@ -16,7 +16,7 @@ import java.util.Locale
   * field holds its JSON as the log has it. A row that does not decode is marked, and only its
   * references and unique keys can be looked up.
   */
-private[marcel] final class EntityTable(definition: EntityDef[?]):
+private[marcel] final class EntityTable(definition: EntityDef[?], groupings: List[RowGrouping[?]]):
   import EntityTable.*
 
   val entity: EntityName = definition.name
@@ -32,9 +32,14 @@ private[marcel] final class EntityTable(definition: EntityDef[?]):
   private val uniqueColumns: List[(UniqueKey, String)] =
     definition.uniqueness.zipWithIndex.map((key, index) => key -> s"$UniqueColumnPrefix$index")
 
+  private val groupColumns: List[GroupColumns[?]] = groupings.zipWithIndex.map(GroupColumns.of)
+
   val columns: List[String] =
     (if declaresRef then Nil else List(refColumn)) ++ fields.map(_._1) ++
-      uniqueColumns.map(_._2) ++ List(UndecodedColumn, InstanceColumn)
+      uniqueColumns.map(_._2) ++ groupColumns.flatMap(_.columns) ++ List(
+        UndecodedColumn,
+        InstanceColumn
+      )
 
   /** Fields that SQLite would take for a column added beside them. */
   val reservedFields: List[String] =
@@ -47,6 +52,10 @@ private[marcel] final class EntityTable(definition: EntityDef[?]):
     uniqueColumns
       .collectFirst { case (`key`, column) => column }
       .getOrElse(throw IllegalArgumentException(s"${entity.value} declares no $key"))
+
+  def columnsOf[A](grouping: RowGrouping[A]): Option[GroupColumns[A]] =
+    // The grouping in the columns fixes the type of their contribution.
+    groupColumns.find(_.grouping eq grouping).map(_.asInstanceOf[GroupColumns[A]])
 
   def decodes(instance: EntityInstance): Boolean = encodedInstance(definition, instance).isRight
 
@@ -61,7 +70,10 @@ private[marcel] final class EntityTable(definition: EntityDef[?]):
     )
     val undecoded = Option.when(encoded.isEmpty)(StoredScalar.Integer(1))
     (if declaresRef then Nil else List(Some(StoredScalar.Text(ref.value)))) ++ values ++
-      uniqueValues ++ List(undecoded, Some(StoredScalar.Text(instanceText(instance))))
+      uniqueValues ++ groupColumns.flatMap(_.valuesOf(instance)) ++ List(
+        undecoded,
+        Some(StoredScalar.Text(instanceText(instance)))
+      )
 
   private def undecodedValues(ref: Ref, instance: EntityInstance): List[Option[StoredScalar]] =
     fields.map {
@@ -85,7 +97,11 @@ private[marcel] final class EntityTable(definition: EntityDef[?]):
     }
 
   val createTable: String =
-    val columnTypes = fields.toMap.view.mapValues(columnType).toMap + (UndecodedColumn -> "INTEGER")
+    val columnTypes = fields.toMap.view.mapValues(columnType).toMap ++
+      (UndecodedColumn :: groupColumns.flatMap(columns =>
+        columns.contribution :+ columns.failedMark
+      ))
+        .map(_ -> "INTEGER")
     columns
       .map { column =>
         val declared = s"${quoted(column)} ${columnTypes.getOrElse(column, "TEXT")}"
@@ -108,9 +124,13 @@ private[marcel] final class EntityTable(definition: EntityDef[?]):
       .map { key =>
         val index = quoted(s"$name.${key.mkString("+")}")
         s"CREATE INDEX IF NOT EXISTS $index ON ${quoted(name)} (${key.map(quoted).mkString(", ")})"
-      } :+
-      s"CREATE INDEX IF NOT EXISTS ${quoted(s"$name.$UndecodedColumn")} ON ${quoted(name)} " +
-      s"($UndecodedColumn) WHERE $UndecodedColumn = 1"
+      } ++ groupColumns.map(columns =>
+      s"CREATE INDEX IF NOT EXISTS ${quoted(s"$name.${columns.group}")} ON ${quoted(name)} " +
+        s"(${(columns.indexedColumns :+ refColumn).map(quoted).mkString(", ")})"
+    ) ++ (UndecodedColumn :: groupColumns.map(_.failedMark)).map(mark =>
+      s"CREATE INDEX IF NOT EXISTS ${quoted(s"$name.$mark")} ON ${quoted(name)} " +
+        s"($mark) WHERE $mark = 1"
+    )
 
   val upsert: String =
     val updates = columns.map(column => s"${quoted(column)} = excluded.${quoted(column)}")
@@ -136,6 +156,14 @@ private[marcel] object EntityTable:
 
   // 1 for a row that does not decode, and NULL for the others.
   val UndecodedColumn = "_undecoded"
+
+  def groupText(group: Json): String = uniqueValue(List(group))
+
+  /** The group that [[groupText]] wrote as `text`, with its numbers in plain form. */
+  def groupOf(text: String): Json =
+    decode[List[Json]](text) match
+      case Right(List(group)) => group
+      case _ => throw IllegalStateException(s"an entity table holds no group: $text")
 
   def instanceText(instance: EntityInstance): String =
     Json.fromFields(instance.toList.sortBy(_._1)).noSpaces

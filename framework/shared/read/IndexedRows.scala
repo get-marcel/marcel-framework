@@ -34,3 +34,6 @@ private[marcel] trait IndexedRows extends Map[Ref, EntityInstance]:
   def decoded[A](definition: EntityDef[A])(
       decode: => List[EntityRecord[A]]
   ): List[EntityRecord[A]]
+
+  /** The groups of these rows, when an index holds them. */
+  def grouped[A](grouping: RowGrouping[A]): Option[GroupedRows[A]]

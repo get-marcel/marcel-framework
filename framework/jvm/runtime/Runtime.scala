@@ -1090,9 +1090,13 @@ object Runtime:
 
   private def validateEntitySchemas(
       appName: Option[String],
-      entities: List[EntityDef[?]]
+      entities: List[EntityDef[?]],
+      invariants: InvariantSet
   ): IO[Unit] =
-    EntitySchemaCheck.check(entities) ++ EntityTables.nameClashes(entities) match
+    EntitySchemaCheck.check(entities) ++ EntityTables.nameClashes(
+      entities,
+      invariants.groupings
+    ) match
       case Nil => IO.unit
       case errors =>
         val rendered = errors.map(error => s"  - $error").mkString("\n")
@@ -1305,7 +1309,7 @@ object Runtime:
   ): IO[Unit] =
     validateJobWorkerConfiguration(opts) *>
       validateSystemEntityNames(opts.name, opts.entities) *>
-      validateEntitySchemas(opts.name, entities) *>
+      validateEntitySchemas(opts.name, entities, opts.invariants) *>
       validateWriteConstraintRegistry(opts.name, writeConstraintErrors) *>
       validateCommandCatalog(opts.name, commands.errors) *>
       validateQueryCatalog(opts.name, queries.duplicateNames) *>
@@ -1621,7 +1625,7 @@ object Runtime:
         )
       )
       replayT0 <- Resource.eval(IO.monotonic)
-      tables = EntityTables.of(mergedEntities, opts.migrations, build)
+      tables = EntityTables.of(mergedEntities, opts.migrations, opts.invariants.groupings, build)
       entityTables = store.entityTables(tables)
       storedEntities = StoredEntities(tables, store.tableReads)
       replayed <- Resource.eval(

@@ -1,11 +1,14 @@
 package marcel.runtime.db
 
 import marcel.core.*
-import marcel.read.{RowCondition, StoredScalar}
+import marcel.read.{RowCondition, RowGrouping, StoredScalar}
+import marcel.values.DateTimeInterval
 
 import io.circe.Json
+import io.circe.syntax.*
 
-import java.sql.{Connection, ResultSet}
+import java.sql.{Connection, PreparedStatement, ResultSet}
+import java.time.Instant
 import scala.util.Using
 
 /** Reads the rows of one entity from its table. Each call blocks the calling thread. */
@@ -15,6 +18,8 @@ private[marcel] final class EntityTableReader(table: EntityTable, reads: TableRe
   def name: String = table.name
 
   def isReference(field: String): Boolean = table.isReference(field)
+
+  def columnsOf[A](grouping: RowGrouping[A]): Option[GroupColumns[A]] = table.columnsOf(grouping)
 
   def decodes(row: EntityInstance): Boolean = table.decodes(row)
 
@@ -88,18 +93,88 @@ private[marcel] object EntityTableReader:
         )
       )(row => Ref(row.getString(1)) -> Ref(row.getString(2))).headOption
 
+    /** The rows whose group or contribution the table lacks, each with its group if known. */
+    def failedRows(columns: GroupColumns[?]): List[(Ref, Option[String])] =
+      select(RowQuery(s"SELECT $ref, ${columns.group} $from WHERE ${columns.failedMark} = 1", Nil))(
+        row => Ref(row.getString(1)) -> Option(row.getString(2))
+      )
+
+    /** Each group with a row outside `excluded`, and the first such row. */
+    def firstRefs(columns: GroupColumns[?], excluded: List[Ref]): List[(String, Ref)] =
+      select(
+        RowQuery(
+          s"SELECT ${columns.group}, min($ref) $from WHERE ${columns.group} NOTNULL " +
+            s"AND $ref NOT IN (SELECT value FROM json_each(?)) GROUP BY ${columns.group}",
+          List(StoredScalar.Text(excluded.map(_.value).asJson.noSpaces))
+        )
+      )(row => row.getString(1) -> Ref(row.getString(2)))
+
+    def totals(columns: GroupColumns.Measured, groups: Set[String]): Map[String, Long] =
+      // SQLite fails on a sum past 64 bits, so each half of the numbers has its own.
+      val halves = s"sum(${columns.measure} >> 32), sum(${columns.measure} & 4294967295)"
+      val selection = s"SELECT ${columns.group}, $halves $from WHERE ${columns.measure} NOTNULL"
+      val found =
+        if groups.sizeIs > MaxLookups then
+          select(RowQuery(s"$selection GROUP BY ${columns.group}", Nil))(totalOf)
+        else
+          selectEach(
+            s"$selection AND ${columns.group} = ? GROUP BY ${columns.group}",
+            groups.toList
+          )(totalOf)
+      found.toMap
+
+    private def totalOf(row: ResultSet): (String, Long) =
+      row.getString(1) -> ((row.getLong(2) << 32) + row.getLong(3))
+
+    /** The group and measure of each of `refs` that counts. */
+    def measuresOf(columns: GroupColumns.Measured, refs: List[Ref]): List[(String, Long)] =
+      selectEach(
+        s"SELECT ${columns.group}, ${columns.measure} $from " +
+          s"WHERE $ref = ? AND ${columns.measure} NOTNULL",
+        refs.map(_.value)
+      )(row => row.getString(1) -> row.getLong(2))
+
+    def periods(
+        columns: GroupColumns.Timed,
+        groups: Set[String]
+    ): List[(String, (Ref, DateTimeInterval))] =
+      selectEach(
+        s"SELECT ${columns.group}, $ref, ${columns.start}, ${columns.end} $from " +
+          s"WHERE ${columns.start} NOTNULL AND ${columns.group} = ?",
+        groups.toList
+      )(row =>
+        row.getString(1) -> (Ref(row.getString(2)) -> periodOf(row.getLong(3), row.getLong(4)))
+      )
+
+    // An interval has whole milliseconds, so this equals the stored one.
+    private def periodOf(start: Long, end: Long): DateTimeInterval =
+      DateTimeInterval(Instant.ofEpochMilli(start), Instant.ofEpochMilli(end))()
+
     private def rows(query: RowQuery): List[(Ref, EntityInstance)] =
       select(query)(row => Ref(row.getString(1)) -> EntityTable.instanceOf(row.getString(2)))
 
     private def select[A](query: RowQuery)(read: ResultSet => A): List[A] =
-      Using.resource(connection.prepareStatement(query.sql)) { statement =>
-        query.parameters.zipWithIndex.foreach((value, index) =>
-          RowQuery.bind(statement, index + 1, Some(value))
-        )
-        Using.resource(statement.executeQuery())(found =>
-          Iterator.continually(found).takeWhile(_.next()).map(read).toList
-        )
-      }
+      Using.resource(connection.prepareStatement(query.sql))(run(_, query.parameters, read))
+
+    private def selectEach[A](sql: String, values: List[String])(read: ResultSet => A): List[A] =
+      Using.resource(connection.prepareStatement(sql))(statement =>
+        values.flatMap(value => run(statement, List(StoredScalar.Text(value)), read))
+      )
+
+    private def run[A](
+        statement: PreparedStatement,
+        parameters: List[StoredScalar],
+        read: ResultSet => A
+    ): List[A] =
+      parameters.zipWithIndex.foreach((value, index) =>
+        RowQuery.bind(statement, index + 1, Some(value))
+      )
+      Using.resource(statement.executeQuery())(found =>
+        Iterator.continually(found).takeWhile(_.next()).map(read).toList
+      )
+
+  // Above it, one pass over all groups is cheaper than a lookup of each.
+  private val MaxLookups = 200
 
   private def execute(connection: Connection, sql: String): Unit =
     Using.resource(connection.createStatement())(_.execute(sql): Unit)

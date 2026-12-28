@@ -27,8 +27,10 @@ final class CompiledInvariant[A] private[marcel] (...)
 final class InvariantEntry[A] private[marcel] (...):
   def message(msg: CopyText[EmptyTuple]): InvariantEntry[A]
   def message(msg: Message): InvariantEntry[A]
-  def dependsOn[T](ref: A => RefTo[T])(using t: EntityDef[T]): InvariantEntry[A]
-  def dependsOnOptional[T](ref: A => Option[RefTo[T]])(using t: EntityDef[T]): InvariantEntry[A]
+  inline def dependsOn[T](inline ref: A => RefTo[T])(using t: EntityDef[T]): InvariantEntry[A]
+  inline def dependsOnOptional[T](inline ref: A => Option[RefTo[T]])(using
+      t: EntityDef[T]
+  ): InvariantEntry[A]
   def dependsOnAll[T](using t: EntityDef[T]): InvariantEntry[A]
 final class InvariantSet private[marcel] (...):
   val isEmpty: Boolean
@@ -45,13 +47,13 @@ object Invariant:
   def row[E](message: Message)(check: (E, TypedDb[Any]) => Boolean)(using
       ed: EntityDef[E]
   ): InvariantEntry[E]
-  def sameParent[E, P, G](
-      child: E => Option[RefTo[P]],
+  inline def sameParent[E, P, G](
+      inline child: E => Option[RefTo[P]],
       via: P => RefTo[G],
       mustEqual: E => RefTo[G]
   )(using ed: EntityDef[E], pd: EntityDef[P]): InvariantEntry[E]
-  def sameParent[E, P, G](
-      child: E => RefTo[P],
+  inline def sameParent[E, P, G](
+      inline child: E => RefTo[P],
       via: P => RefTo[G],
       mustEqual: E => RefTo[G]
   )(using ed: EntityDef[E], pd: EntityDef[P]): InvariantEntry[E]

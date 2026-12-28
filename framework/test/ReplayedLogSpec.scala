@@ -49,7 +49,7 @@ class ReplayedLogSpec extends CatsEffectSuite:
       events: List[Event],
       defs: Map[EntityName, EntityDef[?]] = defs
   ): IO[ReplayedLog] =
-    val tables = EntityTables.of(defs.values.toList, Nil, Right(BuildFingerprint("test")))
+    val tables = EntityTables.of(defs.values.toList, Nil, Nil, Right(BuildFingerprint("test")))
     for
       path <- IO(JFiles.createTempFile("replayed-log-spec-", ".db"))
       _ <- EventStore.appendTo(path)(events)

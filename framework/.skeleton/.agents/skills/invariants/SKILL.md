@@ -137,6 +137,12 @@ Wire-up (the skeleton already has both):
   whole batch is applied. Moving a guest between tables, or
   delete-one-create-one in the same command, nets out — no
   "exclude the row being moved" ceremony.
+- **A row's group, amount and range come from the row alone.** The
+  runtime keeps what the group key, `of`, `.where` and `.range` return
+  beside the saved row and calls them again only when the row changes.
+  None of them may read the clock or anything else outside the row. A
+  deadline that frees a slot is a status the row gets from a temporal
+  rule.
 - **`Option` group keys**: rows where the key is `None` don't
   participate (same convention as `@uniqueKeys` nulls).
 - **Ref-keyed groups re-check automatically when the parent changes.**

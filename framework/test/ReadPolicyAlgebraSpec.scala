@@ -332,35 +332,35 @@ class ReadPolicyAlgebraSpec extends FunSuite:
       Set.empty[RowKey]
     )
 
-  private val boardDependency: ReadDependency[Card] =
-    ReadDependency[Card](boardName, value => List(value.boardId.toRef))
+  private val boardDependency: DependencyHop[Card] =
+    DependencyHop(cardDef, None, value => List(value.boardId.toRef), boardName)
+
+  private def affectedByBoard(
+      boards: Set[Ref],
+      before: Map[Ref, EntityInstance],
+      after: Map[Ref, EntityInstance]
+  ): Set[Ref] =
+    boardDependency.affectedSourceRefs(
+      boards,
+      Map(cardDef.name -> before),
+      Map(cardDef.name -> after)
+    )
 
   test("affectedSourceRefs returns the refs of rows pointing at a touched target"):
     assertEquals(
-      boardDependency.affectedSourceRefs(
-        Set(boardOne.toRef),
-        cardsOnBoardOne,
-        cardsOnBoardOne,
-        cardDef.decoder
-      ),
+      affectedByBoard(Set(boardOne.toRef), cardsOnBoardOne, cardsOnBoardOne),
       Set(Ref("c1"), Ref("c3"))
     )
 
   test("affectedSourceRefs short-circuits on an empty target set"):
     assertEquals(
-      boardDependency
-        .affectedSourceRefs(Set.empty, cardsOnBoardOne, cardsOnBoardOne, cardDef.decoder),
+      affectedByBoard(Set.empty, cardsOnBoardOne, cardsOnBoardOne),
       Set.empty[Ref]
     )
 
   test("affectedSourceRefs still matches a source row that was deleted in this commit"):
     assertEquals(
-      boardDependency.affectedSourceRefs(
-        Set(boardOne.toRef),
-        cardsOnBoardOne,
-        Map.empty,
-        cardDef.decoder
-      ),
+      affectedByBoard(Set(boardOne.toRef), cardsOnBoardOne, Map.empty),
       Set(Ref("c1"), Ref("c3"))
     )
 
@@ -369,37 +369,19 @@ class ReadPolicyAlgebraSpec extends FunSuite:
     // it is already a direct candidate — the dependency walk deliberately reads the newer row.
     val movedCard = cardRows(card("c1", boardTwo))
     assertEquals(
-      boardDependency.affectedSourceRefs(
-        Set(boardOne.toRef),
-        cardRows(card("c1", boardOne)),
-        movedCard,
-        cardDef.decoder
-      ),
+      affectedByBoard(Set(boardOne.toRef), cardRows(card("c1", boardOne)), movedCard),
       Set.empty[Ref]
     )
     assertEquals(
-      boardDependency.affectedSourceRefs(
-        Set(boardTwo.toRef),
-        cardRows(card("c1", boardOne)),
-        movedCard,
-        cardDef.decoder
-      ),
+      affectedByBoard(Set(boardTwo.toRef), cardRows(card("c1", boardOne)), movedCard),
       Set(Ref("c1"))
     )
 
   test("affectedSourceRefs returns nothing when no source row points at the touched target"):
     assertEquals(
-      boardDependency.affectedSourceRefs(
-        Set(Ref("board-unrelated")),
-        cardsOnBoardOne,
-        cardsOnBoardOne,
-        cardDef.decoder
-      ),
+      affectedByBoard(Set(Ref("board-unrelated")), cardsOnBoardOne, cardsOnBoardOne),
       Set.empty[Ref]
     )
-
-  test("ReadDependency exposes the entity its edge points at"):
-    assertEquals(boardDependency.target, boardName)
 
   test("DbPatch.empty is empty and stays empty once clientReqIds are attached"):
     assertEquals(DbPatch.empty(EventId("c1")).isEmpty, true)
