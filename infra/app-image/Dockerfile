@@ -15,13 +15,35 @@ ENV MARCEL_PORT=8080 \
   MARCEL_DB_PATH=/data/app.db \
   MARCEL_FILE_STORAGE_ROOT=/data/files
 
+# Must match ENTRYPOINT: jar, UseCompactObjectHeaders, enable-native-access.
+RUN training="$(mktemp -d)" \
+  && { MARCEL_APP_NAME=startup-cache MARCEL_APP_PUBLIC_URL=http://localhost/ \
+    MARCEL_AUTH_SECRET="$(head -c 32 /dev/urandom | base64)" \
+    MARCEL_DB_PATH="$training/app.db" MARCEL_FILE_STORAGE_ROOT="$training/files" \
+    # A default heap over 32 GB, on a big build machine, breaks the cache.
+    java -Xmx512m -XX:+UseCompactObjectHeaders --enable-native-access=ALL-UNNAMED \
+      -XX:AOTCacheOutput=/opt/marcel/startup.aot \
+      -cp /opt/marcel/app.jar marcel.server.StartupCacheTrainer \
+    && gzip -1 /opt/marcel/startup.aot \
+    || { rm -f /opt/marcel/startup.aot* \
+      && echo "WARNING: no startup cache, so this app will start slower" >&2; }; } \
+  && rm -rf "$training"
+
 USER marcel
 VOLUME /data
 EXPOSE 8080
 
-# Exec form: java receives SIGTERM and releases its S3 lease.
-ENTRYPOINT ["java", \
-  "-XX:MaxRAMPercentage=50", \
-  "-XX:+UseCompactObjectHeaders", \
-  "--enable-native-access=ALL-UNNAMED", \
-  "-jar", "/opt/marcel/app.jar"]
+# PID 1 must handle SIGTERM: sh exits, and java releases its S3 lease.
+ENTRYPOINT ["sh", "-c", "\
+  trap 'exit 143' TERM; trap 'exit 130' INT; \
+  if error=$(gzip -dc /opt/marcel/startup.aot.gz 2>&1 >/tmp/startup.aot); then \
+    cache=-XX:AOTCache=/tmp/startup.aot; \
+  else \
+    cache=; rm -f /tmp/startup.aot; \
+    echo \"WARNING: no startup cache, so this app starts slower:\" $error >&2; \
+  fi; \
+  exec java $cache \
+    -XX:MaxRAMPercentage=50 \
+    -XX:+UseCompactObjectHeaders \
+    --enable-native-access=ALL-UNNAMED \
+    -jar /opt/marcel/app.jar \"$@\"", "sh"]

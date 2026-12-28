@@ -333,7 +333,9 @@ jobs:
           unzip -l "$RUNNER_TEMP/fresh-app/dist/app.jar" META-INF/marcel-framework/LICENSE
           test -s "$RUNNER_TEMP/fresh-app/dist/web/assets/third-party-libraries.txt"
           head -c 200 "$RUNNER_TEMP/fresh-app/dist/web/app.js" | grep -q FSL-1.1-ALv2
+          # Java stops if this cache is missing or refused.
           docker run -d --name fresh-app -p 127.0.0.1:8080:8080 \
+            -e JDK_JAVA_OPTIONS="-XX:AOTMode=on -XX:AOTCache=/tmp/startup.aot" \
             -e MARCEL_APP_NAME=fresh-app -e MARCEL_APP_PUBLIC_URL=http://localhost:8080/ \
             -e MARCEL_AUTH_SECRET="$(openssl rand -base64 32)" fresh-app
           curl -fsS --retry 30 --retry-delay 1 --retry-all-errors -o /dev/null \
