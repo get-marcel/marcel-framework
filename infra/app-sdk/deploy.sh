@@ -49,13 +49,12 @@ case "${TARGET:-fly}" in
   *) die "--to takes cloud or fly, not $TARGET" ;;
 esac
 
+random_suffix() { od -An -N4 -tx1 /dev/urandom | tr -d ' \n'; }
 config_value() { sed -n "s/^[[:space:]]*$1[[:space:]]*=[[:space:]]*[\"']\([^\"']*\)[\"'].*/\1/p" "$CONFIG" | head -n 1; }
 
 # These values go into TOML and JSON, so nothing here may need escaping.
 [[ "$ADMIN" =~ ^([A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+)?$ ]] || die "--admin needs an email address"
-# Unset means hourly, and only for an app with crons.
 WAKE_EVERY=""
-WAKER="cron-waker"
 # Pinned, because every Machine of an app receives the app's secrets.
 WAKER_IMAGE="curlimages/curl:8.24.0@sha256:7e4453d5b75226300a567e6b7b865d8c0da503d1550bbf5cd57849d69c8d9d4c"
 
@@ -64,7 +63,6 @@ if [ -f "$CONFIG" ]; then
   BUCKET="$(config_value MARCEL_S3_EVENT_LOG_BUCKET)"
   URL="$(config_value MARCEL_APP_PUBLIC_URL)"
   WAKE_EVERY="$(config_value MARCEL_WAKE_EVERY)"
-  AUTO_STOP="$(config_value auto_stop_machines)"
   CONFIG_REGION="$(config_value primary_region)"
   [ -n "$APP" ] && [ -n "$CONFIG_REGION" ] && [ -n "$BUCKET" ] && [ -n "$URL" ] \
     || die "$CONFIG needs app, primary_region, MARCEL_S3_EVENT_LOG_BUCKET and MARCEL_APP_PUBLIC_URL"
@@ -82,7 +80,7 @@ else
   : "${REGION:=iad}"
   APP="$NAME"
   # Bucket names are shared by every Tigris customer.
-  BUCKET="$NAME-data-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')"
+  BUCKET="$NAME-data-$(random_suffix)"
   URL="https://$NAME.fly.dev/"
 fi
 
@@ -98,22 +96,26 @@ has_secret() { grep -q "\"$1\"" <<<"$SECRETS"; }
 
 has_crons() { tr -d '[:space:]' < "$WORKSPACE/dist/schema.json" | grep -qF '"crons":[{'; }
 
+# false is Fly's older spelling of "off".
+is_always_on() {
+  grep -qE "^[[:space:]]*auto_stop_machines[[:space:]]*=[[:space:]]*(false|[\"']off[\"'])" "$CONFIG"
+}
+
 # Fly cannot suspend a Machine that has a schedule, so another one has it.
 update_waker() {
-  local every="$WAKE_EVERY" machines outdated id
-  if [ -z "$every" ]; then
-    if has_crons; then every=hourly; else every=off; fi
-  fi
-  [ "${AUTO_STOP:-}" != off ] || every=off
+  local every="${WAKE_EVERY:-hourly}" machines outdated name id
+  if ! has_crons || is_always_on; then every=off; fi
   machines="$(fly machine list --app "$APP" --json)" || return 1
   outdated="$(tr -d '[:space:]' <<<"$machines" \
-    | grep -oE "\"id\":\"[0-9a-z]+\",\"name\":\"$WAKER\"" | cut -d'"' -f4)" || true
+    | grep -oE "\"id\":\"[0-9a-z]+\",\"name\":\"cron-waker-[0-9a-f]{8}\"" | cut -d'"' -f4)" || true
   if [ "$every" != off ]; then
     step "waking the app for its crons: $every"
+    # The old waker keeps its name until it is destroyed below.
+    name="cron-waker-$(random_suffix)"
     # The fly.dev address skips any CDN, which could answer for the app.
-    fly machine run "$WAKER_IMAGE" --app "$APP" --region "$REGION" --name "$WAKER" \
+    fly machine run "$WAKER_IMAGE" --app "$APP" --region "$REGION" --name "$name" \
       --schedule "$every" --restart no --vm-size shared-cpu-1x --vm-memory 256 --detach -- \
-      sh -c "$(cat "$ROOT/infra/app-sdk/cron-waker.sh")" "$WAKER" \
+      sh -c "$(cat "$ROOT/infra/app-sdk/cron-waker.sh")" cron-waker \
       "https://$APP.fly.dev/__marcel/next-job" || return 1
   fi
   for id in $outdated; do fly machine destroy "$id" --app "$APP" --force || return 1; done
@@ -204,8 +206,6 @@ step "waiting for $URL"
 curl -fsS --retry 60 --retry-delay 2 --retry-all-errors --max-time 60 -o /dev/null "$URL" \
   2>/dev/null || die "$URL does not answer; see: fly logs --app $APP"
 
-update_waker || die "the app is running, but its crons may not wake it. Run the same deploy again."
-
 STATUS="$(curl -fsS --max-time 60 "${URL%/}/__marcel/auth/bootstrap-status")" \
   || die "$URL answers, but could not say whether it has an administrator"
 status_is_true() { grep -q "\"$1\" *: *true" <<<"$STATUS"; }
@@ -236,4 +236,5 @@ Password, shown only now and only for a new account: $PASSWORD"
 If you cannot sign in, run this: marcel deploy --admin $ADMIN" ;;
   esac
 fi
+update_waker || die "the app is running, but its crons may not wake it. Run the same deploy again."
 echo "Running at $URL"

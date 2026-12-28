@@ -166,6 +166,32 @@
         }
       }
     },
+    "/__marcel/next-job" : {
+      "get" : {
+        "description" : "How long until the next job, for anyone. While a job runs or is almost due, the app holds the answer for up to 20 seconds.",
+        "operationId" : "nextJob",
+        "responses" : {
+          "200" : {
+            "description" : "",
+            "headers" : {
+              "Cache-Control" : {
+                "required" : true,
+                "schema" : {
+                  "type" : "string"
+                }
+              }
+            },
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/NextJobResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/__marcel/admin/jobs/wake-reset" : {
       "post" : {
         "description" : "Clear the job-drain hold a snapshot-restored app carries.",
@@ -2177,6 +2203,23 @@
           },
           "scope" : {
             "type" : "string"
+          }
+        }
+      },
+      "NextJobResponse" : {
+        "title" : "NextJobResponse",
+        "type" : "object",
+        "required" : [
+          "secondsUntilNextJob"
+        ],
+        "properties" : {
+          "secondsUntilNextJob" : {
+            "description" : "Whole seconds until the next job is due; 0 while one runs or is overdue; null when none is pending.",
+            "type" : [
+              "integer",
+              "null"
+            ],
+            "format" : "int64"
           }
         }
       },

@@ -146,7 +146,6 @@ private final case class ErrorResponse(error: String) derives MarcelCodec
 private final case class ErrorDetailResponse(error: String, message: String) derives MarcelCodec
 private final case class WriteRefusalResponse(error: WriteRefusalCode, message: String)
     derives MarcelCodec
-private final case class NextJobResponse(secondsUntilNextJob: Option[Long]) derives MarcelCodec
 private final case class DrainReadyResponse(
     status: String,
     nextWakeAt: Option[Instant],
@@ -903,6 +902,9 @@ object MarcelServer:
       List(
         SchemaContract.appSchema.serverLogicSuccess(_ =>
           MarcelLog.line(runtime.name, "query schema").as(schema)
+        ),
+        SupervisorControlContract.nextJob.serverLogicSuccess(_ =>
+          IO.monotonic.flatMap(now => nextJob(runtime, holdUntil = now + LongestHold))
         )
       )
     ) <+> AppServedContract.actorRoutes(
@@ -952,6 +954,23 @@ object MarcelServer:
         .as(NextWakeResponse(status.nextWakeAt, status.activeAttempts))
     }
 
+  private val AlmostDue: FiniteDuration = 30.seconds
+
+  // Below the kill_timeout of infra/app-image/fly.toml, so a stop outlasts it.
+  private val LongestHold: FiniteDuration = 20.seconds
+
+  // Hosts such as Fly count only an open request as work, so hold it for a job.
+  private def nextJob(
+      runtime: Runtime[IO, ?, ?, ?],
+      holdUntil: FiniteDuration
+  ): IO[NextJobResponse] =
+    (runtime.state, IO.realTimeInstant, IO.monotonic).flatMapN { (db, now, elapsed) =>
+      val seconds = JobScheduling.secondsUntilNextJob(db.trackedJobs.pending, now)
+      if seconds.exists(_ <= AlmostDue.toSeconds) && elapsed < holdUntil then
+        IO.sleep(1.second) *> nextJob(runtime, holdUntil)
+      else IO.pure(NextJobResponse(seconds))
+    }
+
   private def staticPageRoutes[A](dependencies: RouteDependencies[A]): HttpRoutes[IO] =
     Kleisli { req =>
       val answer =
@@ -972,32 +991,11 @@ object MarcelServer:
       )
     }
 
-  /** Holds the answer, up to `longestHold`, while a job is running or almost due. A host such as
-    * Fly counts only open requests as work, so this keeps the app awake.
-    */
-  private def nextJob(
-      runtime: Runtime[IO, ?, ?, ?],
-      longestHold: FiniteDuration
-  ): IO[NextJobResponse] =
-    (runtime.state, IO.realTimeInstant).flatMapN { (db, now) =>
-      val seconds = JobScheduling.secondsUntilNextJob(db.trackedJobs.all, now)
-      if seconds.exists(_ <= AlmostDue.toSeconds) && longestHold > Duration.Zero then
-        IO.sleep(1.second) *> nextJob(runtime, longestHold - 1.second)
-      else IO.pure(NextJobResponse(seconds))
-    }
-
-  private val AlmostDue: FiniteDuration = 30.seconds
-
   private def shellRoutes[A](dependencies: RouteDependencies[A]): HttpRoutes[IO] =
     import dependencies.*
     HttpRoutes.of[IO] {
 
       case req @ GET -> Root => indexPage(req, publicPage(req, dependencies), dependencies)
-
-      case GET -> Root / "__marcel" / "next-job" =>
-        nextJob(runtime, longestHold = 45.seconds)
-          .flatMap(Ok(_))
-          .map(_.putHeaders("Cache-Control" -> "no-store"))
 
       case req @ GET -> Root / "__marcel" / "i18n" =>
         revalidated(

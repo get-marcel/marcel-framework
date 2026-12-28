@@ -33,6 +33,7 @@ class AppServedContractConformanceSpec extends FunSuite:
   private val bootstrapStatusPath = "/__marcel/auth/bootstrap-status"
   private val schemaPath = "/__marcel/schema"
   private val nextWakePath = "/__marcel/admin/next-wake"
+  private val nextJobPath = "/__marcel/next-job"
   private val jobsWakeResetPath = "/__marcel/admin/jobs/wake-reset"
   private val presenceWakeResetPath = "/__marcel/admin/presence/wake-reset"
   private val promotionPath = "/__marcel/admin/promotion"
@@ -207,6 +208,10 @@ class AppServedContractConformanceSpec extends FunSuite:
         .map(_.asJson)
     )
 
+  private val nextJobExamplesByStatus: Map[String, List[Json]] = Map(
+    "200" -> List(NextJobResponse(None), NextJobResponse(Some(1200L))).map(_.asJson)
+  )
+
   private val promotionExamplesByStatus: Map[String, List[Json]] =
     adminAccessErrorExamplesByStatus + (
       "200" -> PromotionStatus.values.toList.map(PromotionResponse(_).asJson)
@@ -286,6 +291,7 @@ class AppServedContractConformanceSpec extends FunSuite:
     (bootstrapStatusPath, "get", bootstrapStatusExamplesByStatus),
     (schemaPath, "get", schemaExamplesByStatus),
     (nextWakePath, "get", nextWakeExamplesByStatus),
+    (nextJobPath, "get", nextJobExamplesByStatus),
     (jobsWakeResetPath, "post", adminAccessErrorExamplesByStatus),
     (presenceWakeResetPath, "post", adminAccessErrorExamplesByStatus),
     (promotionPath, "get", promotionExamplesByStatus),

@@ -2369,6 +2369,43 @@ class ServerRoutesSpec extends CatsEffectSuite:
     yield ()
   }
 
+  test("GET /__marcel/next-job holds its answer while a job runs") {
+    val started = new CountDownLatch(1)
+    val release = new CountDownLatch(1)
+    val blockingHandler = new SingleStepJobHandler[Any, Unit, Json]("BlockingJob"):
+      def handle(job: Json, ctx: JobCtx, ports: Unit)(using
+          db: TypedDb[Any],
+          cap: marcel.effects.IdempotentWriteEffect
+      ): Either[JobError, List[EventDraft]] =
+        started.countDown()
+        if release.await(10L, TimeUnit.SECONDS) then Right(Nil)
+        else Left(JobError.Permanent("test release timed out"))
+    for
+      (opts, _) <- opts0
+      _ <- withAuthApp(
+        opts.copy(jobHandlers = opts.jobHandlers :+ blockingHandler, startJobWorker = true),
+        schema
+      ) { (app, _, runtime) =>
+        (for
+          now <- IO.realTimeInstant
+          _ <- runtime.append(EventDraft.JobRequested("BlockingJob", Json.obj(), Nil, now))
+          didStart <- IO.blocking(started.await(5L, TimeUnit.SECONDS))
+          answer <- app
+            .run(Request[IO](Method.GET, uri"/__marcel/next-job"))
+            .flatMap(_.as[Json])
+            .start
+          whileRunning <- answer.join.timeout(2.seconds).attempt
+          _ <- IO(release.countDown())
+          afterwards <- answer.joinWithNever.timeout(5.seconds)
+        yield
+          assert(didStart, "the job did not start")
+          assert(whileRunning.isLeft, s"answered while the job ran: $whileRunning")
+          assertEquals(afterwards, Json.obj("secondsUntilNextJob" -> Json.Null))
+        ).guarantee(IO(release.countDown()))
+      }
+    yield ()
+  }
+
   test("POST /__marcel/admin/presence/wake-reset without auth returns 401 REQUIRES_LOGIN") {
     for
       (app, _, _) <- standWithAuth()

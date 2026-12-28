@@ -33,8 +33,16 @@ case "$1 $2" in
     [ ! -e "$FLY/app" ] || refuse "Name has already been taken"
     touch "$FLY/app" ;;
   "deploy "*) [ -z "${DEPLOY_FAILS:-}" ] || refuse "ensure depot builder failed" ;;
-  "machine list") cat "$FLY/machines" ;;
-  "machine run") [ -z "${WAKER_FAILS:-}" ] || refuse "no capacity" ;;
+  "machine list")
+    awk 'BEGIN { print "[" } { printf "%s  {\n    \"id\": \"%s\",\n    \"name\": \"%s\"\n  }", (NR > 1 ? ",\n" : ""), $1, $2 } END { print "\n]" }' "$FLY/machines" ;;
+  "machine run")
+    [ -z "${WAKER_FAILS:-}" ] || refuse "no capacity"
+    name="$(sed -n 's/^.* --name \([^ ]*\) .*$/\1/p' <<<"$*")"
+    ! grep -q " $name$" "$FLY/machines" || refuse "already_exists: unique machine name violation"
+    echo "b$(wc -l < "$CALLS" | tr -d ' ')$RANDOM $name" >> "$FLY/machines" ;;
+  "machine destroy")
+    grep -v "^$3 " "$FLY/machines" > "$FLY/kept" || true
+    mv "$FLY/kept" "$FLY/machines" ;;
   "secrets list") sed 's/.*/{"name": "&"}/' "$FLY/secrets" ;;
   "secrets import") tee -a "$FLY/imported" | cut -d= -f1 >> "$FLY/secrets" ;;
   "secrets unset")
@@ -84,7 +92,7 @@ app="$fixture_root/my app"
 new_app() {
   rm -rf "$app" "$FLY"
   mkdir "$app" "$FLY"
-  echo '[{"id": "a1", "name": "web"}]' > "$FLY/machines"
+  echo "a1 web" > "$FLY/machines"
   touch "$app/project.scala" "$FLY/secrets" "$FLY/imported" "$FLY/terms"
 }
 
@@ -221,25 +229,32 @@ deploy --name shop || fail "an app without crons"
 expect_no_call "an app without crons" "fly machine (run|destroy)"
 export CRONS='{"key": "daily"}'
 deploy || fail "an app with crons"
-expect_call "an app with crons" "^fly machine run curlimages/curl:[0-9.]+@sha256:[0-9a-f]{64} --app shop --region iad --name cron-waker --schedule hourly --restart no "
+expect_call "an app with crons" "^fly machine run curlimages/curl:[0-9.]+@sha256:[0-9a-f]{64} --app shop --region iad --name cron-waker-[0-9a-f]{8} --schedule hourly --restart no "
 expect_call "an app with crons" "^done cron-waker https://shop.fly.dev/__marcel/next-job$"
 expect_no_call "an app with crons" "fly machine destroy"
 
-printf '[\n  {\n    "id": "a1",\n    "name": "web"\n  },\n  {\n    "id": "b2",\n    "name": "cron-waker"\n  }\n]\n' > "$FLY/machines"
+waker_id() { sed -n 's/ cron-waker-.*$//p' "$FLY/machines"; }
+old_waker="$(waker_id)"
 deploy || fail "a second deploy with crons"
-[ "$(grep -oE "machine (run|destroy .*)" "$CALLS" | paste -sd ,)" = "machine run,machine destroy b2 --app shop --force" ] \
+[ "$(grep -oE "machine (run|destroy .*)" "$CALLS" | paste -sd ,)" = "machine run,machine destroy $old_waker --app shop --force" ] \
   || fail "a second deploy with crons: did not replace the waker"
+old_waker="$(waker_id)"
 ! WAKER_FAILS=1 deploy || fail "a waker that Fly refuses: succeeded"
 expect_output "a waker that Fly refuses" "its crons may not wake it"
 expect_no_call "a waker that Fly refuses" "fly machine destroy"
 CRONS="" deploy || fail "crons removed"
 expect_no_call "crons removed" "fly machine run"
-expect_call "crons removed" "^fly machine destroy b2 "
+expect_call "crons removed" "^fly machine destroy $old_waker "
+[ "$(cat "$FLY/machines")" = "a1 web" ] || fail "crons removed: other machines are left"
+! WAKER_FAILS=1 NEEDS_ADMIN=true deploy --admin ana@example.com || fail "an administrator without a waker: succeeded"
+expect_output "an administrator without a waker" "Administrator: ana@example.com"
 
 set_wake() { sed -i.bak "s/^.*MARCEL_WAKE_EVERY = .*/  MARCEL_WAKE_EVERY = \"$1\"/" "$app/fly.toml"; }
 set_wake daily
-CRONS="" deploy || fail "a daily wake"
+deploy || fail "a daily wake"
 expect_call "a daily wake" "--schedule daily "
+CRONS="" deploy || fail "a daily wake without crons"
+expect_no_call "a daily wake without crons" "fly machine run"
 set_wake off
 deploy || fail "wakes off"
 expect_no_call "wakes off" "fly machine run"
@@ -248,9 +263,11 @@ set_wake 15m
 expect_output "an unknown interval" "must be hourly, daily, weekly, monthly or off, not 15m"
 expect_no_call "an unknown interval" "^build$|fly deploy"
 set_wake hourly
-sed -i.bak 's/auto_stop_machines = "suspend"/auto_stop_machines = "off"/' "$app/fly.toml"
-deploy || fail "an always-on app"
-expect_no_call "an always-on app" "fly machine run"
+for always_on in '"off"' false; do
+  sed -i.bak "s/auto_stop_machines = .*/auto_stop_machines = $always_on/" "$app/fly.toml"
+  deploy || fail "auto_stop_machines = $always_on"
+  expect_no_call "auto_stop_machines = $always_on" "fly machine run"
+done
 export CRONS=""
 
 mkdir "$fixture_root/waker"
@@ -264,18 +281,19 @@ EOS
 printf '#!/usr/bin/env bash\necho "sleep $1" >> "$CALLS"\n' > "$fixture_root/waker/sleep"
 chmod +x "$fixture_root"/waker/*
 export ANSWERS="$fixture_root/answers"
-# Prints the sleeps of one run in which the app gives these answers.
 waker_sleeps() {
   : > "$CALLS"
   printf '%s\n' "$@" > "$ANSWERS"
-  PATH="$fixture_root/waker:$PATH" sh "$sdk/infra/app-sdk/cron-waker.sh" URL > "$fixture_root/output" || echo failed
+  PATH="$fixture_root/waker:$PATH" sh "$sdk/infra/app-sdk/cron-waker.sh" URL > "$fixture_root/output" 2>&1 || echo failed
   paste -sd , "$CALLS"
 }
 [ -z "$(waker_sleeps null)" ] || fail "no job: waited"
 [ -z "$(waker_sleeps 86400)" ] || fail "a job tomorrow: waited"
 [ "$(waker_sleeps 1200 0 0 86400)" = "sleep 1185" ] || fail "a job in 20 minutes: other sleeps"
+[ "$(waker_sleeps 25 null)" = "sleep 10" ] || fail "a job in 25 seconds: other sleeps"
 [ "$(waker_sleeps 3600 600 null)" = "sleep 3585,sleep 585" ] || fail "two jobs: other sleeps"
 [ "$(waker_sleeps fail)" = failed ] || fail "an app that does not answer: succeeded"
+[ "$(waker_sleeps '"soon"')" = failed ] || fail "an unreadable answer: succeeded"
 
 touch "$fixture_root/cli.jar"
 export MARCEL_CLI_JAR="$fixture_root/cli.jar"

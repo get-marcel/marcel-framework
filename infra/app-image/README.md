@@ -87,7 +87,7 @@ disk is disposable. The bucket must support conditional writes (`If-Match`,
   down runs once when it returns.
 - To let a host that sleeps wake the app in time, `GET /__marcel/next-job` answers
   `{"secondsUntilNextJob": 1200}`, or `null` with no job pending, to anyone. While a job
-  is running or almost due it holds the answer for up to 45 seconds and then says `0`
+  is running or almost due it holds the answer for up to 20 seconds and then says `0`
   if it still is: ask again at once, so that the host sees an open request.
 - `GET /` is the health check. The proxy in front must keep `Host` and send
   `X-Forwarded-Proto`.
@@ -141,7 +141,9 @@ restart. **A file's address asks for no login:** it holds a random id, and
 anyone who has the link opens the file.
 
 To do it by hand, copy [`fly.toml`](fly.toml) to `<outdir>`, beside a copy of the
-`Dockerfile`, and replace `@APP@`, `@REGION@` and `@BUCKET@`:
+`Dockerfile`, and replace `@APP@`, `@REGION@` and `@BUCKET@`. These steps do not create
+the second Machine, which only `marcel deploy` does, so for crons on time keep the app
+always on, as `fly.toml` says:
 
 ```bash
 cd <outdir>
