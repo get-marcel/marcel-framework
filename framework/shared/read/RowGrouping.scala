@@ -1,28 +1,41 @@
 package marcel.read
 
 import marcel.core.{EntityInstance, EntityName}
+import marcel.values.DateTimeInterval
 
 import io.circe.Json
 
-/** Splits the rows of `entity` into groups. An entity's table keeps what `placeOf` says of each
-  * row, so that a group is read without its rows. Two groupings are equal only when they are the
-  * same object.
+import scala.util.{Failure, Success, Try}
+
+/** Splits the rows of `entity` into groups. `placeOf` must depend on the row alone. Two groupings
+  * are equal only when they are the same object.
   */
 private[marcel] sealed trait RowGrouping[A]:
   val entity: EntityName
 
-  /** None for a row in no group. */
+  /** None for a row in no group. It throws only when the group itself cannot be told. */
   val placeOf: EntityInstance => Option[RowPlace[A]]
 
-/** The group of a row, and what the row gives it: None for one that belongs but does not count. */
-private[marcel] final case class RowPlace[+A](group: Json, contribution: Option[A])
+  /** What `rows` give each of `groups`. A row whose group cannot be told fails every group, and a
+    * contribution that throws fails its own.
+    */
+  final def contributions(
+      rows: Iterator[EntityInstance],
+      groups: Set[Json]
+  ): Map[Json, Try[List[A]]] =
+    Try(rows.flatMap(placeOf(_)).filter(place => groups(place.group)).toList) match
+      case Failure(error) => groups.iterator.map(_ -> Failure(error)).toMap
+      case Success(places) =>
+        val placesByGroup = places.groupBy(_.group)
+        groups.iterator
+          .map(group =>
+            group -> Try(placesByGroup.getOrElse(group, Nil).flatMap(_.contribution.get))
+          )
+          .toMap
 
-/** `start` is in the period and `end` is not, both in epoch milliseconds. */
-private[marcel] final case class RowPeriod(start: Long, end: Long):
-  def overlaps(other: RowPeriod): Boolean = start < other.end && other.start < end
-
-private[marcel] object RowPeriod:
-  given Ordering[RowPeriod] = Ordering.by(period => (period.start, period.end))
+/** The group of a row and what the row gives it: None for one that belongs but does not count. */
+private[marcel] final class RowPlace[+A](val group: Json, contributed: => Option[A]):
+  lazy val contribution: Try[Option[A]] = Try(contributed)
 
 private[marcel] object RowGrouping:
   final class Measured(
@@ -32,5 +45,5 @@ private[marcel] object RowGrouping:
 
   final class Timed(
       val entity: EntityName,
-      val placeOf: EntityInstance => Option[RowPlace[RowPeriod]]
-  ) extends RowGrouping[RowPeriod]
+      val placeOf: EntityInstance => Option[RowPlace[DateTimeInterval]]
+  ) extends RowGrouping[DateTimeInterval]

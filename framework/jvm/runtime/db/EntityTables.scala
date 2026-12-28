@@ -19,7 +19,7 @@ private[marcel] final case class EntityTables private (
 private[marcel] object EntityTables:
   /** Equal for code that computes the same rows from one log. Definitions of one name in one class
     * path count as equal, so a test that edits a migration must rename it, and one that edits an
-    * invariant must take another file.
+    * invariant must open another database file.
     */
   final case class Stamp(text: String)
 

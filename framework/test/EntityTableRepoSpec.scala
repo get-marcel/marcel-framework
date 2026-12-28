@@ -384,12 +384,13 @@ class EntityTableRepoSpec extends CatsEffectSuite:
     val byRoom = RowGrouping.Measured(EntityName("visit"), _ => None)
     val byDay = RowGrouping.Timed(EntityName("visit"), _ => None)
     assertEquals(
-      EntityTable(MarcelEntity.of[Visit], List(byRoom, byDay)).createIndexes.filter(
-        _.contains("_group_")
-      ),
-      List(0, 1).map(index =>
-        s"""CREATE INDEX IF NOT EXISTS "entity_visit._group_$index" ON "entity_visit" """ +
-          s"""("_group_$index", "_value_$index", "_until_$index")"""
+      EntityTable(MarcelEntity.of[Visit], List(byRoom, byDay)).createIndexes
+        .filter(index => index.contains("_group_") || index.contains("_failed_")),
+      List(
+        """CREATE INDEX IF NOT EXISTS "entity_visit._group_0" ON "entity_visit" ("_group_0", "_measure_0")""",
+        """CREATE INDEX IF NOT EXISTS "entity_visit._group_1" ON "entity_visit" ("_group_1", "_start_1", "_end_1")""",
+        """CREATE INDEX IF NOT EXISTS "entity_visit._failed_0" ON "entity_visit" (_failed_0) WHERE _failed_0 = 1""",
+        """CREATE INDEX IF NOT EXISTS "entity_visit._failed_1" ON "entity_visit" (_failed_1) WHERE _failed_1 = 1"""
       )
     )
 

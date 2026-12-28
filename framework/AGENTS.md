@@ -251,7 +251,9 @@ Application state has one canonical logical source: the append-only event histor
 - **Groups of an invariant:** a `count`, `sum` or `noOverlap` invariant has a `RowGrouping`, and the
   entity's table keeps in one index the group of each row and what the row gives it. A write reads
   the groups it touches, never the whole entity. A grouping function that throws does not stop the
-  save: the row is marked, and the next check of the invariant calls it again and fails.
+  save: a second index holds the row as failed, and the next check that needs it calls the function
+  again. A group key that throws fails every check of the invariant; `.where`, `of` and `.range`
+  fail only the checks of the row's own group.
 
 - **Stored uploads:** an upload under `marcel-uploads/` is referenced only while an entity's
   `FieldDef.File` field in current state holds its key; nothing else protects it. Once a day by the

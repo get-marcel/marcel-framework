@@ -2,7 +2,6 @@ package marcel.macros
 
 import scala.quoted.*
 
-/** The field that a selector lambda reads directly, when it is no more than that. */
 private[marcel] object SelectedField:
 
   /** `Some("tableId")` for `_.tableId`, and None for a computed value or an alias in the body. */
@@ -12,15 +11,26 @@ private[marcel] object SelectedField:
       Quotes
   ): Expr[Option[String]] =
     import quotes.reflect.*
-
-    def selected(term: Term): Option[String] = term match
-      case Inlined(_, _, inner) => selected(inner)
-      case Lambda(List(parameter), body) =>
-        body match
-          case Select(source, field) if source.symbol == parameter.symbol => Some(field)
-          case _ => None
-      case Block(_, inner) => selected(inner)
-      case _ => None
-
     val persisted = TypeRepr.of[A].typeSymbol.caseFields.map(_.name)
-    Expr(selected(selector.asTerm).filter(persisted.contains))
+    Expr(selectedBy(selector).filter(persisted.contains))
+
+  /** The member, persisted or not, that `selector` reads directly off its parameter. */
+  def selectedBy(selector: Expr[Any])(using Quotes): Option[String] =
+    import quotes.reflect.*
+
+    def directField(term: Term): Option[String] =
+      term match
+        case Inlined(_, _, inner) => directField(inner)
+        case Block(
+              List(
+                DefDef(_, List(TermParamClause(List(param))), _, Some(Select(qualifier, field)))
+              ),
+              Closure(_, _)
+            ) if qualifier.symbol == param.symbol =>
+          Some(field)
+        case Block(_, inner) => directField(inner)
+        case Lambda(List(param), Select(qualifier, field)) if qualifier.symbol == param.symbol =>
+          Some(field)
+        case _ => None
+
+    directField(selector.asTerm)

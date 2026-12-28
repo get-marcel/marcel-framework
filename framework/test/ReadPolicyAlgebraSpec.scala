@@ -332,8 +332,8 @@ class ReadPolicyAlgebraSpec extends FunSuite:
       Set.empty[RowKey]
     )
 
-  private val boardDependency: ReadDependency[Card] =
-    ReadDependency[Card](boardName, value => List(value.boardId.toRef))
+  private val boardDependency: DependencyHop[Card] =
+    DependencyHop(cardDef, None, value => List(value.boardId.toRef), boardName)
 
   private def affectedByBoard(
       boards: Set[Ref],
@@ -343,8 +343,7 @@ class ReadPolicyAlgebraSpec extends FunSuite:
     boardDependency.affectedSourceRefs(
       boards,
       Map(cardDef.name -> before),
-      Map(cardDef.name -> after),
-      cardDef
+      Map(cardDef.name -> after)
     )
 
   test("affectedSourceRefs returns the refs of rows pointing at a touched target"):
@@ -383,9 +382,6 @@ class ReadPolicyAlgebraSpec extends FunSuite:
       affectedByBoard(Set(Ref("board-unrelated")), cardsOnBoardOne, cardsOnBoardOne),
       Set.empty[Ref]
     )
-
-  test("ReadDependency exposes the entity its edge points at"):
-    assertEquals(boardDependency.target, boardName)
 
   test("DbPatch.empty is empty and stays empty once clientReqIds are attached"):
     assertEquals(DbPatch.empty(EventId("c1")).isEmpty, true)

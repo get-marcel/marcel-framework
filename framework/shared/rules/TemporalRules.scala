@@ -329,8 +329,8 @@ object TemporalRules:
       // Per-commit path: look up only the touched refs (never traverse the whole entity map —
       // this runs under the writer lock on every commit). Boot path scans every row once.
       val filtered = onlyRefs match
-        case Some(refs) => refs.iterator.flatMap(ref => rows.get(ref).map(ref -> _))
-        case None => rows.iterator
+        case Some(refs) => refs.toList.flatMap(ref => rows.get(ref).map(ref -> _))
+        case None => rows.toList
       filtered.flatMap { case (ref, inst) =>
         rule
           .desiredRunAt(ref, inst)

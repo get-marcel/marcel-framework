@@ -94,11 +94,6 @@ final case class DbPatch(
 object DbPatch:
   def empty(cursor: EventId, clientReqIds: List[ClientReqId] = Nil): DbPatch
   def applyTo(db: RawDb, patch: DbPatch): RawDb
-final class ReadDependency[A](
-    val target: EntityName,
-    val refsOf: A => Iterable[Ref],
-    private[marcel] val field: Option[String] = None
-)
 final class DependencyHop[X] private[marcel] (...)
 final class DependencyPath[A] private[marcel] (...):
   def target: EntityName

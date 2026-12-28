@@ -12,8 +12,8 @@ import marcel.core.{
   RefTo
 }
 import marcel.macros.{InvariantsMacro, SelectedField}
-import marcel.policy.ReadDependency
-import marcel.read.{EntityRows, RowGrouping, RowPeriod, RowPlace, TypedDb}
+import marcel.policy.DependencyHop
+import marcel.read.{EntityRows, RowGrouping, RowPlace, TypedDb}
 import marcel.values.{DateInterval, DateTimeInterval}
 import marcel.write.Projection
 
@@ -40,9 +40,8 @@ import scala.util.control.NonFatal
   *
   * The DSL is deliberately first-order: `groupBy`/`where`/`range` are per-row functions, never
   * scans over the whole db. That restriction is what keeps evaluation incremental (only groups
-  * touched by the batch are re-checked) and lets an entity's table keep the group of each row. The
-  * bound side (`atMost`/`atLeast`) IS free-form — it receives the hydrated parent row (for
-  * ref-keyed groups) plus a `TypedDb[Any]` for further hops.
+  * touched by the batch are re-checked). The bound side (`atMost`/`atLeast`) IS free-form — it
+  * receives the hydrated parent row (for ref-keyed groups) plus a `TypedDb[Any]` for further hops.
   *
   * Inside invariant functions use `db.view[Project]` (type-driven access), not `db.projects` — the
   * declaration is schema-erased so it can live in framework code and cross-compile without dragging
@@ -136,7 +135,7 @@ final class CompiledInvariant[A] private[marcel] (
     /** Declared ref dependencies: writes to `dep.target` rows re-check the rows of THIS entity
       * whose declared ref fields point at them.
       */
-    val rowDeps: List[ReadDependency[A]],
+    val rowDeps: List[DependencyHop[A]],
     /** Writes to any of these entities re-check every group (bounds reading global state). */
     val recheckAllOn: Set[EntityName],
     /** User-supplied violation message replacing the generated one. */
@@ -155,7 +154,7 @@ final class CompiledInvariant[A] private[marcel] (
       Some(msg)
     )
 
-  private[marcel] def withRowDep(dep: ReadDependency[A]): CompiledInvariant[A] =
+  private[marcel] def withRowDep(dep: DependencyHop[A]): CompiledInvariant[A] =
     new CompiledInvariant(
       kind,
       groupKeyOf,
@@ -235,7 +234,7 @@ final class InvariantEntry[A] private[marcel] (
       field: Option[String],
       refsOf: A => Iterable[Ref]
   ): InvariantEntry[A] =
-    val dependency = ReadDependency(target, refsOf, field)
+    val dependency = DependencyHop(entity, field, refsOf, target)
     new InvariantEntry(entity, invariants.map(_.withRowDep(dependency)))
 
   /** Evaluate this entry against a batch: collect the groups the batch touches (directly, via the
@@ -264,7 +263,7 @@ final class InvariantEntry[A] private[marcel] (
         inv.rowDeps.foreach { dep =>
           val targetRefs = touchedRefs.getOrElse(dep.target, Set.empty)
           dep
-            .affectedSourceRefs(targetRefs, before, after.rawDb, entity)
+            .affectedSourceRefs(targetRefs, before, after.rawDb)
             .foreach { srcRef =>
               afterRows
                 .get(srcRef)
@@ -273,11 +272,10 @@ final class InvariantEntry[A] private[marcel] (
             }
         }
         val ks = keys.result()
-        val violation =
+        def ofTouched = if ks.isEmpty then None else inv.checkKeys(ks, after)
+        def ofAll =
           if inv.recheckAllOn.exists(touchedRefs.contains) then inv.checkAll(after) else None
-        violation
-          .orElse(if ks.isEmpty then None else inv.checkKeys(ks, after))
-          .map(Invariants.applyMessage(inv, _))
+        ofTouched.orElse(ofAll).map(Invariants.applyMessage(inv, _))
       }
       .nextOption()
 
@@ -289,16 +287,12 @@ final class InvariantEntry[A] private[marcel] (
   private[marcel] def checkState(db: TypedDb[Any]): Option[OperationError] =
     invariants.iterator
       .flatMap { inv =>
-        // A group whose parent is gone has ceased to exist, so the parents name every group.
-        val violation = inv.parentTrigger match
-          case Some(parent) =>
-            val groups = db.rawDb
-              .getOrElse(parent, Map.empty)
-              .keysIterator
-              .map(ref => Json.fromString(ref.value))
-              .toSet
-            inv.checkKeys(groups, db)
-          case None => inv.checkAll(db)
+        // A group ends with its parent, so the live parents are all the groups.
+        val parents = inv.parentTrigger.iterator
+          .flatMap(parent => db.rawDb.getOrElse(parent, Map.empty).keysIterator)
+          .map(ref => Json.fromString(ref.value))
+          .toSet
+        val violation = if parents.isEmpty then inv.checkAll(db) else inv.checkKeys(parents, db)
         violation.map(Invariants.applyMessage(inv, _))
       }
       .nextOption()
@@ -394,7 +388,6 @@ object Invariant:
         message = message,
         detail = Some(s"entity=${ed.name.value} ref=${ref.value} kind=row")
       )
-    def rows(db: TypedDb[Any]) = db.rawDb.getOrElse(ed.name, Map.empty[Ref, EntityInstance])
     new InvariantEntry(
       ed,
       List(
@@ -404,10 +397,10 @@ object Invariant:
           checkKeys = (keys, db) =>
             keys.iterator
               .flatMap(_.asString.map(Ref(_)))
-              .flatMap(ref => rows(db).get(ref).flatMap(violation(ref, _, db)))
+              .flatMap(ref => rowsOf(ed, db).get(ref).flatMap(violation(ref, _, db)))
               .nextOption(),
-          checkAll =
-            db => rows(db).iterator.flatMap((ref, data) => violation(ref, data, db)).nextOption(),
+          checkAll = db =>
+            rowsOf(ed, db).iterator.flatMap((ref, data) => violation(ref, data, db)).nextOption(),
           grouping = None,
           parentTrigger = None,
           rowDeps = Nil,
@@ -547,23 +540,24 @@ final class AggregateBuilder[E, B] private (
       ed.name,
       decodedPlace(ed, keyOf)(row => Option.when(pred(row))(measure(row)))
     )
-    def rows(db: TypedDb[Any]) = db.rawDb.getOrElse(ed.name, Map.empty[Ref, EntityInstance])
-    def exists(key: Json, db: TypedDb[Any]) = parent.isEmpty || hydrate(key, db.rawDb).isDefined
-    def check(keys: Set[Json], db: TypedDb[Any]): Option[OperationError] =
-      val totals = EntityRows.totals(rows(db), grouping, keys)
+    def isParentLive(key: Json, db: TypedDb[Any]) =
+      parent.isEmpty || hydrate(key, db.rawDb).isDefined
+    def check(keys: Set[Json], db: TypedDb[Any])(written: Json => Json) =
+      val totals = EntityRows.totals(rowsOf(ed, db), grouping, keys)
       val violations =
         for
           key <- keys.iterator
-          measured = totals.getOrElse(key, 0L)
           limit <- limitFor(key, db)
-          // A ref-keyed group whose parent row is gone has ceased to exist.
-          if violates(measured, limit) && exists(key, db)
+          total = totals(key)
+          if total.fold(_ => true, violates(_, limit)) && isParentLive(key, db)
+          // Raises what the grouping threw for this group.
+          measured = total.get
         yield OperationError.Conflict(
           field = None,
           code = FrameworkErrors.InvariantViolation,
           message = bound.message(ed.name, limit, parent, measured),
           detail = Some(
-            s"entity=${ed.name.value} key=${key.noSpaces} kind=$kind " +
+            s"entity=${ed.name.value} key=${written(key).noSpaces} kind=$kind " +
               s"measured=$measured limit=$limit"
           )
         )
@@ -574,8 +568,11 @@ final class AggregateBuilder[E, B] private (
         new CompiledInvariant[E](
           kind = kind,
           groupKeyOf = (_, data) => grouping.placeOf(data).map(_.group),
-          checkKeys = check,
-          checkAll = db => check(EntityRows.groups(rows(db), grouping), db),
+          checkKeys = check(_, _)(identity),
+          checkAll = db =>
+            check(EntityRows.groups(rowsOf(ed, db), grouping), db)(
+              EntityRows.spelling(rowsOf(ed, db), grouping, _)
+            ),
           grouping = Some(grouping),
           parentTrigger = parent,
           rowDeps = Nil,
@@ -585,7 +582,9 @@ final class AggregateBuilder[E, B] private (
       )
     )
 
-/** Places a decoded row by `keyOf`; one that does not decode is in no group. */
+private def rowsOf(ed: EntityDef[?], db: TypedDb[Any]): Map[Ref, EntityInstance] =
+  db.rawDb.getOrElse(ed.name, Map.empty)
+
 private def decodedPlace[E, A](ed: EntityDef[E], keyOf: E => Option[Json])(
     contributionOf: E => Option[A]
 )(data: EntityInstance): Option[RowPlace[A]] =
@@ -631,19 +630,14 @@ final class NoOverlapBuilder[E] private[marcel] (
   def range(intervalOf: E => DateTimeInterval): InvariantEntry[E] =
     val grouping = RowGrouping.Timed(
       ed.name,
-      decodedPlace(ed, keyOf)(row =>
-        Option.when(pred(row)) {
-          val interval = intervalOf(row)
-          RowPeriod(interval.start.toEpochMilli, interval.end.toEpochMilli)
-        }
-      )
+      decodedPlace(ed, keyOf)(row => Option.when(pred(row))(intervalOf(row)))
     )
-    def rows(db: TypedDb[Any]) = db.rawDb.getOrElse(ed.name, Map.empty[Ref, EntityInstance])
-    def check(keys: Set[Json], db: TypedDb[Any]): Option[OperationError] =
+    def check(keys: Set[Json], db: TypedDb[Any])(written: Json => Json) =
+      val periods = EntityRows.periods(rowsOf(ed, db), grouping, keys)
       val overlaps =
         for
-          (key, periods) <- EntityRows.periods(rows(db), grouping, keys).iterator
-          sorted = periods.sorted
+          key <- keys.iterator
+          sorted = periods(key).get.sorted
           (first, second) <- sorted.iterator.zip(sorted.iterator.drop(1))
           if first.overlaps(second)
         yield OperationError.Conflict(
@@ -651,8 +645,9 @@ final class NoOverlapBuilder[E] private[marcel] (
           code = FrameworkErrors.InvariantViolation,
           message = Message(FrameworkCopy.invariantOverlappingRanges, "entity" -> ed.name.value),
           detail = Some(
-            s"entity=${ed.name.value} key=${key.noSpaces} kind=noOverlap " +
-              s"ranges=[${first.start},${first.end}) and [${second.start},...)"
+            s"entity=${ed.name.value} key=${written(key).noSpaces} kind=noOverlap " +
+              s"ranges=[${first.start.toEpochMilli},${first.end.toEpochMilli}) and " +
+              s"[${second.start.toEpochMilli},...)"
           )
         )
       overlaps.nextOption()
@@ -662,13 +657,13 @@ final class NoOverlapBuilder[E] private[marcel] (
         new CompiledInvariant[E](
           kind = "noOverlap",
           groupKeyOf = (_, data) => grouping.placeOf(data).map(_.group),
-          checkKeys = check,
+          checkKeys = check(_, _)(identity),
           checkAll = db =>
             // The periods of all groups at once could take the memory of the whole table.
             EntityRows
-              .groups(rows(db), grouping)
+              .groups(rowsOf(ed, db), grouping)
               .grouped(GroupsPerRead)
-              .flatMap(check(_, db))
+              .flatMap(check(_, db)(EntityRows.spelling(rowsOf(ed, db), grouping, _)))
               .nextOption(),
           grouping = Some(grouping),
           parentTrigger = None,

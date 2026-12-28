@@ -1,11 +1,13 @@
 package marcel.runtime.db
 
 import marcel.core.*
-import marcel.read.{RowCondition, RowGrouping, RowPeriod, StoredScalar}
+import marcel.read.{RowCondition, RowGrouping, StoredScalar}
+import marcel.values.DateTimeInterval
 
 import io.circe.Json
 
 import java.sql.{Connection, PreparedStatement, ResultSet}
+import java.time.Instant
 import scala.util.Using
 
 /** Reads the rows of one entity from its table. Each call blocks the calling thread. */
@@ -16,7 +18,7 @@ private[marcel] final class EntityTableReader(table: EntityTable, reads: TableRe
 
   def isReference(field: String): Boolean = table.isReference(field)
 
-  def isGrouped(grouping: RowGrouping[?]): Boolean = table.columnsOf(grouping).isDefined
+  def isGrouped(grouping: RowGrouping[?]): Boolean = table.isGrouped(grouping)
 
   def decodes(row: EntityInstance): Boolean = table.decodes(row)
 
@@ -90,34 +92,46 @@ private[marcel] object EntityTableReader:
         )
       )(row => Ref(row.getString(1)) -> Ref(row.getString(2))).headOption
 
-    /** The rows that `grouping` failed to place. */
-    def unplaced(grouping: RowGrouping[?]): List[(Ref, EntityInstance)] =
+    /** The rows whose group or contribution the table lacks, each with its group if known. */
+    def unplaced(grouping: RowGrouping[?]): List[(Ref, Option[String])] =
+      val columns = table.columnsOf(grouping)
+      select(RowQuery(s"SELECT $ref, ${columns.group} $from WHERE ${columns.failed} = 1", Nil))(
+        row => Ref(row.getString(1)) -> Option(row.getString(2))
+      )
+
+    def groupSizes(grouping: RowGrouping[?]): Map[String, Int] =
+      val group = table.columnsOf(grouping).group
+      select(RowQuery(s"SELECT $group, count(*) $from WHERE $group NOTNULL GROUP BY $group", Nil))(
+        row => row.getString(1) -> row.getInt(2)
+      ).toMap
+
+    /** The group of each of `refs` that has one. */
+    def groupsOf(grouping: RowGrouping[?], refs: List[Ref]): List[String] =
+      val group = table.columnsOf(grouping).group
+      selectEach(s"SELECT $group $from WHERE $ref = ? AND $group NOTNULL", refs.map(_.value))(
+        _.getString(1)
+      )
+
+    /** Up to `limit` rows of `group`, in ref order. */
+    def rowsIn(grouping: RowGrouping[?], group: String, limit: Int): List[(Ref, EntityInstance)] =
       rows(
         RowQuery(
-          s"$selectRows WHERE ${GroupNames(grouping).group} = ?",
-          List(StoredScalar.Text(EntityTable.Unplaced))
+          s"$selectRows WHERE ${table.columnsOf(grouping).group} = ? ORDER BY $ref LIMIT ?",
+          List(StoredScalar.Text(group), StoredScalar.Integer(limit))
         )
       )
 
-    /** Every group, by its text, with how many rows it has. */
-    def groupSizes(grouping: RowGrouping[?]): Map[String, Int] =
-      val group = GroupNames(grouping).group
-      select(
-        RowQuery(s"SELECT $group, count(*) $from WHERE $group IS NOT NULL GROUP BY $group", Nil)
-      )(row => row.getString(1) -> row.getInt(2)).toMap
-
-    /** The total of each of `groups`, by its text, without those that have none. */
     def totals(grouping: RowGrouping.Measured, groups: Set[String]): Map[String, Long] =
-      val names = GroupNames(grouping)
+      val columns = table.columnsOf(grouping)
       // SQLite fails on a sum past 64 bits, so each half of the numbers has its own.
-      val halves = s"sum(${names.start} >> 32), sum(${names.start} & 4294967295)"
-      val selection = s"SELECT ${names.group}, $halves $from WHERE ${names.start} NOTNULL"
+      val halves = s"sum(${columns.measure} >> 32), sum(${columns.measure} & 4294967295)"
+      val selection = s"SELECT ${columns.group}, $halves $from WHERE ${columns.measure} NOTNULL"
       val found =
         if groups.sizeIs > MaxLookups then
-          select(RowQuery(s"$selection GROUP BY ${names.group}", Nil))(totalOf)
+          select(RowQuery(s"$selection GROUP BY ${columns.group}", Nil))(totalOf)
         else
           selectEach(
-            s"$selection AND ${names.group} = ? GROUP BY ${names.group}",
+            s"$selection AND ${columns.group} = ? GROUP BY ${columns.group}",
             groups.toList
           )(totalOf)
       found.toMap
@@ -125,27 +139,31 @@ private[marcel] object EntityTableReader:
     private def totalOf(row: ResultSet): (String, Long) =
       row.getString(1) -> ((row.getLong(2) << 32) + row.getLong(3))
 
-    /** The periods in each of `groups`, by its text. */
+    /** The group and measure of each of `refs` that counts. */
+    def measuresOf(grouping: RowGrouping.Measured, refs: List[Ref]): List[(String, Long)] =
+      val columns = table.columnsOf(grouping)
+      selectEach(
+        s"SELECT ${columns.group}, ${columns.measure} $from " +
+          s"WHERE $ref = ? AND ${columns.measure} NOTNULL",
+        refs.map(_.value)
+      )(row => row.getString(1) -> row.getLong(2))
+
     def periods(
         grouping: RowGrouping.Timed,
         groups: Set[String]
-    ): List[(String, (Ref, RowPeriod))] =
-      val names = GroupNames(grouping)
+    ): List[(String, (Ref, DateTimeInterval))] =
+      val columns = table.columnsOf(grouping)
       selectEach(
-        s"SELECT ${names.group}, $ref, ${names.start}, ${names.end} $from " +
-          s"WHERE ${names.start} NOTNULL AND ${names.group} = ?",
+        s"SELECT ${columns.group}, $ref, ${columns.start}, ${columns.end} $from " +
+          s"WHERE ${columns.start} NOTNULL AND ${columns.group} = ?",
         groups.toList
       )(row =>
-        row.getString(1) -> (Ref(row.getString(2)) -> RowPeriod(row.getLong(3), row.getLong(4)))
+        row.getString(1) -> (Ref(row.getString(2)) -> periodOf(row.getLong(3), row.getLong(4)))
       )
 
-    private final class GroupNames(grouping: RowGrouping[?]):
-      private val columns = table
-        .columnsOf(grouping)
-        .getOrElse(throw IllegalArgumentException(s"${table.name} lacks a grouping"))
-      val group: String = EntityTable.quoted(columns.group)
-      val start: String = EntityTable.quoted(columns.start)
-      val end: String = EntityTable.quoted(columns.end)
+    // An interval has whole milliseconds, so this equals the stored one.
+    private def periodOf(start: Long, end: Long): DateTimeInterval =
+      DateTimeInterval(Instant.ofEpochMilli(start), Instant.ofEpochMilli(end))()
 
     private def rows(query: RowQuery): List[(Ref, EntityInstance)] =
       select(query)(row => Ref(row.getString(1)) -> EntityTable.instanceOf(row.getString(2)))
@@ -153,7 +171,6 @@ private[marcel] object EntityTableReader:
     private def select[A](query: RowQuery)(read: ResultSet => A): List[A] =
       Using.resource(connection.prepareStatement(query.sql))(run(_, query.parameters, read))
 
-    /** Runs `sql` once for each value of its one parameter. */
     private def selectEach[A](sql: String, values: List[String])(read: ResultSet => A): List[A] =
       Using.resource(connection.prepareStatement(sql))(statement =>
         values.flatMap(value => run(statement, List(StoredScalar.Text(value)), read))

@@ -9,14 +9,12 @@ import io.circe.parser.decode
 import io.circe.{Json, JsonNumber}
 
 import java.util.Locale
-import scala.util.{Failure, Success, Try}
 
 /** The table of one entity: a column per field, one per unique key, and one with the whole row. A
   * field's column holds the encoded form of the decoded value: a stored `"09:00"` that reads as a
   * `LocalTime` is `"09:00:00"`, an absent field is NULL and a Boolean is 1 or 0. A `FieldDef.Json`
   * field holds its JSON as the log has it. A row that does not decode is marked, and only its
-  * references and unique keys can be looked up. Each of `groupings` adds columns for the place it
-  * gives a row.
+  * references and unique keys can be looked up. Each of `groupings` adds its [[GroupColumns]].
   */
 private[marcel] final class EntityTable(definition: EntityDef[?], groupings: List[RowGrouping[?]]):
   import EntityTable.*
@@ -34,12 +32,11 @@ private[marcel] final class EntityTable(definition: EntityDef[?], groupings: Lis
   private val uniqueColumns: List[(UniqueKey, String)] =
     definition.uniqueness.zipWithIndex.map((key, index) => key -> s"$UniqueColumnPrefix$index")
 
-  private val groupColumns: List[(RowGrouping[?], GroupColumns)] =
-    groupings.zipWithIndex.map((grouping, index) => grouping -> GroupColumns(index))
+  private val groupColumns: List[GroupColumns[?]] = groupings.zipWithIndex.map(GroupColumns.of)
 
   val columns: List[String] =
     (if declaresRef then Nil else List(refColumn)) ++ fields.map(_._1) ++
-      uniqueColumns.map(_._2) ++ groupColumns.flatMap(_._2.all) ++ List(
+      uniqueColumns.map(_._2) ++ groupColumns.flatMap(_.all) ++ List(
         UndecodedColumn,
         InstanceColumn
       )
@@ -56,9 +53,26 @@ private[marcel] final class EntityTable(definition: EntityDef[?], groupings: Lis
       .collectFirst { case (`key`, column) => column }
       .getOrElse(throw IllegalArgumentException(s"${entity.value} declares no $key"))
 
-  /** None when this table was made without `grouping`. */
-  def columnsOf(grouping: RowGrouping[?]): Option[GroupColumns] =
-    groupColumns.collectFirst { case (`grouping`, columns) => columns }
+  def isGrouped(grouping: RowGrouping[?]): Boolean = groupColumns.exists(_.grouping eq grouping)
+
+  def columnsOf(grouping: RowGrouping[?]): GroupColumns[?] = grouping match
+    case measured: RowGrouping.Measured => columnsOf(measured)
+    case timed: RowGrouping.Timed => columnsOf(timed)
+
+  def columnsOf(grouping: RowGrouping.Measured): GroupColumns.Measured = known(
+    groupColumns.collectFirst {
+      case columns: GroupColumns.Measured if columns.grouping eq grouping => columns
+    }
+  )
+
+  def columnsOf(grouping: RowGrouping.Timed): GroupColumns.Timed = known(
+    groupColumns.collectFirst {
+      case columns: GroupColumns.Timed if columns.grouping eq grouping => columns
+    }
+  )
+
+  private def known[C](columns: Option[C]): C =
+    columns.getOrElse(throw IllegalArgumentException(s"$name was made without a grouping"))
 
   def decodes(instance: EntityInstance): Boolean = encodedInstance(definition, instance).isRight
 
@@ -73,30 +87,10 @@ private[marcel] final class EntityTable(definition: EntityDef[?], groupings: Lis
     )
     val undecoded = Option.when(encoded.isEmpty)(StoredScalar.Integer(1))
     (if declaresRef then Nil else List(Some(StoredScalar.Text(ref.value)))) ++ values ++
-      uniqueValues ++ groupings.flatMap(placed(_, instance)) ++ List(
+      uniqueValues ++ groupColumns.flatMap(_.valuesOf(instance)) ++ List(
         undecoded,
         Some(StoredScalar.Text(instanceText(instance)))
       )
-
-  private def placed(
-      grouping: RowGrouping[?],
-      instance: EntityInstance
-  ): List[Option[StoredScalar]] =
-    val place = Try(grouping match
-      case measured: RowGrouping.Measured =>
-        measured.placeOf(instance).map(place => place.group -> List(place.contribution, None))
-      case timed: RowGrouping.Timed =>
-        timed
-          .placeOf(instance)
-          .map(place =>
-            place.group -> List(place.contribution.map(_.start), place.contribution.map(_.end))
-          ))
-    place match
-      case Success(None) => List(None, None, None)
-      case Success(Some((group, contribution))) =>
-        Some(StoredScalar.Text(groupText(group))) ::
-          contribution.map(_.map(StoredScalar.Integer(_)))
-      case Failure(_) => List(Some(StoredScalar.Text(Unplaced)), None, None)
 
   private def undecodedValues(ref: Ref, instance: EntityInstance): List[Option[StoredScalar]] =
     fields.map {
@@ -121,7 +115,8 @@ private[marcel] final class EntityTable(definition: EntityDef[?], groupings: Lis
 
   val createTable: String =
     val columnTypes = fields.toMap.view.mapValues(columnType).toMap ++
-      (UndecodedColumn :: groupColumns.flatMap(_._2.contribution)).map(_ -> "INTEGER")
+      (UndecodedColumn :: groupColumns.flatMap(columns => columns.contribution :+ columns.failed))
+        .map(_ -> "INTEGER")
     columns
       .map { column =>
         val declared = s"${quoted(column)} ${columnTypes.getOrElse(column, "TEXT")}"
@@ -144,12 +139,13 @@ private[marcel] final class EntityTable(definition: EntityDef[?], groupings: Lis
       .map { key =>
         val index = quoted(s"$name.${key.mkString("+")}")
         s"CREATE INDEX IF NOT EXISTS $index ON ${quoted(name)} (${key.map(quoted).mkString(", ")})"
-      } ++ groupColumns.map { (_, columns) =>
+      } ++ groupColumns.map(columns =>
       s"CREATE INDEX IF NOT EXISTS ${quoted(s"$name.${columns.group}")} ON ${quoted(name)} " +
-        s"(${columns.all.map(quoted).mkString(", ")})"
-    } :+
-      s"CREATE INDEX IF NOT EXISTS ${quoted(s"$name.$UndecodedColumn")} ON ${quoted(name)} " +
-      s"($UndecodedColumn) WHERE $UndecodedColumn = 1"
+        s"(${columns.covered.map(quoted).mkString(", ")})"
+    ) ++ (UndecodedColumn :: groupColumns.map(_.failed)).map(mark =>
+      s"CREATE INDEX IF NOT EXISTS ${quoted(s"$name.$mark")} ON ${quoted(name)} " +
+        s"($mark) WHERE $mark = 1"
+    )
 
   val upsert: String =
     val updates = columns.map(column => s"${quoted(column)} = excluded.${quoted(column)}")
@@ -175,17 +171,6 @@ private[marcel] object EntityTable:
 
   // 1 for a row that does not decode, and NULL for the others.
   val UndecodedColumn = "_undecoded"
-
-  /** The group of a row that its grouping failed to place, which no [[groupText]] equals. */
-  val Unplaced = "unplaced"
-
-  /** Where a table keeps a row's group and what the row gives it: a measure, or a period. */
-  final case class GroupColumns(index: Int):
-    val group: String = s"_group_$index"
-    val start: String = s"_value_$index"
-    val end: String = s"_until_$index"
-    def contribution: List[String] = List(start, end)
-    def all: List[String] = group :: contribution
 
   def groupText(group: Json): String = uniqueValue(List(group))
 

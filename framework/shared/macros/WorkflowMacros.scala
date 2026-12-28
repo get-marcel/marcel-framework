@@ -19,22 +19,7 @@ object WorkflowMacros:
   ): Expr[String] =
     import quotes.reflect.*
 
-    def directField(term: Term): Option[String] =
-      term match
-        case Inlined(_, _, inner) => directField(inner)
-        case Block(
-              List(
-                DefDef(_, List(TermParamClause(List(param))), _, Some(Select(qualifier, field)))
-              ),
-              Closure(_, _)
-            ) if qualifier.symbol == param.symbol =>
-          Some(field)
-        case Block(_, inner) => directField(inner)
-        case Lambda(List(param), Select(qualifier, field)) if qualifier.symbol == param.symbol =>
-          Some(field)
-        case _ => None
-
-    directField(selector.asTerm) match
+    SelectedField.selectedBy(selector) match
       case Some(field) => Expr(field)
       case None =>
         report.errorAndAbort(

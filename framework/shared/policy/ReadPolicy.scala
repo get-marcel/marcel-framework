@@ -79,24 +79,11 @@ private[marcel] final case class ViewerChange[+A](
   def lost: Set[RowKey] =
     patch.deletes.toSet.flatMap((entity, refs) => refs.map(RowKey(entity, _)))
 
-/** `field` names the one field `refsOf` reads, when it is known. */
-final class ReadDependency[A](
-    val target: EntityName,
-    val refsOf: A => Iterable[Ref],
-    private[marcel] val field: Option[String] = None
-):
-  private[marcel] def affectedSourceRefs(
-      targetRefs: Set[Ref],
-      before: RawDb,
-      after: RawDb,
-      source: EntityDef[A]
-  ): Set[Ref] =
-    DependencyPath.refsPointingAt(targetRefs, before, after, source, field, refsOf)
-
-/** One reverse-walk step of a `DependencyPath` beyond the first: rows of `source` whose `refsOf`
-  * points at an affected ref of the next entity in the path promote their own refs into the
-  * affected set. Carries its own `EntityDef` because intermediate entities are not the rule's
-  * entity — the walk needs their decoder to read the ref field.
+/** One reverse-walk step, of a `DependencyPath` beyond the first or of an invariant's `dependsOn`:
+  * rows of `source` whose `refsOf` points at an affected ref of `target` promote their own refs
+  * into the affected set. Carries its own `EntityDef` because intermediate entities are not the
+  * rule's entity — the walk needs their decoder to read the ref field. `field` names the one field
+  * `refsOf` reads, when it is known.
   */
 final class DependencyHop[X] private[marcel] (
     private[marcel] val source: EntityDef[X],

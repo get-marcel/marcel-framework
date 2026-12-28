@@ -1,7 +1,8 @@
 package marcel.runtime.db
 
 import marcel.core.*
-import marcel.read.{IndexedRows, RowCondition, RowGrouping, RowPeriod, RowPlace}
+import marcel.read.{IndexedRows, RowCondition, RowGrouping}
+import marcel.values.DateTimeInterval
 
 import io.circe.Json
 
@@ -131,62 +132,69 @@ private[marcel] final class TableRows private (
   def isGrouped(grouping: RowGrouping[?]): Boolean = source.table.isGrouped(grouping)
 
   def groups(grouping: RowGrouping[?]): Set[Json] =
-    val (stored, changed) = grouped(grouping)(_.groupSizes(grouping))
-    changed
-      .foldLeft(stored) { (sizes, change) =>
-        val left = change.replaced.fold(sizes)(place => added(sizes, place.group, -1))
-        change.current.fold(left)(place => added(left, place.group, 1))
-      }
-      .collect { case (text, size) if size > 0 => EntityTable.groupOf(text) }
-      .toSet
-
-  def totals(grouping: RowGrouping.Measured, groups: Set[Json]): Map[Json, Long] =
-    val byText = groups.map(group => EntityTable.groupText(group) -> group).toMap
-    val (stored, changed) = grouped(grouping)(_.totals(grouping, byText.keySet))
-    def withPlace(totals: Map[String, Long], place: Option[RowPlace[Long]], sign: Int) =
-      val measured = place.flatMap(row => row.contribution.map(row.group -> _))
-      measured.fold(totals)((group, measure) => added(totals, group, sign * measure))
-    changed
-      .foldLeft(stored)((totals, change) =>
-        withPlace(withPlace(totals, change.replaced, -1), change.current, 1)
-      )
-      .flatMap((text, total) => byText.get(text).map(_ -> total))
-
-  def periods(grouping: RowGrouping.Timed, groups: Set[Json]): Map[Json, List[RowPeriod]] =
-    val byText = groups.map(group => EntityTable.groupText(group) -> group).toMap
-    val (stored, changed) = grouped(grouping)(_.periods(grouping, byText.keySet))
-    val changedRefs = changed.map(_.ref).toSet
-    val unchanged = stored.collect {
-      case (text, (ref, period)) if !changedRefs(ref) => text -> period
+    val (sizes, replaced, rows) = inTable { (snapshot, changes) =>
+      val rows = rowsToPlace(snapshot, changes, grouping, Set.empty)
+      (snapshot.groupSizes(grouping), snapshot.groupsOf(grouping, rows.map(_._1)), rows)
     }
-    val current =
-      for
-        place <- changed.flatMap(_.current)
-        period <- place.contribution
-      yield EntityTable.groupText(place.group) -> period
-    (unchanged ++ current)
-      .flatMap((text, period) => byText.get(text).map(_ -> period))
-      .groupMap(_._1)(_._2)
-
-  /** What `read` finds in the table, and the places of the rows that this version changed. */
-  private def grouped[A, B](grouping: RowGrouping[A])(
-      read: EntityTableReader.Snapshot => B
-  ): (B, List[ChangedPlace[A]]) =
-    val (found, unplaced, changed) = inTable { (snapshot, changes) =>
-      (
-        read(snapshot),
-        snapshot.unplaced(grouping).filterNot((ref, _) => changes.contains(ref)),
-        changes.toList.map((ref, row) => (ref, snapshot.find(ref), row))
-      )
+    val left = replaced.groupMapReduce(identity)(_ => 1)(_ + _)
+    val stored = sizes.collect {
+      case (group, size) if size > left.getOrElse(group, 0) => EntityTable.groupOf(group)
     }
-    // The app's function raises here: in a read, it would pass for a broken table.
-    unplaced.foreach((_, row) => grouping.placeOf(row))
-    val places = changed.map((ref, replaced, current) =>
-      // The table counts a row that raises in no group.
-      val left = replaced.flatMap(row => Try(grouping.placeOf(row)).toOption.flatten)
-      ChangedPlace(ref, left, current.flatMap(grouping.placeOf))
+    stored.toSet ++ rows.flatMap(_._2).flatMap(grouping.placeOf(_)).map(_.group)
+
+  def spelling(grouping: RowGrouping[?], group: Json): Option[Json] =
+    val (stored, changes) = inTable((snapshot, changes) =>
+      (snapshot.rowsIn(grouping, EntityTable.groupText(group), changes.size + 1), changes)
     )
-    (found, places)
+    val changed = changes.toList.collect { case (ref, Some(row)) => ref -> row }
+    (stored.filterNot((ref, _) => changes.contains(ref)) ++ changed)
+      .sortBy(_._1)(using refOrder)
+      .iterator
+      .flatMap((_, row) => grouping.placeOf(row))
+      .map(_.group)
+      .find(_ == group)
+
+  def totals(grouping: RowGrouping.Measured, groups: Set[Json]): Map[Json, Try[Long]] =
+    val texts = groups.map(EntityTable.groupText)
+    val (stored, replaced, rows) = inTable { (snapshot, changes) =>
+      val rows = rowsToPlace(snapshot, changes, grouping, texts)
+      (snapshot.totals(grouping, texts), snapshot.measuresOf(grouping, rows.map(_._1)), rows)
+    }
+    val left = replaced.groupMapReduce(_._1)(_._2)(_ + _)
+    grouping.contributions(rows.iterator.flatMap(_._2), groups).map { (group, measures) =>
+      val text = EntityTable.groupText(group)
+      val kept = stored.getOrElse(text, 0L) - left.getOrElse(text, 0L)
+      group -> measures.map(kept + _.sum)
+    }
+
+  def periods(
+      grouping: RowGrouping.Timed,
+      groups: Set[Json]
+  ): Map[Json, Try[List[DateTimeInterval]]] =
+    val texts = groups.map(EntityTable.groupText)
+    val (stored, rows) = inTable((snapshot, changes) =>
+      (snapshot.periods(grouping, texts), rowsToPlace(snapshot, changes, grouping, texts))
+    )
+    val replaced = rows.map(_._1).toSet
+    val kept = stored
+      .collect { case (group, (ref, period)) if !replaced(ref) => group -> period }
+      .groupMap(_._1)(_._2)
+    grouping.contributions(rows.iterator.flatMap(_._2), groups).map { (group, periods) =>
+      group -> periods.map(kept.getOrElse(EntityTable.groupText(group), Nil) ++ _)
+    }
+
+  // Place them outside the read: a failure inside it counts as a broken table.
+  private def rowsToPlace(
+      snapshot: EntityTableReader.Snapshot,
+      changes: Changes,
+      grouping: RowGrouping[?],
+      groups: Set[String]
+  ): List[(Ref, Option[EntityInstance])] =
+    val unplaced = snapshot.unplaced(grouping).collect {
+      case (ref, group) if !changes.contains(ref) && group.forall(groups) =>
+        ref -> snapshot.find(ref)
+    }
+    (unplaced ++ changes).sortBy(_._1)(using refOrder)
 
   private def selected(select: EntityTableReader.Snapshot => List[(Ref, EntityInstance)])(
       isChangedRowSelected: EntityInstance => Boolean
@@ -250,20 +258,6 @@ private[marcel] object TableRows:
   type Changes = HashMap[Ref, Option[EntityInstance]]
 
   private val RowsPerPage = 500
-
-  /** Where a row that differs from the table belongs, there and in a version. */
-  private final case class ChangedPlace[A](
-      ref: Ref,
-      replaced: Option[RowPlace[A]],
-      current: Option[RowPlace[A]]
-  )
-
-  /** `totals`, by the text of each group, with `difference` more for `group`. */
-  private def added[N](totals: Map[String, N], group: Json, difference: N)(using
-      number: Numeric[N]
-  ): Map[String, N] =
-    val text = EntityTable.groupText(group)
-    totals.updated(text, number.plus(totals.getOrElse(text, number.zero), difference))
 
   // Decoded rows of a large table would take the memory the table saves.
   private val MaxDecodedRowsKept = 1_000

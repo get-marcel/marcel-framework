@@ -1,6 +1,7 @@
 package marcel.forms
 
 import marcel.entity.Patch
+import marcel.macros.SelectedField
 
 import scala.annotation.publicInBinary
 import scala.quoted.*
@@ -57,24 +58,8 @@ object FormPath:
   private def selectedName[A: Type, B: Type](selector: Expr[A => B])(using Quotes): String =
     import quotes.reflect.*
 
-    def directField(term: Term): Option[String] =
-      term match
-        case Inlined(_, _, inner) =>
-          directField(inner)
-        case Block(
-              List(
-                DefDef(_, List(TermParamClause(List(param))), _, Some(Select(qualifier, field)))
-              ),
-              Closure(_, _)
-            ) if qualifier.symbol == param.symbol =>
-          Some(field)
-        case Block(_, inner) =>
-          directField(inner)
-        case Lambda(List(param), Select(qualifier, field)) if qualifier.symbol == param.symbol =>
-          Some(field)
-        case _ =>
-          None
-
-    directField(selector.asTerm).getOrElse(
-      report.errorAndAbort("Marcel form fields must be selected directly, e.g. _.email")
-    )
+    SelectedField
+      .selectedBy(selector)
+      .getOrElse(
+        report.errorAndAbort("Marcel form fields must be selected directly, e.g. _.email")
+      )
