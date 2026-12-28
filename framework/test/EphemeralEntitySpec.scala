@@ -163,6 +163,26 @@ class EphemeralEntitySpec extends CatsEffectSuite:
       )
   }
 
+  test("a mixed batch keeps its ephemeral rows out of S3, and the app writes on after a restart"):
+    InMemoryS3Ops.fresh.flatMap { (s3log, _) =>
+      def onFreshDisk = freshPath.map(path =>
+        opts(path).copy(s3EventLog = Some(s3log), appId = Some("ephemeral-app"))
+      )
+      for
+        first <- onFreshDisk
+        _ <- Runtime
+          .create(first)
+          .use(_.invoke(CreateBoth, CreateBothArgs("beta", 7), clientReqId = ClientReqId("c1")))
+        second <- onFreshDisk
+        state <- Runtime.create(second).use { rt =>
+          rt.invoke(CreateThing, CreateThingArgs("gamma"), clientReqId = ClientReqId("c2")) *>
+            rt.state.map(rowsInMemory)
+        }
+      yield
+        assertEquals(rows(state, thingEntity).size, 2)
+        assertEquals(rows(state, cursorEntity).size, 0)
+    }
+
   test("restart forgets ephemeral rows and replays durable ones") {
     for
       p <- freshPath

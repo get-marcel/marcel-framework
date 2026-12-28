@@ -6,6 +6,7 @@ import marcel.core.*
 
 import cats.effect.std.{Queue, Semaphore}
 import cats.effect.kernel.Poll
+import cats.data.NonEmptyList
 import cats.effect.{Deferred, IO, Ref, Resource}
 import cats.syntax.all.*
 
@@ -19,13 +20,18 @@ object Shipper:
   val noop: Shipper = new Shipper:
     def ship(firstSeq: Long, lastSeq: Long, events: List[Event]): IO[Unit] = IO.unit
 
+/** The logged part of a commit: `events` fill `firstSeq` to `lastSeq`. */
+private final case class LoggedEvents(firstSeq: Long, lastSeq: Long, events: List[Event])
+
 private final case class ShipEntry[A](
-    durableRange: Option[(Long, Long)],
+    logged: Option[LoggedEvents],
     commit: Commit,
     done: Deferred[IO, Either[Throwable, A]]
 )
 
-/** Bounded admission and FIFO publication for durable and live-only writer handoffs. */
+/** Bounded admission and FIFO publication for durable and live-only writer handoffs. Commits that
+  * arrive while one ships leave together in the next ship, and succeed or fail with it.
+  */
 final class ShipQueue[A] private (
     queue: Queue[IO, ShipEntry[A]],
     admission: Semaphore[IO],
@@ -56,31 +62,38 @@ final class ShipQueue[A] private (
 
   /** Hold all admission permits to observe a stable published boundary. */
   def idle: Resource[IO, Unit] =
+    allPermits.evalTap(_ => dead.get.flatMap(_.fold(IO.unit)(IO.raiseError)))
 
-    // Individual resources release a partially acquired prefix on cancellation.
-    List
-      .fill(maxInflight)(admission.permit)
-      .sequence_
-      .evalTap(_ => dead.get.flatMap(_.fold(IO.unit)(IO.raiseError)))
+  /** Runs `read` with nothing on its way to publication. */
+  def settled[B](read: IO[B]): IO[B] = allPermits.surround(poison.check *> read)
 
-  /** Transfer one acquired admission permit; await the result outside the writer lock. */
+  // One atomic acquire: two callers taking permits one by one could deadlock.
+  private def allPermits: Resource[IO, Unit] =
+    Resource.makeFull[IO, Unit](poll => poll(admission.acquireN(maxInflight.toLong)))(_ =>
+      admission.releaseN(maxInflight.toLong)
+    )
+
+  /** Transfer one acquired admission permit; await the result outside the writer lock. `logged` is
+    * the part of the commit that the log holds from `firstSeq` to `lastSeq`.
+    */
   def enqueue(
       firstSeq: Long,
       lastSeq: Long,
+      logged: List[Event],
       commit: Commit
   ): IO[Deferred[IO, Either[Throwable, A]]] =
-    enqueueEntry(Some((firstSeq, lastSeq)), commit)
+    enqueueEntry(Some(LoggedEvents(firstSeq, lastSeq, logged)), commit)
 
   /** Ordered publication without calling the shipper or changing durable storage. */
   def enqueueLive(commit: Commit): IO[Deferred[IO, Either[Throwable, A]]] =
     enqueueEntry(None, commit)
 
   private def enqueueEntry(
-      durableRange: Option[(Long, Long)],
+      logged: Option[LoggedEvents],
       commit: Commit
   ): IO[Deferred[IO, Either[Throwable, A]]] =
     Deferred[IO, Either[Throwable, A]].flatMap { done =>
-      val entry = ShipEntry(durableRange, commit, done)
+      val entry = ShipEntry(logged, commit, done)
       dead.get.flatMap {
         case Some(err) => failEntry(entry, err).as(done)
         case None =>
@@ -92,27 +105,38 @@ final class ShipQueue[A] private (
     }
 
   private def loop: IO[Unit] =
-    queue.take.flatMap(processOne).flatMap(_ => loop)
+    IO.uncancelable { poll =>
+      poll(queue.take)
+        .flatMap(first => queue.tryTakeN(None).map(NonEmptyList(first, _)))
+        .flatMap(group => poll(processGroup(group)).onCancel(failAll(group, ShipQueue.Cancelled)))
+    }.flatMap(_ => loop)
 
-  private def processOne(e: ShipEntry[A]): IO[Unit] =
-    val publish = e.durableRange match
-      case Some((firstSeq, lastSeq)) =>
-        shipper.ship(firstSeq, lastSeq, e.commit.events) *> onDurable(e.commit)
-      case None => onLive(e.commit)
-    publish.attempt
-      .flatMap {
-        case Right(result) =>
-          (admission.release *> e.done.complete(Right(result)).void).uncancelable
-        case Left(err) =>
+  private def processGroup(group: NonEmptyList[ShipEntry[A]]): IO[Unit] =
 
-          // Poison is serialized with the writer before admission reopens.
-          (poisonFromBackground(err) *>
-            dead.set(Some(err)) *>
-            failEntry(e, err) *>
-            drainFailing(err) *>
-            IO.raiseError(err)).uncancelable
-      }
-      .onCancel(failEntry(e, ShipQueue.Cancelled))
+    // Live-only commits ahead of every logged one have nothing to wait for.
+    val (unblocked, behindShip) = group.toList.span(_.logged.isEmpty)
+    (unblocked.traverse_(publish) *> shipTogether(behindShip.flatMap(_.logged)) *>
+      behindShip.traverse_(publish)).handleErrorWith { err =>
+      // Poison is serialized with the writer before admission reopens.
+      (poisonFromBackground(err) *>
+        dead.set(Some(err)) *>
+        failAll(group, err) *>
+        drainFailing(err) *>
+        IO.raiseError(err)).uncancelable
+    }
+
+  private def shipTogether(logged: List[LoggedEvents]): IO[Unit] =
+    (logged.headOption, logged.lastOption).tupled.traverse_ { (first, last) =>
+      shipper.ship(first.firstSeq, last.lastSeq, logged.flatMap(_.events))
+    }
+
+  private def publish(entry: ShipEntry[A]): IO[Unit] =
+    entry.logged.fold(onLive(entry.commit))(_ => onDurable(entry.commit)).flatMap { result =>
+      (admission.release *> entry.done.complete(Right(result)).void).uncancelable
+    }
+
+  private def failAll(group: NonEmptyList[ShipEntry[A]], err: Throwable): IO[Unit] =
+    group.traverse_(failEntry(_, err))
 
   // Only the first failed completion releases the entry's permit.
   private def failEntry(e: ShipEntry[A], err: Throwable): IO[Unit] =

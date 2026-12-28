@@ -3701,21 +3701,21 @@ object Runtime:
         withShipAdmission(body)
 
       private def withShipAdmission[A](body: CatsRef[IO, Boolean] => IO[A]): IO[A] =
-        writePoison.check *> writerState.get.map(_.writeRefusal).flatMap {
-          case Some(refusal) => IO.raiseError(refusal)
-          case None =>
-            CatsRef.of[IO, Boolean](false).flatMap { handed =>
-              IO.bracketFull { poll =>
-                shipQueue.admit(
-                  poll,
-                  opts.beforeShipQueueAdmission,
-                  opts.afterRawShipQueueAdmission
-                )
-              }(_ => opts.afterShipQueueAdmission *> body(handed))((_, _) =>
-                handed.get.flatMap(h => if h then IO.unit else shipQueue.release)
-              )
-            }
+        requireWritable *> CatsRef.of[IO, Boolean](false).flatMap { handed =>
+          IO.bracketFull { poll =>
+            shipQueue.admit(
+              poll,
+              opts.beforeShipQueueAdmission,
+              opts.afterRawShipQueueAdmission
+            )
+          }(_ => opts.afterShipQueueAdmission *> body(handed))((_, _) =>
+            handed.get.flatMap(h => if h then IO.unit else shipQueue.release)
+          )
         }
+
+      private def requireWritable: IO[Unit] =
+        writePoison.check *>
+          writerState.get.flatMap(_.writeRefusal.fold(IO.unit)(IO.raiseError))
 
       /** Per-commit temporal-rule reconcile. Re-evaluates ONLY the rows the commit touched (its
         * entity events), diffs desired timers against the temporal jobs already on those rows, and
@@ -3804,7 +3804,7 @@ object Runtime:
                   // Enqueue transfers the caller's permit to the ship fiber.
                   stateRef.set(next) *>
                     shipQueue
-                      .enqueue(firstSeq, lastSeq, commit)
+                      .enqueue(firstSeq, lastSeq, ds, commit)
                       .flatMap(d => handed.set(true) *> onCommit(commit).as((commit, d)))
                 }
               }
@@ -3885,7 +3885,8 @@ object Runtime:
 
       def currentDb: IO[TypedDb[Any]] = publishedState.map(_.db)
 
-      private[marcel] def settledDb: IO[TypedDb[Any]] = withShipAdmission(_ => currentDb)
+      private[marcel] def settledDb: IO[TypedDb[Any]] =
+        requireWritable *> opts.beforeShipQueueAdmission *> shipQueue.settled(currentDb)
 
       private[marcel] def writerDb: IO[TypedDb[Any]] = stateRef.get.map(_.db)
 
