@@ -1629,6 +1629,44 @@ class JobWorkerSpec extends CatsEffectSuite:
       }
     yield ()
 
+  test("a job that fell due while the machine was suspended runs without a write"):
+    val handler = new ProgrammableHandler(List(Right(Nil)))
+    for
+      base <- freshOpts
+      _ <- Runtime
+        .create(base.copy(jobHandlers = List(handler), startJobWorker = false))
+        .use { runtime =>
+          for
+            (clockRef, clockIo) <- fakeClock
+            _ <- runtime.append(
+              EventDraft.JobRequested(
+                "ReportJob",
+                ReportJob("overdue", Ref("u")).asJson,
+                Nil,
+                runAt = Instant.ofEpochMilli(3.hours.toMillis)
+              )
+            )
+            worker = new JobWorker[Unit](
+              runtime,
+              Map("ReportJob" -> handler),
+              (),
+              longestWait = 50.millis,
+              clock = clockIo
+            )
+            _ <- worker.start.use { _ =>
+              for
+                _ <- IO.sleep(200.millis)
+                callsBeforeDue = handler.callCount.get()
+                _ <- IO(clockRef.set(9.hours.toMillis))
+                _ <- awaitJob(runtime, isSucceeded)
+              yield
+                assertEquals(callsBeforeDue, 0)
+                assertEquals(handler.callCount.get(), 1)
+            }
+          yield ()
+        }
+    yield ()
+
   test("hasDueJob answers the selection question without claiming or running the job"):
     for
       opts <- freshOpts

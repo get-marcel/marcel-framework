@@ -95,18 +95,18 @@ class JobSchedulingSpec extends FunSuite:
 
   test("waitBefore is the time left until a future deadline"):
     assertEquals(
-      JobScheduling.waitBefore(Instant.ofEpochMilli(1_500L), Instant.ofEpochMilli(1_000L)),
+      JobScheduling.waitBefore(Instant.ofEpochMilli(1_500L), Instant.ofEpochMilli(1_000L), 1.day),
       500.millis
     )
 
   test("waitBefore is zero for a deadline that is already due, however far back"):
     assertEquals(
-      JobScheduling.waitBefore(JobScheduling.ImmediatelyDue, Instant.ofEpochMilli(1_000L)),
+      JobScheduling.waitBefore(JobScheduling.ImmediatelyDue, Instant.ofEpochMilli(1_000L), 1.day),
       0.millis
     )
 
-  test("waitBefore caps a far deadline at one day"):
+  test("waitBefore caps a far deadline at the longest wait"):
     assertEquals(
-      JobScheduling.waitBefore(EpochMillis.Latest, Instant.ofEpochMilli(1_000L)),
-      1.day
+      JobScheduling.waitBefore(EpochMillis.Latest, Instant.ofEpochMilli(1_000L), 10.seconds),
+      10.seconds
     )

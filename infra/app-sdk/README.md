@@ -112,8 +112,8 @@ If Fly says you must agree to Tigris's terms, read them and repeat the command w
 wakes it. On December 28, 2026, a small app was suspended 6 to 8 minutes after the
 last request and answered 1 to 2 seconds after a visit. Sometimes Fly drops the
 suspended state, and the app starts from zero: that visit took 14 seconds. Crons and
-background jobs do not run while it sleeps, and may stay late after a wake until the app
-next saves something. For an app that needs them on time, `fly.toml` says how to keep the
+background jobs do not run while it sleeps: an overdue one runs within about 10 seconds
+of the next visit. For an app that needs them on time, `fly.toml` says how to keep the
 machine on.
 
 To remove the app and all its data, run `fly apps destroy` and `fly storage destroy`
