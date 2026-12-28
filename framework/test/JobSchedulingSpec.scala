@@ -105,8 +105,8 @@ class JobSchedulingSpec extends FunSuite:
       0.millis
     )
 
-  test("waitBefore caps a far deadline at one day"):
+  test("waitBefore caps a far deadline at ten seconds"):
     assertEquals(
       JobScheduling.waitBefore(EpochMillis.Latest, Instant.ofEpochMilli(1_000L)),
-      1.day
+      10.seconds
     )
