@@ -31,6 +31,7 @@ import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
 import org.jsoup.parser.Parser
 
+import java.io.{ByteArrayOutputStream, PrintStream}
 import java.nio.file.Files as JFiles
 import java.time.Instant
 import java.util.concurrent.CountDownLatch
@@ -221,10 +222,10 @@ class PublicSiteRoutesSpec extends CatsEffectSuite:
         )
       )
       ws <- Resource.eval(WebSocketBuilder2[IO])
-      serverPages <- views.traverse(
+      serverPages <- views.traverse(load =>
         ServerPages.of(
           None,
-          _,
+          load.map(Some(_)),
           runtime.publishedState,
           state => RecipePolicy.viewerRows(None, state.db, Map(entityDef.name -> entityDef)),
           limits
@@ -385,6 +386,45 @@ class PublicSiteRoutesSpec extends CatsEffectSuite:
       )
       unloaded <- appWith(Some(unloadable), pages).use(rootAt(_, "/years/3"))
     yield assertEquals((thrown, unloaded), (List("", "", "", "Year 3"), ""))
+
+  private final class ViewsVersion(isBroken: Boolean) extends PublicPageViews:
+    def html(path: String, rows: SettledRows[?], messages: Messages): Option[String] =
+      if isBroken then sys.error("a view that breaks twice")
+      else RecipeViews.html(path, rows, messages)
+
+  private def printedDuring[A](action: IO[A]): IO[String] =
+    IO(System.out).flatMap { terminal =>
+      val printed = ByteArrayOutputStream()
+      IO(System.setOut(PrintStream(printed, true)))
+        .bracket(_ => action)(_ =>
+          IO {
+            System.setOut(terminal)
+            terminal.print(printed)
+          }
+        ) *> IO(printed.toString)
+    }
+
+  test("a page's failure is logged once for each version of the views"):
+    for
+      latest <- IO.ref[PublicPageViews](ViewsVersion(isBroken = true))
+      printed <- printedDuring(appWith(Some(latest.get), pages).use { app =>
+        val visits = rootAt(app, "/years/2026").replicateA(2)
+        for
+          broken <- visits
+          _ <- latest.set(ViewsVersion(isBroken = false))
+          repaired <- visits
+          _ <- latest.set(ViewsVersion(isBroken = true))
+          brokenAgain <- visits
+        yield assertEquals(
+          (broken, repaired, brokenAgain),
+          (List("", ""), List("Year 2026", "Year 2026"), List("", ""))
+        )
+      })
+    yield assertEquals(
+      printed.linesIterator.count(_.contains("a view that breaks twice")),
+      2,
+      printed
+    )
 
   test("a row that a rule fails on costs only the pages that read its entity"):
     val broken = recipe("01980000-0000-7000-8000-000000000001", "Bread", "broken rule")

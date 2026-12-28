@@ -15,6 +15,25 @@ infra/build-app.sh <workspace-dir> <outdir>
 docker build --platform linux/amd64 -t my-app -f infra/app-image/Dockerfile <outdir>
 ```
 
+The build starts Java once to record the framework and library classes every app
+loads. An app's own classes are not in this cache and load as before. The image
+keeps it compressed in `/opt/marcel/startup.aot.gz`, about 28 MB, because small
+hosts read their disk slowly. Each start expands it to about 112 MB in `/tmp`. On
+December 27, 2026, a blank app on a Fly `shared-cpu-1x` Machine with 1 GB started
+in about 11 s with the cache and 14 s without.
+
+Give `/tmp` at least 120 MB of free space. In a `tmpfs`, which needs the `exec`
+option, the expanded cache counts against the container's memory limit. To go
+without the cache, delete the `RUN` step that makes it from your copy of the
+`Dockerfile`.
+
+When a start cannot expand the cache, the app still works but starts slower, and
+prints `WARNING: no startup cache`. A build that cannot make the cache prints that
+too, but Docker hides it in a terminal unless you pass `--progress=plain`;
+`marcel build --image` checks the finished image and warns there. Java also
+ignores the cache when `app.jar` changes after the build, or when its maximum
+heap, half of the container's memory, passes about 32 GB.
+
 ## Configure
 
 | Variable                | Value                                                        |
@@ -76,13 +95,7 @@ bucket needs a Fly organization on the pay-as-you-go plan, and the first one
 asks you to accept Tigris's terms.
 
 A blank app with sign-up ran this way on December 25, 2026. It used about
-250 MB for Java, and kept its data through each of these:
-
-| Event               | Unreachable for |
-| ------------------- | --------------- |
-| Restart             | about 17 s      |
-| Deploy              | about 17 s      |
-| Killed with SIGKILL | about 34 s      |
+250 MB for Java, and kept its data through a restart, a deploy and a SIGKILL.
 
 Files people upload go to the same bucket, under `files/`, and survive a
 restart. **A file's address asks for no login:** it holds a random id, and

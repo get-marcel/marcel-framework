@@ -73,6 +73,12 @@ it the way the browser's `innerHTML` does, which never runs its scripts either.
 **An app that describes no page pays nothing.** Its build skips compiling the
 views a second time.
 
+**`marcel dev` writes them too, a few seconds after a save.** It compiles the
+views once the saved app already runs, so a save takes as long as before, and
+until then the browser draws the page. The views are a jar of their own there:
+the running server reads it again when it changes, and a save that changes the
+page withdraws it first, so nobody is shown an earlier version.
+
 **Class names merge from the same data.** The browser merges Tailwind classes
 with `tailwind-merge`. The server reads the groups exported from that library
 rather than a hand-written copy, so an upgrade changes both.

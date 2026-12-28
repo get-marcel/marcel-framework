@@ -32,7 +32,8 @@ do. `AGENTS.md` there points the agent to the framework's reference and skills.
 `marcel dev` runs the app at <http://localhost:8080/> until you stop it, without
 Docker. `--port` changes the port. On every save it rebuilds what changed, restarts
 the server if it has to, and reloads the open pages. When the code does not
-compile, the page shows the errors and the last working version keeps running.
+compile, the page shows the errors and the last working version keeps running. The
+HTML of a public page follows a few seconds later; until then the browser draws it.
 
 `marcel dev status`, in another terminal, waits until `marcel dev` has started and
 every saved file is handled, then prints the app's address or what failed. It exits

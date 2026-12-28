@@ -127,7 +127,8 @@ object AppRunner extends IOApp:
             appEnv.port,
             appEnv.httpSecurity,
             appEnv.indexRequirement,
-            appEnv.promotion
+            appEnv.promotion,
+            appEnv.viewsJar
           )
           .evalTap(_ =>
             IO.monotonic.flatMap(serverReady =>

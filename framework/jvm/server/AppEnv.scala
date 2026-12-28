@@ -33,6 +33,7 @@ final case class AppEnv(
     dbPath: Path,
     appName: String,
     webDir: fs2.io.file.Path,
+    viewsJar: Option[Path],
     publicUrl: AppPublicUrl,
     indexRequirement: IndexRequirement,
     promotion: Promotion,
@@ -52,6 +53,8 @@ object AppEnv:
   val EnvDbPath = "MARCEL_DB_PATH"
   val EnvAppName = "MARCEL_APP_NAME"
   val EnvWebDir = "MARCEL_WEB_DIR"
+  // Set by `marcel dev`; a published build carries its views in its jar.
+  val EnvViewsJar = "MARCEL_VIEWS_JAR"
   // Set by every spawn of a published build; dev runs leave it unset.
   val EnvRequirePublishedIndex = "MARCEL_REQUIRE_PUBLISHED_INDEX"
   val EnvPromotion = "MARCEL_PROMOTION"
@@ -85,6 +88,7 @@ object AppEnv:
       dbPath = dbPath,
       appName = appName,
       webDir = fs2.io.file.Path(webDir),
+      viewsJar = EnvParsing.trimmed(env, EnvViewsJar).map(Paths.get(_)),
       publicUrl = publicUrl,
       indexRequirement = indexRequirement,
       promotion = promotion,
