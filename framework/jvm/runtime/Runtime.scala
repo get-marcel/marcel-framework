@@ -37,7 +37,7 @@ import marcel.jobs.*
 import marcel.policy.*
 import marcel.read.*
 import marcel.rules.*
-import marcel.runtime.db.{EntityTableRepo, EntityTables, StoredEntities}
+import marcel.runtime.db.{BuildFingerprint, EntityTableRepo, EntityTables, StoredEntities}
 import marcel.runtime.files.{StoredFileSweep, StoredFileUploads}
 import marcel.runtime.store.{
   AcquireOutcome,
@@ -1380,6 +1380,11 @@ object Runtime:
     )
     Option.when(needsFirstAdmin)(MarcelLog.line(opts.name, warning)).getOrElse(IO.unit)
 
+  private def replayStart(start: ReplayedLog.Start): String = start match
+    case ReplayedLog.Start.AtTables(cursor) => s"tables cursor=${cursor.value}"
+    case ReplayedLog.Start.AtLogStart(None) => "log-start"
+    case ReplayedLog.Start.AtLogStart(Some(refusal)) => s"log-start tables-refused=$refusal"
+
   private def requireTablesMatchLog(
       published: EventId,
       defs: Map[EntityName, EntityDef[?]],
@@ -1390,8 +1395,8 @@ object Runtime:
     store.readPage(MaxEventsReplayedOnClose, limit = 1).flatMap { later =>
       IO.whenA(later.isEmpty)(
         ReplayedLog
-          .upTo(published, store, defs, migrations)
-          .flatMap(replayed => entityTables.compare(replayed.state))
+          .inMemoryAt(published, defs, migrations, store)
+          .flatMap(entityTables.compare)
           .flatMap {
             case EntityTableRepo.Comparison.Equal => IO.unit
             // A canceled publication leaves a recorded commit ahead.
@@ -1522,7 +1527,6 @@ object Runtime:
     val webhooks = webhookCatalog(opts)
     val work = workCatalog(opts)
     val registry: MigrationRegistry = MigrationRegistry.fromMigrations(opts.migrations)
-    val tables = EntityTables.of(mergedEntities, opts.migrations, FrameworkVersion.embedded)
     // Reverse-ref index for cascade-on-delete enforcement. Built once at boot from the merged
     // entity set; every write path reuses it. Cheap (one Map[EntityName, List[Referrer]]).
     val refIndex = Cascade.buildIndex(defs)
@@ -1604,13 +1608,19 @@ object Runtime:
         )
       )
       replayT0 <- Resource.eval(IO.monotonic)
-      replayed <- Resource.eval(ReplayedLog.of(store, defs, registry))
+      build <- Resource.eval(BuildFingerprint.ofRunningApp)
+      tables = EntityTables.of(mergedEntities, opts.migrations, build)
+      entityTables = store.entityTables(tables)
+      storedEntities = StoredEntities(tables, store.tableReads)
+      replayed <- Resource.eval(
+        ReplayedLog.intoTables(defs, registry, store, entityTables, storedEntities)
+      )
       replayT1 <- Resource.eval(IO.monotonic)
       _ <- Resource.eval(
         MarcelLog.line(
           opts.name,
           s"boot-timing: phase=event-store-replay duration_ms=${(replayT1 - replayT0).toMillis} " +
-            s"events=${replayed.eventCount}"
+            s"events=${replayed.eventCount} from=${replayStart(replayed.start)}"
         )
       )
       postFoldT0 <- Resource.eval(IO.monotonic)
@@ -1665,8 +1675,12 @@ object Runtime:
             .map(msg => new RuntimeException(s"boot: $msg"))
         )
       )
-      reconciled <- Resource.eval(
+      unsaved <- Resource.eval(
         reconcileBootWork(migrated, defs, registry, opts, work, transactionClock, writer)
+      )
+      bootEvents <- Resource.eval(bootWrites(replayed.state.cursor, store))
+      reconciled <- Resource.eval(
+        ReplayedLog.save(replayed.state, unsaved, bootEvents, entityTables, storedEntities)
       )
       _ <- Resource.eval(
         IO.fromEither(
@@ -1709,29 +1723,9 @@ object Runtime:
             s"duration_ms=${(validationT1 - reconciliationT1).toMillis}"
         )
       )
-      entityTables = store.entityTables(tables)
-      _ <- Resource.eval(entityTables.catchUp(reconciled).flatMap {
-        case EntityTableRepo.CaughtUp.Built | EntityTableRepo.CaughtUp.Followed(_) => IO.unit
-        case EntityTableRepo.CaughtUp.Repaired(difference) =>
-          MarcelLog.line(opts.name, s"entity tables: rebuilt, they differed in $difference")
-        case EntityTableRepo.CaughtUp.Replaced(error) =>
-          MarcelLog.line(opts.name, s"entity tables: rebuilt, they could not be used: $error")
-      })
-      storedEntities = StoredEntities(tables, store.tableReads)
-      tablesT1 <- Resource.eval(IO.monotonic)
-      _ <- Resource.eval(
-        MarcelLog.line(
-          opts.name,
-          s"boot-timing: phase=entity-tables duration_ms=${(tablesT1 - validationT1).toMillis}"
-        )
-      )
-      initialEventCount <- Resource.eval(
-        bootWrites(replayed.state.cursor, store).map(replayed.eventCount + _.size)
-      )
-      eventCountRef <- Resource.eval(CatsRef.of[IO, Long](initialEventCount))
+      eventCountRef <- Resource.eval(CatsRef.of[IO, Long](replayed.eventCount + bootEvents.size))
       historyDispatcher <- Dispatcher.parallel[IO](await = true)
       booted = reconciled.copy(
-        rows = storedEntities.readFromTables(reconciled.rows),
         log = Some(EventStoreLog(writer, registry, historyDispatcher))
       )
       _ <- Resource.eval(IO(EntityRows.forgetRowsInMemory()))
@@ -1868,7 +1862,7 @@ object Runtime:
         MarcelLog.line(
           opts.name,
           s"boot-timing: phase=post-replay-index-and-worker " +
-            s"duration_ms=${(workerT1 - tablesT1).toMillis}"
+            s"duration_ms=${(workerT1 - validationT1).toMillis}"
         )
       )
       runtimeT1 <- Resource.eval(IO.monotonic)

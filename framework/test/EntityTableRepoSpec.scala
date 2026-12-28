@@ -11,8 +11,8 @@ import marcel.read.*
 import marcel.runtime.*
 import marcel.runtime.store.*
 import marcel.runtime.db.*
-import marcel.runtime.db.EntityTableRepo.{CaughtUp, Comparison, Difference}
-import marcel.server.{AppPublicUrl, FrameworkVersion}
+import marcel.runtime.db.EntityTableRepo.{Comparison, Difference}
+import marcel.server.AppPublicUrl
 import marcel.values.MoneyCents
 import marcel.write.Projection
 
@@ -34,11 +34,11 @@ class EntityTableRepoSpec extends CatsEffectSuite:
 
   private val entities = marcel.entity.Schema.entitiesOf[Schema]
   private val defs = Runtime.entityDefsByName(entities)
-  private val tables = tablesOf(entities, version = "1.0.0")
+  private val tables = tablesOf(entities, build = "a")
   private val room = MarcelEntity.of[Room].name
 
-  private def tablesOf(declared: List[EntityDef[?]], version: String): EntityTables =
-    EntityTables.of(declared, Nil, FrameworkVersion.parse(version))
+  private def tablesOf(declared: List[EntityDef[?]], build: String): EntityTables =
+    EntityTables.of(declared, Nil, Some(BuildFingerprint(build)))
 
   private val freshPath: IO[Path] = IO(Files.createTempFile("entity-tables-", ".db"))
 
@@ -85,7 +85,7 @@ class EntityTableRepoSpec extends CatsEffectSuite:
     for
       path <- freshPath
       _ <- EventStore.open(path).use { store =>
-        store.entityTables(tables).catchUp(start) *>
+        fillTables(store.entityTables(tables), start) *>
           appendAndRecord(
             store,
             start,
@@ -121,12 +121,31 @@ class EntityTableRepoSpec extends CatsEffectSuite:
       )
     )
 
+  private def replay(store: EventStore, tables: EntityTables): IO[(ReplayedLog, Comparison)] =
+    val repo = store.entityTables(tables)
+    ReplayedLog
+      .intoTables(
+        defs,
+        MigrationRegistry.empty,
+        store,
+        repo,
+        StoredEntities(tables, store.tableReads)
+      )
+      .flatMap(replayed =>
+        ReplayedLog
+          .inMemoryAt(replayed.state.cursor, defs, MigrationRegistry.empty, store)
+          .flatMap(repo.compare)
+          .tupleLeft(replayed)
+      )
+
   test("the tables follow creates, updates and deletes, and a reopened store goes on from there"):
+    val unrecorded =
+      List(createdRoom("e5", "r3"), changedRoom("e6", "r3", "isOpen" -> false.asJson))
     for
       path <- freshPath
-      state <- EventStore.open(path).use { store =>
+      _ <- EventStore.open(path).use { store =>
         for
-          _ <- store.entityTables(tables).catchUp(start)
+          _ <- fillTables(store.entityTables(tables), start)
           created <- appendAndRecord(store, start, createdRoom("e1", "r1"), createdRoom("e2", "r2"))
           changed <- appendAndRecord(
             store,
@@ -140,66 +159,99 @@ class EntityTableRepoSpec extends CatsEffectSuite:
           )
           compared <- store.entityTables(tables).compare(deleted)
           _ = assertEquals(compared, Comparison.Equal)
-          unrecorded = List(
-            createdRoom("e5", "r3"),
-            changedRoom("e6", "r3", "isOpen" -> false.asJson)
-          )
           _ <- store.append(unrecorded)
-        yield after(deleted, unrecorded)
+        yield ()
       }
-      reopened <- EventStore.open(path).use { store =>
-        store.entityTables(tables).catchUp(state).product(store.entityTables(tables).compare(state))
-      }
+      (replayed, compared) <- EventStore.open(path).use(replay(_, tables))
     yield
-      assertEquals(reopened, (CaughtUp.Followed(1), Comparison.Equal))
+      assertEquals(replayed.start, ReplayedLog.Start.AtTables(EventId("e4")))
+      assertEquals(replayed.state.cursor, EventId("e6"))
+      assertEquals(replayed.eventCount, 6L)
+      assertEquals(compared, Comparison.Equal)
       assertEquals(
         query(path, "SELECT id, note, isOpen FROM entity_room ORDER BY id"),
         List(List[Any]("r1", "new", 1), List[Any]("r3", null, 0))
       )
 
-  test("another stamp rebuilds the tables, and drops the table of a removed entity"):
+  private val fromLogStart = ReplayedLog.Start.AtLogStart(None)
+
+  test("another build rebuilds the tables, and drops the table of a removed entity"):
     for
       path <- freshPath
-      caughtUp <- EventStore.open(path).use { store =>
-        for
-          _ <- store.entityTables(tables).catchUp(start)
-          state <- appendAndRecord(store, start, createdRoom("e1", "r1"))
-          newVersion = tablesOf(entities, version = "1.0.1")
-          upgraded <- store.entityTables(newVersion).catchUp(state)
-          roomsOnly = tablesOf(entities.filter(_.name == room), version = "1.0.1")
-          reduced <- store.entityTables(roomsOnly).catchUp(state)
-          compared <- store.entityTables(roomsOnly).compare(state)
-        yield (upgraded, reduced, compared)
+      starts <- EventStore.open(path).use { store =>
+        val newBuild = tablesOf(entities, build = "b")
+        val roomsOnly = tablesOf(entities.filter(_.name == room), build = "b")
+        store.append(List(createdRoom("e1", "r1"))) *>
+          List(tables, tables, newBuild, roomsOnly)
+            .traverse(replay(store, _))
+            .map(_.map { (replayed, compared) =>
+              assertEquals(compared, Comparison.Equal)
+              replayed.start
+            })
       }
     yield
-      assertEquals(caughtUp, (CaughtUp.Built, CaughtUp.Built, Comparison.Equal))
+      assertEquals(
+        starts,
+        List(
+          fromLogStart,
+          ReplayedLog.Start.AtTables(EventId("e1")),
+          fromLogStart,
+          fromLogStart
+        )
+      )
       assertEquals(
         query(path, "SELECT name FROM sqlite_schema WHERE type = 'table' AND name LIKE 'entity%'"),
         List(List[Any]("entity_room"))
       )
 
-  test("tables at a position the canonical log lacks are rebuilt"):
-    val canonical = List(createdRoom("e1", "r1"))
+  test("tables of an unknown build are rebuilt at every boot"):
+    val unknown = EntityTables.of(entities, Nil, None)
     for
       path <- freshPath
-      result <- EventStore.open(path).use { store =>
-        for
-          _ <- store.entityTables(tables).catchUp(start)
-          _ <- appendAndRecord(store, start, createdRoom("local", "lost"))
-          _ <- store.replaceAllWith(fs2.Stream.emits(canonical))
-          state = after(start, canonical)
-          caughtUp <- store.entityTables(tables).catchUp(state)
-          compared <- store.entityTables(tables).compare(state)
-        yield (caughtUp, compared)
+      starts <- EventStore.open(path).use { store =>
+        store.append(List(createdRoom("e1", "r1"))) *> replay(store, unknown).replicateA(2)
       }
-    yield assertEquals(result, (CaughtUp.Built, Comparison.Equal))
+    yield assertEquals(
+      starts.map((replayed, compared) => (replayed.start, compared)),
+      List.fill(2)((fromLogStart, Comparison.Equal))
+    )
+
+  test("tables at a position the canonical log lacks are rebuilt"):
+    for
+      path <- freshPath
+      (replayed, compared) <- EventStore.open(path).use { store =>
+        fillTables(store.entityTables(tables), start) *>
+          appendAndRecord(store, start, createdRoom("local", "lost")) *>
+          store.replaceAllWith(fs2.Stream.emit(createdRoom("e1", "r1"))) *>
+          replay(store, tables)
+      }
+    yield assertEquals((replayed.start, compared), (fromLogStart, Comparison.Equal))
+
+  test("tables that refuse the log are rebuilt from its start"):
+    for
+      path <- freshPath
+      (replayed, compared) <- EventStore.open(path).use { store =>
+        fillTables(store.entityTables(tables), start) *>
+          appendAndRecord(store, start, createdRoom("e1", "r1")) *>
+          IO.blocking(execute(path, refuseRooms)) *>
+          store.append(List(createdRoom("e2", "r2"))) *>
+          replay(store, tables)
+      }
+    yield
+      assert(
+        replayed.start match
+          case ReplayedLog.Start.AtLogStart(Some(refusal)) => refusal.getMessage.contains("refused")
+          case _ => false,
+        replayed.start
+      )
+      assertEquals(compared, Comparison.Equal)
 
   test("a comparison names the row and the column, or the missing row"):
     for
       path <- freshPath
       differences <- EventStore.open(path).use { store =>
         for
-          _ <- store.entityTables(tables).catchUp(start)
+          _ <- fillTables(store.entityTables(tables), start)
           state <- appendAndRecord(store, start, createdRoom("e1", "r1"))
           changed = after(state, List(changedRoom("e2", "r1", "note" -> "x".asJson)))
           more = after(state, List(createdRoom("e2", "r2")))
@@ -228,10 +280,12 @@ class EntityTableRepoSpec extends CatsEffectSuite:
     assertEquals(
       EntityTable(MarcelEntity.of[Visit]).createIndexes,
       List(
-        """CREATE INDEX "entity_visit.roomId+startsOn" ON "entity_visit" ("roomId", "startsOn")""",
-        """CREATE INDEX "entity_visit._unique_0" ON "entity_visit" ("_unique_0")""",
-        """CREATE INDEX "entity_visit.createdAt" ON "entity_visit" ("createdAt")""",
-        """CREATE INDEX "entity_visit.startsOn" ON "entity_visit" ("startsOn")"""
+        """CREATE INDEX IF NOT EXISTS "entity_visit.roomId+startsOn" ON "entity_visit" ("roomId", "startsOn")""",
+        """CREATE INDEX IF NOT EXISTS "entity_visit._unique_0" ON "entity_visit" ("_unique_0")""",
+        """CREATE INDEX IF NOT EXISTS "entity_visit.createdAt" ON "entity_visit" ("createdAt")""",
+        """CREATE INDEX IF NOT EXISTS "entity_visit.startsOn" ON "entity_visit" ("startsOn")""",
+        """CREATE INDEX IF NOT EXISTS "entity_visit._undecoded" ON "entity_visit" (_undecoded) """ +
+          "WHERE _undecoded = 1"
       )
     )
 
@@ -239,13 +293,29 @@ class EntityTableRepoSpec extends CatsEffectSuite:
     val raw = EntityDef[Json](EntityName("events"), Map("name" -> FieldDef.Str(required = true)))
     val table = EntityTable(raw)
     assertEquals(table.name, "entity_events")
-    assertEquals(table.columns, List("_ref", "name", "_row"))
+    assertEquals(table.columns, List("_ref", "name", "_undecoded", "_row"))
     assertEquals(
       table.row(Ref("x"), Map("name" -> "a".asJson)),
       List(
         Some(StoredScalar.Text("x")),
         Some(StoredScalar.Text("a")),
+        None,
         Some(StoredScalar.Text("""{"name":"a"}"""))
+      )
+    )
+
+  test("a row that does not decode keeps its ref, references, unique keys and stored JSON"):
+    val table = EntityTable(MarcelEntity.of[Visit])
+    val stored = Map("roomId" -> "r1".asJson, "startsOn" -> "2026-12-27".asJson)
+    val values = table.columns.zip(table.row(Ref("v1"), stored)).toMap
+    assertEquals(
+      values.collect { case (column, Some(value)) => column -> value },
+      Map(
+        "id" -> StoredScalar.Text("v1"),
+        "roomId" -> StoredScalar.Text("r1"),
+        "_unique_0" -> StoredScalar.Text("""["r1","2026-12-27"]"""),
+        "_undecoded" -> StoredScalar.Integer(1),
+        "_row" -> StoredScalar.Text("""{"roomId":"r1","startsOn":"2026-12-27"}""")
       )
     )
 
@@ -432,7 +502,7 @@ class EntityTableRepoSpec extends CatsEffectSuite:
       path <- freshPath
       result <- EventStore.open(path).use { store =>
         for
-          _ <- store.entityTables(tables).catchUp(start)
+          _ <- fillTables(store.entityTables(tables), start)
           skipped = after(start, List(createdRoom("e1", "r1")))
           attempted <- appendAndRecord(store, skipped, createdRoom("e2", "r2")).attempt
           compared <- store.entityTables(tables).compare(start)
@@ -472,11 +542,11 @@ class EntityTableRepoSpec extends CatsEffectSuite:
       path <- freshPath
       _ <- EventStore.open(path).use { store =>
         val events = List(createdRoom("e1", "r1"), createdRoom("e2", "r2"))
-        store.append(events) *> store.entityTables(tables).catchUp(after(start, events))
+        store.append(events) *> fillTables(store.entityTables(tables), after(start, events))
       }
     yield assertEquals(
-      query(path, "SELECT DISTINCT tbl FROM sqlite_stat1"),
-      List(List[Any]("entity_room"))
+      query(path, "SELECT DISTINCT tbl FROM sqlite_stat1 ORDER BY tbl"),
+      List(List[Any]("entity_room"), List[Any]("entity_visit"))
     )
 
   private def execute(path: Path, sql: String): Unit =

@@ -16,10 +16,22 @@ import scala.util.Using
   * runtime publishes. Rows and the log position they reflect move in one transaction.
   */
 private[marcel] trait EntityTableRepo:
-  /** Makes the tables equal to `state`, which holds the whole log. It writes only the rows changed
-    * after the tables' own position when their stamp, that position and the other rows allow it.
+  /** The position in the log of the state that the tables hold. Tables that cannot be used, or are
+    * at a position the log lacks, are emptied first.
     */
-  def catchUp(state: CommittedState): IO[EntityTableRepo.CaughtUp]
+  def open: IO[EventId]
+
+  /** Leaves the tables with no rows, at the start of the log. */
+  def empty: IO[Unit]
+
+  /** Moves the tables from the state at `base` to `state`, which differs in the `changed` rows.
+    * Raises when the tables are at another position. Rows read from the tables must be opened
+    * again.
+    */
+  def save(base: EventId, state: CommittedState, changed: Set[RowKey]): IO[Unit]
+
+  /** Adds the indexes that [[empty]] left out. Lookups work without them, but visit every row. */
+  def addIndexes: IO[Unit]
 
   /** Moves the tables from a commit's base state to the state after it, and raises when they are at
     * another one.
@@ -29,17 +41,6 @@ private[marcel] trait EntityTableRepo:
   def compare(state: CommittedState): IO[EntityTableRepo.Comparison]
 
 private[marcel] object EntityTableRepo:
-  enum CaughtUp:
-    /** The tables were missing, or had another stamp or a position the log lacks. */
-    case Built
-    case Followed(rowCount: Int)
-
-    /** The tables held something the log no longer means, as after an edited migration. */
-    case Repaired(difference: Difference)
-
-    /** The tables could not be read or written, for instance because one was missing. */
-    case Replaced(error: Throwable)
-
   enum Comparison:
     case Equal
     case Different(difference: Difference)
@@ -54,68 +55,57 @@ private[marcel] object EntityTableRepo:
     case RowCount(entity: EntityName, stored: Int, expected: Int)
 
   private val PositionTable = "published_position"
-  private val RowsPerTransaction = 5_000
 
-  private final case class Position(stamp: String, cursor: EventId)
+  private final case class Position(stamp: Option[String], cursor: EventId)
 
-  /** `changedAfter` reads the rows that events after a cursor change, or None for a cursor the log
-    * does not hold. `connection` has autocommit off, and `writes` guards the store's writers.
+  /** `connection` has autocommit off, `writes` guards the store's writers, and `isLogged` tells
+    * whether the log holds an event.
     */
   def over(
       tables: EntityTables,
       connection: Connection,
       writes: Mutex[IO],
-      changedAfter: EventId => IO[Option[Set[RowKey]]]
+      isLogged: EventId => IO[Boolean]
   ): EntityTableRepo = new EntityTableRepo:
 
-    def catchUp(state: CommittedState): IO[CaughtUp] =
-      followAndVerify(state)
-        .handleError(CaughtUp.Replaced(_))
-        .flatTap {
-          case CaughtUp.Followed(_) => analyze
-          case CaughtUp.Built | CaughtUp.Repaired(_) | CaughtUp.Replaced(_) => rebuild(state)
-        }
-
-    private def followAndVerify(state: CommittedState): IO[CaughtUp] =
-      follow(state).flatMap {
-        case None => IO.pure(CaughtUp.Built)
-        case Some(rowCount) =>
-          transaction(firstDifference(state))
-            .map(_.fold(CaughtUp.Followed(rowCount))(CaughtUp.Repaired(_)))
+    def open: IO[EventId] =
+      usablePosition.handleError(_ => None).flatMap {
+        case Some(cursor) => IO.pure(cursor)
+        case None => empty.as(EventId.logStart)
       }
 
-    private def follow(state: CommittedState): IO[Option[Int]] =
-      for
-        position <- transaction(readPosition())
-        base = position.filter(_.stamp == tables.stamp).map(_.cursor)
-        changed <- base.flatTraverse(cursor => changedAfter(cursor).map(_.map(cursor -> _)))
-        _ <- changed.traverse_((cursor, keys) => transaction(writeRows(cursor, state, keys)))
-      yield changed.map(_._2.size)
-
-    private def rebuild(state: CommittedState): IO[Unit] =
+    private def usablePosition: IO[Option[EventId]] =
       transaction {
-        // Dropping the position first makes an interrupted rebuild start over.
+        val names = entityTableNames().toSet
+        currentPosition().filter(_ => tables.tables.forall(table => names.contains(table.name)))
+      }.flatMap(
+        _.filterA(cursor => if cursor == EventId.logStart then IO.pure(true) else isLogged(cursor))
+      )
+
+    def empty: IO[Unit] =
+      transaction {
         execute(s"DROP TABLE IF EXISTS $PositionTable")
         entityTableNames().foreach(name => execute(s"DROP TABLE ${EntityTable.quoted(name)}"))
         tables.tables.foreach(table => execute(table.createTable))
-      } *>
-        tables.tables.traverse_ { table =>
-          rowsOf(state, table).iterator
-            .grouped(RowsPerTransaction)
-            .toList
-            .traverse_(rows => transaction(upsert(table, rows)))
-        } *>
-        transaction(tables.tables.flatMap(_.createIndexes).foreach(execute)) *>
-        analyze *>
-        transaction {
-          execute(s"CREATE TABLE $PositionTable (stamp TEXT NOT NULL, cursor TEXT NOT NULL)")
-          Using.resource(connection.prepareStatement(s"INSERT INTO $PositionTable VALUES (?, ?)")) {
-            insert =>
-              insert.setString(1, tables.stamp)
-              insert.setString(2, state.cursor.value)
-              insert.executeUpdate(): Unit
-          }
+        execute(s"CREATE TABLE $PositionTable (stamp TEXT, cursor TEXT NOT NULL)")
+        Using.resource(connection.prepareStatement(s"INSERT INTO $PositionTable VALUES (?, ?)")) {
+          insert =>
+            insert.setString(1, tables.stamp.orNull)
+            insert.setString(2, EventId.logStart.value)
+            insert.executeUpdate(): Unit
         }
+      }
+
+    def save(base: EventId, state: CommittedState, changed: Set[RowKey]): IO[Unit] =
+      transaction(writeRows(base, state, changed))
+
+    // PRAGMA optimize would also change the query plans of the event log.
+    def addIndexes: IO[Unit] =
+      transaction {
+        tables.tables.flatMap(_.createIndexes).foreach(execute)
+        execute("PRAGMA analysis_limit=1000")
+        tables.tables.foreach(table => execute(table.analyze))
+      }
 
     def record(commit: Commit): IO[Unit] =
       val rows = commit.after.collect { case (entity, stored: TableRows) => entity -> stored }
@@ -135,7 +125,7 @@ private[marcel] object EntityTableRepo:
 
     def compare(state: CommittedState): IO[Comparison] =
       transaction {
-        readPosition().filter(_.stamp == tables.stamp).map(_.cursor) match
+        storedPosition().filter(_.stamp == tables.stamp).map(_.cursor) match
           case Some(state.cursor) =>
             firstDifference(state).fold(Comparison.Equal)(Comparison.Different(_))
           case other => Comparison.AtAnotherPosition(other)
@@ -157,19 +147,16 @@ private[marcel] object EntityTableRepo:
         }
       )
 
-    // PRAGMA optimize would also change the query plans of the event log.
-    private def analyze: IO[Unit] =
-      transaction {
-        execute("PRAGMA analysis_limit=1000")
-        tables.tables.foreach(table => execute(table.analyze))
-      }
+    // Without a stamp nothing tells which build wrote the tables.
+    private def currentPosition(): Option[EventId] =
+      storedPosition().filter(_.stamp.isDefined).filter(_.stamp == tables.stamp).map(_.cursor)
 
-    private def readPosition(): Option[Position] =
+    private def storedPosition(): Option[Position] =
       val isWritten =
         select(s"SELECT 1 FROM sqlite_schema WHERE name = '$PositionTable'")(_.hasNext)
       if isWritten then
         select(s"SELECT stamp, cursor FROM $PositionTable")(
-          _.map(row => Position(row.getString(1), EventId(row.getString(2)))).nextOption()
+          _.map(row => Position(Option(row.getString(1)), EventId(row.getString(2)))).nextOption()
         )
       else None
 
@@ -193,11 +180,11 @@ private[marcel] object EntityTableRepo:
       delete(table, changes.collect { case (ref, None) => ref })
 
     private def moveCursor(from: EventId, to: EventId): Unit =
-      val sql = s"UPDATE $PositionTable SET cursor = ? WHERE cursor = ? AND stamp = ?"
+      val sql = s"UPDATE $PositionTable SET cursor = ? WHERE cursor = ? AND stamp IS ?"
       val movedCount = Using.resource(connection.prepareStatement(sql)) { update =>
         update.setString(1, to.value)
         update.setString(2, from.value)
-        update.setString(3, tables.stamp)
+        update.setString(3, tables.stamp.orNull)
         update.executeUpdate()
       }
       if movedCount != 1 then

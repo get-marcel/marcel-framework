@@ -12,7 +12,8 @@ import java.util.Locale
 /** The table of one entity: a column per field, one per unique key, and one with the whole row. A
   * field's column holds the encoded form of the decoded value: a stored `"09:00"` that reads as a
   * `LocalTime` is `"09:00:00"`, an absent field is NULL and a Boolean is 1 or 0. A `FieldDef.Json`
-  * field holds its JSON as the log has it.
+  * field holds its JSON as the log has it. A row that does not decode is marked, and only its
+  * references and unique keys can be looked up.
   */
 private[marcel] final class EntityTable(definition: EntityDef[?]):
   import EntityTable.*
@@ -32,7 +33,7 @@ private[marcel] final class EntityTable(definition: EntityDef[?]):
 
   val columns: List[String] =
     (if declaresRef then Nil else List(refColumn)) ++ fields.map(_._1) ++
-      uniqueColumns.map(_._2) :+ InstanceColumn
+      uniqueColumns.map(_._2) ++ List(UndecodedColumn, InstanceColumn)
 
   /** Fields that SQLite would take for a column added beside them. */
   val reservedFields: List[String] =
@@ -46,41 +47,54 @@ private[marcel] final class EntityTable(definition: EntityDef[?]):
       .collectFirst { case (`key`, column) => column }
       .getOrElse(throw IllegalArgumentException(s"${entity.value} declares no $key"))
 
-  /** One value per column, in the order of `columns`. Throws when the instance does not decode,
-    * which no committed row does.
-    */
+  def decodes(instance: EntityInstance): Boolean = encodedFields(definition, instance).isDefined
+
+  /** One value per column, in the order of `columns`. */
   def row(ref: Ref, instance: EntityInstance): List[Option[StoredScalar]] =
-    val encoded = encodedFields(definition, instance)
-    val values = fields.map {
+    val encodedRow = encodedFields(definition, instance)
+    val values = encodedRow.fold(undecodedValues(ref, instance))(decodedValues(instance, _))
+    val uniqueValues = uniqueColumns.map((key, _) =>
+      Uniqueness
+        .keyValues(definition, key, instance)
+        .map(values => StoredScalar.Text(uniqueValue(values)))
+    )
+    val undecoded = Option.when(encodedRow.isEmpty)(StoredScalar.Integer(1))
+    val whole = StoredScalar.Text(Json.fromFields(instance.toList.sortBy(_._1)).noSpaces)
+    (if declaresRef then Nil else List(Some(StoredScalar.Text(ref.value)))) ++ values ++
+      uniqueValues ++ List(undecoded, Some(whole))
+
+  private def undecodedValues(ref: Ref, instance: EntityInstance): List[Option[StoredScalar]] =
+    fields.map {
+      case (field, _) if field == refColumn => Some(StoredScalar.Text(ref.value))
+      case (field, _: FieldDef.Ref) =>
+        instance.get(field).flatMap(_.asString).map(StoredScalar.Text(_))
+      case _ => None
+    }
+
+  private def decodedValues(
+      instance: EntityInstance,
+      encoded: String => Option[Json]
+  ): List[Option[StoredScalar]] =
+    fields.map {
       case (field, FieldDef.Json(_)) =>
         instance.get(field).filterNot(_.isNull).map(json => StoredScalar.Text(json.noSpaces))
       case (field, FieldDef.Num(_, NumberKind.Decimal, _)) =>
         encoded(field).flatMap(_.asNumber).map(number => StoredScalar.Real(number.toDouble))
       case (field, _) => encoded(field).flatMap(scalarOf)
     }
-    val uniqueValues = uniqueColumns.map((key, _) =>
-      Uniqueness
-        .keyValues(definition, key, instance)
-        .map(values => StoredScalar.Text(uniqueValue(values)))
-    )
-    val whole = StoredScalar.Text(Json.fromFields(instance.toList.sortBy(_._1)).noSpaces)
-    (if declaresRef then Nil else List(Some(StoredScalar.Text(ref.value)))) ++ values ++
-      uniqueValues :+ Some(whole)
 
   private def encodedFields[A](
       typed: EntityDef[A],
       instance: EntityInstance
-  ): String => Option[Json] =
+  ): Option[String => Option[Json]] =
     given Encoder[A] = typed.encoder
-    val value = decodeInstance(instance)(using typed.decoder).fold(
-      failure => throw IllegalStateException(s"a row of ${entity.value} does not decode: $failure"),
-      identity
-    )
-    val encoded = Encoder[A].apply(value).asObject
-    field => encoded.flatMap(_(field))
+    decodeInstance(instance)(using typed.decoder).toOption.map { value =>
+      val encoded = Encoder[A].apply(value).asObject
+      field => encoded.flatMap(_(field))
+    }
 
   val createTable: String =
-    val columnTypes = fields.toMap.view.mapValues(columnType)
+    val columnTypes = fields.toMap.view.mapValues(columnType).toMap + (UndecodedColumn -> "INTEGER")
     columns
       .map { column =>
         val declared = s"${quoted(column)} ${columnTypes.getOrElse(column, "TEXT")}"
@@ -102,8 +116,10 @@ private[marcel] final class EntityTable(definition: EntityDef[?]):
       .filterNot(key => keys.exists(other => other != key && other.startsWith(key)))
       .map { key =>
         val index = quoted(s"$name.${key.mkString("+")}")
-        s"CREATE INDEX $index ON ${quoted(name)} (${key.map(quoted).mkString(", ")})"
-      }
+        s"CREATE INDEX IF NOT EXISTS $index ON ${quoted(name)} (${key.map(quoted).mkString(", ")})"
+      } :+
+      s"CREATE INDEX IF NOT EXISTS ${quoted(s"$name.$UndecodedColumn")} ON ${quoted(name)} " +
+      s"($UndecodedColumn) WHERE $UndecodedColumn = 1"
 
   val upsert: String =
     val updates = columns.map(column => s"${quoted(column)} = excluded.${quoted(column)}")
@@ -126,6 +142,9 @@ private[marcel] object EntityTable:
   private val UniqueColumnPrefix = "_unique_"
 
   val InstanceColumn = "_row"
+
+  // 1 for a row that does not decode, and NULL for the others.
+  val UndecodedColumn = "_undecoded"
 
   /** One text for all values that are equal as [[Json]], and only for them. */
   def uniqueValue(values: List[Json]): String =

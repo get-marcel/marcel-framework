@@ -4,6 +4,7 @@ import marcel.runtime.*
 import marcel.runtime.db.{EntityTableRepo, EntityTables, TableReads}
 
 import marcel.core.*
+import marcel.policy.RowKey
 import marcel.read.CommittedState
 
 import cats.effect.std.Semaphore
@@ -168,6 +169,11 @@ private[marcel] object CandidateEventStore:
     private[marcel] def readCommand(id: ClientReqId): IO[Option[List[Event]]] =
       withStore(_.readCommand(id))
 
+    private[marcel] def positionOf(cursor: EventId): IO[Option[Long]] =
+      withStore(_.positionOf(cursor))
+
+    private[marcel] def eventCount: IO[Long] = withStore(_.eventCount)
+
     private[marcel] def readPage(afterSeq: Long, limit: Int): IO[List[(Long, Event)]] =
       withStore(_.readPage(afterSeq, limit))
 
@@ -179,8 +185,11 @@ private[marcel] object CandidateEventStore:
     def replaceAllWith(events: Stream[IO, Event]): IO[Unit] = withStore(_.replaceAllWith(events))
 
     private[marcel] def entityTables(tables: EntityTables): EntityTableRepo = new EntityTableRepo:
-      def catchUp(state: CommittedState): IO[EntityTableRepo.CaughtUp] =
-        withStore(_.entityTables(tables).catchUp(state))
+      def open: IO[EventId] = withStore(_.entityTables(tables).open)
+      def empty: IO[Unit] = withStore(_.entityTables(tables).empty)
+      def save(base: EventId, state: CommittedState, changed: Set[RowKey]): IO[Unit] =
+        withStore(_.entityTables(tables).save(base, state, changed))
+      def addIndexes: IO[Unit] = withStore(_.entityTables(tables).addIndexes)
       def record(commit: Commit): IO[Unit] = withStore(_.entityTables(tables).record(commit))
       def compare(state: CommittedState): IO[EntityTableRepo.Comparison] =
         withStore(_.entityTables(tables).compare(state))

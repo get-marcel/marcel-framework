@@ -8,6 +8,7 @@ import marcel.core.*
 import marcel.evolution.MigrationRegistry
 import marcel.read.CommittedState
 import marcel.runtime.ReplayedLog
+import marcel.runtime.db.{EntityTables, StoredEntities}
 import marcel.runtime.store.EventStore
 import marcel.write.Projection
 import munit.CatsEffectSuite
@@ -40,21 +41,44 @@ class ReplayedLogSpec extends CatsEffectSuite:
       None
     )
 
-  private def replay(events: List[Event]) =
+  private val defs = Map(
+    entity -> EntityDef[Json](entity, Map("name" -> FieldDef.Str(required = true)))
+  )
+  private val tables = EntityTables.of(defs.values.toList, Nil, None)
+
+  private def replay(events: List[Event]): IO[ReplayedLog] =
     for
       path <- IO(JFiles.createTempFile("replayed-log-spec-", ".db"))
       _ <- EventStore.appendTo(path)(events)
-      replayed <- EventStore.open(path).use(ReplayedLog.of(_, Map.empty, MigrationRegistry.empty))
+      replayed <- EventStore.open(path).use { store =>
+        ReplayedLog
+          .intoTables(
+            defs,
+            MigrationRegistry.empty,
+            store,
+            store.entityTables(tables),
+            StoredEntities(tables, store.tableReads)
+          )
+          .flatMap(replayed =>
+            IO.blocking(
+              replayed.copy(state = replayed.state.copy(rows = rowsInMemory(replayed.state.rows)))
+            )
+          )
+      }
     yield replayed
 
+  private def fromLogStart(rows: RawDb, cursor: EventId, eventCount: Int): ReplayedLog =
+    ReplayedLog(
+      CommittedState(rows, cursor, None),
+      eventCount.toLong,
+      ReplayedLog.Start.AtLogStart(None)
+    )
+
   test("an empty log replays to the start state"):
-    replay(Nil).assertEquals(ReplayedLog(CommittedState.start(None), 0L))
+    replay(Nil).assertEquals(fromLogStart(Map(entity -> Map.empty), EventId.logStart, 0))
 
   test("a log of several pages replays to the state of the whole log"):
     val events = List.tabulate(EventStore.ReplayPageSize + 1)(created) :+ renamedFirst
     replay(events).assertEquals(
-      ReplayedLog(
-        CommittedState(Projection.projectAll(events, Map.empty), EventId("renamed"), None),
-        events.size.toLong
-      )
+      fromLogStart(Projection.projectAll(events, defs), EventId("renamed"), events.size)
     )

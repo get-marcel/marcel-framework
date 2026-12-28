@@ -17,6 +17,8 @@ private[marcel] final class EntityTableReader(table: EntityTable, reads: TableRe
 
   def isReference(field: String): Boolean = table.isReference(field)
 
+  def decodes(row: EntityInstance): Boolean = table.decodes(row)
+
   def find(ref: Ref): Option[EntityInstance] = reads.read(Snapshot(table, _).find(ref))
 
   /** Runs `read` in one read transaction, begun before it is called. */
@@ -73,6 +75,20 @@ private[marcel] object EntityTableReader:
           List(StoredScalar.Text(EntityTable.uniqueValue(values)))
         )
       )
+
+    def undecoded: List[(Ref, EntityInstance)] =
+      rows(RowQuery(s"$selectRows WHERE ${EntityTable.UndecodedColumn} = 1", Nil))
+
+    /** Two rows with the same values in the fields of `key`. */
+    def sharing(key: UniqueKey): Option[(Ref, Ref)] =
+      val column = EntityTable.quoted(table.uniqueColumn(key))
+      select(
+        RowQuery(
+          s"SELECT min($ref), max($ref) $from WHERE $column IS NOT NULL " +
+            s"GROUP BY $column HAVING count(*) > 1 LIMIT 1",
+          Nil
+        )
+      )(row => Ref(row.getString(1)) -> Ref(row.getString(2))).headOption
 
     private def rows(query: RowQuery): List[(Ref, EntityInstance)] =
       select(query)(row => Ref(row.getString(1)) -> instanceOf(row.getString(2)))

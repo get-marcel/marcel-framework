@@ -36,12 +36,6 @@ object StateDecoding:
       ed: EntityDef[?],
       state: RawDb
   ): List[StateDecodeFailure] =
-    state
-      .getOrElse(ed.name, Map.empty[Ref, EntityInstance])
-      .toList
-      .flatMap { case (ref, inst) =>
-        decodeInstance(inst)(using ed.decoder) match
-          case Right(_) => Nil
-          case Left(failure) =>
-            List(StateDecodeFailure(ed.name, ref, failure))
-      }
+    EntityRows
+      .undecodable(ed, state.getOrElse(ed.name, Map.empty[Ref, EntityInstance]))
+      .map((ref, failure) => StateDecodeFailure(ed.name, ref, failure))

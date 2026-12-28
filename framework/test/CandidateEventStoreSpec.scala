@@ -23,7 +23,7 @@ class CandidateEventStoreSpec extends CatsEffectSuite:
   private def storedTexts(path: Path): IO[RawDb] =
     EventStore.open(path).use { store =>
       IO.blocking(
-        rowsInMemory(StoredEntities(tables, store.tableReads).readFromTables(rowsOf("old")))
+        rowsInMemory(StoredEntities(tables, store.tableReads).reopen(rowsOf("old")))
       )
     }
 
@@ -38,8 +38,8 @@ class CandidateEventStoreSpec extends CatsEffectSuite:
         val repo = candidate.store.entityTables(tables)
         val entities = StoredEntities(tables, candidate.store.tableReads)
         for
-          _ <- repo.catchUp(CommittedState(rows, EventId("0"), None))
-          stored = entities.readFromTables(rows)
+          _ <- fillTables(repo, CommittedState(rows, EventId("0"), None))
+          stored = entities.reopen(rows)
           _ <- IO.blocking(Files.createDirectories(obstacle.resolve("file")))
           failed <- candidate.replaceCanonical
           afterFailure <- IO.blocking(rowsInMemory(stored))

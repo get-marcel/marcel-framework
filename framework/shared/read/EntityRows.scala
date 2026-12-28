@@ -21,8 +21,7 @@ private[marcel] object EntityRows:
         )
 
   def count(definition: EntityDef[?], rows: Map[Ref, EntityInstance]): Int = rows match
-    // Every row of a table was decoded to be written.
-    case indexed: IndexedRows => indexed.size
+    case indexed: IndexedRows => indexed.size - indexed.undecoded.size
     case _ => all(definition, rows).size
 
   def meeting[A](
@@ -76,6 +75,30 @@ private[marcel] object EntityRows:
   ): Iterable[(Ref, EntityInstance)] = rows match
     case indexed: IndexedRows => indexed.holding(key, values)
     case _ => rows
+
+  /** The rows that do not decode, and why. */
+  def undecodable[A](
+      definition: EntityDef[A],
+      rows: Map[Ref, EntityInstance]
+  ): List[(Ref, QueryDecodeFailure)] =
+    val suspects = rows match
+      case indexed: IndexedRows => indexed.undecoded
+      case _ => rows
+    suspects.iterator.flatMap { (ref, row) =>
+      decodeInstance(row)(using definition.decoder).left.toOption.map(ref -> _)
+    }.toList
+
+  /** Two rows that hold the same values, as `valuesOf` gives them, in the fields of `key`. */
+  def sharing(rows: Map[Ref, EntityInstance], key: UniqueKey)(
+      valuesOf: EntityInstance => Option[List[Json]]
+  ): Option[(Ref, Ref)] = rows match
+    case indexed: IndexedRows => indexed.sharing(key)
+    case _ =>
+      rows.toList
+        .flatMap((ref, row) => valuesOf(row).map(_ -> ref))
+        .groupMap(_._1)(_._2)
+        .values
+        .collectFirst { case first :: second :: _ => (first, second) }
 
   /** Drops what was computed from rows in memory, for when a table replaces them. */
   def forgetRowsInMemory(): Unit =

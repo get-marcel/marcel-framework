@@ -6,19 +6,18 @@ import marcel.runtime.db.{EntityTableRepo, EntityTables, TableReads}
 import cats.effect.std.{Dispatcher, Mutex}
 import cats.effect.{IO, Outcome, Resource}
 import cats.syntax.either.*
-import cats.syntax.traverse.*
 import fs2.{Chunk, Stream}
 import io.circe.parser.decode
 import io.circe.syntax.*
 import marcel.core.*
 import marcel.evolution.*
-import marcel.policy.RowKey
 import marcel.read.*
 import marcel.write.*
 import marcel.codec.Codecs.given
 
 import java.nio.file.{Files as JFiles, Path}
 import java.sql.{Connection, DriverManager, PreparedStatement}
+import scala.util.Using
 
 /** Per-app event store backed by a single SQLite file (`data/app.db`).
   *
@@ -83,6 +82,12 @@ trait EventStore:
     * indexes and sees every local commit, published or not.
     */
   private[marcel] def readCommand(id: ClientReqId): IO[Option[List[Event]]]
+
+  /** The seq of the event `cursor`, 0 for the start of the log, or None for one it does not hold.
+    */
+  private[marcel] def positionOf(cursor: EventId): IO[Option[Long]]
+
+  private[marcel] def eventCount: IO[Long]
 
   /** The first `limit` events after `afterSeq`, in log order; empty past the end of the log. */
   private[marcel] def readPage(afterSeq: Long, limit: Int): IO[List[(Long, Event)]]
@@ -152,14 +157,19 @@ object EventStore:
       private[marcel] def tableReads: TableReads = pooledReads
 
       private[marcel] def entityTables(tables: EntityTables): EntityTableRepo =
-        EntityTableRepo.over(tables, tableWriter, writeMutex, changedAfter)
+        EntityTableRepo.over(tables, tableWriter, writeMutex, positionOf(_).map(_.isDefined))
 
-      private def changedAfter(cursor: EventId): IO[Option[Set[RowKey]]] =
-        val position =
-          if cursor == EventId.logStart then IO.pure(Some(0L))
-          else readMutex.lock.surround(IO.blocking(seqOf(reader, cursor)))
-        position.flatMap(
-          _.traverse(foldAfter(_, Set.empty[RowKey])(_ ++ Projection.changedRows(_)))
+      private[marcel] def positionOf(cursor: EventId): IO[Option[Long]] =
+        if cursor == EventId.logStart then IO.pure(Some(0L))
+        else readMutex.lock.surround(IO.blocking(seqOf(reader, cursor)))
+
+      private[marcel] def eventCount: IO[Long] =
+        readMutex.lock.surround(
+          IO.blocking {
+            Using.resource(reader.createStatement())(
+              _.executeQuery("SELECT count(*) FROM events").getLong(1)
+            )
+          }
         )
 
       def readAll: IO[List[Event]] =

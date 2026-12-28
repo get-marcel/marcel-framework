@@ -96,8 +96,8 @@ class RowQuerySpec extends FunSuite:
       val state = CommittedState(Map(task.name -> stored), EventId("last"), None)
       val tables = EntityTables.of(List(task), Nil, None)
       Mutex[IO]
-        .map(EntityTableRepo.over(tables, connection, _, _ => IO.pure(None)))
-        .flatMap(_.catchUp(state))
+        .map(EntityTableRepo.over(tables, connection, _, _ => IO.pure(false)))
+        .flatMap(fillTables(_, state))
         .void
         .unsafeRunSync()
       connection
