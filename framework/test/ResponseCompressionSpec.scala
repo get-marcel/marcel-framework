@@ -17,6 +17,7 @@ import java.net.URI
 import java.net.http.HttpResponse.BodyHandlers
 import java.net.http.{HttpClient, HttpRequest}
 import scala.concurrent.duration.*
+import scala.jdk.CollectionConverters.*
 
 class ResponseCompressionSpec extends CatsEffectSuite:
 
@@ -157,26 +158,34 @@ class ResponseCompressionSpec extends CatsEffectSuite:
   }
 
   test("a compressed response over a reused connection ends without waiting for the client"):
-    val app = appAnswering(taggedResponse(MediaType.text.html))
-    MarcelServer
+    val server = MarcelServer
       .httpServer(host"127.0.0.1", port"0")
-      .withHttpApp(app)
-      .withShutdownTimeout(1.second)
+      .withHttpApp(appAnswering(taggedResponse(MediaType.text.html)))
+      .withShutdownTimeout(Duration.Zero)
       .build
-      .use { server =>
+    val client = Resource.fromAutoCloseable(
+      IO.blocking(HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1).build())
+    )
+    (server, client).tupled
+      .use { (server, client) =>
         IO.blocking {
-          val client = HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1).build()
           val request = HttpRequest
             .newBuilder(URI.create(s"http://127.0.0.1:${server.address.getPort}/"))
             .header("Accept-Encoding", "gzip")
             .build()
           // A new connection acknowledges at once, so only later requests can wait.
-          val durations = Vector.fill(100) {
+          Vector.fill(100) {
             val start = System.nanoTime()
-            client.send(request, BodyHandlers.ofByteArray())
-            (System.nanoTime() - start).nanos
+            val response = client.send(request, BodyHandlers.ofByteArray())
+            val duration = (System.nanoTime() - start).nanos
+            (duration, response.statusCode, response.headers.allValues("Content-Encoding").asScala)
           }
-          durations.drop(50).sorted.apply(25)
         }
       }
-      .map(median => assert(median < 20.millis, s"median ${median.toMillis} ms"))
+      .map { exchanges =>
+        exchanges.foreach { (_, status, encodings) =>
+          assertEquals((status, encodings.toList), (200, List("gzip")))
+        }
+        val median = exchanges.map(_._1).drop(50).sorted.apply(25)
+        assert(median < 20.millis, s"median ${median.toMillis} ms")
+      }

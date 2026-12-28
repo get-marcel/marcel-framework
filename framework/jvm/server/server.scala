@@ -3061,14 +3061,12 @@ object MarcelServer:
       )
     yield server
 
-  /** The HTTP server that an app listens on. It sends each write at once: a compressed body goes
-    * out in several, and a client may delay the acknowledgement that the next one would wait for.
-    */
   private[marcel] def httpServer(host: Host, port: Port): EmberServerBuilder[IO] =
     EmberServerBuilder
       .default[IO]
       .withHost(host)
       .withPort(port)
+      // Nagle's algorithm would hold a small write until a delayed client ACK.
       .withAdditionalSocketOptions(List(SocketOption.noDelay(true)))
 
   /** Outermost HTTP layers: optional CORS, [[ResponseCompression]] and the security headers every
