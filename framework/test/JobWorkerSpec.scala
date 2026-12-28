@@ -4173,6 +4173,12 @@ class JobWorkerSpec extends CatsEffectSuite:
       AppCron.every(1.day, key = "faster", systemWriteScope = scope)(report("faster")),
       AppCron.every(2.hours, key = "same-interval", systemWriteScope = scope)(
         report("same-interval")
+      ),
+      AppCron.weeklyOn(DayOfWeek.MONDAY, 9, 0, key = "moved-weekly", systemWriteScope = scope)(
+        report("moved-weekly")
+      ),
+      AppCron.weeklyOn(DayOfWeek.MONDAY, 9, 0, key = "same-weekly", systemWriteScope = scope)(
+        report("same-weekly")
       )
     )
     val after = List(
@@ -4181,7 +4187,11 @@ class JobWorkerSpec extends CatsEffectSuite:
       ),
       before(1),
       AppCron.every(1.hour, key = "faster", systemWriteScope = scope)(report("faster")),
-      before(3)
+      before(3),
+      AppCron.weeklyOn(DayOfWeek.TUESDAY, 9, 0, key = "moved-weekly", systemWriteScope = scope)(
+        report("moved-weekly")
+      ),
+      before(5)
     )
     for
       base <- freshOpts
@@ -4200,14 +4210,16 @@ class JobWorkerSpec extends CatsEffectSuite:
         "moved" -> List(Instant.parse("2026-05-18T16:30:00Z")),
         "same" -> List(Instant.parse("2026-05-18T12:00:00Z")),
         "faster" -> List(Instant.parse("2026-05-18T12:00:00Z")),
-        "same-interval" -> List(Instant.parse("2026-05-18T12:00:00Z"))
+        "same-interval" -> List(Instant.parse("2026-05-18T12:00:00Z")),
+        "moved-weekly" -> List(Instant.parse("2026-05-19T12:00:00Z")),
+        "same-weekly" -> List(Instant.parse("2026-05-18T12:00:00Z"))
       )
       redeployed <- Runtime.create(original.copy(crons = after)).use(_.state)
       _ <- IO(clock.moveTo(Instant.parse("2026-05-18T11:30:00Z")))
       rebooted <- Runtime.create(original.copy(crons = after)).use(_.state)
     yield
       assertEquals(queuedRunTimesByKey(redeployed), expected)
-      assertEquals(jobs(redeployed).count(_.status.isInstanceOf[JobStatus.Cancelled]), 2)
+      assertEquals(jobs(redeployed).count(_.status.isInstanceOf[JobStatus.Cancelled]), 3)
       assertEquals(jobs(rebooted).size, jobs(redeployed).size)
       assertEquals(queuedRunTimesByKey(rebooted), expected)
 

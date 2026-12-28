@@ -3743,7 +3743,7 @@ object Runtime:
               now
             )
           ) ++
-            toCancel.map(j => temporalCancelEvent(j, txn, now))
+            toCancel.map(jobCancelledEvent(_, "temporal-reconcile", txn, now))
 
       // Requires the writer lock and one admission permit.
       private def commitAndShip(
@@ -4343,14 +4343,7 @@ object Runtime:
                     )
                   )
             )
-            cancellations = plan.toCancel.map(job =>
-              Event.JobCancelled(
-                eventEnvelope = EventEnvelope(newEventId(), t = now, txn = txn, causation = None),
-                trackedJobId = job.id,
-                reason = "app-cron-reconcile",
-                cancelledAt = now
-              )
-            )
+            cancellations = plan.toCancel.map(jobCancelledEvent(_, "app-cron-reconcile", txn, now))
             events = cancellations ++ plan.toSchedule.map(cron =>
               enrich(
                 cron.toDraft(now),
@@ -4445,14 +4438,16 @@ object Runtime:
       dataMode = PersistedAsyncDataMode.BuiltInJob
     )
 
-  /** Build the `JobCancelled` disarming a temporal timer that is no longer desired. `JobCancelled`
-    * is `private[marcel]` — constructed here, never handed to app code as an `EventDraft`.
-    */
-  private def temporalCancelEvent(job: TrackedJob, txn: TxnId, now: Instant): Event =
+  private def jobCancelledEvent(
+      job: TrackedJob,
+      reason: String,
+      txn: TxnId,
+      now: Instant
+  ): Event =
     Event.JobCancelled(
       eventEnvelope = EventEnvelope(newEventId(), t = now, txn = txn, causation = None),
       trackedJobId = job.id,
-      reason = "temporal-reconcile",
+      reason = reason,
       cancelledAt = now
     )
 
@@ -4519,7 +4514,7 @@ object Runtime:
     for
       txn <- IO.delay(newTxnId())
       events = toSchedule.map(desired => temporalScheduleEvent(desired, txn, now)) ++
-        toCancel.map(job => temporalCancelEvent(job, txn, now))
+        toCancel.map(jobCancelledEvent(_, "temporal-reconcile", txn, now))
       _ <- IO.fromEither(
         WriteValidation
           .validateAll(

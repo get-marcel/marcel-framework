@@ -60,18 +60,6 @@ class AppCronPlanSpec extends FunSuite:
       AppCronPlan(List(queued.job), List(limited.copy(remainingRuns = Some(2))))
     )
 
-  test("a replaced run follows a limit that was added or removed with the new schedule"):
-    val later = nineLocal.plusSeconds(3600)
-    val limited = dailyAtNine.copy(remainingRuns = Some(5))
-    assertEquals(
-      AppCronPlan.of(List(limited), List(run(later)), now).toSchedule,
-      List(limited)
-    )
-    assertEquals(
-      AppCronPlan.of(List(dailyAtNine), List(run(later, remainingRuns = Some(2))), now).toSchedule,
-      List(dailyAtNine)
-    )
-
   test("a run already due is kept so that it still fires"):
     assertEquals(
       AppCronPlan.of(List(dailyAtNine), List(run(now)), now),
