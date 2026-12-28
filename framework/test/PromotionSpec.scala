@@ -656,7 +656,8 @@ class PromotionSpec extends CatsEffectSuite:
           host"127.0.0.1",
           port"0",
           indexRequirement = IndexRequirement.PublishedOrSource,
-          promotion = Promotion.AtBoot
+          promotion = Promotion.AtBoot,
+          viewsJar = None
         )
         .use(server => postAddMember(server.address.getPort))
     yield assertEquals(status, Status.Ok.code)

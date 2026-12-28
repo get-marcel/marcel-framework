@@ -476,6 +476,7 @@ class AppEnvSpec extends FunSuite:
       AppEnv.EnvDbPath -> "/tmp/app.db",
       AppEnv.EnvAppName -> "demo",
       AppEnv.EnvWebDir -> "./web",
+      AppEnv.EnvViewsJar -> "/tmp/views.jar",
       AppPublicUrlEnv.EnvAppPublicUrl -> "https://demo.getmarcel.app/",
       AppEnv.EnvAppId -> "  app-1  "
     )
@@ -483,6 +484,7 @@ class AppEnvSpec extends FunSuite:
       case Left(message) => fail(s"expected a parsed env, got: $message")
       case Right(parsed) =>
         assertEquals(parsed.appId, Some("app-1"))
+        assertEquals(parsed.viewsJar.map(_.toString), Some("/tmp/views.jar"))
         assertEquals(parsed.secrets, Map.empty[String, String])
         assertEquals(parsed.fileStorage, FileStorageEnv.parse(env))
         assertEquals(parsed.s3EventLog, S3EventLogEnv.parse(env))
