@@ -1,6 +1,8 @@
 package marcel.test
 
 import java.time.Instant
+import java.util.concurrent.atomic.AtomicInteger
+import scala.collection.immutable.AbstractMap
 
 import io.circe.Json
 import marcel.core.*
@@ -208,6 +210,90 @@ class UniquenessSpec extends FunSuite:
       created("user", "u2", Map("email" -> Json.fromString("a@b.c")))
     )
     assertOk(defs, state, batch)
+  }
+
+  private val emailKey = Map(EntityName("user") -> userDef(List(UniqueKey(List("email")))))
+
+  private def email(value: String): Map[String, Json] = Map("email" -> Json.fromString(value))
+
+  private def stored(rows: (String, Map[String, Json])*): RawDb =
+    Map(EntityName("user") -> rows.map((ref, row) => Ref(ref) -> row).toMap)
+
+  test("in-batch: a value taken by an update is held for the rest of the batch") {
+    val batch = List(updated("user", "u1", email("new")), created("user", "u2", email("new")))
+    assertConflict(emailKey, stored("u1" -> email("old")), batch)
+  }
+
+  test("in-batch: a value that an update gives up is free, also when the batch wrote it") {
+    val batch = List(
+      updated("user", "u1", email("second")),
+      created("user", "u2", email("first")),
+      updated("user", "u1", email("third")),
+      created("user", "u3", email("second"))
+    )
+    assertOk(emailKey, stored("u1" -> email("first")), batch)
+  }
+
+  test("in-batch: a value given up and taken back is held again") {
+    val batch = List(
+      updated("user", "u1", email("other")),
+      updated("user", "u1", email("first")),
+      created("user", "u2", email("first"))
+    )
+    assertConflict(emailKey, stored("u1" -> email("first")), batch)
+  }
+
+  test("in-batch: a row created and deleted by the batch frees its value") {
+    val batch = List(
+      created("user", "u1", email("a")),
+      deleted("user", "u1"),
+      created("user", "u2", email("a"))
+    )
+    assertOk(emailKey, Map.empty, batch)
+  }
+
+  test("in-batch: an update that leaves the key alone keeps the value of its row") {
+    val batch = List(
+      created("user", "u1", email("a")),
+      updated("user", "u1", Map("name" -> Json.fromString("Ana"))),
+      created("user", "u2", email("a"))
+    )
+    assertEquals(
+      assertConflict(emailKey, Map.empty, batch).detail,
+      Some("entity=user key=(email) values=(\"a\") conflictsWith=u1")
+    )
+  }
+
+  test("in-batch: numbers are compared by value, whatever their text") {
+    val seat = EntityDef[Json](
+      EntityName("seat"),
+      Map("row" -> FieldDef.Num(required = true, NumberKind.Decimal)),
+      uniqueness = List(UniqueKey(List("row")))
+    )
+    def row(value: Json) = Map("row" -> value)
+    val batch = List(
+      created("seat", "s1", row(Json.fromInt(1))),
+      created("seat", "s2", row(Json.fromDoubleOrNull(1.0)))
+    )
+    assertConflict(Map(seat.name -> seat), Map.empty, batch)
+  }
+
+  test("in-batch: a large batch reads each of its rows a bounded number of times") {
+    final class CountedRow(row: Map[String, Json], reads: AtomicInteger)
+        extends AbstractMap[String, Json]:
+      def get(field: String): Option[Json] =
+        val _ = reads.incrementAndGet()
+        row.get(field)
+      def iterator: Iterator[(String, Json)] = row.iterator
+      def removed(field: String): Map[String, Json] = CountedRow(row.removed(field), reads)
+      def updated[V >: Json](field: String, value: V): Map[String, V] = row.updated(field, value)
+    val reads = AtomicInteger()
+    val rowCount = 2_000
+    val batch = List.tabulate(rowCount)(i =>
+      created("user", s"u$i", CountedRow(email(s"$i@example.com"), reads))
+    )
+    assertOk(emailKey, Map.empty, batch)
+    assert(reads.get <= 10 * rowCount, s"${reads.get} reads of $rowCount rows")
   }
 
   // Postgres-style NULL semantics
