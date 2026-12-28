@@ -3104,11 +3104,13 @@ object MarcelServer:
       .withPort(port)
       // Nagle's algorithm would hold a small write until a delayed client ACK.
       .withAdditionalSocketOptions(List(SocketOption.noDelay(true)))
+      // Every open connection keeps one; the 256 KB default fills a small heap.
+      .withReceiveBufferSize(16 * 1024)
 
-  /** Outermost HTTP layers: optional CORS, [[ResponseCompression]] and the security headers every
-    * response carries. The policy itself (defaults and their env overrides) is parsed at the
-    * boundary — see [[HttpSecurityEnv]] — and always passed in explicitly, so this layer has no
-    * ambient-env behavior of its own.
+  /** Outermost HTTP layers: optional CORS, [[ResponseCompression]], [[ConnectionReuse]] and the
+    * security headers every response carries. The policy itself (defaults and their env overrides)
+    * is parsed at the boundary — see [[HttpSecurityEnv]] — and always passed in explicitly, so this
+    * layer has no ambient-env behavior of its own.
     */
   private[marcel] def secureApp(
       inner: HttpRoutes[IO],
@@ -3126,7 +3128,7 @@ object MarcelServer:
         case error => IO.raiseError(error)
       }
     }
-    ResponseCompression(base).map(
+    ConnectionReuse(ResponseCompression(base)).map(
       _.putHeaders(
         "Content-Security-Policy" -> csp,
         "X-Content-Type-Options" -> "nosniff",
