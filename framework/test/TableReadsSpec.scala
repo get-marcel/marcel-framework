@@ -55,7 +55,7 @@ class TableReadsSpec extends CatsEffectSuite:
     }
 
   test("switched reads go through what each change left open, also when it failed"):
-    val reads = TableReads.Switched()
+    val reads = TableReads.SwitchableReads()
     val change = IO.raiseError[Unit](RuntimeException("failed"))
     val nothing = IO.raiseError[TableReads](RuntimeException("no file"))
     def attempt = IO.blocking(reads.read(_ => 0)).attempt.map(_.left.map(_.getCause.getMessage))
@@ -75,7 +75,7 @@ class TableReadsSpec extends CatsEffectSuite:
       )
 
   test("a read that starts during a change waits for it"):
-    val reads = TableReads.Switched()
+    val reads = TableReads.SwitchableReads()
     for
       _ <- reads.during(IO.unit)(IO.pure(answering(1)))
       started <- IO.deferred[Unit]
@@ -91,7 +91,7 @@ class TableReadsSpec extends CatsEffectSuite:
     yield assertEquals(answer, 2)
 
   test("queries on every compute thread leave threads for other work"):
-    val reads = TableReads.Switched()
+    val reads = TableReads.SwitchableReads()
     val finish = CountDownLatch(1)
     val waiting = new TableReads:
       def read[A](select: Connection => A): A =

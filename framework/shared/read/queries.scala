@@ -77,10 +77,6 @@ extension (db: RawDb)
   def all[A](ed: EntityDef[A]): List[EntityRecord[A]] =
     EntityRows.all(ed, db.rowsOf(ed))
 
-  /** [[all]] by ref. */
-  def allByRef[A](ed: EntityDef[A]): Map[Ref, EntityRecord[A]] =
-    EntityRows.allByRef(ed, db.rowsOf(ed))
-
   def find[A](ed: EntityDef[A], ref: Ref): Option[A] =
     db.get(ed.name).flatMap(_.get(ref)).flatMap(decodeFound(ed, ref, _))
 

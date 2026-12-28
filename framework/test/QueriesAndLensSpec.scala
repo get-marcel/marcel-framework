@@ -146,34 +146,6 @@ class QueriesAndLensSpec extends FunSuite:
     )
   }
 
-  // allByRef — the ref-keyed twin of `all`
-
-  test("allByRef keys every decodable row by its ref") {
-    val byRef = db.allByRef(userDef)
-    assertEquals(byRef.keySet, Set(Ref("u1"), Ref("u2"), Ref("u3")))
-    assertEquals(byRef(Ref("u2")).value.name, "Bob")
-  }
-
-  test("allByRef drops undecodable rows, exactly like all") {
-    assertEquals(db.allByRef(userDef).size, db.all(userDef).size)
-    assertEquals(db.allByRef(userDef).get(Ref("broken")), None)
-  }
-
-  test("allByRef on a missing entity is the empty map") {
-    assertEquals(db.allByRef(ghostDef), Map.empty[Ref, EntityRecord[User]])
-  }
-
-  test("allByRef carries the same records `all` produced, not fresh decodes") {
-    val byRef = db.allByRef(userDef)
-    db.all(userDef).foreach { record =>
-      assertEquals(byRef.get(record.ref).map(_.value), Some(record.value))
-    }
-  }
-
-  test("allByRef memoizes on snapshot identity, returning the same map instance") {
-    assert(db.allByRef(userDef) eq db.allByRef(userDef))
-  }
-
   // findByRefTo — the typed-ref lookup
 
   test("findByRefTo returns the decoded value for a known typed ref") {

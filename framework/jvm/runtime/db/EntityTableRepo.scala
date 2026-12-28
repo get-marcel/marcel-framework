@@ -119,7 +119,6 @@ private[marcel] object EntityTableRepo:
 
     def record(commit: Commit): IO[Unit] =
       val rows = commit.after.collect { case (entity, stored: TableRows) => entity -> stored }
-      val moved = rows.filter((_, stored) => stored.isAhead)
       val changed = commit.events.flatMap(Projection.changedRows).toSet
       transaction {
         writeRows(
@@ -127,10 +126,12 @@ private[marcel] object EntityTableRepo:
           commit.afterState,
           changed.filterNot(key => rows.contains(key.entity))
         )
+        val moved = rows.filter((_, stored) => stored.isAhead)
         moved.foreach { (entity, stored) =>
           tables.tableOf(entity).foreach(table => writeChanges(table, stored.startMove()))
         }
-      } *> IO(moved.values.foreach(_.finishMove()))
+        moved.values
+      }.flatMap(moved => IO(moved.foreach(_.finishMove())))
 
     def compare(state: CommittedState): IO[Comparison] =
       transaction {

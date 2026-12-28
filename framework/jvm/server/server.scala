@@ -1131,7 +1131,10 @@ object MarcelServer:
       appName: Option[String]
   ): IO[RevisedBody] =
     anonymousRow
-      .map(readRow => RevisedBody.of(page.writeInto(index.body, readRow, messages)))
+      // It may wait for a page being drawn to read the same rows.
+      .flatMap(readRow =>
+        IO.blocking(RevisedBody.of(page.writeInto(index.body, readRow, messages)))
+      )
       // A read policy or a description that throws must not fail the page.
       .handleErrorWith(error =>
         MarcelLog

@@ -4,7 +4,7 @@ import cats.data.NonEmptyList
 import marcel.core.*
 import marcel.read.*
 
-// The JVM holds the full projection, so every slice is covered.
+// The server can read every row, so every slice is covered.
 private[marcel] object SliceRuntime:
   def covered(@scala.annotation.unused key: CoveringKey.Slice): Boolean = true
   def recordMiss(@scala.annotation.unused key: CoveringKey): Unit = ()

@@ -80,6 +80,7 @@ class ReverseRefIndexSpec extends FunSuite:
 
   override def beforeEach(context: BeforeEach): Unit =
     ReverseRefIndex.clear()
+    ReverseRefIndex.builds = 0
     DecodedAllCache.clear()
     DecodedByRefCache.clear()
     decodeCalls = 0

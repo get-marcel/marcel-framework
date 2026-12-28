@@ -55,8 +55,8 @@ private[marcel] final class TableRows private (
     case Place.Ahead(_, _, isCommitted) => isCommitted
     case Place.InTable | Place.Moving(_) | Place.Behind(_, _) => true
 
-  /** The same rows, for a committed state: later changes make their own version beside it. */
-  def committed: TableRows = link.place match
+  /** The same rows, for a committed state: later changes make a version of their own. */
+  def asCommitted: TableRows = link.place match
     case Place.Ahead(base, changes, false) =>
       TableRows(source, Place.Ahead(base, changes, isCommitted = true))
     case _ => this
@@ -117,8 +117,9 @@ private[marcel] final class TableRows private (
       isChangedRowSelected: EntityInstance => Boolean
   ): List[(Ref, EntityInstance)] =
     inTable { (snapshot, changes) =>
-      select(snapshot).filterNot((ref, _) => changes.contains(ref)) ++
-        changes.collect { case (ref, Some(row)) if isChangedRowSelected(row) => ref -> row }
+      (select(snapshot).filterNot((ref, _) => changes.contains(ref)) ++
+        changes.collect { case (ref, Some(row)) if isChangedRowSelected(row) => ref -> row })
+        .sortBy((ref, _) => ref.value)
     }
 
   def decoded[A](definition: EntityDef[A])(
@@ -150,8 +151,7 @@ private[marcel] final class TableRows private (
     case Place.InTable | Place.Moving(_) | Place.Behind(_, _) => false
 
   /** Marks the start of the write that makes the table hold this version, and returns the rows to
-    * write. Every version reads the same before the write, after it, and when it fails. Only the
-    * one writer of the table may call it.
+    * write. Only the table's one writer may call it.
     */
   def startMove(): Changes =
     source.dropUnheld()
@@ -198,10 +198,10 @@ private[marcel] object TableRows:
     /** The table may or may not hold `written` already. */
     case Moving(written: Changes)
 
-    /** The table has yet to reach `base`, which this keeps held, or this version after it. */
+    /** The table has yet to hold this version, and perhaps `base` too. */
     case Ahead(base: TableRows, difference: Changes, isCommitted: Boolean)
 
-    /** The table moved on to `newer`; `undone` has the rows that this changed, as they were. */
+    /** The table moved on to `newer`; `undone` holds the rows it replaced. */
     case Behind(newer: Link, undone: Changes)
 
     def changes: Changes = this match
@@ -215,9 +215,7 @@ private[marcel] object TableRows:
       case Ahead(base, _, _) => Some(base.link)
       case Behind(newer, _) => Some(newer)
 
-  /** What a [[TableRows]] reads through. Once the table moves on, it stays reachable from newer
-    * ones until its [[TableRows]] is collected and the writer takes it out.
-    */
+  // Weak, so that the writer learns when nothing holds the version.
   private final class Link(rows: TableRows, unheld: ReferenceQueue[TableRows], initial: Place)
       extends WeakReference[TableRows](rows, unheld):
     // The table's writer replaces it with a place that reads the same.
@@ -257,7 +255,7 @@ private[marcel] object TableRows:
         case Some(neighbor) => neighbor.heldRowCount(count)
         case None => count
 
-    /** A read that already reached this version still finds the way from it to the table. */
+    // Its own place stays: a read under way may still go through it.
     def leaveChain(): Unit = place match
       case Place.Behind(newer, undone) =>
         older.foreach(link => link.place = Place.Behind(newer, undone ++ link.place.changes))
@@ -274,10 +272,5 @@ private[marcel] object TableRows:
         case other => throw IllegalStateException(s"$other is no version of ${table.name}")
       }
 
-  def stored(table: EntityTableReader): TableRows = TableRows(Source(table), Place.InTable)
-
-  /** A committed version of an entity whose table is still empty. */
-  def first(table: EntityTableReader, rows: Map[Ref, EntityInstance]): TableRows =
-    val base = stored(table)
-    val changes = HashMap.from(rows.view.mapValues(Some(_)))
-    TableRows(base.source, Place.Ahead(base, changes, isCommitted = true))
+  /** The rows that `table` holds now. */
+  def of(table: EntityTableReader): TableRows = TableRows(Source(table), Place.InTable)

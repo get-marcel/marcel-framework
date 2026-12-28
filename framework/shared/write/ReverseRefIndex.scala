@@ -4,10 +4,9 @@ import marcel.core.*
 import marcel.read.*
 import marcel.sync.*
 
-/** Row-level reverse-ref index: for a single source entity, "which rows hold field `f` pointing at
-  * target ref `r`". Backs `EntityView.referencing` (and the back-ref accessors generated code emits
-  * on the targeted entity), turning what used to be an O(N) `db.<label>.where(_.xId.contains(id))`
-  * scan into an O(1) map lookup plus O(k) resolution of the k hits.
+/** Row-level reverse-ref index of rows in memory: for a single source entity, "which rows hold
+  * field `f` pointing at target ref `r`". [[EntityRows]] uses it for `EntityView.referencing` where
+  * no table holds the rows, as in the browser.
   *
   * This is a lazily-built SIDE CACHE — a twin of [[DecodedAllCache]] (`queries.scala`). It changes
   * no state types: `Projection`, `DbPatch`, replay, the wire, and the runtime state are untouched.
@@ -82,6 +81,4 @@ private[marcel] object ReverseRefIndex:
         f -> byTarget.iterator.map { case (t, refs) => t -> refs.toList }.toMap
       }.toMap
 
-  private[marcel] def clear(): Unit =
-    cache.clear()
-    builds = 0
+  private[marcel] def clear(): Unit = cache.clear()

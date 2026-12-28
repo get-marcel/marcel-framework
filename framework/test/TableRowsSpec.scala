@@ -15,8 +15,9 @@ import io.circe.syntax.*
 import munit.CatsEffectSuite
 
 import java.nio.file.Files
-import java.sql.DriverManager
+import java.sql.{Connection, DriverManager}
 import java.time.Instant
+import java.util.concurrent.atomic.AtomicInteger
 import scala.concurrent.duration.*
 import scala.util.{Random, Using}
 
@@ -45,6 +46,9 @@ class TableRowsSpec extends CatsEffectSuite:
       Option.when(random.nextBoolean())(s"note-${random.nextInt(3)}é")
     )
 
+  private def sliceOf(db: RawDb, ref: String, field: String = "parentId"): Slice[Note] =
+    new PartialEntityView(TypedDb.detached[Any](db), note).referencingByField(field, Ref(ref))
+
   /** What the tables, the runtime and earlier readers hold after some changes. */
   private final case class World(
       current: RawDb,
@@ -70,9 +74,18 @@ class TableRowsSpec extends CatsEffectSuite:
         view.count,
         view.where(_.text == "text-1"),
         view.where(_.email.isEmpty),
-        view.referencing(_.parentId, RefTo[Note]("note-1é"))
+        view.referencing(_.parentId, RefTo[Note]("note-1é")),
+        sliceOf(db, "note-1é"),
+        sliceOf(db, "text-1", field = "text")
       )
     assertEquals(answers(stored), answers(inMemory))
+    // The order of events in the log depends on it, whatever the table holds.
+    assertEquals(
+      EntityRows.referencing(rows, "parentId", Set(Ref("note-1é"))).map(_._1).toList,
+      expected.toList
+        .collect { case (ref, row) if row("parentId").asString.contains("note-1é") => ref }
+        .sortBy(_.value)
+    )
     def pointingAtNote1(before: Map[Ref, EntityInstance]) =
       DependencyPath.refsPointingAt[Note](
         Set(Ref("note-1é")),
@@ -106,14 +119,14 @@ class TableRowsSpec extends CatsEffectSuite:
       repo.record(world.pending.head).as(world.copy(pending = world.pending.tail))
     else
       IO {
-        val before = world.current.getOrElse(note.name, Map.empty)
+        val before = world.current(note.name)
         val (after, expected) =
           (0 to random.nextInt(3)).foldLeft((before, world.expected)) { case ((rows, plain), _) =>
             val (ref, row) = randomRow(random)
             if random.nextInt(4) == 0 then (rows.removed(ref), plain.removed(ref))
             else (rows.updated(ref, row), plain.updated(ref, row))
           }
-        val state = entities.committed(world.current.updated(note.name, after))
+        val state = entities.asCommitted(world.current.updated(note.name, after))
         val next = world.cursor + 1
         val commit = Commit(
           Nil,
@@ -137,7 +150,8 @@ class TableRowsSpec extends CatsEffectSuite:
       EventStore.open(Files.createTempFile("table-rows-", ".db")).use { store =>
         val repo = store.entityTables(tables)
         val entities = StoredEntities(tables, store.tableReads)
-        val start = World(Map.empty, Vector.empty, 0, Nil, Map.empty)
+        val start =
+          World(entities.readFromTables(Map.empty), Vector.empty, 0, Nil, Map.empty)
         repo.catchUp(CommittedState(Map.empty, EventId("0"), None)) *>
           (1 to 40).toList
             .foldLeftM(start) { (world, _) =>
@@ -157,7 +171,7 @@ class TableRowsSpec extends CatsEffectSuite:
       val rows = (0 until 1_200).map(i => rowOf(Ref(f"note-$i%04d"), "first", None, None)).toMap
       val first: RawDb = Map(note.name -> rows)
       def rewritten(db: RawDb, text: String): RawDb =
-        entities.committed(
+        entities.asCommitted(
           db.updated(
             note.name,
             (0 until 1_200 by 7).foldLeft(db(note.name)) { (current, i) =>
@@ -208,7 +222,7 @@ class TableRowsSpec extends CatsEffectSuite:
       val first: RawDb = Map(note.name -> Map(rowOf(counted, "text-0", None, None)))
       def commit(before: RawDb, number: Int): IO[RawDb] =
         val row = rowOf(counted, s"text-$number", None, None)
-        val after = entities.committed(before.updated(note.name, before(note.name) + row))
+        val after = entities.asCommitted(before.updated(note.name, before(note.name) + row))
         repo.record(commitOf(number, before, after)).as(after)
       // The collector alone decides when it reports a version that nothing holds.
       def commitUntilMerged(held: RawDb, db: RawDb, number: Int): IO[RawDb] =
@@ -231,7 +245,7 @@ class TableRowsSpec extends CatsEffectSuite:
   test("reads on every compute thread during a slow change leave it a thread to finish on"):
     EventStore.open(Files.createTempFile("table-rows-", ".db")).use { store =>
       val first: RawDb = Map(note.name -> Map(rowOf(counted, "text-0", None, None)))
-      val reads = TableReads.Switched()
+      val reads = TableReads.SwitchableReads()
       val opened = IO.pure(store.tableReads)
       for
         _ <- store.entityTables(tables).catchUp(CommittedState(first, EventId("0"), None))
@@ -261,7 +275,7 @@ class TableRowsSpec extends CatsEffectSuite:
         _ <- repo.catchUp(CommittedState(first, EventId("0"), None))
         stored = entities.readFromTables(first)
         states = versions.tail.scanLeft(stored)((before, rows) =>
-          entities.committed(before.updated(note.name, before(note.name) ++ rows))
+          entities.asCommitted(before.updated(note.name, before(note.name) ++ rows))
         )
         _ <- repo.record(commitOf(1, states(0), states(1)))
         _ <- IO.blocking(
@@ -286,18 +300,67 @@ class TableRowsSpec extends CatsEffectSuite:
         assert(stored.all(note) eq decoded)
     }
 
-  test("the switch to the tables forgets what was decoded from memory"):
+  test("rows in memory are decoded again once they were forgotten"):
+    val inMemory: RawDb = Map(note.name -> Map(rowOf(counted, "text-0", None, None)))
+    val decoded = inMemory.all(note)
+    assert(inMemory.all(note) eq decoded)
+    EntityRows.forgetRowsInMemory()
+    assert(inMemory.all(note) ne decoded)
+
+  test("a commit whose rows left their table is refused by the name of its entity"):
     EventStore.open(Files.createTempFile("table-rows-", ".db")).use { store =>
       IO {
-        val inMemory: RawDb = Map(note.name -> Map(rowOf(counted, "text-0", None, None)))
-        val decoded = inMemory.all(note)
-        assert(inMemory.all(note) eq decoded)
-        assertEquals(
-          StoredEntities(tables, store.tableReads).readFromTables(inMemory).keySet,
-          Set(note.name)
-        )
-        assert(inMemory.all(note) ne decoded)
+        val entities = StoredEntities(tables, store.tableReads)
+        val stored = entities.readFromTables(Map.empty)
+        assertEquals(stored.keySet, Set(note.name))
+        List(stored.updated(note.name, Map.empty), stored - note.name).foreach { rows =>
+          val error = intercept[IllegalStateException](entities.asCommitted(rows))
+          assertEquals(error.getMessage, "the rows of note do not come from its table")
+        }
       }
+    }
+
+  test("rows that point at a target are found without a read for each of them"):
+    EventStore.open(Files.createTempFile("table-rows-", ".db")).use { store =>
+      val target = Ref("note-0000")
+      val rows = (0 until 1_200)
+        .map(i => rowOf(Ref(f"note-$i%04d"), "text", None, Option.when(i < 40)(target.value)))
+        .toMap
+      val first: RawDb = Map(note.name -> rows)
+      val readCount = AtomicInteger()
+      val countedReads = new TableReads:
+        def read[A](select: Connection => A): A =
+          val _ = readCount.incrementAndGet()
+          store.tableReads.read(select)
+      def countingReads[A](read: => A): (A, Int) =
+        readCount.set(0)
+        val answer = read
+        (answer, readCount.get)
+      for _ <- store.entityTables(tables).catchUp(CommittedState(first, EventId("0"), None))
+      yield
+        val stored = StoredEntities(tables, countedReads).readFromTables(first)
+        val changed =
+          stored.updated(note.name, stored(note.name) + rowOf(target, "changed", None, None))
+        assertEquals(
+          countingReads(sliceOf(stored, target.value).rowsOrEmpty.size),
+          (40, 1)
+        )
+        assertEquals(
+          countingReads(
+            DependencyPath
+              .refsPointingAt[Note](
+                Set(target),
+                stored,
+                changed,
+                note,
+                Some("parentId"),
+                _.parentId.map(_.toRef)
+              )
+              .size
+          ),
+          // The target stopped pointing at itself, so only its row is looked up.
+          (39, 2)
+        )
     }
 
   test("a unique key compares numbers by value, whatever their text"):

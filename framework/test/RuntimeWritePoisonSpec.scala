@@ -109,7 +109,7 @@ class RuntimeWritePoisonSpec extends CatsEffectSuite:
               for
                 firstWrite <- runtime.append(createMember("first")).attempt
                 signaled <- fatal.get.timeout(2.seconds)
-                inMemory <- runtime.state
+                inMemory <- runtime.state.map(rowsInMemory)
                 later <- runtime.append(createMember("forbidden")).attempt
                 persisted <- durableStore.readAll
               yield (firstWrite, signaled, inMemory, later, persisted)

@@ -267,7 +267,7 @@ class EntityTableRepoSpec extends CatsEffectSuite:
     assertEquals(equal.map(group => text(group.head)).distinct.size, equal.size)
     equal.foreach(group => assertEquals(group.map(parse(_)).distinct.size, 1, clue(group)))
 
-  test("names that differ only in letter case are refused at boot"):
+  test("names that SQLite takes for one another are refused at boot"):
     def raw(name: String, fields: String*): EntityDef[?] =
       EntityDef[Json](
         EntityName(name),
@@ -282,6 +282,18 @@ class EntityTableRepoSpec extends CatsEffectSuite:
       )
     )
     assertEquals(EntityTables.nameClashes(defs.values.toList), Nil)
+    val taken = EntityDef[Json](
+      EntityName("seat"),
+      List("_ROW", "_unique_0", "row").map(_ -> FieldDef.Str(required = false)).toMap,
+      uniqueness = List(UniqueKey(List("row")))
+    )
+    assertEquals(
+      EntityTables.nameClashes(List(taken)),
+      List(
+        "seat: field _ROW has the name of a column the framework adds",
+        "seat: field _unique_0 has the name of a column the framework adds"
+      )
+    )
     for
       path <- freshPath
       boot <- Runtime.create(options(path).copy(entities = clashing)).use_.attempt

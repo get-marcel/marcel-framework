@@ -49,7 +49,7 @@ class CandidateEventStoreSpec extends CatsEffectSuite:
           }
           promoted <- candidate.replaceCanonical
           afterPromotion <- IO.blocking(rowsInMemory(stored))
-          next = entities.committed(
+          next = entities.asCommitted(
             stored.updated(note.name, stored(note.name) ++ rowsOf("new")(note.name))
           )
           _ <- repo.record(Commit(Nil, stored, next, EventId("0"), EventId("1")))

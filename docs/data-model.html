@@ -243,7 +243,7 @@ never generates them silently, so the code you read is the whole truth:
 def service(using db: Db): Option[Service] = serviceId.resolve
 
 // backward: the entity being pointed at must declare the inverse —
-// an O(1) memoized inverse-index lookup, not a scan
+// it reads only the matching rows, through the field's index
 def bookings(using db: Db): List[Booking] =
   db.bookings.referencing(_.serviceId, this.id)</code></pre>
 </figure>

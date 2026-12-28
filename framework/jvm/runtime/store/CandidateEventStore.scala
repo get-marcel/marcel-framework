@@ -48,7 +48,7 @@ private[marcel] object CandidateEventStore:
       })
       swapLock <- Resource.eval(Semaphore[IO](ConcurrentReaders))
       openedReads = currentStore(stage).map(_.tableReads)
-      tableReads = TableReads.Switched()
+      tableReads = TableReads.SwitchableReads()
       _ <- Resource.eval(tableReads.during(IO.unit)(openedReads))
     yield
       def advance(current: Stage): IO[Unit] = current match
@@ -65,13 +65,13 @@ private[marcel] object CandidateEventStore:
         case Stage.Unsynced(opened) =>
           IO.blocking(syncDirectoryOf(canonical)) *> stage.set(Stage.Canonical(opened))
         case Stage.Canonical(_) => IO.unit
-      // Its reads go on, and promoting again closes it first.
+      // Reads need an open file after a promotion that failed.
       val reopenCandidate = stage.get.flatMap {
         case Stage.CandidateClosed =>
           openAt(candidate).flatMap(opened => stage.set(Stage.Candidate(opened)))
         case _ => IO.unit
       }
-      // Canceled between a step and its stage, it would repeat the step.
+      // A cancel between a step and its stage would repeat the step.
       val advanceToCanonical =
         stage.get.flatMap(advance).onError { case _ => reopenCandidate.attempt.void }.uncancelable
       val exclusive =

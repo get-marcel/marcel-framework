@@ -11,7 +11,7 @@ trait PartialEntityViewPlatform:
 
   extension [A](view: PartialEntityView[A])
 
-    /** The unrestricted view of the same rows — the server holds the full projection. */
+    /** The unrestricted view of the same rows — the server can read every one. */
     def asFull: EntityView[A] = new EntityView[A](view.source, view.ed)
 
     /** The record's committed history up to the db's log position, oldest first. */

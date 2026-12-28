@@ -175,8 +175,7 @@ object Uniqueness:
       detail = Some(detail)
     )
 
-  /** The values `data` holds for `key`, folded to what the key compares; None when one is absent.
-    */
+  /** The values of `data` that `key` compares; None when one is absent. */
   private[marcel] def keyValues(
       ed: EntityDef[?],
       key: UniqueKey,

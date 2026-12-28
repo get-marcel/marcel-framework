@@ -47,17 +47,11 @@ private[marcel] object EntityRows:
     case _ =>
       ReverseRefIndex.lookup(definition, rows, field, target) match
         case Nil => Nil
-        case found => found.flatMap(allByRef(definition, rows).get)
-
-  /** `all` by ref, remembered for rows in memory. */
-  def allByRef[A](
-      definition: EntityDef[A],
-      rows: Map[Ref, EntityInstance]
-  ): Map[Ref, EntityRecord[A]] =
-    def byRef = all(definition, rows).iterator.map(record => record.ref -> record).toMap
-    rows match
-      case _: IndexedRows => byRef
-      case _ => DecodedByRefCache.getOrCompute(definition.name, definition, rows)(byRef)
+        case found =>
+          val byRef = DecodedByRefCache.getOrCompute(definition.name, definition, rows)(
+            all(definition, rows).iterator.map(record => record.ref -> record).toMap
+          )
+          found.flatMap(byRef.get)
 
   /** The rows that hold the text of one of `targets` in `field`. */
   def referencing(

@@ -150,7 +150,9 @@ object DependencyPath:
   def direct[A](targetName: EntityName, refsOf: A => Iterable[Ref]): DependencyPath[A] =
     new DependencyPath(None, refsOf, targetName, Nil)
 
-  /** The refs of `source` rows, before or after, that point at one of `targetRefs`. */
+  /** The refs of the `source` rows that point at one of `targetRefs` after the change, or that did
+    * so before it and are gone.
+    */
   private[marcel] def refsPointingAt[X](
       targetRefs: Set[Ref],
       before: RawDb,
@@ -168,7 +170,7 @@ object DependencyPath:
       refsOf
     )
 
-  /** `referenceField` names the one field `refsOf` reads, when it is a known reference. */
+  /** `referenceField` is the one field `refsOf` reads, if a known reference. */
   private[marcel] def matchingRefs[X](
       targetRefs: Set[Ref],
       beforeRows: Map[Ref, EntityInstance],
@@ -186,7 +188,7 @@ object DependencyPath:
     else
       val kept = matching(afterRows)
       if beforeRows eq afterRows then kept
-      else kept ++ matching(beforeRows).filterNot(afterRows.contains)
+      else kept ++ (matching(beforeRows) -- kept).filterNot(afterRows.contains)
 
 final class ReadRule[S, AuthContext, A] private[marcel] (
     val access: AccessRule[S, AuthContext, A, Any],

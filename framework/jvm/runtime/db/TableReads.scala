@@ -6,9 +6,7 @@ import java.sql.Connection
 import java.util.concurrent.{ConcurrentLinkedQueue, Semaphore}
 import scala.concurrent.blocking
 
-/** Read connections to the file that holds the entity tables. A read blocks the calling thread, and
-  * tells its thread pool so.
-  */
+/** Read connections to the file with the entity tables. A read blocks its thread. */
 private[marcel] trait TableReads:
   def read[A](select: Connection => A): A
 
@@ -40,7 +38,7 @@ private[marcel] object TableReads:
       finally permits.release(MaxConnections)
 
   /** Reads through the [[TableReads]] that the last change left, and fails before the first. */
-  final class Switched extends TableReads:
+  final class SwitchableReads extends TableReads:
     private val permits = Semaphore(Int.MaxValue, true)
 
     // Reads run outside IO. Written while holding every permit.

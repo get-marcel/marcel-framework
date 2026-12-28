@@ -1381,11 +1381,11 @@ object Runtime:
     Option.when(needsFirstAdmin)(MarcelLog.line(opts.name, warning)).getOrElse(IO.unit)
 
   private def requireTablesMatchLog(
-      store: EventStore,
-      entityTables: EntityTableRepo,
       published: EventId,
       defs: Map[EntityName, EntityDef[?]],
-      migrations: MigrationRegistry
+      migrations: MigrationRegistry,
+      store: EventStore,
+      entityTables: EntityTableRepo
   ): IO[Unit] =
     store.readPage(MaxEventsReplayedOnClose, limit = 1).flatMap { later =>
       IO.whenA(later.isEmpty)(
@@ -1734,6 +1734,7 @@ object Runtime:
         rows = storedEntities.readFromTables(reconciled.rows),
         log = Some(EventStoreLog(writer, registry, historyDispatcher))
       )
+      _ <- Resource.eval(IO(EntityRows.forgetRowsInMemory()))
       stateRef <- Resource.eval(CatsRef.of[IO, CommittedState](booted))
       durableCursor <- Resource.eval(CatsRef.of[IO, EventId](reconciled.cursor))
       initialActiveJobs <- Resource.eval(
@@ -1784,7 +1785,7 @@ object Runtime:
       _ <- Resource.onFinalize(
         IO.whenA(s3State.isEmpty)(
           publishedRef.get.flatMap(published =>
-            requireTablesMatchLog(store, entityTables, published.cursor, defs, registry)
+            requireTablesMatchLog(published.cursor, defs, registry, store, entityTables)
           )
         )
       )
@@ -3730,7 +3731,7 @@ object Runtime:
             val head = events0.head.envelope
             temporalReconcileEvents(afterBase, events0, head.txn, head.t)
         val events = if reconcile.isEmpty then events0 else events0 ++ reconcile
-        val after = storedEntities.committed(
+        val after = storedEntities.asCommitted(
           reconcile.foldLeft(afterBase)(Projection.applyEvent(_, _, defs, registry))
         )
         val durable = durableSlice(events)

@@ -7,9 +7,12 @@ import marcel.read.{StoredScalar, decodeInstance}
 import io.circe.numbers.BiggerDecimal
 import io.circe.{Encoder, Json, JsonNumber}
 
-/** The table of one entity, with a column per field. A column holds the encoded form of the decoded
-  * value: a stored `"09:00"` that reads as a `LocalTime` is `"09:00:00"`, an absent field is NULL
-  * and a Boolean is 1 or 0. A `FieldDef.Json` field holds its JSON as the log has it.
+import java.util.Locale
+
+/** The table of one entity: a column per field, one per unique key, and one with the whole row. A
+  * field's column holds the encoded form of the decoded value: a stored `"09:00"` that reads as a
+  * `LocalTime` is `"09:00:00"`, an absent field is NULL and a Boolean is 1 or 0. A `FieldDef.Json`
+  * field holds its JSON as the log has it.
   */
 private[marcel] final class EntityTable(definition: EntityDef[?]):
   import EntityTable.*
@@ -30,6 +33,11 @@ private[marcel] final class EntityTable(definition: EntityDef[?]):
   val columns: List[String] =
     (if declaresRef then Nil else List(refColumn)) ++ fields.map(_._1) ++
       uniqueColumns.map(_._2) :+ InstanceColumn
+
+  /** Fields that SQLite would take for a column added beside them. */
+  val reservedFields: List[String] =
+    val added = columns.diff(fields.map(_._1)).map(_.toLowerCase(Locale.ROOT))
+    fields.map(_._1).filter(field => added.contains(field.toLowerCase(Locale.ROOT)))
 
   def isReference(field: String): Boolean = definition.isReference(field)
 
@@ -119,7 +127,7 @@ private[marcel] object EntityTable:
 
   val InstanceColumn = "_row"
 
-  /** The same text for values that are equal as [[Json]], and another text for any others. */
+  /** One text for all values that are equal as [[Json]], and only for them. */
   def uniqueValue(values: List[Json]): String =
     Json.fromValues(values.map(withPlainNumbers)).noSpacesSortKeys
 

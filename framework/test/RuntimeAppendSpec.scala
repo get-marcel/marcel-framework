@@ -888,7 +888,7 @@ class RuntimeAppendSpec extends CatsEffectSuite:
           afterLog <- EventStore.readAll(opts.dbPath)
         yield
           assert(attempt.isLeft, s"expected Left, got $attempt")
-          assertEquals(afterDb, Map.empty: RawDb)
+          assertEquals(afterDb.filter(_._2.nonEmpty), Map.empty: RawDb)
           assertEquals(afterLog, List.empty[Event])
       }
     yield ()
@@ -956,7 +956,7 @@ class RuntimeAppendSpec extends CatsEffectSuite:
               assertEquals(errors.map(OperationError.code), List("UNKNOWN_ENTITY"))
             case other => fail(s"expected CommandRejectedError, got $other")
           }
-          assertEquals(db, Map.empty: RawDb)
+          assertEquals(db.filter(_._2.nonEmpty), Map.empty: RawDb)
           assertEquals(log.size, 1, s"expected one CommandRejected event, got ${log.size}")
           log.head match
             case rej: Event.CommandRejected =>
@@ -1026,7 +1026,7 @@ class RuntimeAppendSpec extends CatsEffectSuite:
           )
           (_, c2) <- rt.snapshot
         yield
-          assertEquals(db0, Map.empty: RawDb)
+          assertEquals(db0.filter(_._2.nonEmpty), Map.empty: RawDb)
           assertEquals(c0, EventId.logStart)
           assertEquals(c1, event1.envelope.id)
           assertEquals(c2, event2.envelope.id)

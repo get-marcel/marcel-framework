@@ -108,7 +108,7 @@ case Msg.LoadOlder => (m.copy(window = m.window + 50), PageEffect.None)
 
 ## Reading the full collection on the JVM
 
-The JVM holds the full projection. Use `.asFull.find` for an immediate
+The server can read every row. Use `.asFull.find` for an immediate
 `Option` and `.asFull.referencing` for a `List`. The handler can also
 call `findOrReject` directly on the entity.
 
