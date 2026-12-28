@@ -136,12 +136,16 @@ enum ShellAsset(val fileName: String):
 
   def servedPath: String = s"${ShellAsset.Directory}/$fileName"
 
+  /** The file beside this one that holds it in Brotli, absent when the build wrote none. */
+  def brotliFileName: String = s"$fileName.br"
+
 object ShellAsset:
   /** The app-root directory the server answers shell files from. */
   val Directory = "__marcel"
 
-  /** Publication-owned shell files served under [[Directory]]. */
-  val ServedFileNames: Set[String] = values.map(_.fileName).toSet
+  /** The asset a request names under [[Directory]]. */
+  object Served:
+    def unapply(fileName: String): Option[ShellAsset] = values.find(_.fileName == fileName)
 
 enum PublishedIndexError:
   case MissingIndex

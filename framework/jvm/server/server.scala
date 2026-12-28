@@ -982,10 +982,9 @@ object MarcelServer:
             )
           )
 
-      case req @ GET -> Root / ShellAsset.Directory / fileName
-          if ShellAsset.ServedFileNames.contains(fileName) =>
-        StaticFile
-          .fromPath(webDir / fileName, Some(req))
+      case req @ GET -> Root / ShellAsset.Directory / ShellAsset.Served(asset) =>
+        ShellAssetFile
+          .response(asset, req, webDir)
           .map(_.putHeaders("Cache-Control" -> shellAssetCaching(req)))
           .getOrElseF(NotFound())
 

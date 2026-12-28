@@ -27,6 +27,7 @@ enum InspectionStage:
 enum InspectingCommand(val compileFailedCode: InspectionCode):
   case Contract extends InspectingCommand(InspectionCode.ContractCompileFailed)
   case ApiCard extends InspectingCommand(InspectionCode.ApiCardCompileFailed)
+  case Bundle extends InspectingCommand(InspectionCode.PageCompileFailed)
 
 enum InspectionFailure:
   case AppDoesNotCompile(platform: Platform, log: String)

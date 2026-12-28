@@ -41,8 +41,7 @@ step() {
 }
 
 step "compile jvm" scala-cli --power compile "$BLOOP_HEAP" "${WARNING_POLICY[@]}" project.scala shared jvm --platform jvm
-step "bundle js" scala-cli --power package "$BLOOP_HEAP" "${WARNING_POLICY[@]}" project.scala shared js \
-  --platform scala-js -o web/app.js -f --js-mode release
+step "bundle js" "$REPO/marcel" app bundle --workspace .
 step "test jvm" scala-cli --power test "$BLOOP_HEAP" "${WARNING_POLICY[@]}" . --platform jvm
 step "package jar" scala-cli --power package "$BLOOP_HEAP" "${WARNING_POLICY[@]}" project.scala shared jvm \
   --platform jvm --main-class marcel.server.AppRunner --assembly --preamble=false -o "$APP/app.jar" -f \

@@ -3,6 +3,7 @@ package marcel.cli.dev
 import cats.data.NonEmptyList
 import cats.syntax.all.*
 import marcel.cli.compile.{Platform, ScalaCliCompiler}
+import marcel.cli.page.PageLinker
 import marcel.cli.workspace.WorkspaceLayout
 
 import java.nio.charset.StandardCharsets
@@ -32,7 +33,7 @@ final class DevBuild(
     tailwindScript: Path,
     tailwindConfig: Path
 ):
-  private val pageLinker = PageLinker()
+  private val pageLinker = PageLinker.forDevelopment()
 
   def update(
       snapshot: SourceSnapshot,

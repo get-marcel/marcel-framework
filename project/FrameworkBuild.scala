@@ -121,6 +121,7 @@ object FrameworkBuild:
     Compile / packageSrc / publishArtifact := false
   )
 
+  private val brotli4jVersion = "1.24.0"
   private val kyoVersion = "1.0.0-RC7"
 
   // kyo's pom lists a GPL benchmark tool by mistake.
@@ -264,6 +265,9 @@ object FrameworkBuild:
 
   val frameworkClasspath = taskKey[String]("The framework JVM dependency classpath.")
 
+  // The encoder is native code, and one CLI jar serves every platform.
+  private val sdkPlatforms = Seq("linux-x86_64", "linux-aarch64", "osx-x86_64", "osx-aarch64")
+
   val marcelCliSettings = Def.settings(
     scalacOptions ++=
       Seq("-deprecation", "-feature", "-unchecked", "-Wconf:any:error", "-Wunused:all"),
@@ -287,10 +291,11 @@ object FrameworkBuild:
       "org.scala-lang" %% "scala3-tasty-inspector" % scalaVersion.value,
       "com.networknt" % "json-schema-validator" % "2.0.4",
       "org.scalameta" %% "scalameta" % "4.17.3",
-      // Only a release link needs the Closure Compiler.
-      ("org.scala-js" % "scalajs-linker_2.13" % scalaJSVersion)
-        .exclude("com.google.javascript", "closure-compiler"),
+      "org.scala-js" % "scalajs-linker_2.13" % scalaJSVersion,
+      "com.aayushatharva.brotli4j" % "brotli4j" % brotli4jVersion,
       munit % Test
+    ) ++ sdkPlatforms.map(platform =>
+      "com.aayushatharva.brotli4j" % s"native-$platform" % brotli4jVersion
     ),
     frameworkClasspath := Def.uncached(
       classpathString(
