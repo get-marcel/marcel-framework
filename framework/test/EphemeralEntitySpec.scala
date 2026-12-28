@@ -1,6 +1,7 @@
 package marcel.test
 
-import cats.effect.IO
+import cats.effect.{Deferred, IO, Ref as CatsRef}
+import cats.syntax.all.*
 import scala.concurrent.duration.*
 import io.circe.{Codec, Json}
 import marcel.boot.*
@@ -183,6 +184,75 @@ class EphemeralEntitySpec extends CatsEffectSuite:
         assertEquals(rows(state, cursorEntity).size, 0)
     }
 
+  test("commits that wait for S3 become one segment and replay on a fresh disk"):
+    val appId = "grouping-app"
+    def create(runtime: Runtime[IO, Unit, Unit, Unit], name: String) =
+      runtime.invoke(CreateThing, CreateThingArgs(name), clientReqId = ClientReqId(name))
+    def names(db: RawDb) = rows(db, thingEntity).values.map(_("name")).toSet
+    for
+      (_, objects) <- InMemoryS3Ops.fresh
+      isHolding <- CatsRef.of[IO, Boolean](false)
+      reached <- Deferred[IO, Unit]
+      release <- Deferred[IO, Unit]
+      written <- CatsRef.of[IO, List[String]](Nil)
+      s3log = FaultyS3Ops.over(objects) { call =>
+        val isShipWrite = call match
+          case FaultyS3Ops.Call.Put(_) => call.isSegment || call.isHead
+          case FaultyS3Ops.Call.Get(_) => false
+        (written.update(_ :+ call.key) *>
+          isHolding.get.flatMap(IO.whenA(_)(reached.complete(()) *> release.get)))
+          .whenA(isShipWrite)
+          .as(FaultyS3Ops.Fault.Pass)
+      }
+      onFreshDisk = freshPath.map(path =>
+        opts(path).copy(s3EventLog = Some(s3log), appId = Some(appId), shipQueueMaxInflight = 5)
+      )
+      first <- onFreshDisk
+      _ <- Runtime.create(first).use { runtime =>
+        val rowCount = runtime.writerDb.map(db => rowsInMemory(db.rawDb).values.map(_.size).sum)
+        def queue(write: IO[Any], rowsAfter: Int) =
+          write.start <* rowCount.iterateUntil(_ == rowsAfter)
+        for
+          rowsAtBoot <- rowCount
+          _ <- written.set(Nil) *> isHolding.set(true)
+          alone <- create(runtime, "alone").start
+          _ <- reached.get
+          durable <- queue(create(runtime, "durable"), rowsAtBoot + 2)
+          mixed <- queue(
+            runtime
+              .invoke(CreateBoth, CreateBothArgs("mixed", 7), clientReqId = ClientReqId("mixed")),
+            rowsAtBoot + 4
+          )
+          last <- queue(create(runtime, "last"), rowsAtBoot + 5)
+          // Its row in the writer's state means `last` is in the ship queue.
+          live <- queue(
+            runtime.invoke(MoveCursor, MoveCursorArgs(8), clientReqId = ClientReqId("live")),
+            rowsAtBoot + 6
+          )
+          _ <- release.complete(())
+          _ <- alone.joinWithNever
+          _ <- List(durable, mixed, last, live).traverse_(_.joinWithNever)
+        yield ()
+      }
+      writes <- written.get
+      logged <- EventStore.readAll(first.dbPath)
+      shipped <- s3log.readContiguousTail(appId)
+      second <- onFreshDisk
+      state <- Runtime.create(second).use { runtime =>
+        create(runtime, "after restart") *> runtime.state.map(rowsInMemory)
+      }
+      loggedAfterRestart <- EventStore.readAll(second.dbPath)
+      shippedAfterRestart <- s3log.readContiguousTail(appId)
+    yield
+      assertEquals(writes.map(_.contains("/seg-")), List(true, false, true, false))
+      assertEquals(shipped, logged)
+      assertEquals(
+        names(state),
+        Set("alone", "durable", "mixed", "last", "after restart").map(Json.fromString)
+      )
+      assertEquals(rows(state, cursorEntity).size, 0)
+      assertEquals(shippedAfterRestart, loggedAfterRestart)
+
   test("restart forgets ephemeral rows and replays durable ones") {
     for
       p <- freshPath
@@ -252,8 +322,8 @@ class EphemeralEntitySpec extends CatsEffectSuite:
   test("snapshot excludes speculative durable and live rows until ordered acknowledgment"):
     for
       path <- freshPath
-      shipStarted <- cats.effect.Deferred[IO, Unit]
-      acknowledge <- cats.effect.Deferred[IO, Unit]
+      shipStarted <- Deferred[IO, Unit]
+      acknowledge <- Deferred[IO, Unit]
       shipper = new Shipper:
         def ship(firstSeq: Long, lastSeq: Long, events: List[Event]): IO[Unit] =
           shipStarted.complete(()).void *> acknowledge.get
@@ -335,8 +405,8 @@ class EphemeralEntitySpec extends CatsEffectSuite:
   test("pending durable and live-only retries return the original positioned publication"):
     for
       path <- freshPath
-      shipStarted <- cats.effect.Deferred[IO, Unit]
-      acknowledge <- cats.effect.Deferred[IO, Unit]
+      shipStarted <- Deferred[IO, Unit]
+      acknowledge <- Deferred[IO, Unit]
       shipper = new Shipper:
         def ship(firstSeq: Long, lastSeq: Long, events: List[Event]): IO[Unit] =
           shipStarted.complete(()).void *> acknowledge.get
