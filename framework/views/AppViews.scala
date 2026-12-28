@@ -1,7 +1,9 @@
 package marcel.views
 
+import io.circe.Json
 import marcel.i18n.Messages
 import marcel.policy.SettledRows
+import marcel.read.LiveQueryKey
 import marcel.server.PublicPageViews
 import marcel.shell.MarcelTyrianApp
 
@@ -14,5 +16,10 @@ private[marcel] final class AppViews extends PublicPageViews:
       .get(null)
       .asInstanceOf[MarcelTyrianApp[?, ?, ?, ?, ?, ?]]
 
-  def html(path: String, rows: SettledRows[?], messages: Messages): Option[String] =
-    app.publicPageHtml(path, rows, messages)
+  def html(
+      path: String,
+      rows: SettledRows[?],
+      resultOf: LiveQueryKey => Option[Json],
+      messages: Messages
+  ): Option[String] =
+    app.publicPageHtml(path, rows, resultOf, messages)

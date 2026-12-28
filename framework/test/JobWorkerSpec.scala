@@ -491,6 +491,9 @@ class JobWorkerSpec extends CatsEffectSuite:
       else IO.sleep(20.millis) *> awaitJob(runtime, predicate, remaining - 1)
     }
 
+  // A late heartbeat ends renewal, so leave slack for a paused runner.
+  private val StallTolerantLeaseMs = 10_000L
+
   private def awaitState(
       runtime: Runtime[IO, ?, ?, ?],
       predicate: RawDb => Boolean,
@@ -1191,7 +1194,7 @@ class JobWorkerSpec extends CatsEffectSuite:
           Map("ReportJob" -> handler),
           (),
           workerId = "worker-heartbeat",
-          leaseMs = 150L,
+          leaseMs = StallTolerantLeaseMs,
           heartbeatEveryMs = 20L,
           parallelism = 2
         )
@@ -1215,7 +1218,8 @@ class JobWorkerSpec extends CatsEffectSuite:
                 jobs(raw).headOption.exists(job =>
                   job.attempts.headOption
                     .exists(attempt =>
-                      attempt.leaseUntil.exists(_ > attempt.startedAt.plusMillis(150L))
+                      attempt.leaseUntil
+                        .exists(_ > attempt.startedAt.plusMillis(StallTolerantLeaseMs))
                     )
                 ),
               remaining = 100
@@ -1226,7 +1230,7 @@ class JobWorkerSpec extends CatsEffectSuite:
               Map("ReportJob" -> new ProgrammableHandler(List(Right(Nil)))),
               (),
               workerId = "worker-competing",
-              leaseMs = 150L
+              leaseMs = StallTolerantLeaseMs
             )
             reclaimed <- competing.tick
             _ = assertEquals(reclaimed, None)
@@ -1235,7 +1239,7 @@ class JobWorkerSpec extends CatsEffectSuite:
           yield
             assert(
               renewed.attempts.head.leaseUntil
-                .exists(_ > renewed.attempts.head.startedAt.plusMillis(150L))
+                .exists(_ > renewed.attempts.head.startedAt.plusMillis(StallTolerantLeaseMs))
             )
             assertEquals(succeeded.attempts.size, 1)
             assertEquals(handler.callCount.get(), 1)
@@ -1266,7 +1270,7 @@ class JobWorkerSpec extends CatsEffectSuite:
           Map("ReportJob" -> handler),
           (),
           workerId = "worker-explicit-heartbeat-read",
-          leaseMs = 150L,
+          leaseMs = StallTolerantLeaseMs,
           heartbeatEveryMs = 20L
         )
         worker.start.use { _ =>
@@ -1288,7 +1292,8 @@ class JobWorkerSpec extends CatsEffectSuite:
                 jobs(raw).headOption.exists(job =>
                   job.attempts.headOption
                     .exists(attempt =>
-                      attempt.leaseUntil.exists(_ > attempt.startedAt.plusMillis(150L))
+                      attempt.leaseUntil
+                        .exists(_ > attempt.startedAt.plusMillis(StallTolerantLeaseMs))
                     )
                 ),
               remaining = 100

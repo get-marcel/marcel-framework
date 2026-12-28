@@ -2195,7 +2195,7 @@ class MarcelTyrianAppSpec extends FunSuite:
   test("the server writes what the first synchronized view draws"):
     val rows =
       DefaultsApp.readPolicy.viewerRows(None, TypedDb.detached[Any](Map.empty), Map.empty)
-    val written = DefaultsApp.publicPageHtml("/", rows.settled, I18n.current)
+    val written = DefaultsApp.publicPageHtml("/", rows.settled, _ => None, I18n.current)
     inertSocket()
       .map { socket =>
         val synchronizedModel = streaming(model(), 1, socket).copy(appState = ())

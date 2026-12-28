@@ -35,7 +35,8 @@ class ReplaceableViewsSpec extends CatsEffectSuite:
          |  static final ThreadLocal<AppViews> page = new ThreadLocal<>();
          |  public AppViews() throws Exception { page.set(this); $onLoad }
          |  public scala.Option<String> html(
-         |      String path, marcel.policy.SettledRows rows, marcel.i18n.Messages messages) {
+         |      String path, marcel.policy.SettledRows rows,
+         |      scala.Function1 resultOf, marcel.i18n.Messages messages) {
          |    page.set(this);
          |    return scala.Option.apply("$text");
          |  }
@@ -71,7 +72,7 @@ class ReplaceableViewsSpec extends CatsEffectSuite:
   }
 
   private def drawn(views: Option[PublicPageViews]): Option[String] =
-    views.flatMap(_.html("/", null, null))
+    views.flatMap(_.html("/", null, null, null))
 
   test("each page is drawn by the views in the jar at that moment"):
     for
