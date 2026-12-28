@@ -1,0 +1,416 @@
+package marcel.test
+
+import marcel.codec.*
+import marcel.core.*
+import marcel.entity.*
+import marcel.policy.DependencyPath
+import marcel.read.*
+import marcel.runtime.db.*
+import marcel.runtime.store.EventStore
+
+import cats.effect.IO
+import cats.syntax.all.*
+import io.circe.Json
+import io.circe.syntax.*
+import munit.CatsEffectSuite
+
+import java.nio.file.Files
+import java.sql.{Connection, DriverManager}
+import java.time.Instant
+import java.util.concurrent.atomic.AtomicInteger
+import scala.concurrent.duration.*
+import scala.util.{Random, Using}
+
+class TableRowsSpec extends CatsEffectSuite:
+  import TableRowsSpec.*
+
+  private val note = MarcelEntity.of[Note]
+  private val tables = EntityTables.of(marcel.entity.Schema.entitiesOf[Schema], Nil, None)
+
+  private def rowOf(ref: Ref, text: String, email: Option[String], parent: Option[String]) =
+    ref -> Map(
+      "id" -> ref.value.asJson,
+      "createdAt" -> text.length.asJson,
+      "updatedAt" -> 0.asJson,
+      "text" -> text.asJson,
+      "email" -> email.asJson,
+      "parentId" -> parent.asJson,
+      "kept" -> Json.obj("unknown" -> 1.5.asJson)
+    )
+
+  private def randomRow(random: Random): (Ref, EntityInstance) =
+    rowOf(
+      Ref(s"note-${random.nextInt(8)}é"),
+      s"text-${random.nextInt(3)}",
+      Option.when(random.nextBoolean())(s" Person${random.nextInt(4)}@example.com"),
+      Option.when(random.nextBoolean())(s"note-${random.nextInt(3)}é")
+    )
+
+  private def sliceOf(db: RawDb, ref: String, field: String = "parentId"): Slice[Note] =
+    new PartialEntityView(TypedDb.detached[Any](db), note).referencingByField(field, Ref(ref))
+
+  /** What the tables, the runtime and earlier readers hold after some changes. */
+  private final case class World(
+      current: RawDb,
+      pending: Vector[Commit],
+      cursor: Int,
+      seen: List[(Map[Ref, EntityInstance], Map[Ref, EntityInstance])],
+      expected: Map[Ref, EntityInstance]
+  )
+
+  private def assertReadsAs(rows: Map[Ref, EntityInstance], expected: Map[Ref, EntityInstance]) =
+    val refs = (0 until 8).map(index => Ref(s"note-${index}é"))
+    assertEquals(rows.iterator.toMap, expected)
+    assertEquals(rows.iterator.size, expected.size)
+    assertEquals(rows.size, expected.size)
+    assertEquals(rows.keySet, expected.keySet)
+    assertEquals(refs.map(rows.get), refs.map(expected.get))
+    val stored: RawDb = Map(note.name -> rows)
+    val inMemory: RawDb = Map(note.name -> expected)
+    def answers(db: RawDb) =
+      val view = TypedDb.detached[Schema](db).notes
+      (
+        view.all,
+        view.count,
+        view.where(_.text == "text-1"),
+        view.where(_.email.isEmpty),
+        view.referencing(_.parentId, RefTo[Note]("note-1é")),
+        sliceOf(db, "note-1é"),
+        sliceOf(db, "text-1", field = "text")
+      )
+    assertEquals(answers(stored), answers(inMemory))
+    // The order of events in the log depends on it, whatever the table holds.
+    assertEquals(
+      EntityRows.referencing(rows, "parentId", Set(Ref("note-1é"))).map(_._1).toList,
+      expected.toList
+        .collect { case (ref, row) if row("parentId").asString.contains("note-1é") => ref }
+        .sortBy(_.value)
+    )
+    def pointingAtNote1(before: Map[Ref, EntityInstance]) =
+      DependencyPath.refsPointingAt[Note](
+        Set(Ref("note-1é")),
+        Map(note.name -> before),
+        Map(note.name -> before.removed(refs.head)),
+        note,
+        Some("parentId"),
+        _.parentId.map(_.toRef)
+      )
+    assertEquals(pointingAtNote1(rows), pointingAtNote1(expected))
+    expected.values.foreach { row =>
+      val created = Event.EntityCreated(
+        EventEnvelope(EventId("new"), Instant.EPOCH, TxnId("new"), None),
+        note.name,
+        Ref("new"),
+        row.updated("email", row("email").asString.map(_.toUpperCase).asJson),
+        Version(1)
+      )
+      def checked(db: RawDb) =
+        Uniqueness.validate(Map(note.name -> note), db, List(created)).isRight
+      assertEquals(checked(stored), checked(inMemory))
+    }
+
+  private def step(
+      world: World,
+      entities: StoredEntities,
+      repo: EntityTableRepo,
+      random: Random
+  ): IO[World] =
+    if world.pending.nonEmpty && random.nextInt(3) == 0 then
+      repo.record(world.pending.head).as(world.copy(pending = world.pending.tail))
+    else
+      IO {
+        val before = world.current(note.name)
+        val (after, expected) =
+          (0 to random.nextInt(3)).foldLeft((before, world.expected)) { case ((rows, plain), _) =>
+            val (ref, row) = randomRow(random)
+            if random.nextInt(4) == 0 then (rows.removed(ref), plain.removed(ref))
+            else (rows.updated(ref, row), plain.updated(ref, row))
+          }
+        val state = entities.asCommitted(world.current.updated(note.name, after))
+        val next = world.cursor + 1
+        val commit = Commit(
+          Nil,
+          world.current,
+          state,
+          EventId(world.cursor.toString),
+          EventId(next.toString)
+        )
+        World(
+          state,
+          world.pending :+ commit,
+          next,
+          (state(note.name) -> expected) :: (after -> expected) :: world.seen,
+          expected
+        )
+      }
+
+  (1 to 6).foreach { seed =>
+    test(s"every version reads as it did when it was made, whatever the table holds: $seed"):
+      val random = Random(seed)
+      EventStore.open(Files.createTempFile("table-rows-", ".db")).use { store =>
+        val repo = store.entityTables(tables)
+        val entities = StoredEntities(tables, store.tableReads)
+        val start =
+          World(entities.readFromTables(Map.empty), Vector.empty, 0, Nil, Map.empty)
+        repo.catchUp(CommittedState(Map.empty, EventId("0"), None)) *>
+          (1 to 40).toList
+            .foldLeftM(start) { (world, _) =>
+              step(world, entities, repo, random)
+                .flatTap(next => IO(random.shuffle(next.seen).take(3).foreach(assertReadsAs(_, _))))
+                .map(next => next.copy(seen = next.seen.filter(_ => random.nextInt(8) > 0)))
+                .flatTap(_ => IO.whenA(random.nextInt(4) == 0)(IO.blocking(System.gc())))
+            }
+            .map(_.seen.foreach(assertReadsAs(_, _)))
+      }
+  }
+
+  test("a version stays the same for readers that run while the table moves on"):
+    EventStore.open(Files.createTempFile("table-rows-", ".db")).use { store =>
+      val repo = store.entityTables(tables)
+      val entities = StoredEntities(tables, store.tableReads)
+      val rows = (0 until 1_200).map(i => rowOf(Ref(f"note-$i%04d"), "first", None, None)).toMap
+      val first: RawDb = Map(note.name -> rows)
+      def rewritten(db: RawDb, text: String): RawDb =
+        entities.asCommitted(
+          db.updated(
+            note.name,
+            (0 until 1_200 by 7).foldLeft(db(note.name)) { (current, i) =>
+              val ref = Ref(f"note-$i%04d")
+              current + rowOf(ref, text, None, None)
+            }
+          )
+        )
+      for
+        _ <- repo.catchUp(CommittedState(first, EventId("0"), None))
+        stored = entities.readFromTables(first)
+        writes = (1 to 30).toList.foldLeftM(stored) { (db, i) =>
+          val next = rewritten(db, s"text-$i")
+          repo
+            .record(Commit(Nil, db, next, EventId((i - 1).toString), EventId(i.toString)))
+            .as(next)
+        }
+        reads = IO
+          .blocking {
+            assertEquals(stored(note.name).iterator.toMap, rows)
+            assertEquals(
+              TypedDb.detached[Schema](stored).notes.where(_.text == "first").size,
+              1_200
+            )
+            (0 until 1_200 by 7).foreach { i =>
+              val ref = Ref(f"note-$i%04d")
+              assertEquals(stored(note.name).get(ref), rows.get(ref))
+            }
+          }
+          .replicateA_(8)
+        last <- (writes, reads, reads, reads).parMapN((last, _, _, _) => last)
+      yield assertEquals(TypedDb.detached[Schema](last).notes.where(_.text == "text-30").size, 172)
+    }
+
+  private val counted = Ref("note-1é")
+
+  private def commitOf(number: Int, before: RawDb, after: RawDb): Commit =
+    Commit(Nil, before, after, EventId(s"${number - 1}"), EventId(s"$number"))
+
+  private def heldRowCount(db: RawDb): Int = db(note.name) match
+    case rows: TableRows => rows.heldRowCount
+    case other => fail(s"rows held in memory: $other")
+
+  test("a version held across many commits keeps no more rows as they go on"):
+    EventStore.open(Files.createTempFile("table-rows-", ".db")).use { store =>
+      val repo = store.entityTables(tables)
+      val entities = StoredEntities(tables, store.tableReads)
+      val first: RawDb = Map(note.name -> Map(rowOf(counted, "text-0", None, None)))
+      def commit(before: RawDb, number: Int): IO[RawDb] =
+        val row = rowOf(counted, s"text-$number", None, None)
+        val after = entities.asCommitted(before.updated(note.name, before(note.name) + row))
+        repo.record(commitOf(number, before, after)).as(after)
+      // The collector alone decides when it reports a version that nothing holds.
+      def commitUntilMerged(held: RawDb, db: RawDb, number: Int): IO[RawDb] =
+        if heldRowCount(held) <= 2 || number > 300 then IO.pure(db)
+        else
+          IO.blocking(System.gc()) *> IO.sleep(20.millis) *>
+            commit(db, number).flatMap(commitUntilMerged(held, _, number + 1))
+      for
+        _ <- repo.catchUp(CommittedState(first, EventId("0"), None))
+        held = entities.readFromTables(first)
+        next <- (1 to 200).toList.foldLeftM(held)(commit)
+        last <- commitUntilMerged(held, next, 201)
+      yield
+        // Its own row, and the one of the version that the last commit left.
+        assertEquals(heldRowCount(held), 2)
+        assertReadsAs(held(note.name), first(note.name))
+        assertEquals(last(note.name).size, 1)
+    }
+
+  test("reads on every compute thread during a slow change leave it a thread to finish on"):
+    EventStore.open(Files.createTempFile("table-rows-", ".db")).use { store =>
+      val first: RawDb = Map(note.name -> Map(rowOf(counted, "text-0", None, None)))
+      val reads = TableReads.SwitchableReads()
+      val opened = IO.pure(store.tableReads)
+      for
+        _ <- store.entityTables(tables).catchUp(CommittedState(first, EventId("0"), None))
+        _ <- reads.during(IO.unit)(opened)
+        notes = TypedDb
+          .detached[Schema](StoredEntities(tables, reads).readFromTables(first))
+          .notes
+        started <- IO.deferred[Unit]
+        change <- reads.during(started.complete(()) *> IO.sleep(300.millis))(opened).start
+        _ <- started.get
+        counts <- IO((notes.count, notes.all.size)).parReplicateA(64).timeout(20.seconds)
+        _ <- change.joinWithNever
+      yield assertEquals(counts.distinct, List((1, 1)))
+    }
+
+  test("every version reads the same after its table refused the next one"):
+    val path = Files.createTempFile("table-rows-", ".db")
+    EventStore.open(path).use { store =>
+      val repo = store.entityTables(tables)
+      val entities = StoredEntities(tables, store.tableReads)
+      val versions = List("text-0", "text-1", "text-2")
+        .map(text => Map(rowOf(counted, text, None, None)))
+      val first: RawDb = Map(note.name -> versions.head)
+      val refuseNotes =
+        "CREATE TRIGGER refuse BEFORE INSERT ON entity_note BEGIN SELECT RAISE(ABORT, 'refused'); END"
+      for
+        _ <- repo.catchUp(CommittedState(first, EventId("0"), None))
+        stored = entities.readFromTables(first)
+        states = versions.tail.scanLeft(stored)((before, rows) =>
+          entities.asCommitted(before.updated(note.name, before(note.name) ++ rows))
+        )
+        _ <- repo.record(commitOf(1, states(0), states(1)))
+        _ <- IO.blocking(
+          Using.resource(DriverManager.getConnection(s"jdbc:sqlite:$path"))(connection =>
+            Using.resource(connection.createStatement())(_.execute(refuseNotes): Unit)
+          )
+        )
+        refused <- repo.record(commitOf(2, states(1), states(2))).attempt
+      yield
+        assert(refused.left.exists(_.getMessage.contains("refused")), refused)
+        states.zip(versions).foreach((state, rows) => assertReadsAs(state(note.name), rows))
+    }
+
+  test("a version decodes its rows once while something holds them"):
+    EventStore.open(Files.createTempFile("table-rows-", ".db")).use { store =>
+      val first: RawDb = Map(note.name -> Map(rowOf(counted, "text-0", None, None)))
+      for _ <- store.entityTables(tables).catchUp(CommittedState(first, EventId("0"), None))
+      yield
+        val stored = StoredEntities(tables, store.tableReads).readFromTables(first)
+        val decoded = stored.all(note)
+        assertEquals(decoded.map(_.ref), List(counted))
+        assert(stored.all(note) eq decoded)
+    }
+
+  test("rows in memory are decoded again once they were forgotten"):
+    val inMemory: RawDb = Map(note.name -> Map(rowOf(counted, "text-0", None, None)))
+    val decoded = inMemory.all(note)
+    assert(inMemory.all(note) eq decoded)
+    EntityRows.forgetRowsInMemory()
+    assert(inMemory.all(note) ne decoded)
+
+  test("a commit whose rows left their table is refused by the name of its entity"):
+    EventStore.open(Files.createTempFile("table-rows-", ".db")).use { store =>
+      IO {
+        val entities = StoredEntities(tables, store.tableReads)
+        val stored = entities.readFromTables(Map.empty)
+        assertEquals(stored.keySet, Set(note.name))
+        List(stored.updated(note.name, Map.empty), stored - note.name).foreach { rows =>
+          val error = intercept[IllegalStateException](entities.asCommitted(rows))
+          assertEquals(error.getMessage, "the rows of note do not come from its table")
+        }
+      }
+    }
+
+  test("rows that point at a target are found without a read for each of them"):
+    EventStore.open(Files.createTempFile("table-rows-", ".db")).use { store =>
+      val target = Ref("note-0000")
+      val rows = (0 until 1_200)
+        .map(i => rowOf(Ref(f"note-$i%04d"), "text", None, Option.when(i < 40)(target.value)))
+        .toMap
+      val first: RawDb = Map(note.name -> rows)
+      val readCount = AtomicInteger()
+      val countedReads = new TableReads:
+        def read[A](select: Connection => A): A =
+          val _ = readCount.incrementAndGet()
+          store.tableReads.read(select)
+      def countingReads[A](read: => A): (A, Int) =
+        readCount.set(0)
+        val answer = read
+        (answer, readCount.get)
+      for _ <- store.entityTables(tables).catchUp(CommittedState(first, EventId("0"), None))
+      yield
+        val stored = StoredEntities(tables, countedReads).readFromTables(first)
+        val changed =
+          stored.updated(note.name, stored(note.name) + rowOf(target, "changed", None, None))
+        assertEquals(
+          countingReads(sliceOf(stored, target.value).rowsOrEmpty.size),
+          (40, 1)
+        )
+        assertEquals(
+          countingReads(
+            DependencyPath
+              .refsPointingAt[Note](
+                Set(target),
+                stored,
+                changed,
+                note,
+                Some("parentId"),
+                _.parentId.map(_.toRef)
+              )
+              .size
+          ),
+          // The target stopped pointing at itself, so only its row is looked up.
+          (39, 2)
+        )
+    }
+
+  test("a unique key compares numbers by value, whatever their text"):
+    EventStore.open(Files.createTempFile("table-rows-", ".db")).use { store =>
+      val seat = EntityDef[Map[String, Double]](
+        EntityName("seat"),
+        Map("row" -> FieldDef.Num(required = true, NumberKind.Decimal)),
+        uniqueness = List(UniqueKey(List("row")))
+      )
+      val seats = EntityTables.of(List(seat), Nil, None)
+      val rows: RawDb = Map(seat.name -> Map(Ref("first") -> Map("row" -> Json.fromInt(1))))
+      def created(row: Double) = Event.EntityCreated(
+        EventEnvelope(EventId("new"), Instant.EPOCH, TxnId("new"), None),
+        seat.name,
+        Ref("new"),
+        Map("row" -> Json.fromDoubleOrNull(row)),
+        Version(1)
+      )
+      for _ <- store.entityTables(seats).catchUp(CommittedState(rows, EventId("0"), None))
+      yield
+        val stored = StoredEntities(seats, store.tableReads).readFromTables(rows)
+        def isAccepted(row: Double) =
+          Uniqueness.validate(Map(seat.name -> seat), stored, List(created(row))).isRight
+        assertEquals((isAccepted(1.0), isAccepted(1.5)), (false, true))
+    }
+
+  test("a value that is no row makes a map of its own"):
+    EventStore.open(Files.createTempFile("table-rows-", ".db")).use { store =>
+      val first: RawDb = Map(note.name -> Map(rowOf(counted, "text-0", None, None)))
+      for _ <- store.entityTables(tables).catchUp(CommittedState(first, EventId("0"), None))
+      yield
+        val rows = StoredEntities(tables, store.tableReads).readFromTables(first)(note.name)
+        assertEquals(
+          rows.updated[Any](Ref("other"), "no row"),
+          first(note.name).updated[Any](Ref("other"), "no row")
+        )
+    }
+
+object TableRowsSpec:
+  @uniqueKeysNormalized("email")
+  final case class Note(
+      id: RefTo[Note],
+      createdAt: Instant,
+      updatedAt: Instant,
+      text: String,
+      email: Option[String],
+      parentId: Option[RefTo[Note]]
+  ) extends Entity[Note] derives MarcelCodec, MarcelEntity:
+    def replies(using db: TypedDb[Schema]): List[Note] =
+      db.notes.where(_.parentId.contains(this.id))
+    def parent(using db: TypedDb[Schema]): Option[Note] = parentId.flatMap(_.resolve)
+
+  final case class Schema(notes: Note)

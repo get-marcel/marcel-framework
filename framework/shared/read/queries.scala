@@ -44,11 +44,8 @@ private[marcel] object DecodedAllCache:
 
   private[marcel] def clear(): Unit = cache.clear()
 
-/** Memoizes `RawDb.all`'s result re-keyed by `Ref`, per entity snapshot — same keying as
-  * [[DecodedAllCache]] (see [[SnapshotIdentityCache]]). Backs the O(k) resolution of reverse-ref
-  * hits (`EntityView.referencing`): resolving k referrers must not pay k JSON decodes per call on a
-  * hot snapshot, so hits resolve through this map (built once from the already-memoized `all`)
-  * instead of per-ref `find` (which decodes on every call).
+/** The records of [[DecodedAllCache]] by `Ref`, so that resolving the referrers of a row in memory
+  * decodes nothing again.
   */
 private[marcel] object DecodedByRefCache:
   private val cache = SnapshotIdentityCache[Map[Ref, EntityRecord[?]]](
@@ -74,43 +71,11 @@ private[marcel] def decodeFound[A](ed: EntityDef[A], ref: Ref, row: EntityInstan
       None
 
 extension (db: RawDb)
-  def all[A](ed: EntityDef[A]): List[EntityRecord[A]] =
-    given Decoder[A] = ed.decoder
-    val rows = db.getOrElse(ed.name, Map.empty)
-    DecodedAllCache.getOrCompute(ed.name, ed, rows) {
-      rows.toList
-        .map { case (ref, inst) => (ref, inst, EntityTimestamps.decodeOrThrow(inst)) }
-        .sortBy { case (ref, _, timestamps) =>
-          (timestamps.createdAt.getOrElse(Instant.EPOCH), ref.value)
-        }
-        .flatMap { case (ref, inst, timestamps) =>
-          decodeInstance(inst) match
-            case Right(v) =>
-              Some(
-                EntityRecord(
-                  ref,
-                  v,
-                  createdAt = timestamps.createdAt.getOrElse(Instant.EPOCH),
-                  updatedAt = timestamps.updatedAt.getOrElse(Instant.EPOCH)
-                )
-              )
-            case Left(failure) =>
-              QueryDiagnostics.report(
-                s"Db.all[${ed.name.value}]: decode failed for ref=${ref.value}: " +
-                  failure.toString
-              )
-              None
-        }
-    }
+  private[marcel] def rowsOf(ed: EntityDef[?]): Map[Ref, EntityInstance] =
+    db.getOrElse(ed.name, Map.empty[Ref, EntityInstance])
 
-  /** `all` re-keyed by ref, memoized per snapshot via [[DecodedByRefCache]]. O(k) hit resolution
-    * for the reverse-ref index without per-ref decode; shares the actual decode work with `all`.
-    */
-  def allByRef[A](ed: EntityDef[A]): Map[Ref, EntityRecord[A]] =
-    val rows = db.getOrElse(ed.name, Map.empty)
-    DecodedByRefCache.getOrCompute(ed.name, ed, rows) {
-      all(ed).iterator.map(r => r.ref -> r).toMap
-    }
+  def all[A](ed: EntityDef[A]): List[EntityRecord[A]] =
+    EntityRows.all(ed, db.rowsOf(ed))
 
   def find[A](ed: EntityDef[A], ref: Ref): Option[A] =
     db.get(ed.name).flatMap(_.get(ref)).flatMap(decodeFound(ed, ref, _))
@@ -123,6 +88,21 @@ extension (db: RawDb)
 
   def where[A](ed: EntityDef[A])(p: A => Boolean): List[EntityRecord[A]] =
     all(ed).filter(e => p(e.value))
+
+  /** The rows that meet `condition`, in the order of [[all]]. */
+  private[marcel] def meeting[A](
+      ed: EntityDef[A],
+      condition: RowCondition[A]
+  ): List[EntityRecord[A]] =
+    EntityRows.meeting(ed, db.rowsOf(ed), condition)
+
+  /** The rows whose reference `field` points at `target`, in the order of [[all]]. */
+  private[marcel] def referencing[A](
+      ed: EntityDef[A],
+      field: String,
+      target: Ref
+  ): List[EntityRecord[A]] =
+    EntityRows.recordsReferencing(ed, db.rowsOf(ed), field, target)
 
   def count[A](ed: EntityDef[A])(p: A => Boolean = (_: A) => true): Int =
     all(ed).count(e => p(e.value))

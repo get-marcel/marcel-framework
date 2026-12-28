@@ -2,6 +2,7 @@ package marcel.entity
 
 import marcel.core.*
 import marcel.forms.*
+import marcel.read.EntityRows
 import marcel.values.*
 import marcel.write.*
 
@@ -135,13 +136,14 @@ object Uniqueness:
     keyValues(ed, key, candidate) match
       case None => Right(())
       case Some(candidateTuple) =>
-        val conflictRef: Option[Ref] = instances.collectFirst {
-          case (r, data)
-              if !exceptRef.contains(r)
-                && r != candidateRef
-                && keyValues(ed, key, data).contains(candidateTuple) =>
-            r
-        }
+        val conflictRef: Option[Ref] =
+          EntityRows.candidates(instances, key, candidateTuple).collectFirst {
+            case (r, data)
+                if !exceptRef.contains(r)
+                  && r != candidateRef
+                  && keyValues(ed, key, data).contains(candidateTuple) =>
+              r
+          }
         conflictRef match
           case None => Right(())
           case Some(other) => Left(conflict(ed.name, key, candidateTuple, other, None))
@@ -173,7 +175,8 @@ object Uniqueness:
       detail = Some(detail)
     )
 
-  private def keyValues(
+  /** The values of `data` that `key` compares; None when one is absent. */
+  private[marcel] def keyValues(
       ed: EntityDef[?],
       key: UniqueKey,
       data: Map[String, Json]

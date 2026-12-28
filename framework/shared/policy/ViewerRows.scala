@@ -2,6 +2,7 @@ package marcel.policy
 
 import cats.Eval
 import marcel.core.{DbRows, EntityInstance, EntityName, RawDb, Ref}
+import marcel.read.EntityRows
 import marcel.sync.AuthorizedViewer
 
 /** The rows of `committed` that `viewer`, resolved there, may read. */
@@ -25,6 +26,12 @@ private[marcel] final case class ViewerRows[+A] private[policy] (
     committed
       .getOrElse(entity, Map.empty)
       .filter((_, row) => isWanted(row) && isReadable(entity, row))
+
+  def referencing(entity: EntityName, field: String, target: Ref): Map[Ref, EntityInstance] =
+    EntityRows
+      .referencing(committed.getOrElse(entity, Map.empty[Ref, EntityInstance]), field, Set(target))
+      .filter((_, row) => isReadable(entity, row))
+      .toMap
 
   /** The first `count` readable rows of `entity`, ordered by `sortKey`. */
   def first[K](entity: EntityName, count: Int)(sortKey: (Ref, EntityInstance) => K)(using

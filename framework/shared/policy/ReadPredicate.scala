@@ -200,12 +200,19 @@ object ReadPredicate:
   ): List[DependencyPath[A]] =
     pred match
       case node: ViaRef[S, AC, A, b] =>
-        val direct = DependencyPath.direct[A](node.target.name, node.refsOf)
+        val direct =
+          new DependencyPath[A](Some(node.field), node.refsOf, node.target.name, Nil)
         val lifted = dependencies(node.inner).map { innerPath =>
           new DependencyPath[A](
+            Some(node.field),
             node.refsOf,
             node.target.name,
-            new DependencyHop[b](node.target, innerPath.headRefsOf, innerPath.headTarget)
+            new DependencyHop[b](
+              node.target,
+              innerPath.headField,
+              innerPath.headRefsOf,
+              innerPath.headTarget
+            )
               :: innerPath.tail
           )
         }

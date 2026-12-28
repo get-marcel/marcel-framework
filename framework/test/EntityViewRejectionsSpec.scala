@@ -192,6 +192,16 @@ class EntityViewRejectionsSpec extends FunSuite:
       Left(OperationError.Form("NO_ADMIN", TestMessages.text("nobody is an admin")))
     )
 
+  test("firstOrReject skips a row that does not decode"):
+    val broken = inst(Ref("member-0"), Instant.EPOCH, "Zed", active = true) - "active"
+    val rows = populated(memberDef.name).updated(Ref("member-0"), broken)
+    assertEquals(
+      view(Map(memberDef.name -> rows))
+        .firstOrReject("NO_ONE", app.Copy.noneMatch)(_.name != "")
+        .map(_.name),
+      Right("Alice")
+    )
+
   test("firstOrReject on an empty table rejects with the same Form error"):
     assertEquals(
       view(empty).firstOrReject("NO_MEMBER", app.Copy.nobodyHere)(_.active),

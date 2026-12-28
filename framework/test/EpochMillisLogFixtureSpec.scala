@@ -98,7 +98,7 @@ class EpochMillisLogFixtureSpec extends CatsEffectSuite:
       path <- IO.blocking(Files.createTempFile("epoch-millis-68-", ".db"))
       _ <- IO.blocking(Files.delete(path))
       _ <- EventStore.appendTo(path)(frozen)
-      state <- Runtime.create(runtimeOptions(path)).use(_.state)
+      state <- Runtime.create(runtimeOptions(path)).use(_.state.map(rowsInMemory))
       events <- EventStore.readAll(path)
     yield (state, events)
 

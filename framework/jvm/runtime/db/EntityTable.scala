@@ -1,19 +1,25 @@
 package marcel.runtime.db
 
 import marcel.core.*
+import marcel.entity.Uniqueness
 import marcel.read.{StoredScalar, decodeInstance}
 
-import io.circe.{Encoder, Json}
+import io.circe.numbers.BiggerDecimal
+import io.circe.{Encoder, Json, JsonNumber}
 
-/** The table of one entity, with a column per field. A column holds the encoded form of the decoded
-  * value: a stored `"09:00"` that reads as a `LocalTime` is `"09:00:00"`, an absent field is NULL
-  * and a Boolean is 1 or 0. A `FieldDef.Json` field holds its JSON as the log has it.
+import java.util.Locale
+
+/** The table of one entity: a column per field, one per unique key, and one with the whole row. A
+  * field's column holds the encoded form of the decoded value: a stored `"09:00"` that reads as a
+  * `LocalTime` is `"09:00:00"`, an absent field is NULL and a Boolean is 1 or 0. A `FieldDef.Json`
+  * field holds its JSON as the log has it.
   */
 private[marcel] final class EntityTable(definition: EntityDef[?]):
   import EntityTable.*
 
   val entity: EntityName = definition.name
   val name: String = nameOf(entity)
+  val isSystem: Boolean = definition.system
 
   private val fields = definition.fields.toList.sortBy(_._1)
 
@@ -21,7 +27,24 @@ private[marcel] final class EntityTable(definition: EntityDef[?]):
 
   private val declaresRef = definition.fields.contains(refColumn)
 
-  val columns: List[String] = (if declaresRef then Nil else List(refColumn)) ++ fields.map(_._1)
+  private val uniqueColumns: List[(UniqueKey, String)] =
+    definition.uniqueness.zipWithIndex.map((key, index) => key -> s"$UniqueColumnPrefix$index")
+
+  val columns: List[String] =
+    (if declaresRef then Nil else List(refColumn)) ++ fields.map(_._1) ++
+      uniqueColumns.map(_._2) :+ InstanceColumn
+
+  /** Fields that SQLite would take for a column added beside them. */
+  val reservedFields: List[String] =
+    val added = columns.diff(fields.map(_._1)).map(_.toLowerCase(Locale.ROOT))
+    fields.map(_._1).filter(field => added.contains(field.toLowerCase(Locale.ROOT)))
+
+  def isReference(field: String): Boolean = definition.isReference(field)
+
+  def uniqueColumn(key: UniqueKey): String =
+    uniqueColumns
+      .collectFirst { case (`key`, column) => column }
+      .getOrElse(throw IllegalArgumentException(s"${entity.value} declares no $key"))
 
   /** One value per column, in the order of `columns`. Throws when the instance does not decode,
     * which no committed row does.
@@ -35,7 +58,14 @@ private[marcel] final class EntityTable(definition: EntityDef[?]):
         encoded(field).flatMap(_.asNumber).map(number => StoredScalar.Real(number.toDouble))
       case (field, _) => encoded(field).flatMap(scalarOf)
     }
-    if declaresRef then values else Some(StoredScalar.Text(ref.value)) :: values
+    val uniqueValues = uniqueColumns.map((key, _) =>
+      Uniqueness
+        .keyValues(definition, key, instance)
+        .map(values => StoredScalar.Text(uniqueValue(values)))
+    )
+    val whole = StoredScalar.Text(Json.fromFields(instance.toList.sortBy(_._1)).noSpaces)
+    (if declaresRef then Nil else List(Some(StoredScalar.Text(ref.value)))) ++ values ++
+      uniqueValues :+ Some(whole)
 
   private def encodedFields[A](
       typed: EntityDef[A],
@@ -58,9 +88,6 @@ private[marcel] final class EntityTable(definition: EntityDef[?]):
       }
       .mkString(s"CREATE TABLE ${quoted(name)} (", ", ", ")")
 
-  /** One index for each unique key, reference, enum and date of the entity except `updatedAt`,
-    * unless another index starts with the same columns.
-    */
   val createIndexes: List[String] =
     val uniqueKeys = definition.uniqueness.map(_.fields)
     val singleFieldKeys = fields.collect {
@@ -68,7 +95,9 @@ private[marcel] final class EntityTable(definition: EntityDef[?]):
           if !definition.frameworkFields.exists(_.updatedAt == field) =>
         List(field)
     }
-    val keys = (uniqueKeys ++ singleFieldKeys).distinct.filterNot(_ == List(refColumn))
+    val keys =
+      (uniqueKeys ++ uniqueColumns.map((_, column) => List(column)) ++ singleFieldKeys).distinct
+        .filterNot(_ == List(refColumn))
     keys
       .filterNot(key => keys.exists(other => other != key && other.startsWith(key)))
       .map { key =>
@@ -94,6 +123,25 @@ private[marcel] object EntityTable:
   val NamePrefix = "entity_"
 
   private val UndeclaredRef = "_ref"
+  private val UniqueColumnPrefix = "_unique_"
+
+  val InstanceColumn = "_row"
+
+  /** One text for all values that are equal as [[Json]], and only for them. */
+  def uniqueValue(values: List[Json]): String =
+    Json.fromValues(values.map(withPlainNumbers)).noSpacesSortKeys
+
+  // `1` and `1.0` are equal numbers, each kept as it was written.
+  private def withPlainNumbers(value: Json): Json =
+    value
+      .mapNumber(number =>
+        BiggerDecimal
+          .parseBiggerDecimal(number.toString)
+          .flatMap(decimal => JsonNumber.fromString(decimal.toString))
+          .getOrElse(number)
+      )
+      .mapArray(_.map(withPlainNumbers))
+      .mapObject(_.mapValues(withPlainNumbers))
 
   def nameOf(entity: EntityName): String = s"$NamePrefix${entity.value}"
 

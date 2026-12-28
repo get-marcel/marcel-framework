@@ -233,7 +233,7 @@ class CommandDedupSpec extends CatsEffectSuite:
   test("a whole commit read back from the log equals the one first returned") {
     for
       opts <- freshOpts.map(_.copy(recentCommandCapacity = 0))
-      commits <- Runtime.create(opts).use { runtime =>
+      _ <- Runtime.create(opts).use { runtime =>
         def create(name: String, id: String) = runtime.invokeByNameCommit(
           CreateThing.name,
           Json.obj("name" -> Json.fromString(name)),
@@ -244,15 +244,14 @@ class CommandDedupSpec extends CatsEffectSuite:
           original <- create("target", "client-target")
           _ <- create("after", "client-after")
           retried <- create("target", "client-target")
-        yield (original, retried)
+        yield
+          assertEquals(retried.events, original.events)
+          assertEquals(retried.before, original.before)
+          assertEquals(retried.after, original.after)
+          assertEquals(retried.baseCursor, original.baseCursor)
+          assertEquals(retried.cursor, original.cursor)
       }
-      (original, retried) = commits
-    yield
-      assertEquals(retried.events, original.events)
-      assertEquals(retried.before, original.before)
-      assertEquals(retried.after, original.after)
-      assertEquals(retried.baseCursor, original.baseCursor)
-      assertEquals(retried.cursor, original.cursor)
+    yield ()
   }
 
   test("a resend waits for a command already in the log but not yet handed to the ship queue") {

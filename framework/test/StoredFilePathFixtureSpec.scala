@@ -15,6 +15,7 @@ import marcel.policy.*
 import marcel.runtime.*
 import marcel.runtime.store.EventStore
 import marcel.server.*
+import marcel.test.rowsInMemory
 import marcel.codec.Codecs.given
 import marcel.effects.TestOnlyEffectCapabilities.given
 import marcel.effects.{CommandPortRegistry, FileStorageError, LocalFileStorage, PortFailure}
@@ -94,7 +95,7 @@ class StoredFilePathFixtureSpec extends CatsEffectSuite:
             migrations = migrations
           )
         )
-        .use(_.state)
+        .use(_.state.map(rowsInMemory))
         .attempt
     yield booted
 

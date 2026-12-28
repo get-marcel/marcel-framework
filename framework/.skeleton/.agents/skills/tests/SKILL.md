@@ -918,7 +918,9 @@ wrong (or when validation rewrote the value). `expectOnly[A]` (import
 entity and fails loudly (listing what IS there) on zero or several
 rows; `expectRow[A](id)` does the same for a known id. Then
 `assertEquals` on the fields you care about — munit shows a diff on
-mismatch.
+mismatch. A `db` reads its rows only while its runtime is open, so
+assert inside the fixture's test or inside `.use`, never on a `db`
+returned from it.
 
 **Effect substitution.** Outside a scenario, fakes are wired by `.copy` on the
 registry, through `commandPorts.map`:

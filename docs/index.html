@@ -46,7 +46,7 @@ storage, retries, migrations.
 <p>Everything in the framework falls out of one sentence:</p>
 
 <p style="font-size:1.2rem;max-width:60ch"><strong>
-The append-only event log is the only source of truth; in-memory state is a deterministic
+The append-only event log is the only source of truth; current state is a deterministic
 projection of it; command handlers are the only unit of external effect; everything else
 is a declaration the runtime enforces on every write path.
 </strong></p>
@@ -73,7 +73,7 @@ reducer also runs server-side as the single source of truth.</p>
 
   <!-- projection (top) -->
   <rect x="330" y="20" width="300" height="56" rx="6" fill="none" stroke="var(--accent)" stroke-width="1.6"/>
-  <text x="480" y="43" text-anchor="middle" font-size="13" font-weight="700" fill="var(--accent)">in-memory projection = Db</text>
+  <text x="480" y="43" text-anchor="middle" font-size="13" font-weight="700" fill="var(--accent)">projection = Db</text>
   <text x="480" y="61" text-anchor="middle" font-size="11" fill="currentColor">typed, immutable snapshot per read</text>
 
   <!-- browser -->

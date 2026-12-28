@@ -1273,10 +1273,9 @@ case class Project(
   def tasks(using db: Db): List[Task] = db.tasks.referencing(_.projectId, this.id)
 ```
 
-`referencing(_.<refField>, this.id)` is an O(1) inverse-index lookup
-(row-level reverse-ref index, built once per snapshot and memoized) —
-same observable result as the `where(_.<refField>.contains(this.id))`
-scan it replaces, same ordering. The selector is a direct field access
+`referencing(_.<refField>, this.id)` reads only the rows that point at
+`this.id`, through the field's index — same result and ordering as
+`where(_.<refField>.contains(this.id))`. The selector is a direct field access
 lifted to the field name at compile time and type-checked against the
 target's ref type. Use the schema-label form (`db.tasks`) in back-ref bodies;
 `db.view[X]` is the type-driven escape hatch for code that has no

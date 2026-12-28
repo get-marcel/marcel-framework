@@ -225,7 +225,7 @@ class MigrationAdmissionSpec extends CatsEffectSuite:
             app <- httpApp(runtime, opts)
             token <- login(app, hasPassword)
             response <- app.run(protectedRequest(token))
-            state <- runtime.state
+            state <- runtime.state.map(rowsInMemory)
             events <- EventStore.readAll(path)
           yield
             assertEquals(response.status, Status.Ok)
@@ -262,8 +262,8 @@ class MigrationAdmissionSpec extends CatsEffectSuite:
               case other => fail(s"expected migration marker last, got $other")
             (state, events)
         }
-        replayed <- Runtime.create(opts).use(_.state)
-        repeated <- Runtime.create(opts).use(_.state)
+        replayed <- Runtime.create(opts).use(_.state.map(rowsInMemory))
+        repeated <- Runtime.create(opts).use(_.state.map(rowsInMemory))
         events <- EventStore.readAll(path)
       yield
         assertEquals(replayed, initial._1)
@@ -317,11 +317,17 @@ class MigrationAdmissionSpec extends CatsEffectSuite:
       AppPeople.access(email)(using TypedDb.detached[Any](state)).standing
     for
       path <- freshPath
-      removed <- Runtime.create(options(path, seed :+ remove)).use(_.state)
-      removedAgain <- Runtime.create(options(path, seed :+ remove)).use(_.state)
-      blocked <- Runtime.create(options(path, seed ++ List(remove, block))).use(_.state)
-      blockedAgain <- Runtime.create(options(path, seed ++ List(remove, block))).use(_.state)
-      restored <- Runtime.create(options(path, seed ++ List(remove, block, restore))).use(_.state)
+      removed <- Runtime.create(options(path, seed :+ remove)).use(_.state.map(rowsInMemory))
+      removedAgain <- Runtime.create(options(path, seed :+ remove)).use(_.state.map(rowsInMemory))
+      blocked <- Runtime
+        .create(options(path, seed ++ List(remove, block)))
+        .use(_.state.map(rowsInMemory))
+      blockedAgain <- Runtime
+        .create(options(path, seed ++ List(remove, block)))
+        .use(_.state.map(rowsInMemory))
+      restored <- Runtime
+        .create(options(path, seed ++ List(remove, block, restore)))
+        .use(_.state.map(rowsInMemory))
     yield
       assertEquals(standing(removed), AccessStanding.Removed)
       assertEquals(removedAgain, removed)
@@ -379,7 +385,7 @@ class MigrationAdmissionSpec extends CatsEffectSuite:
             claim.asJson,
             clientReqId = ClientReqId.fresh()
           )
-          state <- runtime.state
+          state <- runtime.state.map(rowsInMemory)
           repeated <- runtime
             .invokeByName(
               BootstrapFirstAdminCommand.name,
@@ -414,7 +420,7 @@ class MigrationAdmissionSpec extends CatsEffectSuite:
           assertEquals(afterRepeated, state)
           state
       }
-      replayed <- Runtime.create(opts).use(_.state)
+      replayed <- Runtime.create(opts).use(_.state.map(rowsInMemory))
     yield assertEquals(replayed, claimed)
 
   test("framework 48.0.0 bootstrap history replays unchanged and later removal stays effective"):
@@ -457,13 +463,13 @@ class MigrationAdmissionSpec extends CatsEffectSuite:
       }
       path <- freshPath
       _ <- EventStore.appendTo(path)(frozen)
-      imported <- Runtime.create(options(path, Nil)).use(_.state)
+      imported <- Runtime.create(options(path, Nil)).use(_.state.map(rowsInMemory))
       importedEvents <- EventStore.readAll(path)
-      reopened <- Runtime.create(options(path, Nil)).use(_.state)
+      reopened <- Runtime.create(options(path, Nil)).use(_.state.map(rowsInMemory))
       reopenedEvents <- EventStore.readAll(path)
       removed <- Runtime.create(options(path, List(remove))).use { runtime =>
         for
-          state <- runtime.state
+          state <- runtime.state.map(rowsInMemory)
           repeated <- runtime
             .invokeByName(
               BootstrapFirstAdminCommand.name,
@@ -484,7 +490,7 @@ class MigrationAdmissionSpec extends CatsEffectSuite:
           state
       }
       removedEvents <- EventStore.readAll(path)
-      removedAgain <- Runtime.create(options(path, List(remove))).use(_.state)
+      removedAgain <- Runtime.create(options(path, List(remove))).use(_.state.map(rowsInMemory))
       finalEvents <- EventStore.readAll(path)
     yield
       assertEquals(frozen.size, 8)
@@ -533,11 +539,11 @@ class MigrationAdmissionSpec extends CatsEffectSuite:
     }
     for
       path <- freshPath
-      before <- Runtime.create(options(path, base)).use(_.state)
+      before <- Runtime.create(options(path, base)).use(_.state.map(rowsInMemory))
       beforeEvents <- EventStore.readAll(path)
       rejected <- Runtime.create(options(path, base :+ invalid)).use(_.state).attempt
       afterEvents <- EventStore.readAll(path)
-      recovered <- Runtime.create(options(path, base)).use(_.state)
+      recovered <- Runtime.create(options(path, base)).use(_.state.map(rowsInMemory))
     yield
       rejected match
         case Left(error) => assert(error.getMessage.contains(code), error.getMessage)
@@ -665,7 +671,9 @@ class MigrationAdmissionSpec extends CatsEffectSuite:
       migration("b-user-only")(_ => List(User.create(NewUser(email, isActive = true)).draft))
     for
       path <- freshPath
-      state <- Runtime.create(options(path, List(existingHistory, userOnly))).use(_.state)
+      state <- Runtime
+        .create(options(path, List(existingHistory, userOnly)))
+        .use(_.state.map(rowsInMemory))
     yield
       val person = AppPeople.access(email)(using TypedDb.detached[Any](state))
       assertEquals(person.standing, AccessStanding.NeverAdmitted)

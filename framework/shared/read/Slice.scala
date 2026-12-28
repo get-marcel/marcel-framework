@@ -22,8 +22,8 @@ import io.circe.{Codec, Decoder, Encoder}
   * db.comments.referencing(_.taskId, m.task).fold(skeleton)(renderComments)
   * }}}
   *
-  * On the JVM (handlers, migrations, jobs) slices are always `Ready` — the server holds the full
-  * projection, so `fold`'s pending branch is dead code there.
+  * On the JVM (handlers, migrations, jobs) slices are always `Ready` — the server can read every
+  * row, so `fold`'s pending branch is dead code there.
   */
 enum Slice[+A]:
   case Pending
@@ -144,7 +144,7 @@ object CoverState:
   * `TypedDb` macro dispatches here instead of `EntityView` when the entity carries the annotation).
   * Deliberately has NO `all`/`where`/`count`: the client only ever holds hydrated slices, and
   * scanning a partially-held collection would silently return incomplete results. On the JVM those
-  * methods come back as extension methods, since the server holds the full projection.
+  * methods come back as extension methods, since the server can read every row.
   *
   * Reads go through [[SliceRuntime]] (platform-specific): on the client it tracks what's covered
   * and records misses for the shell's demand loop; on the JVM everything is covered, so the same
@@ -168,8 +168,9 @@ final class PartialEntityView[A] @publicInBinary private[marcel] (
   def referencingByField(field: String, ref: Ref): Slice[A] =
     val key: CoveringKey.ByRef = CoveringKey.ByRef(ed.name, field, ref)
     if SliceRuntime.covered(key) then
-      val rows = rawRows.toList
-        .filter { case (_, inst) => inst.get(field).flatMap(_.asString).contains(ref.value) }
+      val rows = EntityRows
+        .referencing(rawRows, field, Set(ref))
+        .toList
         .sortBy { case (r, inst) => (readCreatedAtOf(inst), r.value) }
         .flatMap { case (r, inst) => decodeRow(r, inst) }
       Slice.Ready(rows)

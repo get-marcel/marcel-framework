@@ -2,7 +2,8 @@ package marcel.sync
 
 import marcel.core.*
 
-/** Identity-keyed memo of a value derived from one entity's snapshot.
+/** Identity-keyed memo of a value derived from one entity's snapshot. Give it only rows in memory:
+  * it computes under a lock, and keeps the rows it was given.
   *
   * Entries are keyed by reference identity (`eq`) of BOTH a definition key (normally the
   * `EntityDef`) and the entity's inner rows map — NOT by content equality. `Projection`/`DbPatch`
@@ -60,8 +61,4 @@ private[marcel] final class SnapshotIdentityCache[V](maxEntriesPerEntity: Int):
           computed
     }
 
-  /** Test-only escape hatch: long-lived JVM test runs otherwise accumulate ring entries across
-    * unrelated specs (harmless, since each is keyed by its own now-unreachable map instance, but
-    * pointless to retain).
-    */
   def clear(): Unit = synchronized(cache.clear())

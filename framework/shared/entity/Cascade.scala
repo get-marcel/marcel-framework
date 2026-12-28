@@ -1,6 +1,7 @@
 package marcel.entity
 
 import marcel.core.*
+import marcel.read.EntityRows
 import marcel.write.*
 
 import cats.data.NonEmptyList
@@ -222,13 +223,8 @@ object Cascade:
       fieldName: String,
       targetRef: Ref
   ): List[Ref] =
-    state.get(fromEntity) match
-      case None => Nil
-      case Some(instances) =>
-        instances.iterator.collect {
-          case (ref, inst) if inst.get(fieldName).flatMap(_.asString).contains(targetRef.value) =>
-            ref
-        }.toList
+    val rows = state.getOrElse(fromEntity, Map.empty[Ref, EntityInstance])
+    EntityRows.referencing(rows, fieldName, Set(targetRef)).map(_._1).toList
 
   private def applyDelete(state: RawDb, entity: EntityName, ref: Ref): RawDb =
     state.get(entity) match

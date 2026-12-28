@@ -37,7 +37,7 @@ import marcel.jobs.*
 import marcel.policy.*
 import marcel.read.*
 import marcel.rules.*
-import marcel.runtime.db.EntityTables
+import marcel.runtime.db.{EntityTableRepo, EntityTables, StoredEntities}
 import marcel.runtime.files.{StoredFileSweep, StoredFileUploads}
 import marcel.runtime.store.{
   AcquireOutcome,
@@ -840,6 +840,7 @@ object Runtime:
 
   // The supervisor's promote request times out after 60 s.
   private val PromotionShipBudget = 15.seconds
+  private val MaxEventsReplayedOnClose = 10_000L
 
   private final case class CommandCatalog[AuthContext, CPorts](
       handlers: Map[CommandName, CommandHandler[?, AuthContext, CPorts, ?, ?]],
@@ -1379,6 +1380,30 @@ object Runtime:
     )
     Option.when(needsFirstAdmin)(MarcelLog.line(opts.name, warning)).getOrElse(IO.unit)
 
+  private def requireTablesMatchLog(
+      published: EventId,
+      defs: Map[EntityName, EntityDef[?]],
+      migrations: MigrationRegistry,
+      store: EventStore,
+      entityTables: EntityTableRepo
+  ): IO[Unit] =
+    store.readPage(MaxEventsReplayedOnClose, limit = 1).flatMap { later =>
+      IO.whenA(later.isEmpty)(
+        ReplayedLog
+          .upTo(published, store, defs, migrations)
+          .flatMap(replayed => entityTables.compare(replayed.state))
+          .flatMap {
+            case EntityTableRepo.Comparison.Equal => IO.unit
+            // A canceled publication leaves a recorded commit ahead.
+            case EntityTableRepo.Comparison.AtAnotherPosition(Some(cursor))
+                if cursor.value > published.value =>
+              IO.unit
+            case comparison =>
+              IO.raiseError(IllegalStateException(s"the tables disagree with the log: $comparison"))
+          }
+      )
+    }
+
   private def publishDurableCommit(
       activeJobsRef: CatsRef[
         IO,
@@ -1684,13 +1709,15 @@ object Runtime:
             s"duration_ms=${(validationT1 - reconciliationT1).toMillis}"
         )
       )
-      tableCopy <- Resource.eval(
-        EntityTableCopy.start(
-          store.entityTables(tables),
-          reconciled,
-          MarcelLog.line(opts.name, _)
-        )
-      )
+      entityTables = store.entityTables(tables)
+      _ <- Resource.eval(entityTables.catchUp(reconciled).flatMap {
+        case EntityTableRepo.CaughtUp.Built | EntityTableRepo.CaughtUp.Followed(_) => IO.unit
+        case EntityTableRepo.CaughtUp.Repaired(difference) =>
+          MarcelLog.line(opts.name, s"entity tables: rebuilt, they differed in $difference")
+        case EntityTableRepo.CaughtUp.Replaced(error) =>
+          MarcelLog.line(opts.name, s"entity tables: rebuilt, they could not be used: $error")
+      })
+      storedEntities = StoredEntities(tables, store.tableReads)
       tablesT1 <- Resource.eval(IO.monotonic)
       _ <- Resource.eval(
         MarcelLog.line(
@@ -1703,7 +1730,11 @@ object Runtime:
       )
       eventCountRef <- Resource.eval(CatsRef.of[IO, Long](initialEventCount))
       historyDispatcher <- Dispatcher.parallel[IO](await = true)
-      booted = reconciled.copy(log = Some(EventStoreLog(writer, registry, historyDispatcher)))
+      booted = reconciled.copy(
+        rows = storedEntities.readFromTables(reconciled.rows),
+        log = Some(EventStoreLog(writer, registry, historyDispatcher))
+      )
+      _ <- Resource.eval(IO(EntityRows.forgetRowsInMemory()))
       stateRef <- Resource.eval(CatsRef.of[IO, CommittedState](booted))
       durableCursor <- Resource.eval(CatsRef.of[IO, EventId](reconciled.cursor))
       initialActiveJobs <- Resource.eval(
@@ -1752,14 +1783,18 @@ object Runtime:
       writePoison <- Resource.eval(RuntimeWritePoison.create(opts.fatalWriteSignal))
       // Before the ship queue, so that it runs after the last publication.
       _ <- Resource.onFinalize(
-        IO.whenA(s3State.isEmpty)(publishedRef.get.flatMap(p => tableCopy.requireEqual(p.state)))
+        IO.whenA(s3State.isEmpty)(
+          publishedRef.get.flatMap(published =>
+            requireTablesMatchLog(published.cursor, defs, registry, store, entityTables)
+          )
+        )
       )
       shipQueue <- ShipQueue.start(
         opts.shipperOverride.orElse(s3State.map(_.shipper)).getOrElse(Shipper.noop),
         onDurable = commit =>
           publishDurableCommit(
             activeJobsRef,
-            tableCopy.record,
+            entityTables.record,
             publish,
             durableCursor,
             commit
@@ -1782,6 +1817,7 @@ object Runtime:
           work.effectHandlers.effectTypes,
           work.jobHandlers.keySet,
           refIndex,
+          storedEntities,
           stateRef,
           publishedRef,
           activeJobsRef,
@@ -1964,6 +2000,7 @@ object Runtime:
       registeredEffectTypes: Set[String],
       registeredJobTypes: Set[String],
       refIndex: Cascade.ReverseRefIndex,
+      storedEntities: StoredEntities,
       stateRef: CatsRef[IO, CommittedState],
       publishedRef: CatsRef[IO, PublishedState],
       activeJobsRef: CatsRef[
@@ -3694,9 +3731,9 @@ object Runtime:
             val head = events0.head.envelope
             temporalReconcileEvents(afterBase, events0, head.txn, head.t)
         val events = if reconcile.isEmpty then events0 else events0 ++ reconcile
-        val after =
-          if reconcile.isEmpty then afterBase
-          else reconcile.foldLeft(afterBase)(Projection.applyEvent(_, _, defs, registry))
+        val after = storedEntities.asCommitted(
+          reconcile.foldLeft(afterBase)(Projection.applyEvent(_, _, defs, registry))
+        )
         val durable = durableSlice(events)
         // This check is under the writer lock and fences BOTH durable and ephemeral-only commits.
         // An already-admitted heartbeat may lose the lock race to a background ship poison; it
