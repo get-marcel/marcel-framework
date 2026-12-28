@@ -1,7 +1,7 @@
 package marcel.entity
 
 import marcel.policy.PermissionScope
-import marcel.read.{RowLookup, decodeInstance}
+import marcel.read.RowLookup
 
 private[marcel] enum UserKey:
   case HoldingAnyScope
@@ -9,8 +9,7 @@ private[marcel] enum UserKey:
 
 private[marcel] object UserKey:
   val lookup: RowLookup[UserKey] =
-    val user = MarcelEntity.of[User]
-    RowLookup(user.name, row => decodeInstance(row)(using user.decoder).toOption.map(keysOf)) {
+    RowLookup[User, UserKey](keysOf) {
       case HoldingAnyScope => Nil
       case Holding(scope) => List(scope.value)
     }

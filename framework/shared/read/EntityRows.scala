@@ -107,7 +107,6 @@ private[marcel] object EntityRows:
       .iterator
       .filter(ref => version.get(ref) != other.get(ref))
 
-  /** Those of `refs` that no row has. */
   def absent(rows: Map[Ref, EntityInstance], refs: Set[Ref]): Set[Ref] = current(rows) match
     case indexed: IndexedRows => indexed.absent(refs)
     case inMemory => refs.filterNot(inMemory.contains)
@@ -118,12 +117,13 @@ private[marcel] object EntityRows:
       lookup: RowLookup[K],
       key: K
   ): List[(Ref, EntityInstance)] =
-    val indexed = current(rows) match
+    current(rows) match
       case indexed: IndexedRows => indexed.foundBy(lookup, key)
-      case _ => None
-    indexed.getOrElse(
-      rows.view.filter((_, row) => lookup.isFoundBy(row, key)).toList.sortBy(_._1)(using refOrder)
-    )
+      case inMemory =>
+        inMemory.view
+          .filter((_, row) => lookup.isFoundBy(row, key))
+          .toList
+          .sortBy(_._1)(using refOrder)
 
   def recordsFoundBy[A, K](
       definition: EntityDef[A],

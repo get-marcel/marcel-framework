@@ -13,20 +13,19 @@ private[marcel] enum TrackedEffectKey:
   /** Not terminal. */
   case Pending
 
-  /** Not terminal, and found by `key`. */
-  case PendingAnd(key: TrackedEffectKey.Trait)
+  case PendingAnd(key: TrackedEffectKey.Criterion)
 
   /** Of a record that breaks a rule every effect keeps, whatever the app declares. */
   case Flawed
 
 private[marcel] object TrackedEffectKey:
   /** What a query asks of an effect, whether it is pending or not. */
-  type Trait = OfType | About
+  type Criterion = OfType | About
 
   private val entity = MarcelEntity.of[TrackedEffect].name
 
   val lookup: RowLookup[TrackedEffectKey] =
-    RowLookup(entity, TrackedEffectCodec.decodeFromMap(_).toOption.map(keysOf))(partsOf)
+    RowLookup[TrackedEffect, TrackedEffectKey](keysOf)(partsOf)
 
   private def partsOf(key: TrackedEffectKey): List[String] = key match
     case OfType(effectType, mode) => List("type", effectType, mode.toString)
@@ -37,12 +36,12 @@ private[marcel] object TrackedEffectKey:
 
   def keysOf(effect: TrackedEffect): Set[TrackedEffectKey] =
     val isFlawed = effect.executionErrors.nonEmpty || effect.recordErrors.nonEmpty
-    val traits = Set[Trait](OfType(effect.effectType, effect.deliveryMode)) ++
-      effect.context.map[Trait](About(effect.effectType, _))
+    val criteria = Set[Criterion](OfType(effect.effectType, effect.deliveryMode)) ++
+      effect.context.map[Criterion](About(effect.effectType, _))
     // Combined keys go once the effect ends: a pending search reads no history.
     val pendingKeys =
-      if effect.status.isTerminal then Nil else traits.map(PendingAnd(_)) + Pending
-    traits ++ pendingKeys ++ Option.when(isFlawed)(Flawed)
+      if effect.status.isTerminal then Nil else criteria.map(PendingAnd(_)) + Pending
+    criteria ++ pendingKeys ++ Option.when(isFlawed)(Flawed)
 
   def rowsOf(db: RawDb): Map[Ref, EntityInstance] = db.getOrElse(entity, Map.empty)
 

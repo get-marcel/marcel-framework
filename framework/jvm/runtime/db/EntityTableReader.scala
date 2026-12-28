@@ -21,7 +21,14 @@ private[marcel] final class EntityTableReader(table: EntityTable, reads: TableRe
 
   def columnsOf[A](grouping: RowGrouping[A]): Option[GroupColumns[A]] = table.columnsOf(grouping)
 
-  def keyTableOf(lookup: RowLookup[?]): Option[KeyTable] = table.keys.filter(_.lookup eq lookup)
+  def keyTableOf(lookup: RowLookup[?]): KeyTable =
+    table.keys
+      .filter(_.lookup eq lookup)
+      .getOrElse(
+        throw IllegalArgumentException(
+          s"no table holds the keys of this ${lookup.entity.value} lookup"
+        )
+      )
 
   def recencyColumn: Option[String] = table.recencyColumn
 

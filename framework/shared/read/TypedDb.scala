@@ -53,7 +53,6 @@ final class EntityView[A] @publicInBinary private[marcel] (
   private[marcel] def iterator: Iterator[A] =
     db.rowsOf(ed).iterator.flatMap((ref, row) => EntityRows.decoded(ed, ref, row))
 
-  /** Those of `refs` that no instance has. */
   private[marcel] def absent(refs: Set[RefTo[A]]): Set[RefTo[A]] =
     EntityRows.absent(db.rowsOf(ed), refs.map(_.toRef)).map(ref => RefTo[A](ref.value))
 

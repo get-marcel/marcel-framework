@@ -48,6 +48,8 @@ private[marcel] object EffectJob:
 
   def of(job: TrackedJob): Option[EffectJob] = of(job.jobType, job.payload)
 
+  def jobTypes: Set[String] = byJobType.keySet
+
   def isEffectJobType(jobType: String): Boolean = byJobType.contains(jobType)
 
   private val byJobType: Map[String, RefTo[TrackedEffect] => EffectJob] = Map(

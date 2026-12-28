@@ -167,10 +167,10 @@ class TrackedJobQuerySpec extends FunSuite:
 
   test("jobs are searched by a row first, then by group, and by type last"):
     import TrackedJobKey.*
-    val traits = List[Trait](About(Ref("a")), InGroup("daily"), OfType("Email"))
-    val searches = traits.tails.map(_.toSet).toList
-    assertEquals(searches.map(narrowest), traits.map(Some(_)) :+ None)
-    assertEquals(searches.map(narrowestPending), traits.map(PendingAnd(_)) :+ Pending)
+    val criteria = List[Criterion](About(Ref("a")), InGroup("daily"), OfType("Email"))
+    val searches = criteria.tails.map(_.toSet).toList
+    assertEquals(searches.map(narrowest), criteria.map(Some(_)) :+ None)
+    assertEquals(searches.map(narrowestPending), criteria.map(PendingAnd(_)) :+ Pending)
 
   test("trackedJobs also works on TypedDb"):
     val state = project(List(request("job-1", 100L, "Email", runAt = 1000L)))

@@ -143,7 +143,8 @@ Wire-up (the skeleton already has both):
 - **The limit must follow the exact instant, or no status exists.**
   Declare a `WriteConstraint` in `jvm/` and compare with `ctx.instant`,
   the transaction's own time. It runs on the server only, for each new
-  write that `verbs` names, and never at boot:
+  write that `verbs` names, a migration's included. Boot never runs it
+  on the rows already saved:
 
 <!-- compile-check -->
 ```scala

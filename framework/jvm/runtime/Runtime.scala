@@ -4734,7 +4734,7 @@ object Runtime:
 
   private def duplicateEffectExecutionErrors(db: RawDb): List[String] =
     TrackedJobKey
-      .pendingIn(db)
+      .jobsIn(db, TrackedJobKey.Pending)
       .flatMap(_._2.toOption)
       .flatMap(job => Carrier.carriedBy(job).map(_ -> job.id))
       .groupMap(_._1)(_._2)
@@ -4754,7 +4754,7 @@ object Runtime:
       eventHandlers: Map[String, EventHandler[?, EPorts, ?]]
   ): List[String] =
     TrackedJobKey
-      .pendingIn(db)
+      .jobsIn(db, TrackedJobKey.Pending)
       .flatMap { (ref, decoded) =>
         decoded match
           case Left(err) =>

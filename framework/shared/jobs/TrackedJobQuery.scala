@@ -12,19 +12,21 @@ import scala.math.Ordering.Implicits.infixOrderingOps
   */
 final class TrackedJobQuery private (
     rows: Map[Ref, EntityInstance],
-    traits: Set[TrackedJobKey.Trait]
+    criteria: Set[TrackedJobKey.Criterion]
 ):
   private lazy val found: List[TrackedJob] =
-    matching(TrackedJobKey.narrowest(traits).fold(rows.valuesIterator)(rowsFoundBy))
+    matching(TrackedJobKey.narrowest(criteria).fold(rows.valuesIterator)(rowsFoundBy))
 
   private def rowsFoundBy(key: TrackedJobKey): Iterator[EntityInstance] =
     EntityRows.foundBy(rows, TrackedJobKey.lookup, key).iterator.map(_._2)
 
   private def matching(candidates: Iterator[EntityInstance]): List[TrackedJob] =
-    TrackedJobQuery.decoded(candidates).filter(job => traits.subsetOf(TrackedJobKey.traitsOf(job)))
+    TrackedJobQuery
+      .decoded(candidates)
+      .filter(job => criteria.subsetOf(TrackedJobKey.criteriaOf(job)))
 
-  private def having(jobTrait: TrackedJobKey.Trait): TrackedJobQuery =
-    new TrackedJobQuery(rows, traits + jobTrait)
+  private def having(criterion: TrackedJobKey.Criterion): TrackedJobQuery =
+    new TrackedJobQuery(rows, criteria + criterion)
 
   def ofType(jobType: String): TrackedJobQuery = having(TrackedJobKey.OfType(jobType))
 
@@ -41,7 +43,7 @@ final class TrackedJobQuery private (
   def latest: Option[TrackedJob] = found.maxByOption(_.updatedAt)
 
   def pending: List[TrackedJob] =
-    matching(rowsFoundBy(TrackedJobKey.narrowestPending(traits)))
+    matching(rowsFoundBy(TrackedJobKey.narrowestPending(criteria)))
 
   def due(now: Instant): List[TrackedJob] = pending.filter(isDue(_, now))
 

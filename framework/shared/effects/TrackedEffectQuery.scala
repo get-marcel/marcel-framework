@@ -20,10 +20,10 @@ final class TrackedEffectQuery[E <: EffectRequested[?]] private[effects] (
 ):
   private lazy val found: List[TrackedEffect] = matching(narrowest)
 
-  private def narrowest: List[TrackedEffectKey.Trait] =
+  private def narrowest: List[TrackedEffectKey.Criterion] =
     refs.headOption.fold(
       EffectDeliveryMode.values.toList
-        .map[TrackedEffectKey.Trait](TrackedEffectKey.OfType(meta.effectType, _))
+        .map[TrackedEffectKey.Criterion](TrackedEffectKey.OfType(meta.effectType, _))
     )(ref => List(TrackedEffectKey.About(meta.effectType, ref)))
 
   private def matching(keys: List[TrackedEffectKey]): List[TrackedEffect] =

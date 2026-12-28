@@ -234,7 +234,7 @@ private[marcel] object JobReadyIndex:
 
   /** The jobs that are not terminal, and how many rows it decoded. */
   def activeFromRaw(raw: RawDb): Either[String, (Map[RefTo[TrackedJob], TrackedJob], Long)] =
-    val pending = TrackedJobKey.pendingIn(raw)
+    val pending = TrackedJobKey.jobsIn(raw, TrackedJobKey.Pending)
     pending
       .traverse((_, decoded) => decoded)
       .left

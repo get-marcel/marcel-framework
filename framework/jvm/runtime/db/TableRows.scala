@@ -154,10 +154,9 @@ private[marcel] final class TableRows private (
       changed.filter(changes(_).isEmpty) ++ (unchanged -- snapshot.present(unchanged))
     }
 
-  def foundBy[K](lookup: RowLookup[K], key: K): Option[List[(Ref, EntityInstance)]] =
-    source.table
-      .keyTableOf(lookup)
-      .map(keys => selected(_.foundBy(keys, lookup.textOf(key)))(lookup.isFoundBy(_, key)))
+  def foundBy[K](lookup: RowLookup[K], key: K): List[(Ref, EntityInstance)] =
+    val keys = source.table.keyTableOf(lookup)
+    selected(_.foundBy(keys, lookup.textOf(key)))(lookup.isFoundBy(_, key))
 
   def undecoded: List[(Ref, EntityInstance)] =
     selected(_.undecoded)(!source.table.decodes(_))

@@ -67,7 +67,7 @@ private[marcel] object AccessIdentity:
   // In pages, so that boot never holds the ids of all users.
   private def invalidRows[A: {MarcelEntity, MarcelValidator}](
       userIdOf: A => Option[RefTo[User]]
-  )(isInvalid: A => Boolean)(using db: TypedDb[Any]): List[A] =
+  )(hasOtherError: A => Boolean)(using db: TypedDb[Any]): List[A] =
     db.view[A]
       .iterator
       .grouped(RowsPerPage)
@@ -75,7 +75,7 @@ private[marcel] object AccessIdentity:
         val missingUsers = db.view[User].absent(page.flatMap(userIdOf).toSet)
         page.filter(row =>
           summon[MarcelValidator[A]].validate(row).nonEmpty ||
-            userIdOf(row).exists(missingUsers) || isInvalid(row)
+            userIdOf(row).exists(missingUsers) || hasOtherError(row)
         )
       }
       .toList

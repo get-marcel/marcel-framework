@@ -173,6 +173,16 @@ class RowLookupSpec extends CatsEffectSuite:
       refsFound(stored(job.name)).foreach(found => assertEquals(found.headOption, Some("j0")))
     )
 
+  test("a lookup without a table of its keys fails by name, and only on rows from a table"):
+    val unregistered = RowLookup[TrackedJob, String](job => Set(job.jobType))(List(_))
+    def found(rows: Map[Ref, EntityInstance]) =
+      EntityRows.foundBy(rows, unregistered, "report").map(_._1.value)
+    withRows(Map(job.name -> jobs)) { stored =>
+      assertEquals(found(stored(job.name).iterator.toMap), List("j1", "j2"))
+      val failure = intercept[IllegalArgumentException](found(stored(job.name)))
+      assertEquals(failure.getMessage, "no table holds the keys of this trackedJob lookup")
+    }
+
   test("a saved change replaces the keys of its rows"):
     EventStore.open(Files.createTempFile("row-lookup-", ".db")).use { store =>
       val repo = store.entityTables(tables)
