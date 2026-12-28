@@ -235,7 +235,7 @@ class PublicSiteRoutesSpec extends CatsEffectSuite:
         ServerPages.of(
           None,
           load.map(Some(_)),
-          ServerPages.AnonymousVisitor(
+          ServerPages.AnonymousReads(
             runtime.publishedState,
             state => RecipePolicy.viewerRows(None, state.db, Map(entityDef.name -> entityDef)),
             runtime.admitLiveQuery

@@ -2999,7 +2999,7 @@ object MarcelServer:
         )
       )
       publicSite = PublicSite.of(opts.publicPages, opts.appPublicUrl)
-      visitor = ServerPages.AnonymousVisitor(
+      anonymousReads = ServerPages.AnonymousReads(
         runtime.publishedState,
         state => anonymousRowsOf(opts.readPolicy, visibilityDefs)(state.db),
         runtime.admitLiveQuery
@@ -3007,8 +3007,8 @@ object MarcelServer:
       serverPages <- publicSite.flatTraverse(_ =>
         viewsJar match
           case Some(jar) =>
-            ServerPages.replaceable(opts.name, jar, visitor).map(Some(_))
-          case None => ServerPages.packaged(opts.name, visitor)
+            ServerPages.replaceable(opts.name, jar, anonymousReads).map(Some(_))
+          case None => ServerPages.packaged(opts.name, anonymousReads)
       )
       server <- httpServer(host, port)
         .withHttpWebSocketApp(ws =>

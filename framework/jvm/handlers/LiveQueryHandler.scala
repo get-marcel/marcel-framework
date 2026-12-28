@@ -72,7 +72,7 @@ private[marcel] object LiveQueryFault:
   def outcomeOf(result: Either[LiveQueryFault, Json]): LiveQueryOutcome =
     result.fold(fault => LiveQueryOutcome.Failure(fault.failure), LiveQueryOutcome.Ready(_))
 
-/** A live query whose access rule let the reader in with `proof`. */
+/** Each `resultFrom` runs the handler again; readers with equal proofs may share its result. */
 private[marcel] final case class AdmittedLiveQuery(
     proof: Any,
     resultFrom: TypedDb[Any] => Either[LiveQueryFault, Json]

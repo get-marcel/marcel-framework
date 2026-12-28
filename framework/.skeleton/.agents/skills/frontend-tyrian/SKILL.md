@@ -787,10 +787,11 @@ object RecipePublicPages:
 - The published app also sends the content of a described page as HTML, drawn by
   the same view with the rows an anonymous visitor may read, and the browser
   then takes that page over. The live queries the view reads (`watch`) are
-  answered first, as for an anonymous visitor. A page with a query that refuses
-  that visitor is drawn by the browser instead, and so is one whose view or
-  query throws, which the app log names. So keep `js.*` and `dom.*` calls out of
-  views and of `App`'s initial values, in ports and widgets.
+  answered first, as for an anonymous visitor, and so are queries that depend on
+  their results, for up to three rounds. A page with a query that refuses that
+  visitor is drawn by the browser instead. So is one that needs more rounds, or
+  whose view or query throws, which the app log names. So keep `js.*` and
+  `dom.*` calls out of views and of `App`'s initial values, in ports and widgets.
 - The sitemap lists fixed pages and pages whose only param is a `RefTo` or an
   `entity`. Other pages get their title and preview but are not listed.
 - Crawlers read `robots.txt` only at the root of a domain. An app served under

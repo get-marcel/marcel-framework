@@ -30,7 +30,6 @@ class AnonymousAnswersSpec extends CatsEffectSuite:
 
   private def key(name: String): LiveQueryKey = LiveQueryKey.of(QueryName(name), Json.obj())
 
-  /** Answers with the names of the dishes, and counts its runs. */
   private final class Dishes(whileRunning: => Unit = ()) extends LiveQueryAdmission:
     val runs = AtomicInteger()
     val proof = AtomicReference(Option("open"))
@@ -61,7 +60,6 @@ class AnonymousAnswersSpec extends CatsEffectSuite:
             )
           )
 
-  /** The result at each state in turn, with the runs it took so far. */
   private def seenAt(query: String, states: PublishedState*): List[(Option[Json], Int)] =
     val admission = Dishes()
     // Lazy, so that each state is asked before the answers move on.
@@ -103,7 +101,7 @@ class AnonymousAnswersSpec extends CatsEffectSuite:
         .map((result, runs) => result.map(_.asJson) -> runs)
     )
 
-  test("a failure names its query, keeps the stack of its cause and does not run again"):
+  test("a failure names its query, keeps the stack of its cause and is not held"):
     val admission = Dishes()
     val answers = AnonymousAnswers.at(stateOf(Map.empty), admission)
     val failures = List("Broken", "Broken", "Unknown")
@@ -114,7 +112,7 @@ class AnonymousAnswersSpec extends CatsEffectSuite:
         "live query Unknown did not run: UnknownQuery"
     )
     assertEquals(failures.head.getStackTrace.toList, failures.head.getCause.getStackTrace.toList)
-    assertEquals(admission.runs.get, 1)
+    assertEquals(admission.runs.get, 2)
 
   test("the least recently used result leaves first"):
     val admission = Dishes()

@@ -143,8 +143,9 @@ link previews get it without running JavaScript; it also serves <code>sitemap.xm
 <code>robots.txt</code> from the same list. The browser changes the tab title from the same
 declaration as pages change. A published app also sends the content of
 these pages as HTML, drawn by the page's own view, and the browser takes that HTML over once the app
-has started. The live queries the view reads are answered first, as for an anonymous visitor; a
-page with one that refuses that visitor, or fails, is drawn by the browser alone.
+has started. The live queries the view reads are answered first, as for an anonymous visitor,
+and so are queries that depend on their results, for up to three rounds. A page that needs more, or
+has a query that refuses that visitor or fails, is drawn by the browser alone.
 <code>marcel app verify</code> refuses a listed address that has no route, that requires login, that
 an earlier address already takes, or that would also describe another route's URLs
 (<code>PUBLIC_PAGE_ROUTE_MISMATCH</code>).

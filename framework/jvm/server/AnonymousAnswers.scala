@@ -12,16 +12,16 @@ import scala.collection.immutable.ListMap
 
 /** Answers live queries from `state` for an anonymous visitor. Each call decides access again, as a
   * rule may read the clock; what a query computed is held for the same arguments and proof. Calls
-  * that need the same result at once share its run.
+  * that need the same result at once share its run. A failed run is not held.
   */
 private[marcel] final class AnonymousAnswers private (
     state: PublishedState,
     admit: LiveQueryAdmission,
-    held: ListMap[AnonymousAnswers.RunKey, FutureTask[AnonymousAnswers.Answer]]
+    heldRuns: ListMap[AnonymousAnswers.RunKey, FutureTask[AnonymousAnswers.Answer]]
 ):
   import AnonymousAnswers.*
 
-  private val runs = AtomicReference(held)
+  private val runs = AtomicReference(heldRuns)
 
   /** `None` when the query refuses an anonymous visitor; throws when it fails. */
   def resultOf(key: LiveQueryKey): Option[Json] =
@@ -36,13 +36,16 @@ private[marcel] final class AnonymousAnswers private (
     else new AnonymousAnswers(next, admit, runs.get.filter((_, run) => holdsAt(next, run)))
 
   private def sharedResult(runKey: RunKey, admitted: AdmittedLiveQuery): Json =
-    val fresh = FutureTask(() => answer(runKey, admitted))
+    val newRun = FutureTask(() => answer(runKey, admitted))
     val run = runs.updateAndGet(current =>
-      (current - runKey).updated(runKey, current.getOrElse(runKey, fresh)).takeRight(MaxHeld)
+      (current - runKey).updated(runKey, current.getOrElse(runKey, newRun)).takeRight(MaxHeld)
     )(runKey)
     run.run()
     try run.get().result
-    catch case failed: ExecutionException => throw failed.getCause
+    catch
+      case failed: ExecutionException =>
+        val _ = runs.updateAndGet(_.filterNot((_, held) => held eq run))
+        throw failed.getCause
 
   private def answer(runKey: RunKey, admitted: AdmittedLiveQuery): Answer =
     val tracking = TrackingDb(state.db)
@@ -55,7 +58,7 @@ private[marcel] final class AnonymousAnswers private (
 private[marcel] object AnonymousAnswers:
   private[marcel] val MaxHeld = 100
 
-  /** In characters of JSON text, so that `MaxHeld` also bounds the memory. */
+  /** In characters of JSON text, per result. A longer one runs again for each page. */
   private[marcel] val MaxHeldLength = 100_000
 
   private final case class RunKey(query: LiveQueryKey, proof: Any)

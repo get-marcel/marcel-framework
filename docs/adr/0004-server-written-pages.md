@@ -48,17 +48,18 @@ list to keep right. Access is decided for every page, because an access rule may
 look at the clock. What the query computed depends only on the rows, its
 arguments and the proof of access, so it is kept until a commit changes an entity
 it read, and visits and robots do not repeat a search. Visitors choose the
-arguments, so only the results used last are kept, and none that is very large.
-A page with a query that refuses the visitor, or fails, is left to the browser. The browser asks its queries again
-when it synchronizes and holds the server's page until they are answered.
+arguments, so only the 100 results used last are kept. One over 100,000
+characters of JSON is not, and runs again for each page that needs it. A page
+with a query that refuses the visitor, or fails, is left to the browser.
 
 **The browser holds the server's page until it can draw the same one.** Drawing
 earlier would replace the content with a loading state. The shell therefore
 holds only the page's place in its view: what surrounds it, such as the notice
-that the server is unreachable, is live from the first render. Once the browser
-is synchronized, a read that takes longer than three seconds no longer holds the
-page, and its part shows as loading. A page the visitor has typed in waits for
-every read, since a loading state would drop the field with its text.
+that the server is unreachable, is live from the first render. The browser asks
+the page's live queries again as it synchronizes. After that, a read or a live
+query that takes longer than three seconds no longer holds the page, and its
+part shows as loading. A page the visitor has typed in waits for all of them,
+since a loading state would drop the field with its text.
 
 The vendored Snabbdom pairs the held nodes with the first view of the page,
 changes only what differs, keeps what the visitor opened, closed or chose, and

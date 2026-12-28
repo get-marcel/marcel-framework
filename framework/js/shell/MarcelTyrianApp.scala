@@ -53,7 +53,6 @@ import tyrian.websocket.*
 
 import java.net.URLDecoder
 import java.time.Instant
-import scala.annotation.tailrec
 import scala.concurrent.duration.{DurationInt, DurationLong}
 import scala.scalajs.js
 
@@ -1736,41 +1735,8 @@ abstract class MarcelTyrianApp[Page[+_], PageMsg, AppState, AppMsg, S, AuthConte
       matched <- routes.matchUrlWithRoot(pagePath, initialPage).toOption
       if !matched.requiresLogin
       page <- matched.resolve(rows.readable).toOption
-      view <- answered(resultOf)(anonymousView(page, db, authContext))
+      view <- LiveQueryRuntime.answered(resultOf)(anonymousView(page, db, authContext))
     yield ServerHtml.page(view)
-
-  // A result can lead the view to read further queries.
-  private def answered[V](resultOf: LiveQueryKey => Option[Json])(view: => V): Option[V] =
-    val session = ClientSync.SessionGeneration(0)
-
-    @tailrec
-    def drawnWith(results: Map[LiveQueryKey, Json], roundsLeft: Int): Option[V] =
-      LiveQueryRuntime.sync(
-        session,
-        watchedKeys = Set.empty,
-        liveValues = results.view.mapValues(ClientSync.LiveValue.Ready(_)).toMap
-      )
-      val drawn = LiveQueryRuntime.pass(view)
-      LiveQueryRuntime.lastUnavailableKeys.foreach((key, reason) =>
-        throw IllegalStateException(s"the page cannot show live query ${key.name.value}: $reason")
-      )
-      val unanswered = LiveQueryRuntime.lastReadKeys -- results.keySet
-      if unanswered.isEmpty then Some(drawn)
-      else if roundsLeft == 0 then
-        throw IllegalStateException(
-          s"the page still reads new live queries after $MaxAnswerRounds rounds of answers: " +
-            unanswered.map(_.name.value).toList.sorted.mkString(", ")
-        )
-      else
-        val answers = unanswered.toList.sorted.flatMap(key => resultOf(key).map(key -> _))
-        if answers.sizeIs < unanswered.size then None
-        else drawnWith(results ++ answers, roundsLeft - 1)
-
-    // The thread that drew the page would otherwise keep its results.
-    try drawnWith(Map.empty, MaxAnswerRounds)
-    finally LiveQueryRuntime.reset(session)
-
-  private val MaxAnswerRounds = 3
 
   private def anonymousView(
       page: AppPage,
