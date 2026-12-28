@@ -30,7 +30,8 @@ class DevServerSpec extends FunSuite:
       S3EventLogEnv.EnvBucket,
       AppEnv.EnvRequirePublishedIndex,
       AuthSecretSource.EnvSecret,
-      BootstrapTokenSource.EnvBootstrapTokenPath
+      BootstrapTokenSource.EnvBootstrapTokenPath,
+      "MARCEL_TOKEN"
     ).foreach(name => assert(DevServer.isDeploymentVariable(name), name))
     List(EnabledLoginMethodsEnv.EnvEnabledLoginMethods, "ANTHROPIC_API_KEY", "PATH")
       .foreach(name => assert(!DevServer.isDeploymentVariable(name), name))

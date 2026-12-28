@@ -1,16 +1,23 @@
 package marcel.cli.cloud
 
 import java.io.IOException
+import java.net.{InetAddress, UnknownHostException}
 import scala.concurrent.duration.FiniteDuration
 import scala.util.Properties
 
-/** The person's side of a sign-in: what they see, and the wait for them. */
+/** The person's side of a sign-in: their machine, what they see, and the wait for them. */
 trait CloudTerminal:
+  /** Shown in the browser, so that the person recognizes this machine. */
+  def deviceName: String
   def showLogin(login: DeviceLogin, address: CloudAddress): Unit
   def pause(duration: FiniteDuration): Unit
 
 /** Writes to standard error, which leaves standard output to the command's result. */
 object SystemCloudTerminal extends CloudTerminal:
+
+  def deviceName: String =
+    try InetAddress.getLocalHost.getHostName
+    catch case _: UnknownHostException => "unnamed computer"
 
   def showLogin(login: DeviceLogin, address: CloudAddress): Unit =
     System.err.println(s"""Open ${login.verificationUri} and confirm this code:

@@ -12,10 +12,8 @@ import marcel.cli.report.*
 import marcel.cli.workspace.*
 
 import java.net.http.HttpClient
-import java.net.InetAddress
 import java.nio.file.{Files, InvalidPathException, Path, Paths}
 import java.time.Duration
-import scala.util.Try
 
 object Main:
 
@@ -33,6 +31,9 @@ object Main:
         val text = outcome.render(command.isJson)
         outcome match
           case Outcome.CloudRefusal(_) => System.err.println(text)
+          case Outcome.Cloud(result) =>
+            println(text)
+            result.notices.foreach(System.err.println(_))
           case _ => println(text)
         sys.exit(outcome.exitCode)
 
@@ -53,7 +54,7 @@ object Main:
       case Snapshot(value) => value.asJson.spaces2
       case Development(status) => status.toString
       case Refusal(refusal) => refusal.toString
-      case Cloud(result) => result.toString
+      case Cloud(result) => result.output
       case CloudRefusal(failure) => failure.toString
 
     def exitCode: Int = this match
@@ -71,13 +72,13 @@ object Main:
     case Command.AppVerify(workspace, _) =>
       Outcome.Report(AppVerifyCommand.run(workspace), ReportSubject.PublishGate)
     case Command.AppDescribe(workspace, _) =>
-      AppDescribeCommand.run(workspace) match
-        case Right(card) => Outcome.Card(card)
-        case Left(failure) => Outcome.Report(failure, ReportSubject.ApiCard)
+      AppDescribeCommand
+        .run(workspace)
+        .fold(Outcome.Report(_, ReportSubject.ApiCard), Outcome.Card(_))
     case Command.AppSnapshot(workspace, _) =>
-      AppSnapshotCommand.run(workspace) match
-        case Right(snapshot) => Outcome.Snapshot(snapshot)
-        case Left(failure) => Outcome.Report(failure, ReportSubject.Snapshot)
+      AppSnapshotCommand
+        .run(workspace)
+        .fold(Outcome.Report(_, ReportSubject.Snapshot), Outcome.Snapshot(_))
     case Command.AppDev(workspace, port) =>
       inApp(workspace)(Outcome.Refusal(runDevServer(workspace, port)))
     case Command.AppDevStatus(workspace) =>
@@ -93,9 +94,7 @@ object Main:
   private def runCloud(command: CloudCommand): Either[CloudFailure, CloudResult] =
     CloudSettings.fromEnvironment().flatMap { settings =>
       val http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(20)).build()
-      val deviceName = Try(InetAddress.getLocalHost.getHostName).getOrElse("unnamed computer")
-      CloudCommandRunner(settings, deviceName, CloudClient(_, http), SystemCloudTerminal)
-        .run(command)
+      CloudCommandRunner(settings, CloudClient(_, http), SystemCloudTerminal).run(command)
     }
 
   private def inApp(workspace: WorkspaceLayout)(outcome: => Outcome): Outcome =
@@ -184,7 +183,7 @@ marcel login signs this machine in to Marcel Cloud: it opens the browser, where 
 person confirms a code. marcel token create makes a token for one app, or for every
 app of the account, to set as MARCEL_TOKEN where no browser opens. MARCEL_TOKEN wins
 over the sign-in, and MARCEL_CLOUD_URL says where Marcel Cloud is. These commands exit
-with 8 when they need a new sign-in."""
+with 8 when they need a new sign-in or token."""
 
     private final case class Options(
         workspace: WorkspaceLayout = WorkspaceLayout(Paths.get(".")),

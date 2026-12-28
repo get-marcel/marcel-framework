@@ -517,7 +517,25 @@ and then the CLI's `app dev`. These rules hold it together:
 - The views for public pages build after the app is ready, so no save waits for them. `DevViews`
   withdraws the ones of an earlier page before the new page is served.
 - The app runs its published runtime unchanged, except that `MARCEL_VIEWS_JAR` lets it replace those
-  views without a restart. Its data stays in `data/dev/`, and no `MARCEL_S3_*` variable reaches it.
+  views without a restart. Its data stays in `data/dev/`, and neither `MARCEL_TOKEN` nor a
+  `MARCEL_S3_*` variable reaches it.
+
+## Marcel Cloud
+
+`marcel login`, `logout`, `whoami` and `token` (`cloud/`) talk to the accounts service that
+`MARCEL_CLOUD_URL` names. That service lives outside this repository, so its answers are untrusted
+input and its HTTP contract cannot change from here alone.
+
+- A token never reaches an error, a log or a `toString`. It is parsed where it enters, and only
+  `token create` prints one.
+- Standard output holds only a command's result, which a script may capture. Advice and failures go
+  to standard error.
+- `MARCEL_TOKEN` wins over the saved sign-in, and the saved sign-in is sent only to the address it
+  came from. A refused token names which of the two to replace.
+- No sign-in is left valid without a holder: `login` checks that it can save before it asks for
+  approval, saves before anything else can fail, and revokes the sign-in it replaces.
+- Exit code 8 means that only a new sign-in or token helps. It is distinct from every other code so
+  that an agent knows to ask its person.
 
 ## Translations
 
@@ -803,9 +821,10 @@ never up, and no two packages depend on each other: a module that two packages n
 lower one. Code that is private to the CLI is `private[cli]`.
 
 - `Main.scala` — argument parsing into a `Command` ADT and dispatch; the composition root, which
-  builds the one HTTP client the translator uses.
+  builds the HTTP clients.
 - `commands/` — one module per command body; each only orchestrates the packages below.
 - `dev/` — the `marcel dev` loop, its state file and `marcel dev status`.
+- `cloud/` — the Marcel Cloud account commands, their HTTP client and the saved sign-in.
 - `i18n/` — catalog and contract-translation check and translate, and the translator.
 - `drift/` — the inspect-and-diff step scaffold and verify share, the `ContractDiff` facets and
   the completeness check.

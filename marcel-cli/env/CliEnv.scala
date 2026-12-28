@@ -115,7 +115,9 @@ object CliEnv:
 
   def cloudUrl(read: Read = fromProcess): Option[String] = value("MARCEL_CLOUD_URL", read)
 
-  def cloudToken(read: Read = fromProcess): Option[String] = value("MARCEL_TOKEN", read)
+  val CloudTokenVariable = "MARCEL_TOKEN"
+
+  def cloudToken(read: Read = fromProcess): Option[String] = value(CloudTokenVariable, read)
 
   /** This machine's Marcel folder, for what does not belong to one app. */
   def marcelHome(read: Read = fromProcess): Path =

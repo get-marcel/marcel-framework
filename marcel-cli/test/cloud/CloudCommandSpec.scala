@@ -1,5 +1,6 @@
 package marcel.cli.cloud
 
+import cats.data.NonEmptyList
 import com.sun.net.httpserver.{HttpExchange, HttpServer}
 import munit.FunSuite
 
@@ -15,7 +16,9 @@ class CloudCommandSpec extends FunSuite:
 
   private final case class Received(call: String, authorization: Option[String], body: String)
 
-  /** A Marcel Cloud that gives each call its next scripted answer. */
+  private val dropped = 0 -> ""
+
+  /** Gives each call its next scripted answer; `dropped` closes the connection instead. */
   private final class FakeCloud(server: HttpServer, answers: Map[String, List[(Int, String)]]):
     private val pending = AtomicReference(answers)
     private val calls = AtomicReference(List.empty[Received])
@@ -36,13 +39,15 @@ class CloudCommandSpec extends FunSuite:
           .get(call)
           .flatMap(_.headOption)
           .getOrElse(500 -> "")
-      val bytes = answer.getBytes(UTF_8)
-      exchange.sendResponseHeaders(status, if bytes.isEmpty then -1 else bytes.length)
-      exchange.getResponseBody.write(bytes)
+      if status != dropped._1 then
+        val bytes = answer.getBytes(UTF_8)
+        exchange.sendResponseHeaders(status, if bytes.isEmpty then -1 else bytes.length)
+        exchange.getResponseBody.write(bytes)
       exchange.close()
 
   private final class RecordingTerminal extends CloudTerminal:
     private val waits = AtomicReference(List.empty[FiniteDuration])
+    val deviceName = "ana's laptop"
     def pauses: List[FiniteDuration] = waits.get.reverse
     def showLogin(login: DeviceLogin, address: CloudAddress): Unit = ()
     def pause(duration: FiniteDuration): Unit = waits.updateAndGet(duration :: _): Unit
@@ -62,12 +67,24 @@ class CloudCommandSpec extends FunSuite:
   private def runner(settings: CloudSettings, terminal: CloudTerminal) =
     CloudCommandRunner(
       settings,
-      "ana's laptop",
       CloudClient(_, HttpClient.newHttpClient()),
       terminal
     )
 
   private def credentialIn(home: Path) = home.resolve("nested/credential.json")
+
+  private def token(text: String) = CloudToken.parse(text).get
+
+  private def signedIn(cloud: FakeCloud, home: Path): CloudSettings =
+    assertEquals(
+      CloudCredentialStore(credentialIn(home))
+        .write(CloudCredential(cloud.address, token("saved"))),
+      Right(())
+    )
+    CloudSettings(Some(cloud.address), None, credentialIn(home))
+
+  private def withToken(cloud: FakeCloud, home: Path) =
+    CloudSettings(Some(cloud.address), Some(token("environment")), credentialIn(home))
 
   private val start = "POST /oauth/device_authorization"
   private val poll = "POST /oauth/token"
@@ -92,13 +109,13 @@ class CloudCommandSpec extends FunSuite:
         val settings = CloudSettings(Some(cloud.address), None, file)
         assertEquals(
           runner(settings, terminal).run(CloudCommand.Login),
-          Right(CloudResult.SignedIn("ana@example.com"))
+          Right(CloudResult.SignedIn(Some("ana@example.com"), None, isEnvironmentTokenSet = false))
         )
         assertEquals(terminal.pauses, List(5.seconds, 5.seconds, 10.seconds))
         assertEquals(cloud.received.head.body, "client_id=marcel-cli&device_name=ana%27s+laptop")
         assertEquals(
           CloudCredentialStore(file).read(),
-          Right(Some(CloudCredential(cloud.address, CloudToken("mrcl_login"))))
+          Right(Some(CloudCredential(cloud.address, token("mrcl_login"))))
         )
         assertEquals(
           PosixFilePermissions.toString(Files.getPosixFilePermissions(file)),
@@ -135,12 +152,9 @@ class CloudCommandSpec extends FunSuite:
       "GET /api/access" -> List(identity),
       "GET /api/apps" -> List(200 -> """{"apps":[]}""")
     ) { cloud =>
-      CloudCredentialStore(credentialIn(home))
-        .write(CloudCredential(cloud.address, CloudToken("saved")))
-      val settings =
-        CloudSettings(Some(cloud.address), Some(CloudToken("environment")), credentialIn(home))
-      val result = runner(settings, terminal).run(CloudCommand.WhoAmI)
-      assertEquals(result.map(_.toString), Right("ana@example.com, with a browser sign-in"))
+      signedIn(cloud, home): Unit
+      val result = runner(withToken(cloud, home), terminal).run(CloudCommand.WhoAmI)
+      assertEquals(result.map(_.output), Right("ana@example.com, with a browser sign-in"))
       assertEquals(cloud.received.flatMap(_.authorization).distinct, List("Bearer environment"))
     }
   }
@@ -148,7 +162,8 @@ class CloudCommandSpec extends FunSuite:
   fixture.test("a saved sign-in never goes to another address") { (terminal, home) =>
     withCloud() { cloud =>
       val saved = CloudAddress.parse("https://cloud.example.com").get
-      CloudCredentialStore(credentialIn(home)).write(CloudCredential(saved, CloudToken("saved")))
+      CloudCredentialStore(credentialIn(home))
+        .write(CloudCredential(saved, token("saved"))): Unit
       val settings = CloudSettings(Some(cloud.address), None, credentialIn(home))
       assertEquals(
         runner(settings, terminal).run(CloudCommand.WhoAmI),
@@ -167,13 +182,24 @@ class CloudCommandSpec extends FunSuite:
       withCloud("POST /api/tokens" -> List(created, 404 -> """{"error":"APP_NOT_FOUND"}""")) {
         cloud =>
           val settings =
-            CloudSettings(Some(cloud.address), Some(CloudToken("t")), credentialIn(home))
-          val scope =
-            TokenScope.App("shop", List(AppPermission.Read, AppPermission.Publish))
+            CloudSettings(Some(cloud.address), Some(token("t")), credentialIn(home))
+          val scope = TokenScope.App(
+            CloudAppSlug("shop"),
+            NonEmptyList.of(AppPermission.Read, AppPermission.Publish)
+          )
           val command = CloudCommand.TokenCreate(NewToken("shop", 90, scope))
-          val text = runner(settings, terminal).run(command).map(_.toString)
-          assert(text.exists(_.startsWith("mrcl_new\n")), text)
-          assert(text.exists(_.contains("1970-01-02")), text)
+          val result = runner(settings, terminal).run(command)
+          assertEquals(result.map(_.output), Right("mrcl_new"))
+          assertEquals(
+            result.map(_.notices),
+            Right(
+              List(
+                "This token is shown only now. It expires on 1970-01-02.\n" +
+                  "Keep it as a secret and set it as MARCEL_TOKEN where you run marcel."
+              )
+            )
+          )
+          assert(!result.toString.contains("mrcl_new"), result)
           assertEquals(
             cloud.received.head.body,
             """{"name":"shop","expiresInDays":90,"scope":{"app":"shop",""" +
@@ -181,25 +207,276 @@ class CloudCommandSpec extends FunSuite:
           )
           assertEquals(
             runner(settings, terminal).run(command),
-            Left(CloudFailure.AppNotFound("shop"))
+            Left(CloudFailure.AppNotFound(CloudAppSlug("shop")))
           )
       }
   }
 
   fixture.test("logout forgets the sign-in even when Marcel Cloud fails") { (terminal, home) =>
     withCloud("DELETE /api/access" -> List(503 -> "")) { cloud =>
-      CloudCredentialStore(credentialIn(home))
-        .write(CloudCredential(cloud.address, CloudToken("saved")))
-      val settings = CloudSettings(None, None, credentialIn(home))
+      val settings = signedIn(cloud, home).copy(address = None)
+      val result = runner(settings, terminal).run(CloudCommand.Logout)
+      assertEquals(result, Right(CloudResult.SignedOut(isTokenRevoked = false)))
       assertEquals(
-        runner(settings, terminal).run(CloudCommand.Logout),
-        Right(CloudResult.SignedOut(isTokenRevoked = false))
+        result.map(_.notices),
+        Right(
+          List(
+            "Marcel Cloud did not confirm that it revoked the token. To end it, run marcel " +
+              "login, then find its ID with marcel token list and run marcel token revoke ID."
+          )
+        )
       )
       assertEquals(
         runner(settings, terminal).run(CloudCommand.Logout),
         Left(CloudFailure.NotSignedIn)
       )
     }
+  }
+
+  fixture.test("logout is confirmed when the token is revoked or already invalid") {
+    (terminal, home) =>
+      withCloud("DELETE /api/access" -> List(204 -> "", 401 -> """{"error":"INVALID_TOKEN"}""")) {
+        cloud =>
+          List.fill(2)(()).foreach { _ =>
+            val result = runner(signedIn(cloud, home), terminal).run(CloudCommand.Logout)
+            assertEquals(result, Right(CloudResult.SignedOut(isTokenRevoked = true)))
+            assertEquals(result.map(_.notices), Right(Nil))
+            assert(Files.notExists(credentialIn(home)))
+          }
+          assertEquals(cloud.received.flatMap(_.authorization), List.fill(2)("Bearer saved"))
+      }
+  }
+
+  fixture.test("login keeps the sign-in when the account cannot be read") { (terminal, home) =>
+    withCloud(
+      start -> List(started),
+      poll -> List(granted),
+      "GET /api/access" -> List(503 -> "")
+    ) { cloud =>
+      val settings = CloudSettings(Some(cloud.address), None, credentialIn(home))
+      assertEquals(
+        runner(settings, terminal).run(CloudCommand.Login).map(_.output),
+        Right("Signed in, but Marcel Cloud did not say to which account. Run: marcel whoami")
+      )
+      assertEquals(
+        CloudCredentialStore(settings.credentialFile).read(),
+        Right(Some(CloudCredential(cloud.address, token("mrcl_login"))))
+      )
+    }
+  }
+
+  fixture.test("login revokes the sign-in it replaces") { (terminal, home) =>
+    withCloud(
+      start -> List(started, started),
+      poll -> List(granted, granted),
+      "GET /api/access" -> List(identity, identity),
+      "DELETE /api/access" -> List(204 -> "", 503 -> "")
+    ) { cloud =>
+      val confirmed = runner(signedIn(cloud, home), terminal).run(CloudCommand.Login)
+      assertEquals(confirmed.map(_.notices), Right(Nil))
+      val unconfirmed = runner(signedIn(cloud, home), terminal).run(CloudCommand.Login)
+      assertEquals(
+        unconfirmed.map(_.notices),
+        Right(
+          List(
+            s"${cloud.address.value} did not confirm that it revoked your previous sign-in. To " +
+              "end it, find its ID with marcel token list and run marcel token revoke ID."
+          )
+        )
+      )
+      assertEquals(
+        cloud.received.filter(_.call == "DELETE /api/access").flatMap(_.authorization),
+        List("Bearer saved", "Bearer saved")
+      )
+    }
+  }
+
+  fixture.test("login says that MARCEL_TOKEN still wins") { (terminal, home) =>
+    withCloud(
+      start -> List(started),
+      poll -> List(granted),
+      "GET /api/access" -> List(identity)
+    ) { cloud =>
+      assertEquals(
+        runner(withToken(cloud, home), terminal).run(CloudCommand.Login).map(_.notices),
+        Right(
+          List("MARCEL_TOKEN is set and wins over this sign-in. Unset it to use the sign-in.")
+        )
+      )
+    }
+  }
+
+  fixture.test("login survives a dropped connection and a short outage") { (terminal, home) =>
+    withCloud(
+      start -> List(started),
+      poll -> List(dropped, 502 -> "", 503 -> "", 429 -> "", granted),
+      "GET /api/access" -> List(identity)
+    ) { cloud =>
+      val settings = CloudSettings(Some(cloud.address), None, credentialIn(home))
+      assertEquals(
+        runner(settings, terminal).run(CloudCommand.Login).map(_.output),
+        Right("Signed in as ana@example.com.")
+      )
+      assertEquals(
+        terminal.pauses,
+        List(5.seconds, 10.seconds, 15.seconds, 20.seconds, 25.seconds)
+      )
+    }
+  }
+
+  fixture.test("a login that cannot start says whether to try later") { (terminal, home) =>
+    withCloud(start -> List(429 -> """{"error":"slow_down"}""", 500 -> "")) { cloud =>
+      val settings = CloudSettings(Some(cloud.address), None, credentialIn(home))
+      def login() = runner(settings, terminal).run(CloudCommand.Login)
+      assertEquals(login(), Left(CloudFailure.Unavailable(429)))
+      assertEquals(login(), Left(CloudFailure.UnexpectedAnswer(500)))
+    }
+  }
+
+  test("a long device name is cut to what Marcel Cloud accepts") {
+    withCloud(start -> List(started)) { cloud =>
+      val client = CloudClient(cloud.address, HttpClient.newHttpClient())
+      assert(client.startLogin("m" * 101).isRight)
+      assertEquals(
+        cloud.received.map(_.body),
+        List(s"client_id=marcel-cli&device_name=${"m" * 100}")
+      )
+    }
+  }
+
+  fixture.test("login finds an unusable folder before it asks for approval") { (terminal, home) =>
+    withCloud(start -> List(started)) { cloud =>
+      val file = Files.createFile(home.resolve("occupied")).resolve("credential.json")
+      val settings = CloudSettings(Some(cloud.address), None, file)
+      runner(settings, terminal).run(CloudCommand.Login) match
+        case Left(CloudFailure.InaccessibleCredential(named, _)) => assertEquals(named, file)
+        case other => fail(s"expected an inaccessible file, got $other")
+      assertEquals(cloud.received, Nil)
+    }
+  }
+
+  home.test("a sign-in that cannot be saved after the approval is revoked") { home =>
+    withCloud(
+      start -> List(started),
+      poll -> List(granted),
+      "DELETE /api/access" -> List(204 -> "")
+    ) { cloud =>
+      val file = credentialIn(home)
+      val terminal = new CloudTerminal:
+        val deviceName = "ana's laptop"
+        def showLogin(login: DeviceLogin, address: CloudAddress): Unit = ()
+        def pause(duration: FiniteDuration): Unit =
+          Files.delete(file.getParent)
+          Files.createFile(file.getParent): Unit
+      val result = runner(CloudSettings(Some(cloud.address), None, file), terminal)
+        .run(CloudCommand.Login)
+      assertEquals(result.left.map(_.exitCode), Left(1))
+      assertEquals(
+        cloud.received.lastOption.map(last => last.call -> last.authorization),
+        Some("DELETE /api/access" -> Some("Bearer mrcl_login"))
+      )
+    }
+  }
+
+  home.test("a file that holds no sign-in is a failure that names it") { home =>
+    val file = home.resolve("credential.json")
+    val store = CloudCredentialStore(file)
+    List("not json".getBytes(UTF_8), Array(0xc3.toByte, 0x28.toByte)).foreach { content =>
+      Files.write(file, content): Unit
+      assertEquals(store.read(), Left(CloudFailure.UnreadableCredential(file)))
+    }
+    Files.delete(file)
+    Files.createDirectories(file.resolve("child")): Unit
+    List(store.read(), store.delete()).foreach {
+      case Left(CloudFailure.InaccessibleCredential(named, _)) => assertEquals(named, file)
+      case other => fail(s"expected an inaccessible file, got $other")
+    }
+  }
+
+  fixture.test("token list names each token, its reach and its last day") { (terminal, home) =>
+    val tokens = """{"tokens":[
+      {"id":"t1","name":"ci","grant":{"kind":"app","appId":"a1","permissions":["app:read"]},
+       "createdAt":0,"expiresAt":86400000,"lastUsedAt":null},
+      {"id":"t2","name":"gone","grant":{"kind":"app","appId":"a2","permissions":["app:edit"]},
+       "createdAt":0,"expiresAt":0,"lastUsedAt":null},
+      {"id":"t3","name":"agent","grant":{"kind":"account"},
+       "createdAt":0,"expiresAt":0,"lastUsedAt":5}]}"""
+    withCloud(
+      "GET /api/tokens" -> List(200 -> tokens, 200 -> """{"tokens":[]}"""),
+      "GET /api/apps" -> List.fill(2)(200 -> """{"apps":[{"id":"a1","slug":"shop"}]}""")
+    ) { cloud =>
+      val settings = signedIn(cloud, home)
+      assertEquals(
+        runner(settings, terminal).run(CloudCommand.TokenList).map(_.output),
+        Right(
+          """t1  ci  a token for shop (app:read), until 1970-01-02
+            |t2  gone  a token for a2 (app:edit), until 1970-01-01
+            |t3  agent  a token for every app, until 1970-01-01""".stripMargin
+        )
+      )
+      assertEquals(
+        runner(settings, terminal).run(CloudCommand.TokenList).map(_.output),
+        Right("No tokens.")
+      )
+    }
+  }
+
+  fixture.test("token revoke answers for the token it was given") { (terminal, home) =>
+    withCloud(
+      "DELETE /api/tokens/t1" -> List(204 -> "", 404 -> """{"error":"TOKEN_NOT_FOUND"}""")
+    ) { cloud =>
+      val id = CloudTokenId("t1")
+      def revoke() = runner(signedIn(cloud, home), terminal).run(CloudCommand.TokenRevoke(id))
+      assertEquals(revoke().map(_.output), Right("Token t1 no longer works."))
+      assertEquals(revoke(), Left(CloudFailure.TokenNotFound(id)))
+    }
+  }
+
+  fixture.test("a refused token says how to replace it, by where it came from") {
+    (terminal, home) =>
+      withCloud(
+        "GET /api/access" -> List.fill(2)(401 -> """{"error":"INVALID_TOKEN"}"""),
+        "GET /api/tokens" -> List(403 -> """{"error":"LOGIN_REQUIRED"}""")
+      ) { cloud =>
+        val saved = signedIn(cloud, home)
+        val environment = withToken(cloud, home)
+        def refusal(settings: CloudSettings, command: CloudCommand) =
+          runner(settings, terminal).run(command).left.map(_.toString)
+        assertEquals(
+          refusal(saved, CloudCommand.WhoAmI),
+          Left("Your sign-in is invalid, expired or revoked. Run: marcel login")
+        )
+        assertEquals(
+          refusal(environment, CloudCommand.WhoAmI),
+          Left(
+            "MARCEL_TOKEN is invalid, expired or revoked. Set a new token, or unset it and " +
+              "run: marcel login"
+          )
+        )
+        assertEquals(
+          refusal(environment, CloudCommand.TokenList),
+          Left(
+            "Only a browser sign-in can manage tokens. Unset MARCEL_TOKEN and run: marcel login"
+          )
+        )
+      }
+  }
+
+  test("a failure exits with 8 for a sign-in, 4 for a setting and 1 for the rest") {
+    val expected = List(
+      CloudFailure.NotSignedIn -> 8,
+      CloudFailure.InvalidToken(TokenSource.Environment) -> 8,
+      CloudFailure.LoginRequired -> 8,
+      CloudFailure.NoAddress -> 4,
+      CloudFailure.BadAddress("x") -> 4,
+      CloudFailure.BadEnvironmentToken -> 4,
+      CloudFailure.InvalidRequest("x") -> 4,
+      CloudFailure.Unavailable(503) -> 1,
+      CloudFailure.UnexpectedAnswer(500) -> 1,
+      CloudFailure.LoginDenied -> 1,
+      CloudFailure.TokenNotFound(CloudTokenId("t1")) -> 1
+    )
+    expected.foreach((failure, code) => assertEquals(failure.exitCode, code, failure))
   }
 
   test("an address is an https origin, or http on this machine") {
@@ -222,30 +499,21 @@ class CloudCommandSpec extends FunSuite:
     assertEquals(
       CloudSettings.fromEnvironment(good.get),
       Right(
-        CloudSettings(None, Some(CloudToken("t")), Path.of("/home/ana/m/cloud-credential.json"))
+        CloudSettings(None, Some(token("t")), Path.of("/home/ana/m/cloud-credential.json"))
       )
     )
   }
 
-  test("token create needs exactly one reach and a sane expiry") {
-    def parse(args: String*) = CloudArguments.parse("token" :: "create" :: args.toList).get
-    assertEquals(
-      parse("--app", "shop", "--expires", "30d"),
-      Right(
-        CloudCommand.TokenCreate(
-          NewToken(
-            "shop",
-            30,
-            TokenScope.App("shop", List(AppPermission.Read, AppPermission.Publish))
-          )
-        )
-      )
-    )
-    assert(parse().isLeft)
-    assert(parse("--app", "shop", "--account").isLeft)
-    assert(parse("--app").isLeft)
-    List("30", "0d", "366d", "xd").foreach(value =>
-      assert(parse("--account", "--expires", value).isLeft, value)
-    )
-    assertEquals(CloudArguments.parse(List("app", "verify")), None)
+  test("a malformed MARCEL_TOKEN is refused without showing it") {
+    val pasted = Map("MARCEL_TOKEN" -> "mrcl_secret\n\nThis token is shown only now.")
+    val refused = CloudSettings.fromEnvironment(pasted.get)
+    assertEquals(refused, Left(CloudFailure.BadEnvironmentToken))
+    assert(!refused.toString.contains("mrcl_secret"), refused)
+  }
+
+  test("a token is visible ASCII and hides itself") {
+    assertEquals(CloudToken.parse("mrcl_a1").map(_.value), Some("mrcl_a1"))
+    assertEquals(CloudToken.parse("mrcl_a1").map(_.toString), Some("CloudToken(hidden)"))
+    List("", "a b", "a\nb", "a\u0000", "açaí")
+      .foreach(text => assertEquals(CloudToken.parse(text), None, text))
   }

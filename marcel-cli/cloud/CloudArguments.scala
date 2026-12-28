@@ -1,6 +1,7 @@
 package marcel.cli.cloud
 
-/** Reads the arguments of the Marcel Cloud commands. */
+import cats.data.NonEmptyList
+
 object CloudArguments:
   val usage = """  marcel login
   marcel logout
@@ -10,7 +11,7 @@ object CloudArguments:
   marcel token revoke ID"""
 
   private val DefaultExpiryDays = 90
-  private val DeployPermissions = List(AppPermission.Read, AppPermission.Publish)
+  private val DeployPermissions = NonEmptyList.of(AppPermission.Read, AppPermission.Publish)
   private val scopeNeeded =
     "marcel token create takes --app NAME or --account, and only one of them."
 
@@ -27,7 +28,7 @@ object CloudArguments:
     case "whoami" :: rest => Some(withoutOptions(rest, CloudCommand.WhoAmI))
     case "token" :: "list" :: rest => Some(withoutOptions(rest, CloudCommand.TokenList))
     case "token" :: "revoke" :: id :: rest if !id.startsWith("--") =>
-      Some(withoutOptions(rest, CloudCommand.TokenRevoke(id)))
+      Some(withoutOptions(rest, CloudCommand.TokenRevoke(CloudTokenId(id))))
     case "token" :: "revoke" :: _ =>
       Some(Left("marcel token revoke needs the ID that marcel token list shows."))
     case "token" :: "create" :: rest => Some(readToken(rest, TokenOptions()).flatMap(newToken))
@@ -40,7 +41,7 @@ object CloudArguments:
     options.scope.toRight(scopeNeeded).map { scope =>
       val defaultName = scope match
         case TokenScope.Account => "every app"
-        case TokenScope.App(app, _) => app
+        case TokenScope.App(app, _) => app.value
       CloudCommand.TokenCreate(
         NewToken(options.name.getOrElse(defaultName), options.expiresInDays, scope)
       )
@@ -55,7 +56,8 @@ object CloudArguments:
       case ("--app" | "--account") :: _ if parsed.scope.isDefined => Left(scopeNeeded)
       case "--account" :: tail => readToken(tail, parsed.copy(scope = Some(TokenScope.Account)))
       case "--app" :: app :: tail if !app.startsWith("--") =>
-        readToken(tail, parsed.copy(scope = Some(TokenScope.App(app, DeployPermissions))))
+        val scope = TokenScope.App(CloudAppSlug(app), DeployPermissions)
+        readToken(tail, parsed.copy(scope = Some(scope)))
       case "--name" :: name :: tail if !name.startsWith("--") =>
         readToken(tail, parsed.copy(name = Some(name)))
       case "--expires" :: value :: tail if !value.startsWith("--") =>

@@ -8,12 +8,10 @@ import scala.concurrent.duration.*
 enum CloudCommand:
   case Login, Logout, WhoAmI, TokenList
   case TokenCreate(newToken: NewToken)
-  case TokenRevoke(id: String)
+  case TokenRevoke(id: CloudTokenId)
 
-/** Runs `marcel login`, `logout`, `whoami` and `token`. */
 final class CloudCommandRunner(
     settings: CloudSettings,
-    deviceName: String,
     clientFor: CloudAddress => CloudClient,
     terminal: CloudTerminal
 ):
@@ -27,34 +25,50 @@ final class CloudCommandRunner(
     case CloudCommand.WhoAmI =>
       for
         session <- session()
-        access <- session.client.access(session.token)
-        apps <- session.client.apps(session.token)
+        access <- session.client.access(session.bearer)
+        apps <- session.client.apps(session.bearer)
       yield CloudResult.Identity(access, apps)
     case CloudCommand.TokenList =>
       for
         session <- session()
-        tokens <- session.client.tokens(session.token)
-        apps <- session.client.apps(session.token)
+        tokens <- session.client.tokens(session.bearer)
+        apps <- session.client.apps(session.bearer)
       yield CloudResult.Tokens(tokens, apps)
     case CloudCommand.TokenCreate(newToken) =>
       session()
-        .flatMap(session => session.client.createToken(newToken, session.token))
+        .flatMap(session => session.client.createToken(newToken, session.bearer))
         .map(CloudResult.TokenCreated(_))
     case CloudCommand.TokenRevoke(id) =>
       session()
-        .flatMap(session => session.client.revoke(id, session.token))
+        .flatMap(session => session.client.revoke(id, session.bearer))
         .as(CloudResult.TokenRevoked(id))
 
   private def login(): Either[CloudFailure, CloudResult] =
     for
       address <- settings.address.toRight(CloudFailure.NoAddress)
+      _ <- credentials.checkWritable()
       client = clientFor(address)
-      login <- client.startLogin(deviceName)
+      login <- client.startLogin(terminal.deviceName)
       _ = terminal.showLogin(login, address)
       token <- awaitToken(client, login)
-      access <- client.access(token)
-      _ = credentials.write(CloudCredential(address, token))
-    yield CloudResult.SignedIn(access.account.email)
+      credential = CloudCredential(address, token)
+      // Login also repairs a saved sign-in that cannot be read.
+      replaced = credentials.read().toOption.flatten
+      _ <- save(credential)
+      unrevoked = replaced.filterNot(revoke)
+      access = client.access(credential.bearer).toOption
+    yield CloudResult.SignedIn(
+      access.map(_.account.email),
+      unrevoked.map(_.address),
+      isEnvironmentTokenSet = settings.token.isDefined
+    )
+
+  // Nobody could use or end a sign-in that is not saved, so it is revoked.
+  private def save(credential: CloudCredential): Either[CloudFailure, Unit] =
+    credentials.write(credential).leftMap { failure =>
+      revoke(credential): Unit
+      failure
+    }
 
   private def awaitToken(
       client: CloudClient,
@@ -72,39 +86,42 @@ final class CloudCommandRunner(
           case Right(LoginPoll.Granted(token)) => Right(token)
           case Right(LoginPoll.Pending) => poll(interval, remaining - interval)
           case Right(LoginPoll.SlowDown) => poll(interval + SlowDownStep, remaining - interval)
-          // A dropped connection must not lose a sign-in the person is approving.
-          case Left(CloudFailure.Unreachable(_, _)) =>
+          // A short outage must not lose a sign-in the person is approving.
+          case Left(CloudFailure.Unreachable(_, _) | CloudFailure.Unavailable(_)) =>
             poll(interval + SlowDownStep, remaining - interval)
           case Left(failure) => Left(failure)
-    poll(login.interval.seconds, login.expiresIn.seconds)
+    poll(login.interval, login.expiresIn)
 
   private def logout(): Either[CloudFailure, CloudResult] =
-    credentials.read().flatMap {
-      case None => Left(CloudFailure.NotSignedIn)
-      case Some(credential) =>
-        val isTokenRevoked = clientFor(credential.address).revokeOwn(credential.token) match
-          case Right(()) | Left(CloudFailure.InvalidToken) => true
-          case Left(_) => false
-        credentials.delete()
-        Right(CloudResult.SignedOut(isTokenRevoked))
-    }
+    for
+      saved <- credentials.read()
+      credential <- saved.toRight(CloudFailure.NotSignedIn)
+      isTokenRevoked = revoke(credential)
+      _ <- credentials.delete()
+    yield CloudResult.SignedOut(isTokenRevoked)
 
-  /** `MARCEL_TOKEN` wins over the saved sign-in, which only its own address receives. */
+  // False when the sign-in may still work.
+  private def revoke(credential: CloudCredential): Boolean =
+    clientFor(credential.address).revokeOwn(credential.bearer) match
+      case Right(()) | Left(CloudFailure.InvalidToken(_)) => true
+      case Left(_) => false
+
+  // The saved sign-in goes only to the address that issued it.
   private def session(): Either[CloudFailure, Session] =
     settings.token match
       case Some(token) =>
         settings.address
           .toRight(CloudFailure.NoAddress)
-          .map(address => Session(clientFor(address), token))
+          .map(address => Session(clientFor(address), BearerToken(token, TokenSource.Environment)))
       case None =>
         for
           saved <- credentials.read()
           credential <- saved
             .filter(credential => settings.address.forall(_ == credential.address))
             .toRight(CloudFailure.NotSignedIn)
-        yield Session(clientFor(credential.address), credential.token)
+        yield Session(clientFor(credential.address), credential.bearer)
 
 object CloudCommandRunner:
   private val SlowDownStep = 5.seconds
 
-  private final case class Session(client: CloudClient, token: CloudToken)
+  private final case class Session(client: CloudClient, bearer: BearerToken)
