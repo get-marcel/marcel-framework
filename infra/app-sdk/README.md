@@ -74,9 +74,7 @@ machine.
 It does not run the page tests in `test-js/`. With Node installed, run them as
 the app's `tests` skill says (`.agents/skills/tests/SKILL.md`).
 
-`infra/app-image/README.md`, inside `marcel-sdk/`, covers storage, hosting rules
-and Fly.io. Git ignores `dist/`, so keep `fly.toml` in the app's folder and
-deploy from there with `fly deploy dist --config ../fly.toml --ha=false`.
+`infra/app-image/README.md`, inside `marcel-sdk/`, covers storage and hosting rules.
 
 The build fails when a text in `shared/Copy.scala` has no entry in
 `web/i18n/pt-BR.json`. `marcel i18n translate` adds it; the app's `i18n` skill
@@ -86,6 +84,40 @@ The three `project.scala` files at the root and in `jvm/` and `js/` belong to
 the framework. `marcel build` writes them again with the SDK's framework version,
 so run it in each app after an update: until then, `marcel app verify` and
 `marcel scala-cli` look for the earlier version.
+
+### Host it on Fly.io
+
+```bash
+marcel deploy --name my-app --admin you@example.com
+```
+
+This builds the app and runs it at `https://my-app.fly.dev/`, on your own Fly
+account. It needs `fly`, signed in, and Node 20.19 or newer. Fly builds the image; if
+its builder fails or hangs, add `--local-only` to build with your own Docker.
+The first deploy creates a Fly app and a Tigris bucket, which Fly bills you for, and
+writes `fly.toml` in the app's folder. Commit that file. After that, `marcel deploy`
+updates the app. The name must be free in all of Fly.
+
+`--admin` creates the first administrator. When the app has email sign-in, it prints a
+password once, which only a new account uses. An invite-only app lets nobody in until it
+has an administrator, and any later deploy can add the first one. In an app with open
+sign-up, run it before you sign up: it can refuse an email that is already registered.
+The first deploy also takes `--org` and `--region`, which is `iad` by default and must be
+a region where Tigris can keep a bucket.
+
+If Fly says you must agree to Tigris's terms, read them and repeat the command with
+`--accept-tigris-terms`. With a Fly API token, every first deploy needs it.
+
+**The machine sleeps.** Fly suspends it when no connection is open, and the next visit
+wakes it. On December 28, 2026, a small app was suspended 6 to 8 minutes after the
+last request and answered 1 to 2 seconds after a visit. Sometimes Fly drops the
+suspended state, and the app starts from zero: that visit took 14 seconds. Crons and
+background jobs do not run while it sleeps, and may stay late after a wake until the app
+next saves something. For an app that needs them on time, `fly.toml` says how to keep the
+machine on.
+
+To remove the app and all its data, run `fly apps destroy` and `fly storage destroy`
+with the names in `fly.toml`, then delete that file.
 
 ## License
 
