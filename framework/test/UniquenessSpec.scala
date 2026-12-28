@@ -279,14 +279,15 @@ class UniquenessSpec extends FunSuite:
   }
 
   test("in-batch: a large batch reads each of its rows a bounded number of times") {
-    final class CountedRow(row: Map[String, Json], reads: AtomicInteger)
-        extends AbstractMap[String, Json]:
-      def get(field: String): Option[Json] =
+    final class CountedRow[+V](row: Map[String, V], reads: AtomicInteger)
+        extends AbstractMap[String, V]:
+      def get(field: String): Option[V] =
         val _ = reads.incrementAndGet()
         row.get(field)
-      def iterator: Iterator[(String, Json)] = row.iterator
-      def removed(field: String): Map[String, Json] = CountedRow(row.removed(field), reads)
-      def updated[V >: Json](field: String, value: V): Map[String, V] = row.updated(field, value)
+      def iterator: Iterator[(String, V)] = row.iterator
+      def removed(field: String): Map[String, V] = CountedRow(row.removed(field), reads)
+      def updated[W >: V](field: String, value: W): Map[String, W] =
+        CountedRow(row.updated(field, value), reads)
     val reads = AtomicInteger()
     val rowCount = 2_000
     val batch = List.tabulate(rowCount)(i =>

@@ -2,6 +2,7 @@ package marcel.entity
 
 import marcel.core.*
 import marcel.forms.*
+import marcel.policy.RowKey
 import marcel.read.EntityRows
 import marcel.values.*
 import marcel.write.*
@@ -24,8 +25,7 @@ import marcel.i18n.{FrameworkCopy, Message}
   *     patch) is what gets checked.
   *   - On `EntityDeleted`, the value is freed for reuse later in the same batch — handled by
   *     folding events into state via `Projection.applyEvent`.
-  *   - In-batch duplicates are caught because we apply each event before checking the next. A row
-  *     written by the batch is found by its key values, never by a visit of the whole batch.
+  *   - In-batch duplicates are caught because we apply each event before checking the next.
   *   - `LocalTime`, `YearMonth` and `YearWeek` fields compare by decoded value: `09:30` collides
   *     with `09:30:00`.
   *
@@ -47,50 +47,52 @@ object Uniqueness:
       }
       .map(_ => ())
 
-  /** The rows a key value may be held by: `before` finds those older than the batch, and
-    * `writtenRefs` those the batch wrote. Either may name a row that `current` has since changed.
-    */
+  // A ref found here may be stale, so its row must be tested in `currentState`.
   private final case class CheckedBatch(
-      before: RawDb,
-      current: RawDb,
-      writtenRefs: Map[KeyValue, Set[Ref]]
+      stateBeforeBatch: RawDb,
+      currentState: RawDb,
+      writtenRefs: Map[UniqueKeyValues, Set[Ref]]
   ):
     def row(entity: EntityName, ref: Ref): Option[EntityInstance] =
-      current.get(entity).flatMap(_.get(ref))
+      currentState.get(entity).flatMap(_.get(ref))
 
-    def holder(ed: EntityDef[?], keyValue: KeyValue, except: Ref): Option[Ref] =
-      def holds(row: EntityInstance): Boolean =
-        keyValues(ed, keyValue.key, row).contains(keyValue.values)
+    def holder(
+        ed: EntityDef[?],
+        key: UniqueKey,
+        values: List[Json],
+        exceptRef: Ref
+    ): Option[Ref] =
+      def holds(row: EntityInstance): Boolean = keyValues(ed, key, row).contains(values)
       val olderRefs = EntityRows
-        .candidates(before.getOrElse(ed.name, Map.empty), keyValue.key, keyValue.values)
+        .candidates(stateBeforeBatch.getOrElse(ed.name, Map.empty), key, values)
         .iterator
         .collect { case (ref, row) if holds(row) => ref }
-      (olderRefs ++ writtenRefs.getOrElse(keyValue, Set.empty))
-        .find(ref => ref != except && row(ed.name, ref).exists(holds))
+      (olderRefs ++ writtenRefs.getOrElse(UniqueKeyValues(ed.name, key, values), Set.empty))
+        .find(ref => ref != exceptRef && row(ed.name, ref).exists(holds))
 
     def advance(defs: Map[EntityName, EntityDef[?]], event: Event): CheckedBatch =
-      val projected = copy(current = Projection.applyEvent(current, event, defs))
-      event match
-        case Event.EntityCreated(_, entity, ref, _, _) => projected.withWritten(defs, entity, ref)
-        case Event.FieldUpdated(_, entity, ref, _, _, _) => projected.withWritten(defs, entity, ref)
-        case _ => projected
+      val projected = copy(currentState = Projection.applyEvent(currentState, event, defs))
+      Projection.changedRows(event).foldLeft(projected)(_.withWritten(defs, _))
 
     private def withWritten(
         defs: Map[EntityName, EntityDef[?]],
-        entity: EntityName,
-        ref: Ref
+        written: RowKey
     ): CheckedBatch =
-      val written = for
-        ed <- defs.get(entity).toList
+      val heldValues = for
+        ed <- defs.get(written.entity).toList
         key <- ed.uniqueness
-        instance <- row(entity, ref)
+        instance <- row(written.entity, written.ref)
         values <- keyValues(ed, key, instance)
-      yield KeyValue(entity, key, values)
-      copy(writtenRefs = written.foldLeft(writtenRefs) { (refs, keyValue) =>
-        refs.updated(keyValue, refs.getOrElse(keyValue, Set.empty) + ref)
+      yield UniqueKeyValues(written.entity, key, values)
+      copy(writtenRefs = heldValues.foldLeft(writtenRefs) { (refs, held) =>
+        refs.updated(held, refs.getOrElse(held, Set.empty) + written.ref)
       })
 
-  private final case class KeyValue(entity: EntityName, key: UniqueKey, values: List[Json])
+  private final case class UniqueKeyValues(
+      entity: EntityName,
+      key: UniqueKey,
+      values: List[Json]
+  )
 
   /** Verify that `state` already satisfies every declared uniqueness constraint. Used at boot after
     * replay to catch newly-declared constraints that don't hold against historical data.
@@ -152,7 +154,7 @@ object Uniqueness:
     val conflicts = for
       key <- ed.uniqueness.iterator
       values <- keyValues(ed, key, candidate)
-      other <- checked.holder(ed, KeyValue(ed.name, key, values), except = candidateRef)
+      other <- checked.holder(ed, key, values, exceptRef = candidateRef)
     yield conflict(ed.name, key, values, other, None)
     conflicts.nextOption().toLeft(())
 
