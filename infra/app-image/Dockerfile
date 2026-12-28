@@ -24,7 +24,7 @@ RUN training="$(mktemp -d)" \
     java -Xmx512m -XX:+UseCompactObjectHeaders --enable-native-access=ALL-UNNAMED \
       -XX:AOTCacheOutput=/opt/marcel/startup.aot \
       -cp /opt/marcel/app.jar marcel.server.StartupCacheTrainer \
-    && [ -s /opt/marcel/startup.aot ] \
+    && gzip -1 /opt/marcel/startup.aot \
     || { rm -f /opt/marcel/startup.aot* \
       && echo "WARNING: no startup cache, so this app will start slower" >&2; }; } \
   && rm -rf "$training"
@@ -33,10 +33,13 @@ USER marcel
 VOLUME /data
 EXPOSE 8080
 
-# Exec form: java receives SIGTERM and releases its S3 lease.
-ENTRYPOINT ["java", \
-  "-XX:AOTCache=/opt/marcel/startup.aot", \
-  "-XX:MaxRAMPercentage=50", \
-  "-XX:+UseCompactObjectHeaders", \
-  "--enable-native-access=ALL-UNNAMED", \
-  "-jar", "/opt/marcel/app.jar"]
+# exec: java receives SIGTERM and releases its S3 lease.
+# The cache is compressed because small hosts read their disk slowly.
+ENTRYPOINT ["sh", "-c", "\
+  gzip -dc /opt/marcel/startup.aot.gz >/tmp/startup.aot || rm -f /tmp/startup.aot; \
+  exec java \
+    -XX:AOTCache=/tmp/startup.aot \
+    -XX:MaxRAMPercentage=50 \
+    -XX:+UseCompactObjectHeaders \
+    --enable-native-access=ALL-UNNAMED \
+    -jar /opt/marcel/app.jar \"$@\"", "sh"]

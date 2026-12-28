@@ -16,15 +16,18 @@ docker build --platform linux/amd64 -t my-app -f infra/app-image/Dockerfile <out
 ```
 
 The build starts Java once to record the framework and library classes every app
-loads in `/opt/marcel/startup.aot`, about 110 MB. On one CPU, that cuts the CPU a
-blank app's start takes by about 45%. An app's own classes are not in the cache
-and load as before.
+loads. It keeps them compressed in `/opt/marcel/startup.aot.gz`, about 28 MB, and
+each start expands them to about 112 MB in `/tmp`. An app's own classes are not
+in the cache and load as before. On December 27, 2026, a blank app on Fly's
+smallest Machine (`shared-cpu-1x`, 1 GB) started in about 11 s with the cache and
+14 s without.
 
-If that step fails, the app still works but starts slower. The build then prints
-`WARNING: no startup cache`, which Docker hides in a terminal unless you pass
-`--progress=plain`; `marcel build --image` checks the finished image and warns
-there too. Java ignores the cache when `app.jar` changes after the build, or when
-its maximum heap, half of the container's memory, passes about 32 GB.
+If the build cannot make the cache, the app still works but starts slower. The
+build then prints `WARNING: no startup cache`, which Docker hides in a terminal
+unless you pass `--progress=plain`; `marcel build --image` checks the finished
+image and warns there too. Java also starts without the cache when `/tmp` lacks
+the space, when `app.jar` changes after the build, or when its maximum heap, half
+of the container's memory, passes about 32 GB.
 
 ## Configure
 
