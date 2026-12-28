@@ -79,17 +79,19 @@ private[marcel] final case class ViewerChange[+A](
   def lost: Set[RowKey] =
     patch.deletes.toSet.flatMap((entity, refs) => refs.map(RowKey(entity, _)))
 
+/** `field` names the one field `refsOf` reads, when it is known. */
 final class ReadDependency[A](
     val target: EntityName,
-    refsOf: A => Iterable[Ref]
+    val refsOf: A => Iterable[Ref],
+    private[marcel] val field: Option[String] = None
 ):
-  def affectedSourceRefs(
+  private[marcel] def affectedSourceRefs(
       targetRefs: Set[Ref],
-      beforeRows: Map[Ref, EntityInstance],
-      afterRows: Map[Ref, EntityInstance],
-      decoder: io.circe.Decoder[A]
+      before: RawDb,
+      after: RawDb,
+      source: EntityDef[A]
   ): Set[Ref] =
-    DependencyPath.matchingRefs(targetRefs, beforeRows, afterRows, decoder, None, refsOf)
+    DependencyPath.refsPointingAt(targetRefs, before, after, source, field, refsOf)
 
 /** One reverse-walk step of a `DependencyPath` beyond the first: rows of `source` whose `refsOf`
   * points at an affected ref of the next entity in the path promote their own refs into the

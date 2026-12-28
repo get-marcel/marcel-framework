@@ -248,6 +248,10 @@ Application state has one canonical logical source: the append-only event histor
   entities; framework and `@ephemeral` ones stay in memory. A version reads the same for as long as
   something holds it, but only while its runtime is open. Visiting every row reads the whole table:
   look rows up by ref, or through `EntityRows`, which alone decides between an index and a scan.
+- **Groups of an invariant:** a `count`, `sum` or `noOverlap` invariant has a `RowGrouping`, and the
+  entity's table keeps in one index the group of each row and what the row gives it. A write reads
+  the groups it touches, never the whole entity. A grouping function that throws does not stop the
+  save: the row is marked, and the next check of the invariant calls it again and fails.
 
 - **Stored uploads:** an upload under `marcel-uploads/` is referenced only while an entity's
   `FieldDef.File` field in current state holds its key; nothing else protects it. Once a day by the

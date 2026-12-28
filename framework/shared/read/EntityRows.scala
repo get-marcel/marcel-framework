@@ -101,6 +101,40 @@ private[marcel] object EntityRows:
       case indexed: IndexedRows => indexed.sharing(key)(visitAll)
       case _ => visitAll
 
+  /** Every group with a row. */
+  def groups(rows: Map[Ref, EntityInstance], grouping: RowGrouping[?]): Set[Json] = rows match
+    case indexed: IndexedRows if indexed.isGrouped(grouping) => indexed.groups(grouping)
+    case _ => rows.valuesIterator.flatMap(grouping.placeOf(_)).map(_.group).toSet
+
+  /** The sum of what the rows give each of `groups`; one that is absent has a sum of zero. */
+  def totals(
+      rows: Map[Ref, EntityInstance],
+      grouping: RowGrouping.Measured,
+      groups: Set[Json]
+  ): Map[Json, Long] = rows match
+    case indexed: IndexedRows if indexed.isGrouped(grouping) => indexed.totals(grouping, groups)
+    case _ => contributions(rows, grouping, groups).toList.groupMapReduce(_._1)(_._2)(_ + _)
+
+  def periods(
+      rows: Map[Ref, EntityInstance],
+      grouping: RowGrouping.Timed,
+      groups: Set[Json]
+  ): Map[Json, List[RowPeriod]] = rows match
+    case indexed: IndexedRows if indexed.isGrouped(grouping) => indexed.periods(grouping, groups)
+    case _ => contributions(rows, grouping, groups).toList.groupMap(_._1)(_._2)
+
+  private def contributions[A](
+      rows: Map[Ref, EntityInstance],
+      grouping: RowGrouping[A],
+      groups: Set[Json]
+  ): Iterator[(Json, A)] =
+    for
+      row <- rows.valuesIterator
+      place <- grouping.placeOf(row)
+      if groups.contains(place.group)
+      contribution <- place.contribution
+    yield place.group -> contribution
+
   private def decodeSorted[A](
       definition: EntityDef[A],
       rows: Iterable[(Ref, EntityInstance)]

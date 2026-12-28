@@ -11,16 +11,16 @@ import marcel.core.{
   Ref,
   RefTo
 }
-import marcel.macros.InvariantsMacro
+import marcel.macros.{InvariantsMacro, SelectedField}
 import marcel.policy.ReadDependency
-import marcel.read.TypedDb
+import marcel.read.{EntityRows, RowGrouping, RowPeriod, RowPlace, TypedDb}
 import marcel.values.{DateInterval, DateTimeInterval}
 import marcel.write.Projection
 
 import io.circe.{Decoder, Encoder, Json}
 import marcel.i18n.{CopyText, FrameworkCopy, Message}
 
-import scala.annotation.targetName
+import scala.annotation.{publicInBinary, targetName}
 import scala.util.control.NonFatal
 
 /** Declared cross-entity invariants, enforced in the writer on every write path.
@@ -40,7 +40,7 @@ import scala.util.control.NonFatal
   *
   * The DSL is deliberately first-order: `groupBy`/`where`/`range` are per-row functions, never
   * scans over the whole db. That restriction is what keeps evaluation incremental (only groups
-  * touched by the batch are re-checked) and leaves the door open for derived indices later. The
+  * touched by the batch are re-checked) and lets an entity's table keep the group of each row. The
   * bound side (`atMost`/`atLeast`) IS free-form — it receives the hydrated parent row (for
   * ref-keyed groups) plus a `TypedDb[Any]` for further hops.
   *
@@ -127,6 +127,10 @@ final class CompiledInvariant[A] private[marcel] (
     val groupKeyOf: (Ref, EntityInstance) => Option[Json],
     /** Re-check the given groups against the post-batch state. First violation wins. */
     val checkKeys: (Set[Json], TypedDb[Any]) => Option[OperationError],
+    /** Re-check every group with a row, or every row for a `row` invariant. */
+    val checkAll: TypedDb[Any] => Option[OperationError],
+    /** How the rows are grouped; None for a `row` invariant. */
+    val grouping: Option[RowGrouping[?]],
     /** Ref-keyed groups: writes to this entity's rows re-check the group keyed by their ref. */
     val parentTrigger: Option[EntityName],
     /** Declared ref dependencies: writes to `dep.target` rows re-check the rows of THIS entity
@@ -143,6 +147,8 @@ final class CompiledInvariant[A] private[marcel] (
       kind,
       groupKeyOf,
       checkKeys,
+      checkAll,
+      grouping,
       parentTrigger,
       rowDeps,
       recheckAllOn,
@@ -154,6 +160,8 @@ final class CompiledInvariant[A] private[marcel] (
       kind,
       groupKeyOf,
       checkKeys,
+      checkAll,
+      grouping,
       parentTrigger,
       rowDeps :+ dep,
       recheckAllOn,
@@ -165,6 +173,8 @@ final class CompiledInvariant[A] private[marcel] (
       kind,
       groupKeyOf,
       checkKeys,
+      checkAll,
+      grouping,
       parentTrigger,
       rowDeps,
       recheckAllOn + entity,
@@ -206,11 +216,13 @@ final class InvariantEntry[A] private[marcel] (
     * foreign row the check reads — an undeclared dependency means stale enforcement until the next
     * direct write (the boot backstop still catches it loudly).
     */
-  def dependsOn[T](ref: A => RefTo[T])(using t: EntityDef[T]): InvariantEntry[A] =
-    addDep(ReadDependency[A](t.name, a => List(ref(a).toRef)))
+  inline def dependsOn[T](inline ref: A => RefTo[T])(using t: EntityDef[T]): InvariantEntry[A] =
+    dependsOnRefs(t.name, SelectedField.nameOf(ref), a => List(ref(a).toRef))
 
-  def dependsOnOptional[T](ref: A => Option[RefTo[T]])(using t: EntityDef[T]): InvariantEntry[A] =
-    addDep(ReadDependency[A](t.name, a => ref(a).toList.map(_.toRef)))
+  inline def dependsOnOptional[T](inline ref: A => Option[RefTo[T]])(using
+      t: EntityDef[T]
+  ): InvariantEntry[A] =
+    dependsOnRefs(t.name, SelectedField.nameOf(ref), a => ref(a).toList.map(_.toRef))
 
   /** Re-check ALL groups of this invariant whenever any `T` row changes. For bounds that read
     * global state (a `Settings` singleton, a feature toggle row). Coarse but sound; keep `T` rare.
@@ -218,8 +230,13 @@ final class InvariantEntry[A] private[marcel] (
   def dependsOnAll[T](using t: EntityDef[T]): InvariantEntry[A] =
     new InvariantEntry(entity, invariants.map(_.withRecheckAllOn(t.name)))
 
-  private def addDep(dep: ReadDependency[A]): InvariantEntry[A] =
-    new InvariantEntry(entity, invariants.map(_.withRowDep(dep)))
+  @publicInBinary private[marcel] def dependsOnRefs(
+      target: EntityName,
+      field: Option[String],
+      refsOf: A => Iterable[Ref]
+  ): InvariantEntry[A] =
+    val dependency = ReadDependency(target, refsOf, field)
+    new InvariantEntry(entity, invariants.map(_.withRowDep(dependency)))
 
   /** Evaluate this entry against a batch: collect the groups the batch touches (directly, via the
     * parent trigger, via declared deps) and re-check only those against the post-batch state.
@@ -247,7 +264,7 @@ final class InvariantEntry[A] private[marcel] (
         inv.rowDeps.foreach { dep =>
           val targetRefs = touchedRefs.getOrElse(dep.target, Set.empty)
           dep
-            .affectedSourceRefs(targetRefs, beforeRows, afterRows, entity.decoder)
+            .affectedSourceRefs(targetRefs, before, after.rawDb, entity)
             .foreach { srcRef =>
               afterRows
                 .get(srcRef)
@@ -255,11 +272,12 @@ final class InvariantEntry[A] private[marcel] (
                 .foreach(d => inv.groupKeyOf(srcRef, d).foreach(keys += _))
             }
         }
-        if inv.recheckAllOn.exists(touchedRefs.contains) then
-          afterRows.foreach((r, d) => inv.groupKeyOf(r, d).foreach(keys += _))
         val ks = keys.result()
-        if ks.isEmpty then None
-        else inv.checkKeys(ks, after).map(Invariants.applyMessage(inv, _))
+        val violation =
+          if inv.recheckAllOn.exists(touchedRefs.contains) then inv.checkAll(after) else None
+        violation
+          .orElse(if ks.isEmpty then None else inv.checkKeys(ks, after))
+          .map(Invariants.applyMessage(inv, _))
       }
       .nextOption()
 
@@ -269,17 +287,19 @@ final class InvariantEntry[A] private[marcel] (
     * produced its key).
     */
   private[marcel] def checkState(db: TypedDb[Any]): Option[OperationError] =
-    val state = db.rawDb
-    val rows = state.getOrElse(entity.name, Map.empty)
     invariants.iterator
       .flatMap { inv =>
-        val direct = rows.iterator.flatMap((r, d) => inv.groupKeyOf(r, d))
-        val parents = inv.parentTrigger.iterator.flatMap { p =>
-          state.getOrElse(p, Map.empty).keysIterator.map(r => Json.fromString(r.value))
-        }
-        val keys = (direct ++ parents).toSet
-        if keys.isEmpty then None
-        else inv.checkKeys(keys, db).map(Invariants.applyMessage(inv, _))
+        // A group whose parent is gone has ceased to exist, so the parents name every group.
+        val violation = inv.parentTrigger match
+          case Some(parent) =>
+            val groups = db.rawDb
+              .getOrElse(parent, Map.empty)
+              .keysIterator
+              .map(ref => Json.fromString(ref.value))
+              .toSet
+            inv.checkKeys(groups, db)
+          case None => inv.checkAll(db)
+        violation.map(Invariants.applyMessage(inv, _))
       }
       .nextOption()
 
@@ -298,6 +318,9 @@ final class InvariantSet private[marcel] (val entries: List[InvariantEntry[?]]):
   }
 
   val isEmpty: Boolean = entries.forall(_.invariants.isEmpty)
+
+  private[marcel] val groupings: List[RowGrouping[?]] =
+    entries.flatMap(_.invariants).flatMap(_.grouping)
 
 object InvariantSet:
   val empty: InvariantSet = new InvariantSet(Nil)
@@ -329,6 +352,9 @@ object InvariantSet:
         )
       )
 
+/** The functions that say which group a row is in, whether it counts and what it adds must depend
+  * on the row alone: the runtime keeps their results until the row changes.
+  */
 object Invariant:
 
   /** Aggregate count per group: `Invariant.count[Guest](_.tableId).atMost(...)`. Add `.where(p)` to
@@ -358,30 +384,31 @@ object Invariant:
   def row[E](message: Message)(check: (E, TypedDb[Any]) => Boolean)(using
       ed: EntityDef[E]
   ): InvariantEntry[E] =
-    val checkKeys: (Set[Json], TypedDb[Any]) => Option[OperationError] = (keys, db) =>
-      val rows = db.rawDb.getOrElse(ed.name, Map.empty)
-      keys.iterator
-        .flatMap { key =>
-          for
-            s <- key.asString
-            data <- rows.get(Ref(s))
-            decoded <- ed.decoder.decodeJson(Json.fromFields(data)).toOption
-            if !check(decoded, db)
-          yield OperationError.Conflict(
-            field = None,
-            code = FrameworkErrors.InvariantViolation,
-            message = message,
-            detail = Some(s"entity=${ed.name.value} ref=$s kind=row")
-          )
-        }
-        .nextOption()
+    def violation(ref: Ref, data: EntityInstance, db: TypedDb[Any]): Option[OperationError] =
+      for
+        decoded <- ed.decoder.decodeJson(Json.fromFields(data)).toOption
+        if !check(decoded, db)
+      yield OperationError.Conflict(
+        field = None,
+        code = FrameworkErrors.InvariantViolation,
+        message = message,
+        detail = Some(s"entity=${ed.name.value} ref=${ref.value} kind=row")
+      )
+    def rows(db: TypedDb[Any]) = db.rawDb.getOrElse(ed.name, Map.empty[Ref, EntityInstance])
     new InvariantEntry(
       ed,
       List(
         new CompiledInvariant[E](
           kind = "row",
           groupKeyOf = (ref, _) => Some(Json.fromString(ref.value)),
-          checkKeys = checkKeys,
+          checkKeys = (keys, db) =>
+            keys.iterator
+              .flatMap(_.asString.map(Ref(_)))
+              .flatMap(ref => rows(db).get(ref).flatMap(violation(ref, _, db)))
+              .nextOption(),
+          checkAll =
+            db => rows(db).iterator.flatMap((ref, data) => violation(ref, data, db)).nextOption(),
+          grouping = None,
           parentTrigger = None,
           rowDeps = Nil,
           recheckAllOn = Set.empty,
@@ -395,7 +422,24 @@ object Invariant:
     * mustEqual = _.weddingId)` — a guest's table must belong to the guest's wedding. Re-checks on
     * writes to either side automatically.
     */
-  def sameParent[E, P, G](
+  inline def sameParent[E, P, G](
+      inline child: E => Option[RefTo[P]],
+      via: P => RefTo[G],
+      mustEqual: E => RefTo[G]
+  )(using ed: EntityDef[E], pd: EntityDef[P]): InvariantEntry[E] =
+    sameParentThrough(SelectedField.nameOf(child), child, via, mustEqual)
+
+  /** `sameParent` for a required child ref (`task.columnId: RefTo[Column]`). */
+  @targetName("sameParentRequired")
+  inline def sameParent[E, P, G](
+      inline child: E => RefTo[P],
+      via: P => RefTo[G],
+      mustEqual: E => RefTo[G]
+  )(using ed: EntityDef[E], pd: EntityDef[P]): InvariantEntry[E] =
+    sameParentThrough(SelectedField.nameOf(child), e => Some(child(e)), via, mustEqual)
+
+  @publicInBinary private[marcel] def sameParentThrough[E, P, G](
+      childField: Option[String],
       child: E => Option[RefTo[P]],
       via: P => RefTo[G],
       mustEqual: E => RefTo[G]
@@ -409,16 +453,7 @@ object Invariant:
       child(e).forall { pref =>
         db.view[P](using pd).find(pref).forall(p => via(p) == mustEqual(e))
       }
-    }.dependsOnOptional(child)
-
-  /** `sameParent` for a required child ref (`task.columnId: RefTo[Column]`). */
-  @targetName("sameParentRequired")
-  def sameParent[E, P, G](
-      child: E => RefTo[P],
-      via: P => RefTo[G],
-      mustEqual: E => RefTo[G]
-  )(using ed: EntityDef[E], pd: EntityDef[P]): InvariantEntry[E] =
-    sameParent[E, P, G](e => Some(child(e)), via, mustEqual)
+    }.dependsOnRefs(pd.name, childField, child(_).toList.map(_.toRef))
 
   /** No invariants for this entity — the explicit opt-out `Invariants.exhaustive` requires. */
   def none[E](using ed: EntityDef[E]): InvariantEntry[E] = new InvariantEntry(ed, Nil)
@@ -508,48 +543,40 @@ final class AggregateBuilder[E, B] private (
       violates: (Long, Long) => Boolean,
       limitFor: (Json, TypedDb[Any]) => Option[Long]
   ): InvariantEntry[E] =
-    val checkKeys: (Set[Json], TypedDb[Any]) => Option[OperationError] = (keys, db) =>
-      val state = db.rawDb
-      // Decode the entity's rows once; group membership and measures come from the decoded list.
-      val rows = state
-        .getOrElse(ed.name, Map.empty)
-        .valuesIterator
-        .flatMap(d => ed.decoder.decodeJson(Json.fromFields(d)).toOption)
-        .toList
-      keys.iterator
-        .flatMap { key =>
-          // A ref-keyed group whose parent row no longer exists has ceased to exist — skip.
-          // (Members pointing at a missing parent are a ref-integrity violation caught earlier.)
-          if parent.isDefined && hydrate(key, state).isEmpty then None
-          else
-            limitFor(key, db).flatMap { lim =>
-              val measured = rows.iterator
-                .filter(e => keyOf(e).contains(key) && pred(e))
-                .map(measure)
-                .sum
-              if violates(measured, lim) then
-                Some(
-                  OperationError.Conflict(
-                    field = None,
-                    code = FrameworkErrors.InvariantViolation,
-                    message = bound.message(ed.name, lim, parent, measured),
-                    detail = Some(
-                      s"entity=${ed.name.value} key=${key.noSpaces} kind=$kind " +
-                        s"measured=$measured limit=$lim"
-                    )
-                  )
-                )
-              else None
-            }
-        }
-        .nextOption()
+    val grouping = RowGrouping.Measured(
+      ed.name,
+      decodedPlace(ed, keyOf)(row => Option.when(pred(row))(measure(row)))
+    )
+    def rows(db: TypedDb[Any]) = db.rawDb.getOrElse(ed.name, Map.empty[Ref, EntityInstance])
+    def exists(key: Json, db: TypedDb[Any]) = parent.isEmpty || hydrate(key, db.rawDb).isDefined
+    def check(keys: Set[Json], db: TypedDb[Any]): Option[OperationError] =
+      val totals = EntityRows.totals(rows(db), grouping, keys)
+      val violations =
+        for
+          key <- keys.iterator
+          measured = totals.getOrElse(key, 0L)
+          limit <- limitFor(key, db)
+          // A ref-keyed group whose parent row is gone has ceased to exist.
+          if violates(measured, limit) && exists(key, db)
+        yield OperationError.Conflict(
+          field = None,
+          code = FrameworkErrors.InvariantViolation,
+          message = bound.message(ed.name, limit, parent, measured),
+          detail = Some(
+            s"entity=${ed.name.value} key=${key.noSpaces} kind=$kind " +
+              s"measured=$measured limit=$limit"
+          )
+        )
+      violations.nextOption()
     new InvariantEntry(
       ed,
       List(
         new CompiledInvariant[E](
           kind = kind,
-          groupKeyOf = (ref, data) => decodeKey(ref, data),
-          checkKeys = checkKeys,
+          groupKeyOf = (_, data) => grouping.placeOf(data).map(_.group),
+          checkKeys = check,
+          checkAll = db => check(EntityRows.groups(rows(db), grouping), db),
+          grouping = Some(grouping),
           parentTrigger = parent,
           rowDeps = Nil,
           recheckAllOn = Set.empty,
@@ -558,8 +585,14 @@ final class AggregateBuilder[E, B] private (
       )
     )
 
-  private def decodeKey(@scala.annotation.unused ref: Ref, data: EntityInstance): Option[Json] =
-    ed.decoder.decodeJson(Json.fromFields(data)).toOption.flatMap(keyOf)
+/** Places a decoded row by `keyOf`; one that does not decode is in no group. */
+private def decodedPlace[E, A](ed: EntityDef[E], keyOf: E => Option[Json])(
+    contributionOf: E => Option[A]
+)(data: EntityInstance): Option[RowPlace[A]] =
+  for
+    row <- ed.decoder.decodeJson(Json.fromFields(data)).toOption
+    key <- keyOf(row)
+  yield RowPlace(key, contributionOf(row))
 
 object AggregateBuilder:
   private[marcel] def make[E, K](
@@ -596,47 +629,48 @@ final class NoOverlapBuilder[E] private[marcel] (
     range(e => intervalOf(e).toInterval)
 
   def range(intervalOf: E => DateTimeInterval): InvariantEntry[E] =
-    val checkKeys: (Set[Json], TypedDb[Any]) => Option[OperationError] = (keys, db) =>
-      val rows = db.rawDb
-        .getOrElse(ed.name, Map.empty)
-        .valuesIterator
-        .flatMap(d => ed.decoder.decodeJson(Json.fromFields(d)).toOption)
-        .toList
-      keys.iterator
-        .flatMap { key =>
-          val intervals = rows.iterator
-            .filter(e => keyOf(e).contains(key) && pred(e))
-            .map(intervalOf)
-            .toList
-            .sorted
-          intervals
-            .zip(intervals.drop(1))
-            .collectFirst {
-              case (first, second) if first.overlaps(second) =>
-                OperationError.Conflict(
-                  field = None,
-                  code = FrameworkErrors.InvariantViolation,
-                  message = Message(
-                    FrameworkCopy.invariantOverlappingRanges,
-                    "entity" -> ed.name.value
-                  ),
-                  detail = Some(
-                    s"entity=${ed.name.value} key=${key.noSpaces} kind=noOverlap " +
-                      s"ranges=[${first.start.toEpochMilli},${first.end.toEpochMilli}) and " +
-                      s"[${second.start.toEpochMilli},...)"
-                  )
-                )
-            }
+    val grouping = RowGrouping.Timed(
+      ed.name,
+      decodedPlace(ed, keyOf)(row =>
+        Option.when(pred(row)) {
+          val interval = intervalOf(row)
+          RowPeriod(interval.start.toEpochMilli, interval.end.toEpochMilli)
         }
-        .nextOption()
+      )
+    )
+    def rows(db: TypedDb[Any]) = db.rawDb.getOrElse(ed.name, Map.empty[Ref, EntityInstance])
+    def check(keys: Set[Json], db: TypedDb[Any]): Option[OperationError] =
+      val overlaps =
+        for
+          (key, periods) <- EntityRows.periods(rows(db), grouping, keys).iterator
+          sorted = periods.sorted
+          (first, second) <- sorted.iterator.zip(sorted.iterator.drop(1))
+          if first.overlaps(second)
+        yield OperationError.Conflict(
+          field = None,
+          code = FrameworkErrors.InvariantViolation,
+          message = Message(FrameworkCopy.invariantOverlappingRanges, "entity" -> ed.name.value),
+          detail = Some(
+            s"entity=${ed.name.value} key=${key.noSpaces} kind=noOverlap " +
+              s"ranges=[${first.start},${first.end}) and [${second.start},...)"
+          )
+        )
+      overlaps.nextOption()
     new InvariantEntry(
       ed,
       List(
         new CompiledInvariant[E](
           kind = "noOverlap",
-          groupKeyOf =
-            (_, data) => ed.decoder.decodeJson(Json.fromFields(data)).toOption.flatMap(keyOf),
-          checkKeys = checkKeys,
+          groupKeyOf = (_, data) => grouping.placeOf(data).map(_.group),
+          checkKeys = check,
+          checkAll = db =>
+            // The periods of all groups at once could take the memory of the whole table.
+            EntityRows
+              .groups(rows(db), grouping)
+              .grouped(GroupsPerRead)
+              .flatMap(check(_, db))
+              .nextOption(),
+          grouping = Some(grouping),
           parentTrigger = None,
           rowDeps = Nil,
           recheckAllOn = Set.empty,
@@ -644,6 +678,8 @@ final class NoOverlapBuilder[E] private[marcel] (
         )
       )
     )
+
+private val GroupsPerRead = 500
 
 object Invariants:
 

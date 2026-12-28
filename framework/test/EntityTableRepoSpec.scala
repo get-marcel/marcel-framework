@@ -41,7 +41,7 @@ class EntityTableRepoSpec extends CatsEffectSuite:
   private val room = MarcelEntity.of[Room].name
 
   private def tablesOf(declared: List[EntityDef[?]], build: String): EntityTables =
-    EntityTables.of(declared, Nil, Right(BuildFingerprint(build)))
+    EntityTables.of(declared, Nil, Nil, Right(BuildFingerprint(build)))
 
   private val freshPath: IO[Path] = IO(Files.createTempFile("entity-tables-", ".db"))
 
@@ -185,9 +185,9 @@ class EntityTableRepoSpec extends CatsEffectSuite:
       starts <- EventStore.open(path).use { store =>
         val build = Right(BuildFingerprint("b"))
         val rooms = entities.filter(_.name == room)
-        val newBuild = EntityTables.of(entities, Nil, build)
-        val roomsOnly = EntityTables.of(rooms, Nil, build)
-        val migrated = EntityTables.of(rooms, List(LabelsToNotes), build)
+        val newBuild = EntityTables.of(entities, Nil, Nil, build)
+        val roomsOnly = EntityTables.of(rooms, Nil, Nil, build)
+        val migrated = EntityTables.of(rooms, List(LabelsToNotes), Nil, build)
         store.append(List(createdRoom("e1", "r1"))) *>
           List(tables, tables, newBuild, roomsOnly, migrated, migrated)
             .traverse(replay(store, _))
@@ -215,7 +215,7 @@ class EntityTableRepoSpec extends CatsEffectSuite:
 
   test("tables of an unknown build are rebuilt at every boot"):
     val cause = BuildFingerprint.Unavailable.ClassesNotOnClassPath
-    val unknown = EntityTables.of(entities, Nil, Left(cause))
+    val unknown = EntityTables.of(entities, Nil, Nil, Left(cause))
     for
       path <- freshPath
       starts <- EventStore.open(path).use { store =>
@@ -369,7 +369,7 @@ class EntityTableRepoSpec extends CatsEffectSuite:
 
   test("one index serves each unique key, reference, enum and date"):
     assertEquals(
-      EntityTable(MarcelEntity.of[Visit]).createIndexes,
+      EntityTable(MarcelEntity.of[Visit], Nil).createIndexes,
       List(
         """CREATE INDEX IF NOT EXISTS "entity_visit.roomId+startsOn" ON "entity_visit" ("roomId", "startsOn")""",
         """CREATE INDEX IF NOT EXISTS "entity_visit._unique_0" ON "entity_visit" ("_unique_0")""",
@@ -380,9 +380,22 @@ class EntityTableRepoSpec extends CatsEffectSuite:
       )
     )
 
+  test("the group of a row, and what the row gives it, are in one index"):
+    val byRoom = RowGrouping.Measured(EntityName("visit"), _ => None)
+    val byDay = RowGrouping.Timed(EntityName("visit"), _ => None)
+    assertEquals(
+      EntityTable(MarcelEntity.of[Visit], List(byRoom, byDay)).createIndexes.filter(
+        _.contains("_group_")
+      ),
+      List(0, 1).map(index =>
+        s"""CREATE INDEX IF NOT EXISTS "entity_visit._group_$index" ON "entity_visit" """ +
+          s"""("_group_$index", "_value_$index", "_until_$index")"""
+      )
+    )
+
   test("an entity without framework fields keeps its ref in a column of its own"):
     val raw = EntityDef[Json](EntityName("events"), Map("name" -> FieldDef.Str(required = true)))
-    val table = EntityTable(raw)
+    val table = EntityTable(raw, Nil)
     assertEquals(table.name, "entity_events")
     assertEquals(table.columns, List("_ref", "name", "_undecoded", "_row"))
     assertEquals(
@@ -396,7 +409,7 @@ class EntityTableRepoSpec extends CatsEffectSuite:
     )
 
   test("a row that does not decode keeps its ref, references, unique keys and stored JSON"):
-    val table = EntityTable(MarcelEntity.of[Visit])
+    val table = EntityTable(MarcelEntity.of[Visit], Nil)
     val stored = Map("roomId" -> "r1".asJson, "startsOn" -> "2026-12-27".asJson)
     val values = table.columns.zip(table.row(Ref("v1"), stored)).toMap
     assertEquals(
@@ -436,24 +449,35 @@ class EntityTableRepoSpec extends CatsEffectSuite:
       )
     val clashing = List(raw("roomType", "url", "URL"), raw("roomtype"))
     assertEquals(
-      EntityTables.nameClashes(clashing),
+      EntityTables.nameClashes(clashing, Nil),
       List(
         "entities roomType, roomtype differ only in letter case",
         "roomType: fields URL, url differ only in letter case"
       )
     )
-    assertEquals(EntityTables.nameClashes(defs.values.toList), Nil)
+    assertEquals(EntityTables.nameClashes(defs.values.toList, Nil), Nil)
     val taken = EntityDef[Json](
       EntityName("seat"),
       List("_ROW", "_unique_0", "row").map(_ -> FieldDef.Str(required = false)).toMap,
       uniqueness = List(UniqueKey(List("row")))
     )
     assertEquals(
-      EntityTables.nameClashes(List(taken)),
+      EntityTables.nameClashes(List(taken), Nil),
       List(
         "seat: field _ROW has the name of a column the framework adds",
         "seat: field _unique_0 has the name of a column the framework adds"
       )
+    )
+    val grouped = EntityDef[Json](
+      EntityName("seat"),
+      Map("_Group_0" -> FieldDef.Str(required = false))
+    )
+    assertEquals(
+      EntityTables.nameClashes(
+        List(grouped),
+        List(RowGrouping.Measured(EntityName("seat"), _ => None))
+      ),
+      List("seat: field _Group_0 has the name of a column the framework adds")
     )
     for
       path <- freshPath

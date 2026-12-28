@@ -520,6 +520,18 @@ class InvariantsSpec extends FunSuite:
       case Left(err) => assertEquals(OperationError.code(err), "INVARIANT_VIOLATION")
       case Right(()) => fail("a wedding with zero tables must violate atLeast(1) at boot")
 
+  test("dependsOn and sameParent know the one field their refs come from"):
+    def fields(entry: InvariantEntry[?]) = entry.invariants.flatMap(_.rowDeps).map(_.field)
+    val always = Invariant.row[Task](app.Copy.boom)((_, _) => true)
+    assertEquals(fields(dueAfterStart), List(Some("projectId")))
+    assertEquals(fields(guestTableSameWedding), List(Some("tableId")))
+    assertEquals(fields(always.dependsOn(task => task.projectId)), List(Some("projectId")))
+    assertEquals(fields(always.dependsOn(task => RefTo[Project](task.id.value))), List(None))
+    assertEquals(
+      fields(always.dependsOnOptional(task => Option.when(task.dueAt.isEmpty)(task.projectId))),
+      List(None)
+    )
+
   // app closures that throw
 
   test("a throwing invariant check becomes INVARIANT_THREW, not an exception"):

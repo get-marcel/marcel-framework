@@ -34,3 +34,14 @@ private[marcel] trait IndexedRows extends Map[Ref, EntityInstance]:
   def decoded[A](definition: EntityDef[A])(
       decode: => List[EntityRecord[A]]
   ): List[EntityRecord[A]]
+
+  /** Whether the rows are indexed by the groups of `grouping`, as the methods below need. */
+  def isGrouped(grouping: RowGrouping[?]): Boolean
+
+  /** Every group with a row. */
+  def groups(grouping: RowGrouping[?]): Set[Json]
+
+  /** The sum of what the rows give each of `groups`; one that is absent has a sum of zero. */
+  def totals(grouping: RowGrouping.Measured, groups: Set[Json]): Map[Json, Long]
+
+  def periods(grouping: RowGrouping.Timed, groups: Set[Json]): Map[Json, List[RowPeriod]]
