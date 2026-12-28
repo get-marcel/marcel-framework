@@ -188,7 +188,7 @@ class MigrationsSpec extends CatsEffectSuite:
   test("first boot runs pending migrations and writes a marker"):
     for
       logPath <- freshLog
-      finalDb <- Runtime.create(opts(logPath, List(SeedFirstNote))).use(_.state)
+      finalDb <- Runtime.create(opts(logPath, List(SeedFirstNote))).use(_.state.map(rowsInMemory))
     yield
       assertEquals(noteCount(finalDb), 1, "SeedFirstNote should have created 1 Note")
       assertEquals(
@@ -203,7 +203,7 @@ class MigrationsSpec extends CatsEffectSuite:
       _ <- Runtime.create(opts(logPath, List(SeedFirstNote))).use(_.state)
       // Boot a second time against the same log file with the same migration declared.
       // Should be a no-op: still exactly 1 Note, still exactly 1 marker.
-      finalDb <- Runtime.create(opts(logPath, List(SeedFirstNote))).use(_.state)
+      finalDb <- Runtime.create(opts(logPath, List(SeedFirstNote))).use(_.state.map(rowsInMemory))
     yield
       assertEquals(noteCount(finalDb), 1, "second boot must not create another Note")
       assertEquals(
@@ -221,7 +221,7 @@ class MigrationsSpec extends CatsEffectSuite:
       // Boot the SAME log with a working migration: confirms no marker for the failing one was
       // written (otherwise the framework would still skip it on retry, but we never expect it
       // to skip — we just want the next boot to be free of stale state from the failed one).
-      finalDb <- Runtime.create(opts(logPath, List(SeedFirstNote))).use(_.state)
+      finalDb <- Runtime.create(opts(logPath, List(SeedFirstNote))).use(_.state.map(rowsInMemory))
     yield
       attempted match
         case Left(thr) =>
@@ -247,7 +247,9 @@ class MigrationsSpec extends CatsEffectSuite:
   test("a later migration sees entities created by an earlier one in the same boot"):
     for
       logPath <- freshLog
-      finalDb <- Runtime.create(opts(logPath, List(SeedFirstNote, TagFirstNote))).use(_.state)
+      finalDb <- Runtime
+        .create(opts(logPath, List(SeedFirstNote, TagFirstNote)))
+        .use(_.state.map(rowsInMemory))
     yield
       val notes = finalDb.getOrElse(noteEntity, Map.empty).values.toList
       assertEquals(notes.size, 1)
@@ -269,7 +271,9 @@ class MigrationsSpec extends CatsEffectSuite:
       logPath <- freshLog
       // Pass TagFirstNote BEFORE SeedFirstNote in the list. Lex order will still run
       // 2026-05-01_seed_first_note first, so TagFirstNote can see the Note.
-      finalDb <- Runtime.create(opts(logPath, List(TagFirstNote, SeedFirstNote))).use(_.state)
+      finalDb <- Runtime
+        .create(opts(logPath, List(TagFirstNote, SeedFirstNote)))
+        .use(_.state.map(rowsInMemory))
     yield
       val notes = finalDb.getOrElse(noteEntity, Map.empty).values.toList
       assertEquals(notes.size, 1)
@@ -322,7 +326,7 @@ class MigrationsSpec extends CatsEffectSuite:
       logPath <- freshLog
       finalDb <- Runtime
         .create(opts(logPath, List(SeedTagAndNote, DeleteTheTag)))
-        .use(_.state)
+        .use(_.state.map(rowsInMemory))
     yield
       // The tag is gone…
       assertEquals(
@@ -569,7 +573,7 @@ class MigrationsSpec extends CatsEffectSuite:
       // replayed db, sees the orphan Note, creates a Tag via tempid, links the Note.
       finalDb <- Runtime
         .create(opts(logPath, List(SeedFirstNote, BackfillNoteTagViaTempid)))
-        .use(_.state)
+        .use(_.state.map(rowsInMemory))
     yield
       // 1 Note (from boot 1) + 1 Tag (from boot 2)
       assertEquals(noteCount(finalDb), 1)
@@ -640,7 +644,7 @@ class MigrationsSpec extends CatsEffectSuite:
       attempted <- Runtime.create(opts(logPath, List(EmitsBadFieldUpdate))).use(_.state).attempt
       // Subsequent boot with no migrations: marker NOT written; the failed migration also did
       // NOT leak any partial state because validation rejects BEFORE writer.append.
-      finalDb <- Runtime.create(opts(logPath, Nil)).use(_.state)
+      finalDb <- Runtime.create(opts(logPath, Nil)).use(_.state.map(rowsInMemory))
     yield
       attempted match
         case Left(thr) =>

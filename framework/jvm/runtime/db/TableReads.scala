@@ -6,30 +6,31 @@ import java.sql.Connection
 import java.util.concurrent.{ConcurrentLinkedQueue, Semaphore}
 import scala.concurrent.blocking
 
-/** Read connections to the file that holds the entity tables. A read blocks the calling thread. */
+/** Read connections to the file that holds the entity tables. A read blocks the calling thread, and
+  * tells its thread pool so.
+  */
 private[marcel] trait TableReads:
   def read[A](select: Connection => A): A
 
 private[marcel] object TableReads:
   private val MaxConnections = 4
 
-  /** Opens up to `MaxConnections` connections as they are needed. */
   def pooled(open: () => Connection): Resource[IO, TableReads] =
     Resource.make(IO(Pool(open)))(pool => IO.blocking(pool.close())).map(identity[TableReads])
 
   private final class Pool(open: () => Connection) extends TableReads:
     private val permits = Semaphore(MaxConnections)
     private val idle = ConcurrentLinkedQueue[Connection]()
+
+    // A state may outlive its runtime. Written while holding every permit.
     @volatile private var isClosed = false
 
-    def read[A](select: Connection => A): A =
-      if !permits.tryAcquire() then blocking(permits.acquire())
-      try
-        if isClosed then throw IllegalStateException("the runtime of these rows is closed")
-        val connection = Option(idle.poll()).getOrElse(open())
-        try select(connection)
-        finally idle.add(connection): Unit
-      finally permits.release()
+    def read[A](select: Connection => A): A = holdingPermit(permits) {
+      if isClosed then throw IllegalStateException("the runtime of these rows is closed")
+      val connection = Option(idle.poll()).getOrElse(open())
+      try select(connection)
+      finally idle.add(connection): Unit
+    }
 
     def close(): Unit =
       permits.acquire(MaxConnections)
@@ -38,22 +39,29 @@ private[marcel] object TableReads:
         Iterator.continually(idle.poll()).takeWhile(_ != null).foreach(_.close())
       finally permits.release(MaxConnections)
 
-  /** Reads through the [[TableReads]] last given to it, and fails before the first. */
+  /** Reads through the [[TableReads]] that the last change left, and fails before the first. */
   final class Switched extends TableReads:
     private val permits = Semaphore(Int.MaxValue, true)
-    @volatile private var current = Option.empty[TableReads]
 
-    def read[A](select: Connection => A): A =
-      if !permits.tryAcquire() then blocking(permits.acquire())
-      try
-        current
-          .getOrElse(throw IllegalStateException("the event store is not open"))
-          .read(select)
-      finally permits.release()
+    // Reads run outside IO. Written while holding every permit.
+    @volatile private var current: Either[Throwable, TableReads] =
+      Left(IllegalStateException("the event store is not open"))
 
-    /** Holds every read back while `swap` runs. Reads fail afterwards if it raises. */
-    def replaceWith(swap: IO[TableReads]): IO[Unit] =
+    def read[A](select: Connection => A): A = holdingPermit(permits) {
+      current
+        .fold(cause => throw IllegalStateException("no file to read rows from", cause), identity)
+        .read(select)
+    }
+
+    /** Runs `change` with every read held back. However it ends, they go on through `opened`. */
+    def during[A](change: IO[A])(opened: IO[TableReads]): IO[A] =
       IO.blocking(permits.acquire(Int.MaxValue))
-        .bracket(_ =>
-          IO(this.current = None) *> swap.flatMap(next => IO(this.current = Some(next)))
-        )(_ => IO(permits.release(Int.MaxValue)))
+        .bracket(_ => change.guarantee(opened.attempt.flatMap(next => IO(this.current = next))))(
+          _ => IO(permits.release(Int.MaxValue))
+        )
+
+  private def holdingPermit[A](permits: Semaphore)(read: => A): A = blocking {
+    permits.acquire()
+    try read
+    finally permits.release()
+  }

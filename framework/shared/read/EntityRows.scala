@@ -1,0 +1,119 @@
+package marcel.read
+
+import marcel.core.*
+import marcel.write.{EntityTimestamps, ReverseRefIndex}
+
+import io.circe.{Decoder, Json}
+
+import java.time.Instant
+
+/** Finds rows of one entity: through their index when they are [[IndexedRows]], and otherwise by
+  * visiting them all. Records come by creation time and then ref, without the rows that do not
+  * decode.
+  */
+private[marcel] object EntityRows:
+  def all[A](definition: EntityDef[A], rows: Map[Ref, EntityInstance]): List[EntityRecord[A]] =
+    rows match
+      case indexed: IndexedRows => indexed.decoded(definition)(decodeSorted(definition, indexed))
+      case _ =>
+        DecodedAllCache.getOrCompute(definition.name, definition, rows)(
+          decodeSorted(definition, rows)
+        )
+
+  def count(definition: EntityDef[?], rows: Map[Ref, EntityInstance]): Int = rows match
+    // Every row of a table was decoded to be written.
+    case indexed: IndexedRows => indexed.size
+    case _ => all(definition, rows).size
+
+  def meeting[A](
+      definition: EntityDef[A],
+      rows: Map[Ref, EntityInstance],
+      condition: RowCondition[A]
+  ): List[EntityRecord[A]] =
+    val candidates = rows match
+      case indexed: IndexedRows => decodeSorted(definition, indexed.candidates(condition))
+      case _ => all(definition, rows)
+    candidates.filter(record => condition.isMet(record.value))
+
+  /** The records whose reference `field` points at `target`; none when it is no reference. */
+  def recordsReferencing[A](
+      definition: EntityDef[A],
+      rows: Map[Ref, EntityInstance],
+      field: String,
+      target: Ref
+  ): List[EntityRecord[A]] = rows match
+    case _ if !definition.isReference(field) => Nil
+    case indexed: IndexedRows => decodeSorted(definition, indexed.referencing(field, target))
+    case _ =>
+      ReverseRefIndex.lookup(definition, rows, field, target) match
+        case Nil => Nil
+        case found => found.flatMap(allByRef(definition, rows).get)
+
+  /** `all` by ref, remembered for rows in memory. */
+  def allByRef[A](
+      definition: EntityDef[A],
+      rows: Map[Ref, EntityInstance]
+  ): Map[Ref, EntityRecord[A]] =
+    def byRef = all(definition, rows).iterator.map(record => record.ref -> record).toMap
+    rows match
+      case _: IndexedRows => byRef
+      case _ => DecodedByRefCache.getOrCompute(definition.name, definition, rows)(byRef)
+
+  /** The rows that hold the text of one of `targets` in `field`. */
+  def referencing(
+      rows: Map[Ref, EntityInstance],
+      field: String,
+      targets: Set[Ref]
+  ): Iterable[(Ref, EntityInstance)] = rows match
+    case indexed: IndexedRows if indexed.isReference(field) =>
+      targets.toList.flatMap(indexed.referencing(field, _))
+    case _ =>
+      rows.view
+        .filter((_, row) => row.get(field).flatMap(_.asString).exists(id => targets(Ref(id))))
+        .toList
+
+  /** Every row that holds `values` in the fields of `key`, and perhaps others: the caller tests
+    * each one.
+    */
+  def candidates(
+      rows: Map[Ref, EntityInstance],
+      key: UniqueKey,
+      values: List[Json]
+  ): Iterable[(Ref, EntityInstance)] = rows match
+    case indexed: IndexedRows => indexed.holding(key, values)
+    case _ => rows
+
+  /** Drops what was computed from rows in memory, for when a table replaces them. */
+  def forgetRowsInMemory(): Unit =
+    DecodedAllCache.clear()
+    DecodedByRefCache.clear()
+    ReverseRefIndex.clear()
+
+  private def decodeSorted[A](
+      definition: EntityDef[A],
+      rows: Iterable[(Ref, EntityInstance)]
+  ): List[EntityRecord[A]] =
+    given Decoder[A] = definition.decoder
+    rows.toList
+      .map { case (ref, inst) => (ref, inst, EntityTimestamps.decodeOrThrow(inst)) }
+      .sortBy { case (ref, _, timestamps) =>
+        (timestamps.createdAt.getOrElse(Instant.EPOCH), ref.value)
+      }
+      .flatMap { case (ref, inst, timestamps) =>
+        decodeInstance(inst) match
+          case Right(v) =>
+            Some(
+              EntityRecord(
+                ref,
+                v,
+                createdAt = timestamps.createdAt.getOrElse(Instant.EPOCH),
+                updatedAt = timestamps.updatedAt.getOrElse(Instant.EPOCH)
+              )
+            )
+          case Left(failure) =>
+            QueryDiagnostics.report(
+              s"Db.all[${definition.name.value}]: decode failed for ref=${ref.value}: " +
+                failure.toString
+            )
+            None
+      }

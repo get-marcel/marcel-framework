@@ -1380,7 +1380,6 @@ object Runtime:
     )
     Option.when(needsFirstAdmin)(MarcelLog.line(opts.name, warning)).getOrElse(IO.unit)
 
-  // Folds the log again, so it leaves out the logs that would make closing slow.
   private def requireTablesMatchLog(
       store: EventStore,
       entityTables: EntityTableRepo,
@@ -1395,7 +1394,7 @@ object Runtime:
           .flatMap(replayed => entityTables.compare(replayed.state))
           .flatMap {
             case EntityTableRepo.Comparison.Equal => IO.unit
-            // A commit is recorded first, so a canceled publication leaves them ahead.
+            // A canceled publication leaves a recorded commit ahead.
             case EntityTableRepo.Comparison.AtAnotherPosition(Some(cursor))
                 if cursor.value > published.value =>
               IO.unit
@@ -1713,7 +1712,10 @@ object Runtime:
       entityTables = store.entityTables(tables)
       _ <- Resource.eval(entityTables.catchUp(reconciled).flatMap {
         case EntityTableRepo.CaughtUp.Built | EntityTableRepo.CaughtUp.Followed(_) => IO.unit
-        case rebuilt => MarcelLog.line(opts.name, s"entity tables: rebuilt after $rebuilt")
+        case EntityTableRepo.CaughtUp.Repaired(difference) =>
+          MarcelLog.line(opts.name, s"entity tables: rebuilt, they differed in $difference")
+        case EntityTableRepo.CaughtUp.Replaced(error) =>
+          MarcelLog.line(opts.name, s"entity tables: rebuilt, they could not be used: $error")
       })
       storedEntities = StoredEntities(tables, store.tableReads)
       tablesT1 <- Resource.eval(IO.monotonic)

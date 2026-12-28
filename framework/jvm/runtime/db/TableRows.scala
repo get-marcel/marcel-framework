@@ -5,66 +5,62 @@ import marcel.read.{IndexedRows, RowCondition}
 
 import io.circe.Json
 
+import java.lang.ref.{ReferenceQueue, WeakReference}
 import java.nio.charset.StandardCharsets.UTF_8
 import java.util.Arrays
 import scala.annotation.tailrec
-import scala.collection.immutable.AbstractMap
+import scala.collection.immutable.{AbstractMap, HashMap}
 
-/** One version of an entity's rows. The entity's table holds the newest published version, and
-  * every other version holds its difference from a neighbor: an unpublished one the rows it
-  * changed, and an old one the rows as they were before the table moved on. So a version stays
-  * readable for as long as something refers to it, with no database transaction held open between
-  * two reads.
-  *
-  * Every change makes a new object, and a version never changes what it reads as.
+/** One immutable version of an entity's rows, read from the entity's table. While something holds a
+  * version it reads the same, and it keeps in memory at most one row for each ref that differs from
+  * the table.
   */
 private[marcel] final class TableRows private (
-    table: EntityTableReader,
-    @volatile private var place: TableRows.Place,
-    val isCommitted: Boolean
+    private val source: TableRows.Source,
+    initial: TableRows.Place
 ) extends AbstractMap[Ref, EntityInstance]
     with IndexedRows:
   import TableRows.*
 
-  @tailrec def get(ref: Ref): Option[EntityInstance] =
-    nearestTo(ref) match
-      case Right(row) => row
-      case Left((rows, rowsPlace)) =>
-        val stored = table.find(ref)
-        // The table may have moved on before it was read.
-        if rows.place eq rowsPlace then stored else get(ref)
+  private val link = Link(this, source.unheld, initial)
 
-  /** The row, when a version holds it, or else the version whose table row answers. */
-  @tailrec private def nearestTo(ref: Ref): Either[(TableRows, Place), Option[EntityInstance]] =
-    val current = place
-    current.changes.get(ref) match
-      case Some(row) => Right(row)
-      case None =>
-        current match
-          case Place.Beside(neighbor, _) => neighbor.nearestTo(ref)
-          case Place.InTable | Place.Moving(_) => Left((this, current))
+  // Memos: a race computes them twice, and a lock here could stall a read.
+  @volatile private var countedSize = Option.empty[Int]
+  @volatile private var decodedRows =
+    Map.empty[EntityDef[?], WeakReference[List[EntityRecord[?]]]]
+
+  def get(ref: Ref): Option[EntityInstance] = link.find(ref, source.table)
 
   override def contains(ref: Ref): Boolean = get(ref).isDefined
 
-  def updated[V >: EntityInstance](ref: Ref, instance: V): Map[Ref, V] =
-    changedBy(ref, Some(instance.asInstanceOf[EntityInstance]))
+  def updated[V >: EntityInstance](ref: Ref, instance: V): Map[Ref, V] = instance match
+    case EntityRow(row) => changedBy(ref, Some(row))
+    case other => HashMap.from[Ref, V](this).updated(ref, other)
+
+  // The inherited one copies every row into a plain map.
+  override def concat[V >: EntityInstance](suffix: IterableOnce[(Ref, V)]): Map[Ref, V] =
+    suffix.iterator.foldLeft[Map[Ref, V]](this)(_ + _)
 
   def removed(ref: Ref): Map[Ref, EntityInstance] =
     if contains(ref) then changedBy(ref, None) else this
 
   private def changedBy(ref: Ref, row: Option[EntityInstance]): TableRows =
-    place match
-      case Place.Beside(neighbor, changes) if !isCommitted =>
-        version(Place.Beside(neighbor, changes.updated(ref, row)), isCommitted = false)
-      case _ => version(Place.Beside(this, Map(ref -> row)), isCommitted = false)
+    val place = link.place match
+      case Place.Ahead(base, changes, false) =>
+        Place.Ahead(base, changes.updated(ref, row), isCommitted = false)
+      case _ => Place.Ahead(this, HashMap(ref -> row), isCommitted = false)
+    TableRows(source, place)
 
-  private def version(place: Place, isCommitted: Boolean): TableRows =
-    TableRows(table, place, isCommitted)
+  def isCommitted: Boolean = link.place match
+    case Place.Ahead(_, _, isCommitted) => isCommitted
+    case Place.InTable | Place.Moving(_) | Place.Behind(_, _) => true
 
   /** The same rows, for a committed state: later changes make their own version beside it. */
-  def committed: TableRows = if isCommitted then this else version(place, isCommitted = true)
+  def committed: TableRows = link.place match
+    case Place.Ahead(base, changes, false) =>
+      TableRows(source, Place.Ahead(base, changes, isCommitted = true))
+    case _ => this
 
-  /** The rows in ref order, read a page at a time. */
   def iterator: Iterator[(Ref, EntityInstance)] = pages(_.page(_, _))(identity)
 
   override def keysIterator: Iterator[Ref] = pages(_.refPage(_, _))(_ => ()).map(_._1)
@@ -96,10 +92,13 @@ private[marcel] final class TableRows private (
 
   override def isEmpty: Boolean = size == 0
 
-  override lazy val size: Int =
-    inTable { (snapshot, changes) =>
+  override def size: Int = countedSize.getOrElse {
+    val counted = inTable { (snapshot, changes) =>
       snapshot.count + changes.iterator.map((ref, row) => row.size - snapshot.find(ref).size).sum
     }
+    countedSize = Some(counted)
+    counted
+  }
 
   override def knownSize: Int = -1
 
@@ -107,11 +106,9 @@ private[marcel] final class TableRows private (
     selected(_.meeting(condition))(_ => true)
 
   def referencing(field: String, target: Ref): List[(Ref, EntityInstance)] =
-    if !table.isReference(field) then Nil
-    else
-      selected(_.referencing(field, target))(
-        _.get(field).flatMap(_.asString).contains(target.value)
-      )
+    selected(_.referencing(field, target))(
+      _.get(field).flatMap(_.asString).contains(target.value)
+    )
 
   def holding(key: UniqueKey, values: List[Json]): List[(Ref, EntityInstance)] =
     selected(_.holding(key, values))(_ => true)
@@ -124,73 +121,163 @@ private[marcel] final class TableRows private (
         changes.collect { case (ref, Some(row)) if isChangedRowSelected(row) => ref -> row }
     }
 
-  /** Runs `read` on one snapshot of the table, with the changes that turn it into this version. */
+  def decoded[A](definition: EntityDef[A])(
+      decode: => List[EntityRecord[A]]
+  ): List[EntityRecord[A]] =
+    decodedRows.get(definition).flatMap(rows => Option(rows.get)) match
+      // The definition in the key fixes the type of the rows.
+      case Some(rows) => rows.asInstanceOf[List[EntityRecord[A]]]
+      case None =>
+        val rows = decode
+        if rows.sizeIs <= MaxDecodedRowsKept then
+          decodedRows = decodedRows.updated(definition, WeakReference(rows))
+        rows
+
+  def isReference(field: String): Boolean = source.table.isReference(field)
+
   @tailrec private def inTable[A](read: (EntityTableReader.Snapshot, Changes) => A): A =
-    val (rows, rowsPlace, changes) = distance(Map.empty)
-    // A move marks its version before it writes, so a snapshot taken here precedes a later one.
-    val found =
-      table.inSnapshot(snapshot => Option.when(rows.place eq rowsPlace)(read(snapshot, changes)))
+    val (nearest, place, changes) = link.distance(HashMap.empty)
+    // A move changes the place before it writes, so this snapshot precedes it.
+    val found = source.table.inSnapshot(snapshot =>
+      Option.when(nearest.place eq place)(read(snapshot, changes))
+    )
     found match
       case Some(result) => result
       case None => inTable(read)
 
-  /** The nearest version the table can answer for, and the changes from it to this one. */
-  @tailrec private def distance(nearer: Changes): (TableRows, Place, Changes) =
-    val current = place
-    val changes = if nearer.isEmpty then current.changes else current.changes ++ nearer
-    current match
-      case Place.Beside(neighbor, _) => neighbor.distance(changes)
-      case Place.InTable | Place.Moving(_) => (this, current, changes)
-
-  /** Whether the table still has to be moved to this version. */
-  def isAhead: Boolean = place match
-    case Place.Beside(_, _) => true
-    case Place.InTable | Place.Moving(_) => false
+  def isAhead: Boolean = link.place match
+    case Place.Ahead(_, _, _) => true
+    case Place.InTable | Place.Moving(_) | Place.Behind(_, _) => false
 
   /** Marks the start of the write that makes the table hold this version, and returns the rows to
-    * write. Every version reads the same before the write, after it, and when it fails.
+    * write. Every version reads the same before the write, after it, and when it fails. Only the
+    * one writer of the table may call it.
     */
-  def startMove(): Changes = place match
-    case Place.Beside(previous, changes) if previous.place == Place.InTable =>
-      val undone = changes.keysIterator.map(ref => ref -> previous.get(ref)).toMap
-      place = Place.Moving(changes)
-      previous.place = Place.Beside(this, undone)
-      changes
-    case _ =>
-      throw IllegalStateException(s"${table.name} does not hold the version before this one")
+  def startMove(): Changes =
+    source.dropUnheld()
+    link.place match
+      case Place.Ahead(base, changes, true) if base.link.place eq Place.InTable =>
+        val undone = changes.map((ref, _) => ref -> base.get(ref))
+        link.place = Place.Moving(changes)
+        link.older = Some(base.link)
+        base.link.place = Place.Behind(link, undone)
+        changes
+      case _ =>
+        throw IllegalStateException(s"${source.table.name} does not hold the version before this")
 
   /** Call once the write that [[startMove]] announced is committed. */
-  def finishMove(): Unit = place = Place.InTable
+  def finishMove(): Unit = link.place = Place.InTable
+
+  /** How many rows in memory a read of this version may go through. */
+  def heldRowCount: Int = link.heldRowCount(0)
 
 private[marcel] object TableRows:
-  type Changes = Map[Ref, Option[EntityInstance]]
+  type Changes = HashMap[Ref, Option[EntityInstance]]
 
   private val RowsPerPage = 500
+
+  // Decoded rows of a large table would take the memory the table saves.
+  private val MaxDecodedRowsKept = 1_000
 
   // SQLite orders text by its UTF-8 bytes.
   private val refOrder: Ordering[Ref] = (left, right) =>
     Arrays.compareUnsigned(left.value.getBytes(UTF_8), right.value.getBytes(UTF_8))
+
+  private object EntityRow:
+    def unapply(value: Any): Option[EntityInstance] = value match
+      case fields: Map[?, ?] if fields.forall {
+            case (_: String, _: Json) => true
+            case _ => false
+          } =>
+        Some(fields.asInstanceOf[EntityInstance])
+      case _ => None
 
   private enum Place:
     case InTable
 
     /** The table may or may not hold `written` already. */
     case Moving(written: Changes)
-    case Beside(neighbor: TableRows, difference: Changes)
+
+    /** The table has yet to reach `base`, which this keeps held, or this version after it. */
+    case Ahead(base: TableRows, difference: Changes, isCommitted: Boolean)
+
+    /** The table moved on to `newer`; `undone` has the rows that this changed, as they were. */
+    case Behind(newer: Link, undone: Changes)
 
     def changes: Changes = this match
-      case InTable => Map.empty
+      case InTable => HashMap.empty
       case Moving(written) => written
-      case Beside(_, difference) => difference
+      case Ahead(_, difference, _) => difference
+      case Behind(_, undone) => undone
 
-  /** The rows the table holds now. */
-  def stored(table: EntityTableReader): TableRows =
-    TableRows(table, Place.InTable, isCommitted = true)
+    def neighbor: Option[Link] = this match
+      case InTable | Moving(_) => None
+      case Ahead(base, _, _) => Some(base.link)
+      case Behind(newer, _) => Some(newer)
+
+  /** What a [[TableRows]] reads through. Once the table moves on, it stays reachable from newer
+    * ones until its [[TableRows]] is collected and the writer takes it out.
+    */
+  private final class Link(rows: TableRows, unheld: ReferenceQueue[TableRows], initial: Place)
+      extends WeakReference[TableRows](rows, unheld):
+    // The table's writer replaces it with a place that reads the same.
+    @volatile var place: Place = initial
+
+    // Only the table's writer uses it.
+    var older: Option[Link] = None
+
+    @tailrec def find(ref: Ref, table: EntityTableReader): Option[EntityInstance] =
+      nearestTo(ref) match
+        case Right(row) => row
+        case Left((nearest, nearestPlace)) =>
+          val stored = table.find(ref)
+          // The table may have moved on before it was read.
+          if nearest.place eq nearestPlace then stored else find(ref, table)
+
+    @tailrec private def nearestTo(
+        ref: Ref
+    ): Either[(Link, Place), Option[EntityInstance]] =
+      val current = place
+      (current.changes.get(ref), current.neighbor) match
+        case (Some(row), _) => Right(row)
+        case (None, Some(neighbor)) => neighbor.nearestTo(ref)
+        case (None, None) => Left((this, current))
+
+    @tailrec def distance(nearer: Changes): (Link, Place, Changes) =
+      val current = place
+      val changes = current.changes ++ nearer
+      current.neighbor match
+        case Some(neighbor) => neighbor.distance(changes)
+        case None => (this, current, changes)
+
+    @tailrec def heldRowCount(nearer: Int): Int =
+      val current = place
+      val count = nearer + current.changes.size
+      current.neighbor match
+        case Some(neighbor) => neighbor.heldRowCount(count)
+        case None => count
+
+    /** A read that already reached this version still finds the way from it to the table. */
+    def leaveChain(): Unit = place match
+      case Place.Behind(newer, undone) =>
+        older.foreach(link => link.place = Place.Behind(newer, undone ++ link.place.changes))
+        newer.older = older
+        older = None
+      case Place.InTable | Place.Moving(_) | Place.Ahead(_, _, _) => ()
+
+  private final class Source(val table: EntityTableReader):
+    val unheld: ReferenceQueue[TableRows] = ReferenceQueue()
+
+    def dropUnheld(): Unit =
+      Iterator.continually(unheld.poll()).takeWhile(_ != null).foreach {
+        case link: Link => link.leaveChain()
+        case other => throw IllegalStateException(s"$other is no version of ${table.name}")
+      }
+
+  def stored(table: EntityTableReader): TableRows = TableRows(Source(table), Place.InTable)
 
   /** A committed version of an entity whose table is still empty. */
   def first(table: EntityTableReader, rows: Map[Ref, EntityInstance]): TableRows =
-    TableRows(
-      table,
-      Place.Beside(stored(table), rows.view.mapValues(Some(_)).toMap),
-      isCommitted = true
-    )
+    val base = stored(table)
+    val changes = HashMap.from(rows.view.mapValues(Some(_)))
+    TableRows(base.source, Place.Ahead(base, changes, isCommitted = true))

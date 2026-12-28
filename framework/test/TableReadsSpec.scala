@@ -6,7 +6,9 @@ import cats.effect.IO
 import munit.CatsEffectSuite
 
 import java.sql.{Connection, DriverManager}
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.atomic.AtomicInteger
+import scala.concurrent.duration.*
 
 class TableReadsSpec extends CatsEffectSuite:
   private def numberIn(connection: Connection): Int =
@@ -52,27 +54,52 @@ class TableReadsSpec extends CatsEffectSuite:
       assertEquals(error.getMessage, "the runtime of these rows is closed")
     }
 
-  test("switched reads fail before the first swap and after a failed one"):
+  test("switched reads go through what each change left open, also when it failed"):
     val reads = TableReads.Switched()
-    def attempt = IO.blocking(reads.read(_ => 0)).attempt.map(_.toOption)
+    val change = IO.raiseError[Unit](RuntimeException("failed"))
+    val nothing = IO.raiseError[TableReads](RuntimeException("no file"))
+    def attempt = IO.blocking(reads.read(_ => 0)).attempt.map(_.left.map(_.getCause.getMessage))
     for
       before <- attempt
-      _ <- reads.replaceWith(IO.pure(answering(1)))
-      swapped <- attempt
-      _ <- reads.replaceWith(IO.raiseError(RuntimeException("failed"))).attempt
+      _ <- reads.during(IO.unit)(IO.pure(answering(1)))
+      changed <- attempt
+      failure <- reads.during(change)(IO.pure(answering(2))).attempt
       failed <- attempt
-    yield assertEquals(List(before, swapped, failed), List(None, Some(1), None))
+      _ <- reads.during(change)(nothing).attempt
+      closed <- attempt
+    yield
+      assertEquals(failure.left.map(_.getMessage), Left("failed"))
+      assertEquals(
+        List(before, changed, failed, closed),
+        List(Left("the event store is not open"), Right(1), Right(2), Left("no file"))
+      )
 
-  test("a read that starts during a swap waits for it"):
+  test("a read that starts during a change waits for it"):
     val reads = TableReads.Switched()
     for
-      _ <- reads.replaceWith(IO.pure(answering(1)))
+      _ <- reads.during(IO.unit)(IO.pure(answering(1)))
       started <- IO.deferred[Unit]
       finish <- IO.deferred[Unit]
-      swap <- reads.replaceWith(started.complete(()) *> finish.get.as(answering(2))).start
+      swap <- reads
+        .during(started.complete(()) *> finish.get)(IO.pure(answering(2)))
+        .start
       _ <- started.get
       read <- IO.blocking(reads.read(_ => 0)).start
       _ <- finish.complete(())
       _ <- swap.joinWithNever
       answer <- read.joinWithNever
     yield assertEquals(answer, 2)
+
+  test("queries on every compute thread leave threads for other work"):
+    val reads = TableReads.Switched()
+    val finish = CountDownLatch(1)
+    val waiting = new TableReads:
+      def read[A](select: Connection => A): A =
+        finish.await()
+        1.asInstanceOf[A]
+    for
+      _ <- reads.during(IO.unit)(IO.pure(waiting))
+      queries <- IO(reads.read(_ => 0)).parReplicateA(64).start
+      _ <- IO.sleep(200.millis) *> IO(finish.countDown())
+      answers <- queries.joinWithNever.timeout(20.seconds)
+    yield assertEquals(answers.distinct, List(1))

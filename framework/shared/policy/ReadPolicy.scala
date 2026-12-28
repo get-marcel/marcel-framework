@@ -19,9 +19,9 @@ import marcel.macros.ReadRulesMacro
 import marcel.read.{
   CommittedState,
   EntityChange,
+  EntityRows,
   HasHistory,
   HistoryEntry,
-  IndexedRows,
   SliceOne,
   TypedDb
 }
@@ -107,14 +107,7 @@ final class DependencyHop[X] private[marcel] (
       before: RawDb,
       after: RawDb
   ): Set[Ref] =
-    DependencyPath.matchingRefs(
-      targetRefs,
-      before.getOrElse(source.name, Map.empty),
-      after.getOrElse(source.name, Map.empty),
-      source.decoder,
-      field.filter(source.isReference),
-      refsOf
-    )
+    DependencyPath.refsPointingAt(targetRefs, before, after, source, field, refsOf)
 
 /** A (possibly multi-hop) invalidation edge: "rows of the rule's entity whose visibility may change
   * when rows of `target` change". Single-hop (`task.projectId -> project`) is the common case;
@@ -123,8 +116,7 @@ final class DependencyHop[X] private[marcel] (
   * over-approximates (it scans before ∪ after rows of each intermediate entity), which is safe:
   * candidates are fully re-evaluated by the rule afterwards.
   *
-  * `headField` names the one field `headRefsOf` reads, when it is known: its index then finds the
-  * rows.
+  * `headField` names the one field `headRefsOf` reads, when it is known.
   */
 final class DependencyPath[A] private[marcel] (
     private[marcel] val headField: Option[String],
@@ -151,34 +143,45 @@ final class DependencyPath[A] private[marcel] (
         hop.affectedSourceRefs(refs, before, after)
       }
       // …then the head hop lands on the rule's own entity.
-      DependencyPath.matchingRefs(
-        headTargetRefs,
-        before.getOrElse(source.name, Map.empty),
-        after.getOrElse(source.name, Map.empty),
-        source.decoder,
-        headField.filter(source.isReference),
-        headRefsOf
-      )
+      DependencyPath.refsPointingAt(headTargetRefs, before, after, source, headField, headRefsOf)
 
 object DependencyPath:
   /** Single-hop path: the rule's entity holds a ref field pointing straight at `targetName`. */
   def direct[A](targetName: EntityName, refsOf: A => Iterable[Ref]): DependencyPath[A] =
     new DependencyPath(None, refsOf, targetName, Nil)
 
+  /** The refs of `source` rows, before or after, that point at one of `targetRefs`. */
+  private[marcel] def refsPointingAt[X](
+      targetRefs: Set[Ref],
+      before: RawDb,
+      after: RawDb,
+      source: EntityDef[X],
+      field: Option[String],
+      refsOf: X => Iterable[Ref]
+  ): Set[Ref] =
+    matchingRefs(
+      targetRefs,
+      before.getOrElse(source.name, Map.empty[Ref, EntityInstance]),
+      after.getOrElse(source.name, Map.empty[Ref, EntityInstance]),
+      source.decoder,
+      field.filter(source.isReference),
+      refsOf
+    )
+
+  /** `referenceField` names the one field `refsOf` reads, when it is a known reference. */
   private[marcel] def matchingRefs[X](
       targetRefs: Set[Ref],
       beforeRows: Map[Ref, EntityInstance],
       afterRows: Map[Ref, EntityInstance],
       decoder: io.circe.Decoder[X],
-      field: Option[String],
+      referenceField: Option[String],
       refsOf: X => Iterable[Ref]
   ): Set[Ref] =
     def pointsAtTarget(row: EntityInstance): Boolean =
       decoder.decodeJson(Json.fromFields(row)).exists(refsOf(_).exists(targetRefs.contains))
-    def matching(rows: Map[Ref, EntityInstance]): Set[Ref] = (field, rows) match
-      case (Some(name), indexed: IndexedRows) =>
-        targetRefs.flatMap(target => indexed.referencing(name, target).map(_._1))
-      case _ => rows.iterator.collect { case (ref, row) if pointsAtTarget(row) => ref }.toSet
+    def matching(rows: Map[Ref, EntityInstance]): Set[Ref] = referenceField match
+      case Some(field) => EntityRows.referencing(rows, field, targetRefs).map(_._1).toSet
+      case None => rows.iterator.collect { case (ref, row) if pointsAtTarget(row) => ref }.toSet
     if targetRefs.isEmpty then Set.empty
     else
       val kept = matching(afterRows)

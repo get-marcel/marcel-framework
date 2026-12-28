@@ -60,6 +60,13 @@ class QueriesAndLensSpec extends FunSuite:
     assertEquals(db.count(ghostDef)(), 0)
   }
 
+  test("EntityView.count: with a filter / without one") {
+    val typed = TypedDb.detached[Any](db)
+    assertEquals(typed.view(using userDef).count, 3, "all decodable rows")
+    assertEquals(typed.view(using userDef).count(_.age >= 30), 2)
+    assertEquals(typed.view(using ghostDef).count, 0)
+  }
+
   test("Map.as[A]: decode an event-data shape into a case class") {
     val data: Map[String, Json] = Map(
       "name" -> Json.fromString("Z"),

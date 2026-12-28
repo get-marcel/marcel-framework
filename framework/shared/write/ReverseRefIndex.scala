@@ -82,7 +82,6 @@ private[marcel] object ReverseRefIndex:
         f -> byTarget.iterator.map { case (t, refs) => t -> refs.toList }.toMap
       }.toMap
 
-  /** Test-only escape hatch: drop all memoized indexes and reset the build counter. */
   private[marcel] def clear(): Unit =
     cache.clear()
     builds = 0

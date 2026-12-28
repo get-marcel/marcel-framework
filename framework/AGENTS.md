@@ -236,7 +236,7 @@ Application state has one canonical logical source: the append-only event histor
   reads its table and holds in memory only what differs from it. `StoredEntities` picks these
   entities; framework and `@ephemeral` ones stay in memory. A version reads the same for as long as
   something holds it, but only while its runtime is open. Visiting every row reads the whole table:
-  look rows up by ref, or through `IndexedRows`.
+  look rows up by ref, or through `EntityRows`, which alone decides between an index and a scan.
 
 - **Stored uploads:** an upload under `marcel-uploads/` is referenced only while an entity's
   `FieldDef.File` field in current state holds its key; nothing else protects it. Once a day by the

@@ -104,7 +104,6 @@ trait EventStore:
   /** The tables of current state kept in this store's file, beside the log. */
   private[marcel] def entityTables(tables: EntityTables): EntityTableRepo
 
-  /** Read connections for those tables. */
   private[marcel] def tableReads: TableReads
 
 /** The store's log for positioned dbs. Blocks the calling thread. */
@@ -462,15 +461,13 @@ object EventStore:
     val conn = DriverManager.getConnection(s"jdbc:sqlite:$path")
     val st = conn.createStatement()
     try
-      // WAL is persistent (stored in the db header) but setting it is idempotent and makes
-      // each connection independent of which one arrived first. busy_timeout covers the brief
-      // writer/writer contention windows (e.g. a test helper appending while a runtime holds
-      // its own store open).
+      // Set by each connection, so that none depends on which one opened first.
       st.execute("PRAGMA journal_mode=WAL")
+      // A test helper may append while a runtime holds its own store open.
       st.execute("PRAGMA busy_timeout=5000")
       if readOnly then st.execute("PRAGMA query_only=ON")
       else
-        // FULL fsyncs the WAL on every commit — the fsync-per-txn durability principle.
+        // Each acknowledged transaction must survive a crash.
         st.execute("PRAGMA synchronous=FULL")
     finally st.close()
     conn

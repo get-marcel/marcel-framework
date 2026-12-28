@@ -110,7 +110,7 @@ class MigrationIntegritySpec extends CatsEffectSuite:
       _ <- Runtime.create(opts(logPath, List(FirstMigration))).use(_.state)
       finalDb <- Runtime
         .create(opts(logPath, List(FirstMigration, SecondMigration)))
-        .use(_.state)
+        .use(_.state.map(rowsInMemory))
     yield
       val applied = finalDb
         .get(MarcelEntity.of[MigrationRecord].name)

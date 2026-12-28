@@ -556,6 +556,16 @@ class RowQuerySpec extends FunSuite:
     assert(!query.sql.contains("OR 1=1"), query.sql)
     assertEquals(query.parameters, List(StoredScalar.Text("x' OR 1=1 --")))
 
+  database.test("a filter may join thousands of conditions"): connection =>
+    val ids = (1 to 4_000).map(index => s"other-$index") :+ "task-loose"
+    val oneOf: RowFilter[Task] = task => ids.map(id => task.id.value == id).reduce(_ || _)
+    val noneOf: RowFilter[Task] = task => ids.map(id => task.id.value != id).reduceRight(_ && _)
+    val (loose, others) = rows.partition(_.id.value == "task-loose")
+    assertEquals(selected(connection, oneOf), loose.map(_.id.value))
+    assertEquals(rows.filter(RowFilter.condition(oneOf).isMet), loose)
+    assertEquals(selected(connection, noneOf).toSet, others.map(_.id.value).toSet)
+    assertEquals(rows.filter(RowFilter.condition(noneOf).isMet), others)
+
   test("a filter of another entity does not compile"):
     val errors = typeCheckErrors("RowFilter.condition[Task]((_.isActive): RowFilter[User])")
     assertEquals(errors.size, 1, errors.map(_.message))

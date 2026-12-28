@@ -1,17 +1,19 @@
 package marcel.runtime.db
 
 import marcel.core.*
+import marcel.read.EntityRows
 
 /** The entities whose rows are read from their tables instead of being held in memory: the app's
-  * own. The framework's rows stay in memory, because its workers go through all of them.
+  * own.
   */
 private[marcel] final class StoredEntities(tables: EntityTables, reads: TableReads):
   private val readers = tables.tables
     .filterNot(_.isSystem)
     .map(table => table.entity -> EntityTableReader(table, reads))
 
-  /** `rows`, which the tables hold, without the copy in memory. */
+  /** `rows`, which the tables hold, without the copy in memory and what was computed from it. */
   def readFromTables(rows: RawDb): RawDb =
+    EntityRows.forgetRowsInMemory()
     readers.foldLeft(rows) { case (kept, (entity, reader)) =>
       if kept.contains(entity) then kept.updated(entity, TableRows.stored(reader)) else kept
     }

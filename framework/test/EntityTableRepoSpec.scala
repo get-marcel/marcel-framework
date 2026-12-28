@@ -19,6 +19,7 @@ import marcel.write.Projection
 import cats.effect.{Deferred, IO}
 import cats.syntax.all.*
 import io.circe.Json
+import io.circe.parser.parse
 import io.circe.syntax.*
 import munit.CatsEffectSuite
 
@@ -248,6 +249,24 @@ class EntityTableRepoSpec extends CatsEffectSuite:
       )
     )
 
+  test("a unique value has one text for equal JSON, and others for the rest"):
+    def text(json: String) = EntityTable.uniqueValue(List(parse(json).fold(throw _, identity)))
+    val equal = List(
+      List("1", "1.0", "1e0", "10e-1"),
+      List("0", "0.0"),
+      List("-0.0", "-0"),
+      List("1.5", "15e-1", "1.50"),
+      List("""{"a":1,"b":[2,{"c":3,"d":4}]}""", """{"b":[2.0,{"d":4,"c":3.0}],"a":1.0}"""),
+      List(""""1"""", """"\u0031""""),
+      List("9007199254740993"),
+      List("9007199254740992"),
+      List("[1,2]"),
+      List("[2,1]")
+    )
+    assertEquals(equal.map(_.map(text).distinct.size), equal.map(_ => 1))
+    assertEquals(equal.map(group => text(group.head)).distinct.size, equal.size)
+    equal.foreach(group => assertEquals(group.map(parse(_)).distinct.size, 1, clue(group)))
+
   test("names that differ only in letter case are refused at boot"):
     def raw(name: String, fields: String*): EntityDef[?] =
       EntityDef[Json](
@@ -422,10 +441,15 @@ class EntityTableRepoSpec extends CatsEffectSuite:
             IO.blocking(execute(path, refuseRooms)) *>
             runtime.append(newRoom(Some("second"))).attempt.replicateA(2)
         )
-        .attempt
       _ <- Runtime.create(options(path)).use_
     yield
-      assert(attempts.fold(_ => true, _.forall(_.isLeft)), attempts)
+      def refusals(error: Throwable): List[String] =
+        Iterator.iterate(error)(_.getCause).takeWhile(_ != null).map(_.getMessage).toList
+      attempts match
+        case List(Left(first), Left(next: Runtime.WritePoisonedException)) =>
+          assert(refusals(first).exists(_.contains("refused")), first)
+          assert(refusals(next).exists(_.contains("refused")), next)
+        case other => fail(s"expected two refused writes, got $other")
       assertEquals(
         query(path, "SELECT note FROM entity_room ORDER BY note"),
         List(List[Any]("first"), List[Any]("second"))

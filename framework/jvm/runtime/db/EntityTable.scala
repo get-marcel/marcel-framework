@@ -4,15 +4,12 @@ import marcel.core.*
 import marcel.entity.Uniqueness
 import marcel.read.{StoredScalar, decodeInstance}
 
-import io.circe.{Encoder, Json}
+import io.circe.numbers.BiggerDecimal
+import io.circe.{Encoder, Json, JsonNumber}
 
 /** The table of one entity, with a column per field. A column holds the encoded form of the decoded
   * value: a stored `"09:00"` that reads as a `LocalTime` is `"09:00:00"`, an absent field is NULL
   * and a Boolean is 1 or 0. A `FieldDef.Json` field holds its JSON as the log has it.
-  *
-  * Those columns answer conditions. The row itself is read from `InstanceColumn`, which holds it as
-  * the log projects it. Each unique key also has a column with its values as [[UniqueKey]] compares
-  * them.
   */
 private[marcel] final class EntityTable(definition: EntityDef[?]):
   import EntityTable.*
@@ -83,9 +80,6 @@ private[marcel] final class EntityTable(definition: EntityDef[?]):
       }
       .mkString(s"CREATE TABLE ${quoted(name)} (", ", ", ")")
 
-  /** One index for each unique key, its compared values, reference, enum and date of the entity
-    * except `updatedAt`, unless another index starts with the same columns.
-    */
   val createIndexes: List[String] =
     val uniqueKeys = definition.uniqueness.map(_.fields)
     val singleFieldKeys = fields.collect {
@@ -123,10 +117,23 @@ private[marcel] object EntityTable:
   private val UndeclaredRef = "_ref"
   private val UniqueColumnPrefix = "_unique_"
 
-  /** Holds the whole row as a JSON object. */
   val InstanceColumn = "_row"
 
-  def uniqueValue(values: List[Json]): String = Json.fromValues(values).noSpaces
+  /** The same text for values that are equal as [[Json]], and another text for any others. */
+  def uniqueValue(values: List[Json]): String =
+    Json.fromValues(values.map(withPlainNumbers)).noSpacesSortKeys
+
+  // `1` and `1.0` are equal numbers, each kept as it was written.
+  private def withPlainNumbers(value: Json): Json =
+    value
+      .mapNumber(number =>
+        BiggerDecimal
+          .parseBiggerDecimal(number.toString)
+          .flatMap(decimal => JsonNumber.fromString(decimal.toString))
+          .getOrElse(number)
+      )
+      .mapArray(_.map(withPlainNumbers))
+      .mapObject(_.mapValues(withPlainNumbers))
 
   def nameOf(entity: EntityName): String = s"$NamePrefix${entity.value}"
 

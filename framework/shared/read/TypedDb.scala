@@ -49,9 +49,7 @@ final class EntityView[A] @publicInBinary private[marcel] (
   def where(filter: RowFilter[A]): List[A] =
     db.meeting(ed, RowFilter.condition(filter)).map(_.value)
 
-  def count: Int = db.getOrElse(ed.name, Map.empty) match
-    case indexed: IndexedRows => indexed.size
-    case _ => db.all(ed).size
+  def count: Int = EntityRows.count(ed, db.rowsOf(ed))
 
   /** How many instances satisfy `filter`, a condition as in [[where]]. */
   def count(filter: RowFilter[A]): Int = where(filter).size
@@ -121,9 +119,7 @@ final class EntityView[A] @publicInBinary private[marcel] (
     where(filter).headOption.toRight(OperationError.Form(code, reason))
 
   /** Reverse-ref lookup: every instance of this entity whose ref field `selector` points at
-    * `target`, with the rows and the order of `where(_.xId == target)`. It visits only the rows it
-    * returns: through the field's index on the server, and through [[marcel.write.ReverseRefIndex]]
-    * for rows held in memory.
+    * `target`, with the rows and the order of `where(_.xId == target)`.
     *
     * The selector is a direct field access (`_.chatId`) lifted to the literal field name at compile
     * time; it typechecks that the field belongs to this entity and that its ref target matches the

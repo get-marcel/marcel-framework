@@ -180,11 +180,14 @@ private[marcel] object EntityTableRepo:
       keys.groupBy(_.entity).foreach { (entity, changed) =>
         tables.tableOf(entity).foreach { table =>
           val rows = rowsOf(state, table)
-          writeChanges(table, changed.map(key => key.ref -> rows.get(key.ref)).toMap)
+          writeChanges(table, changed.map(key => key.ref -> rows.get(key.ref)))
         }
       }
 
-    private def writeChanges(table: EntityTable, changes: TableRows.Changes): Unit =
+    private def writeChanges(
+        table: EntityTable,
+        changes: Iterable[(Ref, Option[EntityInstance])]
+    ): Unit =
       upsert(table, changes.collect { case (ref, Some(row)) => ref -> row })
       delete(table, changes.collect { case (ref, None) => ref })
 
