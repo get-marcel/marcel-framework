@@ -13,26 +13,39 @@ import scala.util.Try
   * decode.
   */
 private[marcel] object EntityRows:
+  /** The `rows` that `isReadable` lets through. Each row keeps the verdict of its first check. */
+  def settling(rows: Map[Ref, EntityInstance])(
+      isReadable: EntityInstance => Boolean
+  ): Map[Ref, EntityInstance] = rows match
+    case indexed: IndexedRows => SettledIndexedRows(indexed, isReadable)
+    case _ => rows.filter((_, row) => isReadable(row))
+
+  // Settled rows in memory answer faster than the index they came from.
+  private def current(rows: Map[Ref, EntityInstance]): Map[Ref, EntityInstance] = rows match
+    case settling: SettledIndexedRows => settling.settled.getOrElse(settling)
+    case _ => rows
+
   def all[A](definition: EntityDef[A], rows: Map[Ref, EntityInstance]): List[EntityRecord[A]] =
-    rows match
+    current(rows) match
       case indexed: IndexedRows => indexed.decoded(definition)(decodeSorted(definition, indexed))
-      case _ =>
-        DecodedAllCache.getOrCompute(definition.name, definition, rows)(
-          decodeSorted(definition, rows)
+      case inMemory =>
+        DecodedAllCache.getOrCompute(definition.name, definition, inMemory)(
+          decodeSorted(definition, inMemory)
         )
 
-  def count(definition: EntityDef[?], rows: Map[Ref, EntityInstance]): Int = rows match
-    case indexed: IndexedRows => indexed.decodedCount
-    case _ => all(definition, rows).size
+  def count(definition: EntityDef[?], rows: Map[Ref, EntityInstance]): Int =
+    current(rows) match
+      case indexed: IndexedRows => indexed.decodedCount
+      case inMemory => all(definition, inMemory).size
 
   def meeting[A](
       definition: EntityDef[A],
       rows: Map[Ref, EntityInstance],
       condition: RowCondition[A]
   ): List[EntityRecord[A]] =
-    val candidates = rows match
+    val candidates = current(rows) match
       case indexed: IndexedRows => decodeSorted(definition, indexed.candidates(condition))
-      case _ => all(definition, rows)
+      case inMemory => all(definition, inMemory)
     candidates.filter(record => condition.isMet(record.value))
 
   /** The records whose reference `field` points at `target`; none when it is no reference. */
@@ -41,28 +54,41 @@ private[marcel] object EntityRows:
       rows: Map[Ref, EntityInstance],
       field: String,
       target: Ref
-  ): List[EntityRecord[A]] = rows match
+  ): List[EntityRecord[A]] = current(rows) match
     case _ if !definition.isReference(field) => Nil
     case indexed: IndexedRows => decodeSorted(definition, indexed.referencing(field, target))
-    case _ =>
-      ReverseRefIndex.lookup(definition, rows, field, target) match
+    case inMemory =>
+      ReverseRefIndex.lookup(definition, inMemory, field, target) match
         case Nil => Nil
         case found =>
-          val byRef = DecodedByRefCache.getOrCompute(definition.name, definition, rows)(
-            all(definition, rows).iterator.map(record => record.ref -> record).toMap
+          val byRef = DecodedByRefCache.getOrCompute(definition.name, definition, inMemory)(
+            all(definition, inMemory).iterator.map(record => record.ref -> record).toMap
           )
           found.flatMap(byRef.get)
+
+  def newestFirst(rows: Map[Ref, EntityInstance]): Iterator[(Ref, EntityInstance)] =
+    val indexed = current(rows) match
+      case indexed: IndexedRows => indexed.newestFirst
+      case _ => None
+    indexed.getOrElse(
+      rows.toList
+        // Decoding a key costs more than comparing two, so decode one per row.
+        .map((ref, row) => (readCreatedAt(row), ref) -> (ref, row))
+        .sortBy(_._1)(using latestWindowOrder)
+        .iterator
+        .map(_._2)
+    )
 
   /** The rows that hold the text of one of `targets` in `field`. */
   def referencing(
       rows: Map[Ref, EntityInstance],
       field: String,
       targets: Set[Ref]
-  ): Iterable[(Ref, EntityInstance)] = rows match
+  ): Iterable[(Ref, EntityInstance)] = current(rows) match
     case indexed: IndexedRows if indexed.isReference(field) =>
       targets.toList.flatMap(indexed.referencing(field, _))
-    case _ =>
-      rows.view
+    case visited =>
+      visited.view
         .filter((_, row) => row.get(field).flatMap(_.asString).exists(id => targets(Ref(id))))
         .toList
 
@@ -73,17 +99,17 @@ private[marcel] object EntityRows:
       rows: Map[Ref, EntityInstance],
       key: UniqueKey,
       values: List[Json]
-  ): Iterable[(Ref, EntityInstance)] = rows match
+  ): Iterable[(Ref, EntityInstance)] = current(rows) match
     case indexed: IndexedRows => indexed.holding(key, values)
-    case _ => rows
+    case inMemory => inMemory
 
   def undecodable[A](
       definition: EntityDef[A],
       rows: Map[Ref, EntityInstance]
   ): List[(Ref, QueryDecodeFailure)] =
-    val suspects = rows match
+    val suspects = current(rows) match
       case indexed: IndexedRows => indexed.undecoded
-      case _ => rows
+      case inMemory => inMemory
     suspects.iterator.flatMap { (ref, row) =>
       encodedInstance(definition, row).left.toOption.map(ref -> _)
     }.toList

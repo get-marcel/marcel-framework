@@ -9,52 +9,69 @@ import marcel.sync.AuthorizedViewer
 private[marcel] final case class ViewerRows[+A] private[policy] (
     committed: RawDb,
     viewer: AuthorizedViewer[A]
-)(isReadable: (EntityName, EntityInstance) => Boolean):
-  def row(key: RowKey): Option[EntityInstance] =
-    committed.get(key.entity).flatMap(_.get(key.ref)).filter(isReadable(key.entity, _))
+)(newRowCheck: () => ViewerRows.RowCheck):
+  import ViewerRows.*
+
+  def row(key: RowKey): Option[EntityInstance] = reading.row(key)
 
   def contains(key: RowKey): Boolean = row(key).isDefined
 
   /** Whatever the entity of the row with this id. */
   def containsId(id: Ref): Boolean =
-    committed.keysIterator.exists(entity => contains(RowKey(entity, id)))
+    val rows = reading
+    committed.keysIterator.exists(entity => rows.row(RowKey(entity, id)).isDefined)
 
-  def matching(
-      entity: EntityName,
-      isWanted: EntityInstance => Boolean
-  ): Map[Ref, EntityInstance] =
-    committed
-      .getOrElse(entity, Map.empty)
-      .filter((_, row) => isWanted(row) && isReadable(entity, row))
+  /** The readable rows of `entity`, all in memory. */
+  def of(entity: EntityName): Map[Ref, EntityInstance] =
+    val isReadable = newRowCheck()
+    rowsOf(entity).filter((_, row) => isReadable(entity, row))
+
+  def refsOf(entity: EntityName): List[Ref] =
+    val isReadable = newRowCheck()
+    rowsOf(entity).iterator.collect { case (ref, row) if isReadable(entity, row) => ref }.toList
 
   def referencing(entity: EntityName, field: String, target: Ref): Map[Ref, EntityInstance] =
+    val isReadable = newRowCheck()
     EntityRows
-      .referencing(committed.getOrElse(entity, Map.empty[Ref, EntityInstance]), field, Set(target))
+      .referencing(rowsOf(entity), field, Set(target))
       .filter((_, row) => isReadable(entity, row))
       .toMap
 
-  /** The first `count` readable rows of `entity`, ordered by `sortKey`. */
-  def first[K](entity: EntityName, count: Int)(sortKey: (Ref, EntityInstance) => K)(using
-      Ordering[K]
-  ): List[(Ref, EntityInstance)] =
-    // Decoding a key costs more than comparing two, so decode one per row.
-    committed
-      .getOrElse(entity, Map.empty)
-      .toList
-      .map((ref, row) => (sortKey(ref, row), ref, row))
-      .sortBy((key, _, _) => key)
-      .iterator
-      .collect { case (_, ref, row) if isReadable(entity, row) => ref -> row }
+  /** The `count` newest readable rows of `entity`, newest first. */
+  def newest(entity: EntityName, count: Int): List[(Ref, EntityInstance)] =
+    val isReadable = newRowCheck()
+    EntityRows
+      .newestFirst(rowsOf(entity))
+      .filter((_, row) => isReadable(entity, row))
       .take(count)
       .toList
 
   def settled: SettledRows[A] =
-    val entities = committed.transform((entity, _) => Eval.later(matching(entity, _ => true)))
+    val entities = committed.transform((entity, rows) =>
+      Eval.later {
+        val isReadable = newRowCheck()
+        EntityRows.settling(rows)(isReadable(entity, _))
+      }
+    )
     SettledRows(RowsOnFirstRead(entities), viewer)
 
   def ofEntities(isWanted: EntityName => Boolean): DbRows =
     committed.keysIterator
       .filter(isWanted)
-      .map(entity => entity -> matching(entity, _ => true))
+      .map(entity => entity -> of(entity))
       .filter((_, rows) => rows.nonEmpty)
       .toMap
+
+  /** Not thread-safe; drop it after one pass. */
+  private[policy] def reading: Reading = Reading(committed, newRowCheck())
+
+  private def rowsOf(entity: EntityName): Map[Ref, EntityInstance] =
+    committed.getOrElse(entity, Map.empty)
+
+private[policy] object ViewerRows:
+  /** Whether a row may be read. It holds the `viaRef` verdicts of the rows it has checked. */
+  type RowCheck = (EntityName, EntityInstance) => Boolean
+
+  final class Reading(committed: RawDb, val isReadable: RowCheck):
+    def row(key: RowKey): Option[EntityInstance] =
+      committed.get(key.entity).flatMap(_.get(key.ref)).filter(isReadable(key.entity, _))

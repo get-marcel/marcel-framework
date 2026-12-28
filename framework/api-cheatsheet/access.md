@@ -100,6 +100,7 @@ final class DependencyPath[A] private[marcel] (...):
 object DependencyPath:
   def direct[A](targetName: EntityName, refsOf: A => Iterable[Ref]): DependencyPath[A]
 final class ReadRule[S, AuthContext, A] private[marcel] (...):
+  val access: AccessRule[S, AuthContext, A, Any]
   val allows: (A, AccessCtx[S, AuthContext]) => Boolean
   def and(other: ReadRule[S, AuthContext, A]): ReadRule[S, AuthContext, A]
   def or(other: ReadRule[S, AuthContext, A]): ReadRule[S, AuthContext, A]

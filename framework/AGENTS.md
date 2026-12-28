@@ -253,6 +253,13 @@ Application state has one canonical logical source: the append-only event histor
   entities; framework and `@ephemeral` ones stay in memory. A version reads the same for as long as
   something holds it, but only while its runtime is open. Visiting every row reads the whole table:
   look rows up by ref, or through `EntityRows`, which alone decides between an index and a scan.
+- **Newest rows:** the table of an `@unbounded` entity has an index by creation time, so `latest(n)`
+  reads rows from the newest on until it has `n` that the person may read. The fewer rows a person
+  may read, the more it goes through.
+- **Read rules over many rows:** one pass holds what a `viaRef` rule said of each target in its
+  `TargetVerdicts`, so rows that share a target read it once. Drop them after the pass: a session
+  that kept them would hold memory for each person. A public page checks a row when the page first
+  finds it, and only a page that reads all rows of an entity holds the readable ones in memory.
 - **Groups of an invariant:** a `count`, `sum` or `noOverlap` invariant has a `RowGrouping`, and the
   entity's table keeps the group of each row and what the row gives it until the row changes. So a
   grouping function depends on the row alone: no clock, no other row. A write reads the groups it

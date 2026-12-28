@@ -31,19 +31,3 @@ class EntityTimestampsSpec extends FunSuite:
 
     assert(EntityTimestamps.decode(instance).isLeft)
     intercept[IllegalStateException](EntityTimestamps.decodeOrThrow(instance))
-
-  test("decodes schema-specific created-at fields with the same malformed-value policy"):
-    val fieldName = "createdOn"
-
-    assertEquals(
-      EntityTimestamps.decodeCreatedAtOrThrow(Map(fieldName -> Json.fromLong(123L)), fieldName),
-      Instant.ofEpochMilli(123L)
-    )
-    assertEquals(EntityTimestamps.decodeCreatedAtOrThrow(Map.empty, fieldName), Instant.EPOCH)
-
-    intercept[IllegalStateException](
-      EntityTimestamps.decodeCreatedAtOrThrow(
-        Map(fieldName -> Json.fromString("not-a-timestamp")),
-        fieldName
-      )
-    )

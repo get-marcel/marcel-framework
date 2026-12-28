@@ -31,14 +31,6 @@ private[marcel] object EntityTimestamps:
       )
     )
 
-  def decodeCreatedAtOrThrow(instance: EntityInstance, fieldName: String): Instant =
-    Decoder[Option[Instant]]
-      .decodeJson(instance.getOrElse(fieldName, Json.Null))
-      .fold(
-        error => throw IllegalStateException(s"invalid entity timestamp: ${error.getMessage}"),
-        _.getOrElse(Instant.EPOCH)
-      )
-
   def decodeOrThrow(instance: EntityInstance): EntityTimestamps =
     decode(instance) match
       case Right(timestamps) => timestamps

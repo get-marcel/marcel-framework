@@ -3,10 +3,8 @@ package marcel.read
 import marcel.codec.*
 import marcel.core.*
 import marcel.forms.FormPath
-import marcel.write.*
 
 import marcel.platform.*
-import java.time.Instant
 
 import scala.annotation.publicInBinary
 
@@ -171,7 +169,7 @@ final class PartialEntityView[A] @publicInBinary private[marcel] (
       val rows = EntityRows
         .referencing(rawRows, field, Set(ref))
         .toList
-        .sortBy { case (r, inst) => (readCreatedAtOf(inst), r.value) }
+        .sortBy { case (r, inst) => (readCreatedAt(inst), r.value) }
         .flatMap { case (r, inst) => decodeRow(r, inst) }
       Slice.Ready(rows)
     else
@@ -191,10 +189,11 @@ final class PartialEntityView[A] @publicInBinary private[marcel] (
       val window = math.min(n, CoveringKey.MaxLatestWindow)
       val key: CoveringKey.Latest = CoveringKey.Latest(ed.name, window)
       if SliceRuntime.covered(key) then
-        val rows = rawRows.toList
-          .sortBy { case (r, inst) => (readCreatedAtOf(inst), r.value) }(using latestWindowOrder)
+        val rows = EntityRows
+          .newestFirst(rawRows)
           .take(window)
           .flatMap { case (r, inst) => decodeRow(r, inst) }
+          .toList
         Slice.Ready(rows)
       else
         SliceRuntime.recordMiss(key)
@@ -224,12 +223,6 @@ final class PartialEntityView[A] @publicInBinary private[marcel] (
   def entityDef: EntityDef[A] = ed
 
   private def rawRows: Map[Ref, EntityInstance] = db.getOrElse(ed.name, Map.empty)
-
-  private def readCreatedAtOf(inst: EntityInstance): Instant =
-    val fieldName = ed.frameworkFields
-      .map(_.createdAt)
-      .getOrElse(EntityRecord.CreatedAtField)
-    EntityTimestamps.decodeCreatedAtOrThrow(inst, fieldName)
 
   private def decodeRow(ref: Ref, inst: EntityInstance): Option[A] =
     decodeInstance[A](inst) match

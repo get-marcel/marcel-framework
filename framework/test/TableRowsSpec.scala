@@ -83,7 +83,11 @@ class TableRowsSpec extends CatsEffectSuite:
       s"text-${random.nextInt(3)}",
       Option.when(random.nextBoolean())(s" Person${random.nextInt(4)}@example.com"),
       Option.when(random.nextBoolean())(s"note-${random.nextInt(3)}é")
-    )
+    ) match
+      case (ref, row) =>
+        // Before the epoch, at it, after it, and absent.
+        val createdAt = Option.when(random.nextInt(4) > 0)(random.nextInt(3) - 1)
+        ref -> (row ++ createdAt.map(EntityRecord.CreatedAtField -> _.asJson))
 
   private def sliceOf(db: RawDb, ref: String, field: String = "parentId"): Slice[Note] =
     new PartialEntityView(TypedDb.detached[Any](db), note).referencingByField(field, Ref(ref))
@@ -104,10 +108,15 @@ class TableRowsSpec extends CatsEffectSuite:
     assertEquals(rows.size, expected.size)
     assertEquals(rows.keySet, expected.keySet)
     assertEquals(refs.map(rows.get), refs.map(expected.get))
+    assertEquals(
+      EntityRows.newestFirst(rows).toList,
+      expected.toList.sortBy((ref, row) => (readCreatedAt(row), ref))(using latestWindowOrder)
+    )
     val stored: RawDb = Map(note.name -> rows)
     val inMemory: RawDb = Map(note.name -> expected)
     def answers(db: RawDb) =
-      val view = TypedDb.detached[Schema](db).notes
+      val typedDb = TypedDb.detached[Schema](db)
+      val view = typedDb.view[Note]
       (
         view.all,
         view.count,
@@ -115,7 +124,8 @@ class TableRowsSpec extends CatsEffectSuite:
         view.where(_.email.isEmpty),
         view.referencing(_.parentId, RefTo[Note]("note-1é")),
         sliceOf(db, "note-1é"),
-        sliceOf(db, "text-1", field = "text")
+        sliceOf(db, "text-1", field = "text"),
+        typedDb.notes.latest(3)
       )
     assertEquals(answers(stored), answers(inMemory))
     assertGroupsAs(rows, expected)
@@ -459,6 +469,39 @@ class TableRowsSpec extends CatsEffectSuite:
         )
     }
 
+  test("the newest rows come from the start of their index, across pages and uncommitted changes"):
+    EventStore.open(Files.createTempFile("table-rows-", ".db")).use { store =>
+      def rowAt(number: Int, createdAt: Json) =
+        val (ref, row) = rowOf(Ref(f"note-$number%04d"), "text", None, None)
+        ref -> row.updated(EntityRecord.CreatedAtField, createdAt)
+      val (surrogatePair, privateUse) = (Ref("note-\uD83D\uDE00"), Ref("note-\uE000"))
+      // Many rows share each time, and the extremes keep their place.
+      val rows = (0 until 1_200).map(i => rowAt(i, (i / 400).asJson)).toMap ++
+        List(rowAt(2_000, Long.MaxValue.asJson), rowAt(2_001, Long.MinValue.asJson)) ++
+        List(surrogatePair, privateUse).map(
+          rowOf(_, "text", None, None) match
+            case (ref, row) => ref -> row.updated(EntityRecord.CreatedAtField, 9.asJson)
+        )
+      val first: RawDb = Map(note.name -> rows)
+      val readCount = AtomicInteger()
+      val countedReads = new TableReads:
+        def read[A](select: Connection => A): A =
+          val _ = readCount.incrementAndGet()
+          store.tableReads.read(select)
+      for _ <- fillTables(store.entityTables(tables), CommittedState(first, EventId("0"), None))
+      yield
+        val stored = StoredEntities(tables, countedReads).reopen(first)(note.name)
+        def refsOf(rows: Map[Ref, EntityInstance]) = EntityRows.newestFirst(rows).map(_._1)
+        assertEquals(refsOf(stored).take(20).toList, refsOf(rows).take(20).toList)
+        assertEquals(readCount.get, 1)
+        assertEquals(refsOf(stored).slice(1, 3).toList, List(privateUse, surrogatePair))
+        val changes = List(rowAt(3, 2.asJson), rowAt(1_300, 1.asJson), rowAt(1_301, Json.Null))
+        def changed(rows: Map[Ref, EntityInstance]) =
+          changes.foldLeft(rows)(_ + _) - Ref("note-0800") - Ref("note-0100")
+        assertEquals(refsOf(changed(stored)).toList, refsOf(changed(rows)).toList)
+        assertEquals(refsOf(changed(stored)).toList.size, 1_204)
+    }
+
   test("a unique key compares numbers by value, whatever their text"):
     EventStore.open(Files.createTempFile("table-rows-", ".db")).use { store =>
       val seat = EntityDef[Map[String, Double]](
@@ -625,6 +668,7 @@ class TableRowsSpec extends CatsEffectSuite:
     }
 
 object TableRowsSpec:
+  @unbounded
   @uniqueKeysNormalized("email")
   final case class Note(
       id: RefTo[Note],

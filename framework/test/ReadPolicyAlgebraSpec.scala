@@ -246,6 +246,40 @@ class ReadPolicyAlgebraSpec extends FunSuite:
       false
     )
 
+  test("the access of a rule keeps its errors and reachability through every combinator"):
+    val signedIn = ReadRule
+      .public[Any, Unit, Card]
+      .and(ReadRule.authenticated)
+      .invalidatedBy[Board](_.boardId)
+      .access
+    val anonymousErrors = signedIn.authorize(card("c1", boardOne), ctxFor(None))
+    assertEquals(anonymousErrors.map(_.code), List(FrameworkErrors.RequiresLogin))
+    assertEquals(signedIn.authorize(card("c1", boardOne), ctxFor(Some(alice))), Nil)
+    assertEquals(signedIn.requiresAuth, true)
+
+  test("the access of a rule reads its targets anew on each check"):
+    val onOpenBoard = ReadRule
+      .fromPredicate(
+        ReadPredicate.viaRef[Any, Unit, Card, Board](_.boardId)(
+          ReadPredicate.where(_.name == "open")
+        )
+      )
+      .access
+    def isAllowedOnBoard(name: String): Boolean =
+      val board = Board(boardOne, Instant.EPOCH, Instant.EPOCH, name)
+      val state: RawDb = Map(boardName -> Map(boardOne.toRef -> rowOf(board)(using boardDef)))
+      onOpenBoard.allows(card("c1", boardOne), ctxFor(None, state))
+    assertEquals(List("open", "closed", "open").map(isAllowedOnBoard), List(true, false, true))
+
+  test("ReadRules.visible answers for one row by the rule of its entity"):
+    val rules = ReadRules.unsafePartial[Any, Unit](boardOneCards)
+    val definitions = Map[EntityName, EntityDef[?]](boardName -> boardDef, cardName -> cardDef)
+    def isVisible(entity: EntityName, boardId: RefTo[Board]): Boolean =
+      rules.visible(entity, rowOf(card("c1", boardId))(using cardDef), ctxFor(None), definitions)
+    assertEquals(isVisible(cardName, boardOne), true)
+    assertEquals(isVisible(cardName, boardTwo), false)
+    assertEquals(isVisible(boardName, boardOne), false)
+
   private val cardsOnBoardOne: Map[Ref, EntityInstance] =
     cardRows(card("c1", boardOne), card("c2", boardTwo), card("c3", boardOne, Some(boardTwo)))
 

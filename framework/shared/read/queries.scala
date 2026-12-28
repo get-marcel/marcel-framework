@@ -17,11 +17,18 @@ final case class QueryDecodeFailure(cause: DecodingFailure):
 private[marcel] def readCreatedAt(inst: EntityInstance): Instant =
   EntityTimestamps.decodeOrThrow(inst).createdAt.getOrElse(Instant.EPOCH)
 
+/** By code point, as SQLite orders text. */
+private[marcel] val refOrder: Ordering[Ref] = (left, right) =>
+  val (a, b) = (left.value, right.value)
+  (0 until a.length.min(b.length)).find(i => a.charAt(i) != b.charAt(i)) match
+    case Some(i) => a.codePointAt(i).compare(b.codePointAt(i))
+    case None => a.length.compare(b.length)
+
 private[marcel] val newestFirst: Ordering[Instant] = Ordering[Instant].reverse
 
 /** The `Latest` window's row order: newest `createdAt` first, ties by ascending ref. */
-private[marcel] val latestWindowOrder: Ordering[(Instant, String)] =
-  Ordering.Tuple2(using newestFirst, Ordering.String)
+private[marcel] val latestWindowOrder: Ordering[(Instant, Ref)] =
+  Ordering.Tuple2(using newestFirst, refOrder)
 
 private[marcel] def decodeInstance[A](inst: EntityInstance)(using
     d: Decoder[A]
