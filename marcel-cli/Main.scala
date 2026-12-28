@@ -67,6 +67,8 @@ object Main:
       AppSnapshotCommand.run(workspace) match
         case Right(snapshot) => Outcome.Snapshot(snapshot)
         case Left(failure) => Outcome.Report(failure, ReportSubject.Snapshot)
+    case Command.AppBundle(workspace, _) =>
+      Outcome.Report(AppBundleCommand.run(workspace), ReportSubject.Bundle)
     case Command.AppDev(workspace, port) =>
       inApp(workspace)(Outcome.Refusal(runDevServer(workspace, port)))
     case Command.AppDevStatus(workspace) =>
@@ -101,6 +103,7 @@ object Main:
     case AppVerify(workspace: WorkspaceLayout, override val isJson: Boolean)
     case AppDescribe(workspace: WorkspaceLayout, override val isJson: Boolean)
     case AppSnapshot(workspace: WorkspaceLayout, override val isJson: Boolean)
+    case AppBundle(workspace: WorkspaceLayout, override val isJson: Boolean)
     case AppDev(workspace: WorkspaceLayout, port: Int)
     case AppDevStatus(workspace: WorkspaceLayout)
     case I18n(
@@ -117,6 +120,7 @@ object Main:
   marcel app verify        [--json] [--workspace PATH]
   marcel app describe      [--json] [--workspace PATH]
   marcel app snapshot      [--json] [--workspace PATH]
+  marcel app bundle        [--json] [--workspace PATH]
   marcel dev               [--port PORT] [--workspace PATH]
   marcel dev status        [--workspace PATH]
   marcel i18n check        (--jar PATH | --contract-only) [--json] [--workspace PATH]
@@ -142,6 +146,10 @@ marcel app snapshot prints the compiled app's contract inventory from both
 platforms, always as JSON; --json selects only the format of the report a
 failed inspection prints.
 
+marcel app bundle writes web/app.js as small as it gets, plus a Brotli copy of each
+script and stylesheet in web/. marcel build runs it; run it after any other tool
+that writes those files.
+
 marcel dev runs the app on this machine, without Docker, until it is stopped. On
 every save it rebuilds what changed, restarts the server if it has to and reloads
 the open pages. A build that fails leaves the last working version running. The
@@ -165,19 +173,20 @@ translate reconciles the catalogs and fills them through the translator."""
     )
 
     private enum Selected:
-      case ContractValidate, AppScaffold, AppVerify, AppDescribe, AppSnapshot, AppDev,
-        AppDevStatus
+      case ContractValidate, AppScaffold, AppVerify, AppDescribe, AppSnapshot, AppBundle,
+        AppDev, AppDevStatus
       case I18n(mode: I18nMode)
 
       def isI18n: Boolean = this match
         case I18n(_) => true
-        case ContractValidate | AppScaffold | AppVerify | AppDescribe | AppSnapshot | AppDev |
-            AppDevStatus =>
+        case ContractValidate | AppScaffold | AppVerify | AppDescribe | AppSnapshot | AppBundle |
+            AppDev | AppDevStatus =>
           false
 
       def printsJson: Boolean = this match
         case AppDev | AppDevStatus => false
-        case ContractValidate | AppScaffold | AppVerify | AppDescribe | AppSnapshot | I18n(_) =>
+        case ContractValidate | AppScaffold | AppVerify | AppDescribe | AppSnapshot | AppBundle |
+            I18n(_) =>
           true
 
     def isJsonRequested(args: List[String]): Boolean = args.contains("--json")
@@ -197,6 +206,7 @@ translate reconciles the catalogs and fills them through the translator."""
         case "app" :: "verify" :: rest => Some(Selected.AppVerify -> rest)
         case "app" :: "describe" :: rest => Some(Selected.AppDescribe -> rest)
         case "app" :: "snapshot" :: rest => Some(Selected.AppSnapshot -> rest)
+        case "app" :: "bundle" :: rest => Some(Selected.AppBundle -> rest)
         case "app" :: "dev" :: "status" :: rest => Some(Selected.AppDevStatus -> rest)
         case "app" :: "dev" :: rest => Some(Selected.AppDev -> rest)
         case "i18n" :: "check" :: rest => Some(Selected.I18n(I18nMode.Check) -> rest)
@@ -247,6 +257,7 @@ translate reconciles the catalogs and fills them through the translator."""
         case Selected.AppVerify => Right(Command.AppVerify(parsed.workspace, parsed.isJson))
         case Selected.AppDescribe => Right(Command.AppDescribe(parsed.workspace, parsed.isJson))
         case Selected.AppSnapshot => Right(Command.AppSnapshot(parsed.workspace, parsed.isJson))
+        case Selected.AppBundle => Right(Command.AppBundle(parsed.workspace, parsed.isJson))
         case Selected.AppDev => Right(Command.AppDev(parsed.workspace, parsed.port))
         case Selected.AppDevStatus => Right(Command.AppDevStatus(parsed.workspace))
         case Selected.I18n(mode) =>

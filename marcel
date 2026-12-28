@@ -43,7 +43,7 @@ fi
 
 if [ -n "${MARCEL_CLI_JAR:-}" ]; then
   if [ -f "$MARCEL_CLI_JAR" ] && [ -r "$MARCEL_CLI_JAR" ]; then
-    exec java --sun-misc-unsafe-memory-access=allow \
+    exec java --sun-misc-unsafe-memory-access=allow --enable-native-access=ALL-UNNAMED \
       ${MARCEL_CLI_HEAP:+"-Xmx$MARCEL_CLI_HEAP"} -jar "$MARCEL_CLI_JAR" "$@"
   fi
   echo "marcel: MARCEL_CLI_JAR=$MARCEL_CLI_JAR is missing or unreadable — falling back to the source build (slow)" >&2
@@ -53,5 +53,5 @@ command -v sbt >/dev/null \
   || { echo "marcel: no CLI assembly (MARCEL_CLI_JAR) and sbt is not installed" >&2; exit 1; }
 bash "$ROOT/marcel-cli/ensure-framework-jar.sh"
 "$ROOT/scripts/sbt.sh" marcelCli/runtimeClasspathFile >&2
-exec "$(cat "$ROOT/target/marcelCli.java-home")/bin/java" \
-  -cp "$(cat "$ROOT/target/marcelCli.classpath")" marcel.cli.Main "$@"
+exec "$(cat "$ROOT/target/marcelCli.java-home")/bin/java" --enable-native-access=ALL-UNNAMED \
+  ${MARCEL_CLI_HEAP:+"-Xmx$MARCEL_CLI_HEAP"} -cp "$(cat "$ROOT/target/marcelCli.classpath")" marcel.cli.Main "$@"

@@ -346,6 +346,8 @@ jobs:
             | grep -c data-marcel-server-page; do sleep 1; done" \
             || { docker logs fresh-app; exit 1; }
           curl -fsS http://localhost:8080/assets/third-party-libraries.txt | grep -c org.typelevel:cats-core
+          curl -fsS -o /dev/null -D - -H 'Accept-Encoding: br' http://localhost:8080/__marcel/app.js \
+            | grep -ci '^content-encoding: br'
           docker restart fresh-app
           curl -fsS --retry 30 --retry-delay 1 --retry-all-errors -o /dev/null \
             http://localhost:8080/ || { docker logs fresh-app; exit 1; }

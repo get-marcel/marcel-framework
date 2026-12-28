@@ -1,4 +1,4 @@
-package marcel.cli.dev
+package marcel.cli.page
 
 import munit.FunSuite
 import org.scalajs.ir.ScalaJSVersions
@@ -30,14 +30,16 @@ class PageLinkerSpec extends FunSuite:
       .collect { case List("//>", "using", key, value) => key -> value }
       .toMap
 
-  test("the page links with the version and the settings that marcel build uses") {
-    // Another js directive needs its counterpart in PageLinker.Config.
+  test("the page links with the version and the settings of the app project") {
+    // Another js directive needs its counterpart in both configurations.
     assertEquals(
       directives.keySet.filter(_.startsWith("js")),
       Set("jsVersion", "jsEsVersionStr", "jsHeader")
     )
     assertEquals(directives.get("jsVersion"), Some(ScalaJSVersions.current))
     assertEquals(directives.get("jsEsVersionStr"), Some("es2018"))
-    assertEquals(PageLinker.Config.esFeatures.esVersion, ESVersion.ES2018)
-    assertEquals(PageLinker.Config.moduleKind, ModuleKind.NoModule)
+    List(PageLinker.DevelopmentConfig, PageLinker.releaseConfig("")).foreach { config =>
+      assertEquals(config.esFeatures.esVersion, ESVersion.ES2018)
+      assertEquals(config.moduleKind, ModuleKind.NoModule)
+    }
   }

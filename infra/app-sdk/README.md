@@ -71,6 +71,9 @@ writes `dist/`, a Docker build context. Set
 `DOCKER_DEFAULT_PLATFORM=linux/amd64` to build for an amd64 host from an ARM
 machine.
 
+If the build stops because it has too little memory to link the page, give it more
+than the default of 2 GB: `MARCEL_CLI_HEAP=4g marcel build`.
+
 It does not run the page tests in `test-js/`. With Node installed, run them as
 the app's `tests` skill says (`.agents/skills/tests/SKILL.md`).
 

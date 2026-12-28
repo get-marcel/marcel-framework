@@ -124,6 +124,10 @@ class MainArgumentsSpec extends FunSuite:
       Right(Command.AppDescribe(workspace, isJson = true))
     )
     assertEquals(parse("app", "snapshot"), Right(Command.AppSnapshot(defaultWorkspace, false)))
+    assertEquals(
+      parse("app", "bundle", "--json", "--workspace", "/tmp/app"),
+      Right(Command.AppBundle(workspace, isJson = true))
+    )
     assertEquals(parse("app", "verify", "--check").left.toOption, Some("Unknown option: --check"))
     assertEquals(
       parse("app", "describe", "--jar", jar).left.toOption,

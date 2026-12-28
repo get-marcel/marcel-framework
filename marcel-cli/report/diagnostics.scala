@@ -82,6 +82,7 @@ enum ReportSubject(
       extends ReportSubject("Publish gate", cleanVerdict = "passed", conflictVerdict = "blocked")
   case ApiCard extends ReportSubject("API card")
   case Snapshot extends ReportSubject("App snapshot")
+  case Bundle extends ReportSubject("Page bundle", cleanVerdict = "written")
   case Translations extends ReportSubject("Translations")
 
 final case class ContractReport(

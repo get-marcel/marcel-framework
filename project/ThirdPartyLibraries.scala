@@ -23,6 +23,11 @@ object ThirdPartyLibraries:
 
   private val upstreamRecords: Seq[UpstreamRecord] = Seq(
     CopiedTexts(
+      "brotli4j",
+      "https://github.com/hyperxpro/Brotli4j/tree/v1.24.0",
+      "com.aayushatharva.brotli4j:*:1.24.0"
+    ),
+    CopiedTexts(
       "case-insensitive",
       "https://github.com/typelevel/case-insensitive/tree/v1.5.0",
       "org.typelevel:case-insensitive:1.5.0"
@@ -341,6 +346,7 @@ object ThirdPartyLibraries:
     Seq(
       "Apache-2.0",
       "Apache 2.0",
+      "Apache License 2.0",
       "Apache License Version 2.0",
       "Apache License, Version 2.0",
       "The Apache Software License, Version 2.0"

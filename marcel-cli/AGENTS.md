@@ -433,6 +433,7 @@ marcel app scaffold      [--json] [--workspace PATH]   # write managed files + p
 marcel app verify        [--json] [--workspace PATH]   # the publish gate, read-only
 marcel app describe      [--json] [--workspace PATH]   # the API card (jvm)
 marcel app snapshot      [--json] [--workspace PATH]   # the combined AppContractSnapshot
+marcel app bundle        [--json] [--workspace PATH]   # the page of a build, after its CSS
 marcel i18n check        (--jar PATH | --contract-only) [--json] [--workspace PATH]
 marcel i18n translate    (--jar PATH | --contract-only) [--json] [--workspace PATH]
 ```
@@ -476,6 +477,10 @@ The report is a verdict and never carries the app's inventory. `marcel app snaps
 answers the `AppContractSnapshot` itself, always as JSON; its failures go through
 the report like every other command's, and `--json` selects only that report's
 format.
+
+`marcel app bundle` links the page itself because scala-cli drops the linker options that make the
+script small. It takes the license header from the app's `js/project.scala`, and it writes a Brotli
+copy beside each `ShellAsset`, so it runs after every other step that writes one.
 
 ### Building the CLI
 
@@ -806,6 +811,7 @@ lower one. Code that is private to the CLI is `private[cli]`.
   builds the one HTTP client the translator uses.
 - `commands/` — one module per command body; each only orchestrates the packages below.
 - `dev/` — the `marcel dev` loop, its state file and `marcel dev status`.
+- `page/` — the page linked to one script, for development or a build, and its Brotli copies.
 - `i18n/` — catalog and contract-translation check and translate, and the translator.
 - `drift/` — the inspect-and-diff step scaffold and verify share, the `ContractDiff` facets and
   the completeness check.
