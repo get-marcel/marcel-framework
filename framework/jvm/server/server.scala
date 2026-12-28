@@ -3063,6 +3063,8 @@ object MarcelServer:
       .withPort(port)
       // Nagle's algorithm would hold a small write until a delayed client ACK.
       .withAdditionalSocketOptions(List(SocketOption.noDelay(true)))
+      // Every open connection keeps one; the 256 KB default fills a small heap.
+      .withReceiveBufferSize(16 * 1024)
 
   /** Outermost HTTP layers: optional CORS, [[ResponseCompression]] and the security headers every
     * response carries. The policy itself (defaults and their env overrides) is parsed at the
