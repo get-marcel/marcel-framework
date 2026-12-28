@@ -20,6 +20,16 @@ private[marcel] trait IndexedRows extends Map[Ref, EntityInstance]:
   /** The rows whose reference `field` points at `target`. */
   def referencing(field: String, target: Ref): List[(Ref, EntityInstance)]
 
+  /** The rows that do not decode, as [[encodedInstance]] tells. Boot refuses a state with any. */
+  def undecoded: List[(Ref, EntityInstance)]
+
+  def decodedCount: Int
+
+  /** Two rows that hold the same values in the fields of `key`. Without an index over exactly these
+    * rows, it is the result of `visitAll`.
+    */
+  def sharing(key: UniqueKey)(visitAll: => Option[(Ref, Ref)]): Option[(Ref, Ref)]
+
   /** The result of an earlier `decode` of these rows with `definition`, or of this one. */
   def decoded[A](definition: EntityDef[A])(
       decode: => List[EntityRecord[A]]

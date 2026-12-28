@@ -21,8 +21,7 @@ private[marcel] object EntityRows:
         )
 
   def count(definition: EntityDef[?], rows: Map[Ref, EntityInstance]): Int = rows match
-    // Every row of a table was decoded to be written.
-    case indexed: IndexedRows => indexed.size
+    case indexed: IndexedRows => indexed.decodedCount
     case _ => all(definition, rows).size
 
   def meeting[A](
@@ -77,11 +76,30 @@ private[marcel] object EntityRows:
     case indexed: IndexedRows => indexed.holding(key, values)
     case _ => rows
 
-  /** Drops what was computed from rows in memory, for when a table replaces them. */
-  def forgetRowsInMemory(): Unit =
-    DecodedAllCache.clear()
-    DecodedByRefCache.clear()
-    ReverseRefIndex.clear()
+  def undecodable[A](
+      definition: EntityDef[A],
+      rows: Map[Ref, EntityInstance]
+  ): List[(Ref, QueryDecodeFailure)] =
+    val suspects = rows match
+      case indexed: IndexedRows => indexed.undecoded
+      case _ => rows
+    suspects.iterator.flatMap { (ref, row) =>
+      encodedInstance(definition, row).left.toOption.map(ref -> _)
+    }.toList
+
+  /** Two rows that hold the same values, as `valuesOf` gives them, in the fields of `key`. */
+  def sharing(rows: Map[Ref, EntityInstance], key: UniqueKey)(
+      valuesOf: EntityInstance => Option[List[Json]]
+  ): Option[(Ref, Ref)] =
+    def visitAll = rows.iterator
+      .flatMap((ref, row) => valuesOf(row).map(_ -> ref))
+      .toList
+      .groupMap(_._1)(_._2)
+      .values
+      .collectFirst { case first :: second :: _ => (first, second) }
+    rows match
+      case indexed: IndexedRows => indexed.sharing(key)(visitAll)
+      case _ => visitAll
 
   private def decodeSorted[A](
       definition: EntityDef[A],

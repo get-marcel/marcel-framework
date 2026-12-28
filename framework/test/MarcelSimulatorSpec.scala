@@ -709,6 +709,9 @@ class SimulatorStorageIsolationSpec extends SalonScenarioSuite:
     ): IO[List[Event]] = reached("an injected event store")
     private[marcel] def readCommand(id: ClientReqId): IO[Option[List[Event]]] =
       reached("an injected event store")
+    private[marcel] def positionOf(cursor: EventId): IO[Option[Long]] =
+      reached("an injected event store")
+    private[marcel] def eventCount: IO[Long] = reached("an injected event store")
     private[marcel] def readPage(afterSeq: Long, limit: Int): IO[List[(Long, Event)]] =
       reached("an injected event store")
     def replaceAllWith(events: Stream[IO, Event]): IO[Unit] = reached("an injected event store")
@@ -829,7 +832,7 @@ class SimulatorStorageIsolationSpec extends SalonScenarioSuite:
     val fieldNames = enriched.productElementNames.toList
     assertEquals(
       fieldNames.size,
-      53,
+      54,
       "RuntimeOptions gained or lost a field: decide whether a throwaway boot must clear it " +
         "(add it to detachedFromDurableStores and to detachedFieldNames) or whether it is the " +
         "app's own, then update this count"

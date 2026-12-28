@@ -3,31 +3,38 @@ package marcel.runtime.db
 import marcel.core.*
 import marcel.evolution.Migration
 import marcel.schema.SchemaHash
-import marcel.server.FrameworkVersion
 
 import java.util.Locale
 
-/** One table per durable entity. Tables written under another `stamp` are rebuilt. */
-private[marcel] final case class EntityTables private (tables: List[EntityTable], stamp: String):
+/** One table per durable entity, for the rows that the code named by `stamp` computes. */
+private[marcel] final case class EntityTables private (
+    tables: List[EntityTable],
+    stamp: Either[BuildFingerprint.Unavailable, EntityTables.Stamp]
+):
   private val byEntity = tables.map(table => table.entity -> table).toMap
 
   def tableOf(entity: EntityName): Option[EntityTable] = byEntity.get(entity)
 
 private[marcel] object EntityTables:
-  // Bump when the columns or the indexes derived from one schema change.
-  private val FormatVersion = 2
+  /** Equal for code that computes the same rows from one log. Definitions of one name in one class
+    * path count as equal, so a test that edits a migration must rename it.
+    */
+  final case class Stamp(text: String)
 
   def of(
       entities: List[EntityDef[?]],
       migrations: List[Migration[?]],
-      frameworkVersion: Option[FrameworkVersion]
+      build: Either[BuildFingerprint.Unavailable, BuildFingerprint]
   ): EntityTables =
-    val stamp = List(
-      s"format=$FormatVersion",
-      s"framework=${frameworkVersion.fold("none")(_.text)}",
-      s"schema=${SchemaHash.of(entities)}",
-      s"migrations=${migrations.map(_.name).sorted.mkString(",")}"
-    ).mkString(";")
+    val stamp = build.map(fingerprint =>
+      Stamp(
+        List(
+          s"build=${fingerprint.text}",
+          s"schema=${SchemaHash.of(entities)}",
+          s"migrations=${migrations.map(_.name).sorted.mkString(",")}"
+        ).mkString(";")
+      )
+    )
     EntityTables(durable(entities).map(EntityTable(_)), stamp)
 
   /** Names SQLite would take for the same table or column; it ignores letter case. */

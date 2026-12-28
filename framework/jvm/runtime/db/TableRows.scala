@@ -26,6 +26,7 @@ private[marcel] final class TableRows private (
 
   // Memos: a race computes them twice, and a lock here could stall a read.
   @volatile private var countedSize = Option.empty[Int]
+  @volatile private var countedDecoded = Option.empty[Int]
   @volatile private var decodedRows =
     Map.empty[EntityDef[?], WeakReference[List[EntityRecord[?]]]]
 
@@ -112,6 +113,19 @@ private[marcel] final class TableRows private (
 
   def holding(key: UniqueKey, values: List[Json]): List[(Ref, EntityInstance)] =
     selected(_.holding(key, values))(_ => true)
+
+  def undecoded: List[(Ref, EntityInstance)] =
+    selected(_.undecoded)(!source.table.decodes(_))
+
+  def decodedCount: Int = countedDecoded.getOrElse {
+    val counted = size - undecoded.size
+    countedDecoded = Some(counted)
+    counted
+  }
+
+  def sharing(key: UniqueKey)(visitAll: => Option[(Ref, Ref)]): Option[(Ref, Ref)] =
+    inTable((snapshot, changes) => Option.when(changes.isEmpty)(snapshot.sharing(key)))
+      .getOrElse(visitAll)
 
   private def selected(select: EntityTableReader.Snapshot => List[(Ref, EntityInstance)])(
       isChangedRowSelected: EntityInstance => Boolean

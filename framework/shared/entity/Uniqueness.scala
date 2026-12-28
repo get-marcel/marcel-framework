@@ -73,24 +73,14 @@ object Uniqueness:
       key: UniqueKey,
       instances: Map[Ref, Map[String, Json]]
   ): Either[OperationError, Unit] =
-    val seen = scala.collection.mutable.Map.empty[List[Json], Ref]
-    val firstDup: Option[(Ref, Ref, List[Json])] =
-      instances.iterator
-        .flatMap { case (ref, data) =>
-          keyValues(ed, key, data) match
-            case None => Iterator.empty
-            case Some(tuple) =>
-              seen.get(tuple) match
-                case Some(other) => Iterator.single((other, ref, tuple))
-                case None =>
-                  seen.update(tuple, ref)
-                  Iterator.empty
-        }
-        .nextOption()
-    firstDup match
-      case None => Right(())
-      case Some((a, b, tuple)) =>
-        Left(conflict(ed.name, key, tuple, a, Some(b)))
+    EntityRows
+      .sharing(instances, key)(keyValues(ed, key, _))
+      .toLeft(())
+      .left
+      .map((first, second) =>
+        val shared = instances.get(first).flatMap(keyValues(ed, key, _)).getOrElse(Nil)
+        conflict(ed.name, key, shared, first, Some(second))
+      )
 
   private def checkEvent(
       defs: Map[EntityName, EntityDef[?]],

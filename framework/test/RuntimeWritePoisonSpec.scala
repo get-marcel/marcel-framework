@@ -85,6 +85,8 @@ class RuntimeWritePoisonSpec extends CatsEffectSuite:
               cursor: EventId
           ) = durableStore.readRecordHistory(entityDef, ref, cursor)
           private[marcel] def readCommand(id: ClientReqId) = durableStore.readCommand(id)
+          private[marcel] def positionOf(cursor: EventId) = durableStore.positionOf(cursor)
+          private[marcel] def eventCount = durableStore.eventCount
           private[marcel] def readPage(afterSeq: Long, limit: Int) =
             durableStore.readPage(afterSeq, limit)
           def replaceAllWith(events: Stream[IO, Event]) = durableStore.replaceAllWith(events)

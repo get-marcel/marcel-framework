@@ -4,7 +4,6 @@ import marcel.core.*
 import marcel.read.{RowCondition, StoredScalar}
 
 import io.circe.Json
-import io.circe.parser.decode
 
 import java.sql.{Connection, ResultSet}
 import scala.util.Using
@@ -16,6 +15,8 @@ private[marcel] final class EntityTableReader(table: EntityTable, reads: TableRe
   def name: String = table.name
 
   def isReference(field: String): Boolean = table.isReference(field)
+
+  def decodes(row: EntityInstance): Boolean = table.decodes(row)
 
   def find(ref: Ref): Option[EntityInstance] = reads.read(Snapshot(table, _).find(ref))
 
@@ -74,8 +75,21 @@ private[marcel] object EntityTableReader:
         )
       )
 
+    def undecoded: List[(Ref, EntityInstance)] =
+      rows(RowQuery(s"$selectRows WHERE ${EntityTable.UndecodedColumn} = 1", Nil))
+
+    def sharing(key: UniqueKey): Option[(Ref, Ref)] =
+      val column = EntityTable.quoted(table.uniqueColumn(key))
+      select(
+        RowQuery(
+          s"SELECT min($ref), max($ref) $from WHERE $column IS NOT NULL " +
+            s"GROUP BY $column HAVING count(*) > 1 LIMIT 1",
+          Nil
+        )
+      )(row => Ref(row.getString(1)) -> Ref(row.getString(2))).headOption
+
     private def rows(query: RowQuery): List[(Ref, EntityInstance)] =
-      select(query)(row => Ref(row.getString(1)) -> instanceOf(row.getString(2)))
+      select(query)(row => Ref(row.getString(1)) -> EntityTable.instanceOf(row.getString(2)))
 
     private def select[A](query: RowQuery)(read: ResultSet => A): List[A] =
       Using.resource(connection.prepareStatement(query.sql)) { statement =>
@@ -86,12 +100,6 @@ private[marcel] object EntityTableReader:
           Iterator.continually(found).takeWhile(_.next()).map(read).toList
         )
       }
-
-  private def instanceOf(stored: String): EntityInstance =
-    decode[EntityInstance](stored).fold(
-      failure => throw IllegalStateException(s"an entity table holds no JSON object: $failure"),
-      identity
-    )
 
   private def execute(connection: Connection, sql: String): Unit =
     Using.resource(connection.createStatement())(_.execute(sql): Unit)

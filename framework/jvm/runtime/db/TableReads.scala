@@ -5,10 +5,16 @@ import cats.effect.{IO, Resource}
 import java.sql.Connection
 import java.util.concurrent.{ConcurrentLinkedQueue, Semaphore}
 import scala.concurrent.blocking
+import scala.util.control.NonFatal
 
-/** Read connections to the file with the entity tables. A read blocks its thread. */
+/** Read connections to the file with the entity tables. A read blocks its thread, and raises an
+  * [[UnreadableTable]] when `select` fails.
+  */
 private[marcel] trait TableReads:
   def read[A](select: Connection => A): A
+
+private[marcel] final class UnreadableTable(cause: Throwable)
+    extends RuntimeException(s"an entity table cannot be read: ${cause.getMessage}", cause)
 
 private[marcel] object TableReads:
   private val MaxConnections = 4
@@ -27,6 +33,7 @@ private[marcel] object TableReads:
       if isClosed then throw IllegalStateException("the runtime of these rows is closed")
       val connection = Option(idle.poll()).getOrElse(open())
       try select(connection)
+      catch case NonFatal(error) => throw UnreadableTable(error)
       finally idle.add(connection): Unit
     }
 

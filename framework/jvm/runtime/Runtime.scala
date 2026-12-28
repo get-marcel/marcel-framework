@@ -1390,17 +1390,25 @@ object Runtime:
     store.readPage(MaxEventsReplayedOnClose, limit = 1).flatMap { later =>
       IO.whenA(later.isEmpty)(
         ReplayedLog
-          .upTo(published, store, defs, migrations)
-          .flatMap(replayed => entityTables.compare(replayed.state))
-          .flatMap {
-            case EntityTableRepo.Comparison.Equal => IO.unit
-            // A canceled publication leaves a recorded commit ahead.
-            case EntityTableRepo.Comparison.AtAnotherPosition(Some(cursor))
-                if cursor.value > published.value =>
-              IO.unit
-            case comparison =>
-              IO.raiseError(IllegalStateException(s"the tables disagree with the log: $comparison"))
-          }
+          .inMemoryAt(published, defs, migrations, store)
+          .flatMap(state =>
+            entityTables
+              .compare(state)
+              .flatMap {
+                case EntityTableRepo.Comparison.Equal => IO.unit
+                // A canceled publication leaves a recorded commit ahead.
+                case EntityTableRepo.Comparison.AtAnotherPosition(Some(cursor))
+                    if cursor.value > published.value =>
+                  IO.unit
+                case comparison =>
+                  IO.raiseError(
+                    IllegalStateException(s"the tables disagree with the log: $comparison")
+                  )
+              }
+              .handleErrorWith(error =>
+                entityTables.clear.handleError(error.addSuppressed) *> IO.raiseError(error)
+              )
+          )
       )
     }
 
@@ -1522,13 +1530,14 @@ object Runtime:
     val webhooks = webhookCatalog(opts)
     val work = workCatalog(opts)
     val registry: MigrationRegistry = MigrationRegistry.fromMigrations(opts.migrations)
-    val tables = EntityTables.of(mergedEntities, opts.migrations, FrameworkVersion.embedded)
     // Reverse-ref index for cascade-on-delete enforcement. Built once at boot from the merged
     // entity set; every write path reuses it. Cheap (one Map[EntityName, List[Referrer]]).
     val refIndex = Cascade.buildIndex(defs)
 
     for
       runtimeT0 <- Resource.eval(IO.monotonic)
+      // First, so that no file of a later build is taken for one of this build.
+      build <- Resource.eval(opts.buildFingerprint)
       // Sensitive-arg redaction: install the app's durable auth secret as the process-global HMAC
       // key so the effect-rewire macro's generated code (which cannot receive per-runtime state)
       // keys its trace placeholders/fingerprints the same way the command-args site does. Apps run
@@ -1604,13 +1613,18 @@ object Runtime:
         )
       )
       replayT0 <- Resource.eval(IO.monotonic)
-      replayed <- Resource.eval(ReplayedLog.of(store, defs, registry))
+      tables = EntityTables.of(mergedEntities, opts.migrations, build)
+      entityTables = store.entityTables(tables)
+      storedEntities = StoredEntities(tables, store.tableReads)
+      replayed <- Resource.eval(
+        ReplayedLog.intoTables(defs, registry, store, entityTables, storedEntities)
+      )
       replayT1 <- Resource.eval(IO.monotonic)
       _ <- Resource.eval(
         MarcelLog.line(
           opts.name,
           s"boot-timing: phase=event-store-replay duration_ms=${(replayT1 - replayT0).toMillis} " +
-            s"events=${replayed.eventCount}"
+            s"events=${replayed.eventCount} from=${replayed.start}"
         )
       )
       postFoldT0 <- Resource.eval(IO.monotonic)
@@ -1665,8 +1679,20 @@ object Runtime:
             .map(msg => new RuntimeException(s"boot: $msg"))
         )
       )
-      reconciled <- Resource.eval(
+      unsavedState <- Resource.eval(
         reconcileBootWork(migrated, defs, registry, opts, work, transactionClock, writer)
+      )
+      bootEvents <- Resource.eval(bootWrites(replayed.state.cursor, store))
+      reconciled <- Resource.eval(
+        ReplayedLog.save(
+          ReplayedLog.Unsaved(
+            replayed.state.cursor,
+            unsavedState,
+            bootEvents.flatMap(Projection.changedRows).toSet
+          ),
+          entityTables,
+          storedEntities
+        )
       )
       _ <- Resource.eval(
         IO.fromEither(
@@ -1709,32 +1735,11 @@ object Runtime:
             s"duration_ms=${(validationT1 - reconciliationT1).toMillis}"
         )
       )
-      entityTables = store.entityTables(tables)
-      _ <- Resource.eval(entityTables.catchUp(reconciled).flatMap {
-        case EntityTableRepo.CaughtUp.Built | EntityTableRepo.CaughtUp.Followed(_) => IO.unit
-        case EntityTableRepo.CaughtUp.Repaired(difference) =>
-          MarcelLog.line(opts.name, s"entity tables: rebuilt, they differed in $difference")
-        case EntityTableRepo.CaughtUp.Replaced(error) =>
-          MarcelLog.line(opts.name, s"entity tables: rebuilt, they could not be used: $error")
-      })
-      storedEntities = StoredEntities(tables, store.tableReads)
-      tablesT1 <- Resource.eval(IO.monotonic)
-      _ <- Resource.eval(
-        MarcelLog.line(
-          opts.name,
-          s"boot-timing: phase=entity-tables duration_ms=${(tablesT1 - validationT1).toMillis}"
-        )
-      )
-      initialEventCount <- Resource.eval(
-        bootWrites(replayed.state.cursor, store).map(replayed.eventCount + _.size)
-      )
-      eventCountRef <- Resource.eval(CatsRef.of[IO, Long](initialEventCount))
+      eventCountRef <- Resource.eval(CatsRef.of[IO, Long](replayed.eventCount + bootEvents.size))
       historyDispatcher <- Dispatcher.parallel[IO](await = true)
       booted = reconciled.copy(
-        rows = storedEntities.readFromTables(reconciled.rows),
         log = Some(EventStoreLog(writer, registry, historyDispatcher))
       )
-      _ <- Resource.eval(IO(EntityRows.forgetRowsInMemory()))
       stateRef <- Resource.eval(CatsRef.of[IO, CommittedState](booted))
       durableCursor <- Resource.eval(CatsRef.of[IO, EventId](reconciled.cursor))
       initialActiveJobs <- Resource.eval(
@@ -1868,7 +1873,7 @@ object Runtime:
         MarcelLog.line(
           opts.name,
           s"boot-timing: phase=post-replay-index-and-worker " +
-            s"duration_ms=${(workerT1 - tablesT1).toMillis}"
+            s"duration_ms=${(workerT1 - validationT1).toMillis}"
         )
       )
       runtimeT1 <- Resource.eval(IO.monotonic)

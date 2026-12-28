@@ -345,6 +345,11 @@ jobs:
             | grep -c data-marcel-server-page; do sleep 1; done" \
             || { docker logs fresh-app; exit 1; }
           curl -fsS http://localhost:8080/assets/third-party-libraries.txt | grep -c org.typelevel:cats-core
+          docker restart fresh-app
+          curl -fsS --retry 30 --retry-delay 1 --retry-all-errors -o /dev/null \
+            http://localhost:8080/ || { docker logs fresh-app; exit 1; }
+          # The second boot goes on from the tables only with a build fingerprint.
+          docker logs fresh-app 2>&1 | grep -c from=AtTables || { docker logs fresh-app; exit 1; }
 
       - name: run the app with marcel dev and update it on a save
         run: |

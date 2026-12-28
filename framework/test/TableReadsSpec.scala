@@ -1,6 +1,6 @@
 package marcel.test
 
-import marcel.runtime.db.TableReads
+import marcel.runtime.db.{TableReads, UnreadableTable}
 
 import cats.effect.IO
 import munit.CatsEffectSuite
@@ -29,7 +29,7 @@ class TableReadsSpec extends CatsEffectSuite:
     TableReads.pooled(open).use { reads =>
       IO.blocking {
         val failure = RuntimeException("failed")
-        assertEquals(intercept[RuntimeException](reads.read(_ => throw failure)), failure)
+        assertEquals(intercept[UnreadableTable](reads.read(_ => throw failure)).getCause, failure)
         assertEquals(List.fill(10)(reads.read(numberIn)), List.fill(10)(7))
         assertEquals(opened.get, 1)
       }

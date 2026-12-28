@@ -25,7 +25,8 @@ class TableRowsSpec extends CatsEffectSuite:
   import TableRowsSpec.*
 
   private val note = MarcelEntity.of[Note]
-  private val tables = EntityTables.of(marcel.entity.Schema.entitiesOf[Schema], Nil, None)
+  private val tables =
+    EntityTables.of(marcel.entity.Schema.entitiesOf[Schema], Nil, Right(BuildFingerprint("test")))
 
   private def rowOf(ref: Ref, text: String, email: Option[String], parent: Option[String]) =
     ref -> Map(
@@ -151,8 +152,8 @@ class TableRowsSpec extends CatsEffectSuite:
         val repo = store.entityTables(tables)
         val entities = StoredEntities(tables, store.tableReads)
         val start =
-          World(entities.readFromTables(Map.empty), Vector.empty, 0, Nil, Map.empty)
-        repo.catchUp(CommittedState(Map.empty, EventId("0"), None)) *>
+          World(entities.reopen(Map.empty), Vector.empty, 0, Nil, Map.empty)
+        fillTables(repo, CommittedState(Map.empty, EventId("0"), None)) *>
           (1 to 40).toList
             .foldLeftM(start) { (world, _) =>
               step(world, entities, repo, random)
@@ -181,8 +182,8 @@ class TableRowsSpec extends CatsEffectSuite:
           )
         )
       for
-        _ <- repo.catchUp(CommittedState(first, EventId("0"), None))
-        stored = entities.readFromTables(first)
+        _ <- fillTables(repo, CommittedState(first, EventId("0"), None))
+        stored = entities.reopen(first)
         writes = (1 to 30).toList.foldLeftM(stored) { (db, i) =>
           val next = rewritten(db, s"text-$i")
           repo
@@ -231,8 +232,8 @@ class TableRowsSpec extends CatsEffectSuite:
           IO.blocking(System.gc()) *> IO.sleep(20.millis) *>
             commit(db, number).flatMap(commitUntilMerged(held, _, number + 1))
       for
-        _ <- repo.catchUp(CommittedState(first, EventId("0"), None))
-        held = entities.readFromTables(first)
+        _ <- fillTables(repo, CommittedState(first, EventId("0"), None))
+        held = entities.reopen(first)
         next <- (1 to 200).toList.foldLeftM(held)(commit)
         last <- commitUntilMerged(held, next, 201)
       yield
@@ -248,10 +249,10 @@ class TableRowsSpec extends CatsEffectSuite:
       val reads = TableReads.SwitchableReads()
       val opened = IO.pure(store.tableReads)
       for
-        _ <- store.entityTables(tables).catchUp(CommittedState(first, EventId("0"), None))
+        _ <- fillTables(store.entityTables(tables), CommittedState(first, EventId("0"), None))
         _ <- reads.during(IO.unit)(opened)
         notes = TypedDb
-          .detached[Schema](StoredEntities(tables, reads).readFromTables(first))
+          .detached[Schema](StoredEntities(tables, reads).reopen(first))
           .notes
         started <- IO.deferred[Unit]
         change <- reads.during(started.complete(()) *> IO.sleep(300.millis))(opened).start
@@ -272,8 +273,8 @@ class TableRowsSpec extends CatsEffectSuite:
       val refuseNotes =
         "CREATE TRIGGER refuse BEFORE INSERT ON entity_note BEGIN SELECT RAISE(ABORT, 'refused'); END"
       for
-        _ <- repo.catchUp(CommittedState(first, EventId("0"), None))
-        stored = entities.readFromTables(first)
+        _ <- fillTables(repo, CommittedState(first, EventId("0"), None))
+        stored = entities.reopen(first)
         states = versions.tail.scanLeft(stored)((before, rows) =>
           entities.asCommitted(before.updated(note.name, before(note.name) ++ rows))
         )
@@ -292,26 +293,19 @@ class TableRowsSpec extends CatsEffectSuite:
   test("a version decodes its rows once while something holds them"):
     EventStore.open(Files.createTempFile("table-rows-", ".db")).use { store =>
       val first: RawDb = Map(note.name -> Map(rowOf(counted, "text-0", None, None)))
-      for _ <- store.entityTables(tables).catchUp(CommittedState(first, EventId("0"), None))
+      for _ <- fillTables(store.entityTables(tables), CommittedState(first, EventId("0"), None))
       yield
-        val stored = StoredEntities(tables, store.tableReads).readFromTables(first)
+        val stored = StoredEntities(tables, store.tableReads).reopen(first)
         val decoded = stored.all(note)
         assertEquals(decoded.map(_.ref), List(counted))
         assert(stored.all(note) eq decoded)
     }
 
-  test("rows in memory are decoded again once they were forgotten"):
-    val inMemory: RawDb = Map(note.name -> Map(rowOf(counted, "text-0", None, None)))
-    val decoded = inMemory.all(note)
-    assert(inMemory.all(note) eq decoded)
-    EntityRows.forgetRowsInMemory()
-    assert(inMemory.all(note) ne decoded)
-
   test("a commit whose rows left their table is refused by the name of its entity"):
     EventStore.open(Files.createTempFile("table-rows-", ".db")).use { store =>
       IO {
         val entities = StoredEntities(tables, store.tableReads)
-        val stored = entities.readFromTables(Map.empty)
+        val stored = entities.reopen(Map.empty)
         assertEquals(stored.keySet, Set(note.name))
         List(stored.updated(note.name, Map.empty), stored - note.name).foreach { rows =>
           val error = intercept[IllegalStateException](entities.asCommitted(rows))
@@ -320,7 +314,40 @@ class TableRowsSpec extends CatsEffectSuite:
       }
     }
 
-  test("rows that point at a target are found without a read for each of them"):
+  test("rows that do not decode, and rows that share a unique key, are found like rows in memory"):
+    val emailKey = note.uniqueness.head
+    def rowWith(ref: String, email: String) = rowOf(Ref(ref), "text", Some(email), None)
+    val (brokenRef, broken) = rowWith("broken", "c@example.com")
+    val rows = Map(
+      rowWith("first", "a@example.com"),
+      rowWith("second", "A@example.com"),
+      rowWith("third", "b@example.com"),
+      brokenRef -> broken.removed("text")
+    )
+    def sharing(rows: Map[Ref, EntityInstance]) =
+      EntityRows
+        .sharing(rows, emailKey)(Uniqueness.keyValues(note, emailKey, _))
+        .map((first, second) => Set(first, second))
+    EventStore.open(Files.createTempFile("table-rows-", ".db")).use { store =>
+      val first: RawDb = Map(note.name -> rows)
+      for _ <- fillTables(store.entityTables(tables), CommittedState(first, EventId("0"), None))
+      yield
+        val stored = StoredEntities(tables, store.tableReads).reopen(first)(note.name)
+        List(rows, stored).foreach { rows =>
+          assertEquals(sharing(rows), Some(Set(Ref("first"), Ref("second"))))
+          assertEquals(EntityRows.undecodable(note, rows).map(_._1), List(brokenRef))
+          assertEquals(EntityRows.count(note, rows), 3)
+        }
+        val alsoBroken = stored.updated(Ref("third"), broken.removed("text"))
+        assertEquals(
+          EntityRows.undecodable(note, alsoBroken).map(_._1).toSet,
+          Set(brokenRef, Ref("third"))
+        )
+        assertEquals(sharing(alsoBroken), Some(Set(Ref("first"), Ref("second"))))
+        assertEquals(sharing(stored.removed(Ref("second"))), None)
+    }
+
+  test("rows are counted once, and those that point at a target are found without a read for each"):
     EventStore.open(Files.createTempFile("table-rows-", ".db")).use { store =>
       val target = Ref("note-0000")
       val rows = (0 until 1_200)
@@ -336,11 +363,13 @@ class TableRowsSpec extends CatsEffectSuite:
         readCount.set(0)
         val answer = read
         (answer, readCount.get)
-      for _ <- store.entityTables(tables).catchUp(CommittedState(first, EventId("0"), None))
+      for _ <- fillTables(store.entityTables(tables), CommittedState(first, EventId("0"), None))
       yield
-        val stored = StoredEntities(tables, countedReads).readFromTables(first)
+        val stored = StoredEntities(tables, countedReads).reopen(first)
         val changed =
           stored.updated(note.name, stored(note.name) + rowOf(target, "changed", None, None))
+        assertEquals(EntityRows.count(note, stored(note.name)), 1_200)
+        assertEquals(countingReads(EntityRows.count(note, stored(note.name))), (1_200, 0))
         assertEquals(
           countingReads(sliceOf(stored, target.value).rowsOrEmpty.size),
           (40, 1)
@@ -370,7 +399,7 @@ class TableRowsSpec extends CatsEffectSuite:
         Map("row" -> FieldDef.Num(required = true, NumberKind.Decimal)),
         uniqueness = List(UniqueKey(List("row")))
       )
-      val seats = EntityTables.of(List(seat), Nil, None)
+      val seats = EntityTables.of(List(seat), Nil, Right(BuildFingerprint("test")))
       val rows: RawDb = Map(seat.name -> Map(Ref("first") -> Map("row" -> Json.fromInt(1))))
       def created(row: Double) = Event.EntityCreated(
         EventEnvelope(EventId("new"), Instant.EPOCH, TxnId("new"), None),
@@ -379,9 +408,9 @@ class TableRowsSpec extends CatsEffectSuite:
         Map("row" -> Json.fromDoubleOrNull(row)),
         Version(1)
       )
-      for _ <- store.entityTables(seats).catchUp(CommittedState(rows, EventId("0"), None))
+      for _ <- fillTables(store.entityTables(seats), CommittedState(rows, EventId("0"), None))
       yield
-        val stored = StoredEntities(seats, store.tableReads).readFromTables(rows)
+        val stored = StoredEntities(seats, store.tableReads).reopen(rows)
         def isAccepted(row: Double) =
           Uniqueness.validate(Map(seat.name -> seat), stored, List(created(row))).isRight
         assertEquals((isAccepted(1.0), isAccepted(1.5)), (false, true))
@@ -390,9 +419,9 @@ class TableRowsSpec extends CatsEffectSuite:
   test("a value that is no row makes a map of its own"):
     EventStore.open(Files.createTempFile("table-rows-", ".db")).use { store =>
       val first: RawDb = Map(note.name -> Map(rowOf(counted, "text-0", None, None)))
-      for _ <- store.entityTables(tables).catchUp(CommittedState(first, EventId("0"), None))
+      for _ <- fillTables(store.entityTables(tables), CommittedState(first, EventId("0"), None))
       yield
-        val rows = StoredEntities(tables, store.tableReads).readFromTables(first)(note.name)
+        val rows = StoredEntities(tables, store.tableReads).reopen(first)(note.name)
         assertEquals(
           rows.updated[Any](Ref("other"), "no row"),
           first(note.name).updated[Any](Ref("other"), "no row")
