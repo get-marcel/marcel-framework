@@ -534,10 +534,18 @@ class AppAccessEnforcementSpec extends CatsEffectSuite:
     inEveryState.use { world =>
       def change(person: Email) =
         world.people
-          .invokeAs(person, ChangePasswordCommand.name, ChangePasswordCommand("new-hash"))
+          .invokeAs(
+            person,
+            ChangePasswordCommand.name,
+            ChangePasswordCommand(SeededAccounts.passwordHash, SeededAccounts.passwordHash.value)
+          )
           .attempt
           .map(_.isRight)
       for
+        _ <- List(activeMember, declined).traverse_(email =>
+          world.people.runtime
+            .invoke(SeedCredentialHandler, SeedCredential(email), clientReqId = ClientReqId.fresh())
+        )
         whileActive <- change(activeMember)
         _ <- world.people.manage(builder, activeMember, PeopleOperation.Remove)
         afterRemoval <- change(activeMember)

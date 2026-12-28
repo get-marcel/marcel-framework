@@ -727,21 +727,17 @@ object AuthRoutes:
   ): IO[Response[IO]] =
     runtime.currentDb.flatMap { currentDb =>
       given TypedDb[Any] = currentDb
-      Users.find(actor) match
+      Users.find(actor).map(user => verifiedPasswordHash(user, body.currentPassword)) match
         case None => IO.pure(unauthorized(AuthUnauthorizedCode.StaleToken))
-        case Some(user)
-            if !UserCredentials
-              .passwordHashOf(user.id)
-              .exists(Password.verify(body.currentPassword, _)) =>
-          IO.pure(unauthorized(AuthUnauthorizedCode.InvalidCredentials))
-        case Some(_) =>
+        case Some(None) => IO.pure(unauthorized(AuthUnauthorizedCode.InvalidCredentials))
+        case Some(Some(verifiedHash)) =>
           if NewPassword.parse(body.newPassword).isLeft then
             UnprocessableContent(
               passwordTooShort(messages, FrameworkCopy.newPasswordTooShort)
             )
           else
             val hashed = Password.hash(body.newPassword)
-            val args = ChangePasswordCommand(newHashedPassword = hashed)
+            val args = ChangePasswordCommand(verifiedHash, newHashedPassword = hashed)
             val argsJson = io.circe.Encoder[ChangePasswordCommand].apply(args)
             runtime
               .invokeByName(
@@ -754,10 +750,21 @@ object AuthRoutes:
               .attempt
               .flatMap {
                 case Right(_) => Ok(AuthOkResponse.Value)
+                case Left(err: CommandRejectedError)
+                    if err.errors.contains(ChangePasswordCommand.currentPasswordChanged) =>
+                  IO.pure(unauthorized(AuthUnauthorizedCode.InvalidCredentials))
                 case Left(err: CommandRejectedError) => rejected(err.errors, messages)
                 case Left(other) => internalError(runtime, messages, req, other)
               }
     }
+
+  private def verifiedPasswordHash(user: User, password: String)(using
+      TypedDb[Any]
+  ): Option[PasswordHash] =
+    UserCredentials
+      .passwordHashOf(user.id)
+      .filter(Password.verify(password, _))
+      .flatMap(PasswordHash.parse(_).toOption)
 
   private def userByEmail(
       runtime: Runtime[IO, ?, ?, ?],

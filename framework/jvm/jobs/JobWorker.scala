@@ -512,7 +512,7 @@ final class JobWorker[Ports](
       recordKnownSuccessIncident(localFailure.reason, localFailure.at)
 
     def recordKnownSuccessIncident(message: String, finishedAt: Instant): IO[Unit] =
-      runtime.state.flatMap { rawDb =>
+      runtime.writerDb.map(_.rawDb).flatMap { rawDb =>
         IO(
           runtime.incidents.record(
             kind = "effect-local-completion",
@@ -524,7 +524,7 @@ final class JobWorker[Ports](
       }
 
     def recordPreInvocationIncident(detail: String, at: Instant): IO[Unit] =
-      runtime.state.flatMap { current =>
+      runtime.writerDb.map(_.rawDb).flatMap { current =>
         IO(
           runtime.incidents.record(
             kind = "job",
@@ -617,12 +617,12 @@ final class JobWorker[Ports](
       }
 
     def settleActorRejected(message: String): IO[Unit] =
-      runtime.currentDb.flatMap(before =>
+      runtime.writerDb.flatMap(before =>
         settleUninvoked(PreInvocationFailure.ActorRejected(message), new TrackingDb(before), Nil)
       )
 
     val writeStarted: IO[Either[JobError, Unit]] =
-      runtime.currentDb.flatMap { before =>
+      runtime.writerDb.flatMap { before =>
         val tracking = new TrackingDb(before)
         IO.blocking(handler.startedDraftsFromJson(job.payload, ctx, tracking.db))
           .attempt
@@ -673,7 +673,7 @@ final class JobWorker[Ports](
       }
 
     val invokeHandler: IO[(JobRun, TrackingDb)] =
-      runtime.currentDb.flatMap { before =>
+      runtime.writerDb.flatMap { before =>
         val tracking = new TrackingDb(before)
         // Selecting the carrier's persisted prepared payload is framework bookkeeping, not an app
         // read. Keep it outside the tracked view so this attempt's own lease heartbeat remains an
@@ -1043,7 +1043,7 @@ final class JobWorker[Ports](
         retryAt: Option[Instant]
     ): IO[Unit] =
       if isOutcomeDurable && retryAt.isEmpty then
-        runtime.state.flatMap { rawDb =>
+        runtime.writerDb.map(_.rawDb).flatMap { rawDb =>
           IO(
             runtime.incidents.record(
               kind = "job",
@@ -1136,7 +1136,7 @@ final class JobWorker[Ports](
             }
 
     def recordJobIncident(message: String, at: Instant): IO[Unit] =
-      runtime.state.flatMap { rawDb =>
+      runtime.writerDb.map(_.rawDb).flatMap { rawDb =>
         IO(
           runtime.incidents.record(
             kind = "job",
@@ -1238,7 +1238,7 @@ final class JobWorker[Ports](
 
     // An effect that settles after the claim closes this carrier with it.
     val isClosed: IO[Boolean] =
-      runtime.state.map(attempt.currentJob(_).exists(_.status.isTerminal))
+      runtime.writerDb.map(db => attempt.currentJob(db.rawDb).exists(_.status.isTerminal))
 
     val run: IO[Unit] =
       for

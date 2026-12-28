@@ -241,7 +241,7 @@ class EphemeralEntitySpec extends CatsEffectSuite:
         .create(opts(path).copy(shipperOverride = Some(shipper), shipQueueMaxInflight = 2))
         .use { runtime =>
           runtime.subscribePublished().use { stream =>
-            def awaitLiveHead: IO[Unit] = runtime.state.flatMap { head =>
+            def awaitLiveHead: IO[Unit] = runtime.writerDb.map(_.rawDb).flatMap { head =>
               if rows(head, cursorEntity).nonEmpty then IO.unit
               else IO.cede *> awaitLiveHead
             }
@@ -333,7 +333,7 @@ class EphemeralEntitySpec extends CatsEffectSuite:
             Json.obj("x" -> Json.fromInt(8)),
             clientReqId = ClientReqId("pending-positioned-live")
           )
-          def awaitLiveHead: IO[Unit] = runtime.state.flatMap { head =>
+          def awaitLiveHead: IO[Unit] = runtime.writerDb.map(_.rawDb).flatMap { head =>
             if rows(head, cursorEntity).nonEmpty then IO.unit
             else IO.cede *> awaitLiveHead
           }
