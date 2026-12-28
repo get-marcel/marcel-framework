@@ -43,7 +43,6 @@ final class JobWorker[Ports](
     parallelism: Int = JobWorker.DefaultParallelism,
     heartbeatEveryMs: Long = JobWorker.DeriveHeartbeat,
     commitBufferSize: Int = 256,
-    longestWait: FiniteDuration = JobWorker.DefaultLongestWait,
     clock: IO[Instant] = WallClock.now,
     sleep: FiniteDuration => IO[Unit] = duration => IO.sleep(duration),
     hooks: JobWorker.Hooks = JobWorker.Hooks.noop,
@@ -58,7 +57,6 @@ final class JobWorker[Ports](
     "JobWorker heartbeatEveryMs must be positive when provided"
   )
   require(commitBufferSize > 0, "JobWorker commitBufferSize must be positive")
-  require(longestWait > Duration.Zero, "JobWorker longestWait must be positive")
 
   private val handledTypes = handlers.keySet
   private val storableNow: IO[Instant] = clock.map(EpochMillis.storable)
@@ -312,10 +310,7 @@ final class JobWorker[Ports](
               nextDue = (indexDue.toList ++ admissionDue.toList).minOption
               _ <- nextDue match
                 case Some(at) =>
-                  IO.race(
-                    wake.take,
-                    IO.sleep(JobScheduling.waitBefore(at, now, longestWait))
-                  ).void
+                  IO.race(wake.take, sleep(JobScheduling.waitBefore(at, now))).void
                 case None => wake.take
             yield ()
         }
@@ -1286,9 +1281,6 @@ object JobWorker:
   val DefaultLeaseMs: Long = 30_000L
 
   val DefaultParallelism: Int = 4
-
-  // IO.sleep stops while a host suspends the machine; the wall clock does not.
-  val DefaultLongestWait: FiniteDuration = 10.seconds
   private[jobs] val DeriveHeartbeat: Long = -1L
 
   /** What one [[JobWorker.tickOutcome]] pass did. Three outcomes, not an `Option`: collapsing a

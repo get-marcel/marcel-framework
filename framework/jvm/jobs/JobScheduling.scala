@@ -4,22 +4,22 @@ import java.time.{Duration as JavaDuration, Instant}
 
 import marcel.codec.*
 
-import scala.concurrent.duration.{Duration, FiniteDuration}
+import scala.concurrent.duration.{Duration, DurationInt, FiniteDuration}
 import scala.jdk.DurationConverters.*
 
 object JobScheduling:
 
   private[marcel] val ImmediatelyDue: Instant = EpochMillis.Earliest
 
-  private[marcel] def waitBefore(
-      dueAt: Instant,
-      now: Instant,
-      longestWait: FiniteDuration
-  ): FiniteDuration =
+  // Capped: a distant deadline overflows FiniteDuration.
+  private[marcel] def waitBefore(dueAt: Instant, now: Instant): FiniteDuration =
     val untilDue = JavaDuration.between(now, dueAt)
     if untilDue.isNegative then Duration.Zero
-    else if untilDue.compareTo(longestWait.toJava) > 0 then longestWait
+    else if untilDue.compareTo(LongestWait.toJava) > 0 then LongestWait
     else untilDue.toScala
+
+  // Suspending the machine pauses IO.sleep but not the wall clock.
+  private val LongestWait: FiniteDuration = 10.seconds
 
   /** Result of atomically closing worker admission and waiting for process-local lanes. */
   enum DrainForStopResult:

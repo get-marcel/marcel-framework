@@ -4,6 +4,7 @@ import java.time.Instant
 import scala.math.Ordering.Implicits.infixOrderingOps
 
 import cats.effect.{Deferred, IO}
+import cats.effect.std.Queue
 import cats.syntax.traverse.*
 import io.circe.Encoder
 import io.circe.syntax.*
@@ -1638,6 +1639,7 @@ class JobWorkerSpec extends CatsEffectSuite:
         .use { runtime =>
           for
             (clockRef, clockIo) <- fakeClock
+            requestedWaits <- Queue.unbounded[IO, FiniteDuration]
             _ <- runtime.append(
               EventDraft.JobRequested(
                 "ReportJob",
@@ -1650,16 +1652,17 @@ class JobWorkerSpec extends CatsEffectSuite:
               runtime,
               Map("ReportJob" -> handler),
               (),
-              longestWait = 50.millis,
-              clock = clockIo
+              clock = clockIo,
+              sleep = duration => requestedWaits.offer(duration) *> IO.sleep(20.millis)
             )
             _ <- worker.start.use { _ =>
               for
-                _ <- IO.sleep(200.millis)
+                waitBeforeDue <- requestedWaits.take
                 callsBeforeDue = handler.callCount.get()
                 _ <- IO(clockRef.set(9.hours.toMillis))
                 _ <- awaitJob(runtime, isSucceeded)
               yield
+                assertEquals(waitBeforeDue, 10.seconds)
                 assertEquals(callsBeforeDue, 0)
                 assertEquals(handler.callCount.get(), 1)
             }
