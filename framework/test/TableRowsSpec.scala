@@ -18,7 +18,7 @@ import munit.CatsEffectSuite
 import java.nio.file.Files
 import java.sql.{Connection, DriverManager}
 import java.time.Instant
-import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.{AtomicInteger, AtomicReference}
 import scala.concurrent.duration.*
 import scala.util.{Random, Success, Try, Using}
 
@@ -222,6 +222,15 @@ class TableRowsSpec extends CatsEffectSuite:
         )
       }
 
+  private def assertDiffersAs(
+      version: (Map[Ref, EntityInstance], Map[Ref, EntityInstance]),
+      other: (Map[Ref, EntityInstance], Map[Ref, EntityInstance])
+  ): Unit =
+    val ((rows, expected), (otherRows, otherExpected)) = (version, other)
+    val differing = (expected.keySet ++ otherExpected.keySet)
+      .filter(ref => expected.get(ref) != otherExpected.get(ref))
+    assertEquals(EntityRows.differing(rows, otherRows).toSet, differing)
+
   (1 to 6).foreach { seed =>
     test(s"every version reads as it did when it was made, whatever the table holds: $seed"):
       val random = Random(seed)
@@ -235,6 +244,15 @@ class TableRowsSpec extends CatsEffectSuite:
             .foldLeftM(start) { (world, _) =>
               step(world, entities, repo, random)
                 .flatTap(next => IO(random.shuffle(next.seen).take(3).foreach(assertReadsAs(_, _))))
+                .flatTap(next =>
+                  IO(
+                    random
+                      .shuffle(next.seen)
+                      .take(4)
+                      .combinations(2)
+                      .foreach(pair => assertDiffersAs(pair.head, pair.last))
+                  )
+                )
                 .map(next => next.copy(seen = next.seen.filter(_ => random.nextInt(8) > 0)))
                 .flatTap(_ => IO.whenA(random.nextInt(4) == 0)(IO.blocking(System.gc())))
             }
@@ -261,11 +279,13 @@ class TableRowsSpec extends CatsEffectSuite:
       for
         _ <- fillTables(repo, CommittedState(first, EventId("0"), None))
         stored = entities.reopen(first)
+        current = AtomicReference(stored)
         writes = (1 to 30).toList.foldLeftM(stored) { (db, i) =>
           val next = rewritten(db, s"text-$i")
           repo
             .record(Commit(Nil, db, next, EventId((i - 1).toString), EventId(i.toString)))
             .as(next)
+            .flatTap(moved => IO(current.set(moved)))
         }
         reads = IO
           .blocking {
@@ -280,8 +300,74 @@ class TableRowsSpec extends CatsEffectSuite:
             }
           }
           .replicateA_(8)
-        last <- (writes, reads, reads, reads).parMapN((last, _, _, _) => last)
+        comparisons = IO
+          .blocking {
+            val changed = (0 until 1_200 by 7).map(i => Ref(f"note-$i%04d")).toSet
+            val passing = rewritten(stored, "passing")
+            assertEquals(EntityRows.differing(stored(note.name), passing(note.name)).toSet, changed)
+            val latest = current.get
+            if latest ne stored then
+              List(stored, passing).foreach(held =>
+                assertEquals(
+                  EntityRows.differing(latest(note.name), held(note.name)).toSet,
+                  changed
+                )
+              )
+          }
+          .replicateA_(20)
+        last <- (writes, reads, reads, comparisons).parMapN((last, _, _, _) => last)
       yield assertEquals(TypedDb.detached[Schema](last).notes.where(_.text == "text-30").size, 172)
+    }
+
+  test("two versions differ only in the rows that changed between them, found without the others"):
+    EventStore.open(Files.createTempFile("table-rows-", ".db")).use { store =>
+      val repo = store.entityTables(tables)
+      def refOf(number: Int) = Ref(f"note-$number%04d")
+      def noteOf(number: Int, text: String) = rowOf(refOf(number), text, None, None)
+      val rows = (0 until 1_200).map(noteOf(_, "first")).toMap
+      val first: RawDb = Map(note.name -> rows)
+      val readCount = AtomicInteger()
+      val countedReads = new TableReads:
+        def read[A](select: Connection => A): A =
+          val _ = readCount.incrementAndGet()
+          store.tableReads.read(select)
+      val entities = StoredEntities(tables, countedReads)
+      type Rows = Map[Ref, EntityInstance]
+      val steps = List[Rows => Rows](
+        _ + noteOf(1, "changed"),
+        _.removed(refOf(2)),
+        _ + noteOf(3, "first"),
+        _ + noteOf(2, "first") + noteOf(1_200, "added"),
+        _ + noteOf(1, "first")
+      )
+      // For the version before each step, and the last one.
+      val expected =
+        List(Set(1_200), Set(1, 1_200), Set(1, 2, 1_200), Set(1, 2, 1_200), Set(1), Set())
+      def assertDifferences(versions: List[Rows]): Unit =
+        readCount.set(0)
+        versions.zip(expected).foreach { (version, numbers) =>
+          val refs = numbers.map(refOf)
+          assertEquals(EntityRows.differing(version, versions.last).toSet, refs)
+          assertEquals(EntityRows.differing(versions.last, version).toSet, refs)
+        }
+        assert(readCount.get < 100, readCount.get)
+      for
+        _ <- fillTables(repo, CommittedState(first, EventId("0"), None))
+        stored = entities.reopen(first)
+        states = steps.scanLeft(stored)((before, change) =>
+          entities.asCommitted(before.updated(note.name, change(before(note.name))))
+        )
+        versions = states.map(_(note.name))
+        commits = states.zip(states.tail).zipWithIndex.map { case ((before, after), index) =>
+          commitOf(index + 1, before, after)
+        }
+        _ <- IO.blocking(assertDifferences(versions))
+        _ <- commits.traverse_(repo.record(_) *> IO.blocking(assertDifferences(versions)))
+        unrelated <- IO.blocking(StoredEntities(tables, store.tableReads).open()(note.name))
+      yield
+        assertEquals(EntityRows.differing(versions.head, unrelated).toSet, Set(refOf(1_200)))
+        assertEquals(EntityRows.differing(rows, versions(1)).toSet, Set(refOf(1)))
+        assertEquals(EntityRows.differing(rows, rows + noteOf(3, "first")).toSet, Set.empty[Ref])
     }
 
   private val counted = Ref("note-1é")
@@ -292,6 +378,44 @@ class TableRowsSpec extends CatsEffectSuite:
   private def heldRowCount(db: RawDb): Int = db(note.name) match
     case rows: TableRows => rows.heldRowCount
     case other => fail(s"rows held in memory: $other")
+
+  test("no difference is missed when the table moves on during the comparison"):
+    EventStore.open(Files.createTempFile("table-rows-", ".db")).use { store =>
+      val repo = store.entityTables(tables)
+      val entities = StoredEntities(tables, store.tableReads)
+      val versionCount = 1_500
+      def refOf(number: Int) = Ref(s"note-$number")
+      def versionAfter(before: RawDb, number: Int): RawDb =
+        entities.asCommitted(
+          before.updated(
+            note.name,
+            before(note.name) + rowOf(refOf(number), "added", None, None)
+          )
+        )
+      val inTable = AtomicInteger(0)
+      // The last version is the slowest to walk, so the table moves meanwhile.
+      def missed(versions: Vector[RawDb]): Set[Ref] =
+        val number = inTable.get
+        val found = versions(number)(note.name) match
+          case rows: IndexedRows => rows.mayDifferFrom(versions.last(note.name))
+          case _ => None
+        (number + 1 to versionCount).map(refOf).toSet -- found.getOrElse(Set.empty)
+      for
+        _ <- fillTables(repo, CommittedState(Map.empty, EventId("0"), None))
+        versions = (1 to versionCount).scanLeft(entities.reopen(Map.empty))(versionAfter).toVector
+        moves = (1 to versionCount).toList.traverse_(number =>
+          repo.record(commitOf(number, versions(number - 1), versions(number))) *>
+            IO(inTable.set(number))
+        )
+        comparisons = IO.blocking(
+          Iterator
+            .continually(missed(versions))
+            .takeWhile(_ => inTable.get < versionCount)
+            .foldLeft(Set.empty[Ref])(_ ++ _)
+        )
+        (missedRefs, _) <- comparisons.both(moves)
+      yield assertEquals(missedRefs, Set.empty[Ref])
+    }
 
   test("a version held across many commits keeps no more rows as they go on"):
     EventStore.open(Files.createTempFile("table-rows-", ".db")).use { store =>

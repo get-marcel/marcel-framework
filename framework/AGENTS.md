@@ -254,6 +254,9 @@ Application state has one canonical logical source: the append-only event histor
   unfinished jobs stay in memory. A version reads the same for as long as
   something holds it, but only while its runtime is open. Visiting every row reads the whole table:
   look rows up by ref, or through `EntityRows`, which alone decides between an index and a scan.
+  Each read decodes a row anew, so `eq` tells nothing about two rows: `EntityRows.differing` finds
+  what changed between two versions. A runtime's `RawDb` has an entry for each durable entity, even
+  one without rows.
 - **Finding framework rows:** a `RowLookup` names the keys that each row of a framework entity is
   found by, such as `TrackedJobKey.Pending`, and a `KeyTable` holds them. Jobs, effects and users
   only grow in number, so what runs at each commit, request or boot finds them by key or ref. Reading

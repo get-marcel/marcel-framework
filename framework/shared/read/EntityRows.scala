@@ -92,6 +92,21 @@ private[marcel] object EntityRows:
         .filter((_, row) => row.get(field).flatMap(_.asString).exists(id => targets(Ref(id))))
         .toList
 
+  /** The refs that have a row in only one of two versions, or not the same row in both. Each row is
+    * compared as the iterator goes on.
+    */
+  def differing(
+      version: Map[Ref, EntityInstance],
+      other: Map[Ref, EntityInstance]
+  ): Iterator[Ref] =
+    val suspects = version match
+      case indexed: IndexedRows => indexed.mayDifferFrom(other)
+      case _ => None
+    suspects
+      .getOrElse(version.keySet ++ other.keySet)
+      .iterator
+      .filter(ref => version.get(ref) != other.get(ref))
+
   /** Those of `refs` that no row has. */
   def absent(rows: Map[Ref, EntityInstance], refs: Set[Ref]): Set[Ref] = current(rows) match
     case indexed: IndexedRows => indexed.absent(refs)

@@ -21,7 +21,7 @@ private[marcel] final class EntityTableReader(table: EntityTable, reads: TableRe
 
   def columnsOf[A](grouping: RowGrouping[A]): Option[GroupColumns[A]] = table.columnsOf(grouping)
 
-  def holdsKeysOf(lookup: RowLookup[?]): Boolean = table.keys.exists(_.lookup eq lookup)
+  def keyTableOf(lookup: RowLookup[?]): Option[KeyTable] = table.keys.filter(_.lookup eq lookup)
 
   def recencyColumn: Option[String] = table.recencyColumn
 
@@ -112,14 +112,11 @@ private[marcel] object EntityTableReader:
         )
       )(row => Ref(row.getString(1)))
 
-    /** The table must hold the keys. */
-    def foundBy(key: String): List[(Ref, EntityInstance)] =
-      table.keys.toList.flatMap(keys =>
-        rows(
-          RowQuery(
-            s"$selectRows WHERE $ref IN (${keys.selectRefs})",
-            List(StoredScalar.Text(key), StoredScalar.Text(KeyTable.AnyKey))
-          )
+    def foundBy(keys: KeyTable, key: String): List[(Ref, EntityInstance)] =
+      rows(
+        RowQuery(
+          s"$selectRows WHERE $ref IN (${keys.selectRefs})",
+          List(StoredScalar.Text(key), StoredScalar.Text(KeyTable.AnyKey))
         )
       )
 

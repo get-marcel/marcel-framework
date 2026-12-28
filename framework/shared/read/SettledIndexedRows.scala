@@ -77,6 +77,8 @@ private[read] final class SettledIndexedRows(
   def referencing(field: String, target: Ref): List[(Ref, EntityInstance)] =
     letThrough(rows.referencing(field, target))
 
+  def mayDifferFrom(other: Map[Ref, EntityInstance]): Option[Set[Ref]] = None
+
   def absent(refs: Set[Ref]): Set[Ref] = refs.filterNot(contains)
 
   def foundBy[K](lookup: RowLookup[K], key: K): Option[List[(Ref, EntityInstance)]] =

@@ -1253,6 +1253,65 @@ class JobWorkerSpec extends CatsEffectSuite:
       }
     yield ()
 
+  /** The one report job, settled after its slow handler read the whole database, renewed its lease
+    * beside a job that waits, and let `meanwhile` run.
+    */
+  private def settledBesideWaitingJob(
+      meanwhile: Runtime[IO, ?, ?, ?] => IO[Unit]
+  ): IO[TrackedJob] =
+    def reportIn(raw: RawDb): Option[TrackedJob] = jobs(raw).find(_.groupKey == "report")
+    def isRenewed(job: TrackedJob): Boolean = job.attempts.headOption.exists(attempt =>
+      attempt.leaseUntil.exists(_ > attempt.startedAt.plusMillis(StallTolerantLeaseMs))
+    )
+    freshOpts.flatMap(Runtime.create(_).use { runtime =>
+      val started = new CountDownLatch(1)
+      val release = new CountDownLatch(1)
+      val worker = new JobWorker[Unit](
+        runtime,
+        Map("ReportJob" -> new BlockingSuccessHandler(started, release, readWholeDb = true)),
+        (),
+        workerId = "worker-beside-waiting-job",
+        leaseMs = StallTolerantLeaseMs,
+        heartbeatEveryMs = 20L
+      )
+      runtime.append(reportJob("waiting", EpochMillis.Latest)) *> worker.start.use { _ =>
+        for
+          now <- IO.realTimeInstant
+          _ <- runtime.append(
+            reportJob("report", now)
+          )
+          didStart <- IO.blocking(started.await(2L, TimeUnit.SECONDS))
+          _ = assert(didStart)
+          _ <- meanwhile(runtime)
+          _ <- awaitState(runtime, reportIn(_).exists(isRenewed), remaining = 100)
+          _ <- IO(release.countDown())
+          settled <- awaitState(runtime, reportIn(_).exists(isSucceeded), remaining = 150)
+          report <- IO(reportIn(settled).getOrElse(fail("no report job")))
+        yield report
+      }
+    })
+
+  private def reportJob(name: String, runAt: Instant): EventDraft =
+    EventDraft.JobRequested(
+      "ReportJob",
+      ReportJob(name, Ref("u")).asJson,
+      Nil,
+      runAt,
+      groupKey = name
+    )
+
+  test("a heartbeat does not conflict with a whole-db read when other jobs are stored"):
+    settledBesideWaitingJob(_ => IO.unit).map(report => assertEquals(report.attempts.size, 1))
+
+  test("a job that another commit adds conflicts with a whole-db read"):
+    settledBesideWaitingJob(_.append(reportJob("added", EpochMillis.Latest)).void).map { report =>
+      assertEquals(report.attempts.size, 2)
+      report.attempts.head.outcome match
+        case Some(JobAttemptOutcome.FailedAttempt(error, _)) =>
+          assert(error.contains("async state changed"), error)
+        case other => fail(s"expected the whole-db read to conflict, got $other")
+    }
+
   test("an explicit tracked-job read still conflicts when a whole-db read exempts heartbeats"):
     for
       opts <- freshOpts
