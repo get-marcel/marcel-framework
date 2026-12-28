@@ -41,6 +41,7 @@ import cats.syntax.traverse.*
 import scala.concurrent.duration.*
 import com.comcast.ip4s.*
 import fs2.Stream
+import fs2.io.net.SocketOption
 import io.circe.{Decoder, DecodingFailure, Encoder, Error as JsonError, Json}
 import io.circe.parser.decode
 import io.circe.syntax.*
@@ -2998,10 +2999,7 @@ object MarcelServer:
           state => anonymousRowsOf(opts.readPolicy, visibilityDefs)(state.db)
         )
       )
-      server <- EmberServerBuilder
-        .default[IO]
-        .withHost(host)
-        .withPort(port)
+      server <- httpServer(host, port)
         .withHttpWebSocketApp(ws =>
           HttpRequestLogging(
             HttpRequestLogging.ServerName.App,
@@ -3062,6 +3060,14 @@ object MarcelServer:
         )
       )
     yield server
+
+  private[marcel] def httpServer(host: Host, port: Port): EmberServerBuilder[IO] =
+    EmberServerBuilder
+      .default[IO]
+      .withHost(host)
+      .withPort(port)
+      // Nagle's algorithm would hold a small write until a delayed client ACK.
+      .withAdditionalSocketOptions(List(SocketOption.noDelay(true)))
 
   /** Outermost HTTP layers: optional CORS, [[ResponseCompression]] and the security headers every
     * response carries. The policy itself (defaults and their env overrides) is parsed at the
