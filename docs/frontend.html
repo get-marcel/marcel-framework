@@ -124,7 +124,8 @@ The app's menu lives in <code>viewApp</code>, which receives the page shown as <
 <code>NavLink</code> marks the entry for the page shown (<code>aria-current="page"</code>). Links
 that leave the app are typed values too:
 <code>UrlString("https://…")</code> (a literal checked at compile time), an <code>Email</code> or
-<code>PhoneNumber</code> field, a framework page such as <code>NativePage.Login</code>, a stored
+<code>PhoneNumber</code> field, a framework page such as <code>NativePage.Login</code>, a
+<code>StaticUrl</code>, a stored
 file's <code>StoredFileRef</code>, or a <code>DownloadFile</code> the page builds. The browser follows
 those itself. From <code>update</code>, <code>PageEffect.Navigate</code> loads a
 <code>UrlString</code>, a <code>NativePage</code> or a <code>StoredFileRef</code> in this tab, such as
@@ -149,6 +150,18 @@ has a query that refuses that visitor or fails, is drawn by the browser alone.
 <code>marcel app verify</code> refuses a listed address that has no route, that requires login, that
 an earlier address already takes, or that would also describe another route's URLs
 (<code>PUBLIC_PAGE_ROUTE_MISMATCH</code>).
+</p>
+
+<p>
+A page that is the same for everyone, such as a landing page, is listed there as a
+<code>StaticPage</code> instead, and has no route. Its view, in <code>js/AppStaticViews.scala</code>, is
+<code>Html[Nothing]</code>: it receives no rows, viewer or messages. The build writes its HTML once, and
+the page opens without the app's JavaScript, with only the scripts and styles it names under
+<code>web/assets/</code>. <code>Link(to = StaticUrl(AppPaths.landing))</code> links to it. With
+<code>/</code> static, people who sign in go to the address of the app's <code>initialPage</code>.
+<code>marcel app verify</code> refuses a static page without a view or with the address of a route
+(<code>STATIC_PAGE_MISMATCH</code>). A CDN may keep these pages:
+<code>infra/app-image/README.md</code> says how to set one up.
 </p>
 
 <p>

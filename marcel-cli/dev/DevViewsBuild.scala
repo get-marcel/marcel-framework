@@ -18,10 +18,11 @@ enum ViewsFailure:
 
   override def toString: String = this match
     case Rejected(findings) =>
-      s"the views do not compile for the server, so the browser draws the public pages:\n$findings"
+      "the views do not compile for the server, so the browser draws the public pages and " +
+        s"static pages do not open:\n$findings"
     case BuildUnavailable(reason) =>
-      "the views for the server could not be built, so the browser draws the public pages. " +
-        s"The next save tries again:\n$reason"
+      "the views for the server could not be built, so the browser draws the public pages " +
+        s"and static pages do not open. The next save tries again:\n$reason"
 
 /** Compiles an app's views for the JVM, as a production build does.
   *

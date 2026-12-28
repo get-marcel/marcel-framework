@@ -79,7 +79,7 @@
       if (response.ok && body && body.token) {
         // Like login: the cookie is httpOnly; keep only the user id as a hint.
         if (body.user && body.user.id) localStorage.setItem('marcel-uid', body.user.id);
-        window.location.href = '../';
+        window.location.href = '../{{signedInPath}}';
         return;
       }
       if (response.ok) {

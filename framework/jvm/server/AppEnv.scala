@@ -185,6 +185,10 @@ object AppPublicUrl:
   private[marcel] val forScenarios: AppPublicUrl =
     new AppPublicUrl(URI.create("https://scenario.marcel.test/"))
 
+  /** Stands in for the URL that only a running server knows. */
+  private[marcel] val whileBuilding: AppPublicUrl =
+    new AppPublicUrl(URI.create("https://build.marcel.test/"))
+
   def parse(raw: String): Option[AppPublicUrl] =
     Try(new URI(if raw.endsWith("/") then raw else raw + "/")).toOption
       .filter(uri =>

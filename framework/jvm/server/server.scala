@@ -748,20 +748,12 @@ object MarcelServer:
         )
     }
 
-  /** Serve author-promoted app assets under `web/assets/`. Unlike the shell-asset routes (app.js,
-    * app.css, …) this is a catch-all over an author-owned directory: images, fonts and icons that a
-    * chat upload was promoted into the app source. Referenced from Tyrian / index.html as
-    * `/assets/<name>`.
-    *
-    * `no-cache` (not `immutable` like the shell assets) because these change whenever the author
-    * re-uploads — there is no `?v=` version pointer rewriting their URLs. StaticFile infers the
-    * Content-Type from the file extension. The containment check rejects any `..` traversal out of
-    * the assets directory.
-    */
+  // Only the `?v=` that a static page wrote names fixed content.
   private def webAsset(
       req: Request[IO],
       webDir: fs2.io.file.Path,
-      rawPath: String
+      rawPath: String,
+      staticPages: StaticPages
   ): IO[Response[IO]] =
     try
       val decodedPath =
@@ -772,7 +764,15 @@ object MarcelServer:
       else
         StaticFile
           .fromPath(fs2.io.file.Path.fromNioPath(dest), Some(req))
-          .map(_.putHeaders("Cache-Control" -> "no-cache"))
+          .map(response =>
+            if req.params.get("v").exists(staticPages.assetVersions.get(decodedPath).contains) then
+              response.putHeaders("Cache-Control" -> ImmutableAsset)
+            else
+              response.putHeaders(
+                Option.when(!staticPages.isEmpty)(StaticPages.SharedCaching).toList,
+                "Cache-Control" -> "no-cache"
+              )
+          )
           .getOrElseF(NotFound())
     catch case _: IllegalArgumentException => NotFound()
 
@@ -834,7 +834,8 @@ object MarcelServer:
       ),
       servedIndex: ServedIndex,
       publicSite: Option[PublicSite] = None,
-      serverPages: Option[ServerPages] = None
+      serverPages: Option[ServerPages] = None,
+      staticPages: StaticPages = StaticPages.none
   ): HttpRoutes[IO] =
     val dependencies = RouteDependencies(
       runtime,
@@ -853,9 +854,11 @@ object MarcelServer:
       servedIndex,
       publicSite,
       serverPages,
+      staticPages,
       WebhookGetHandshake(runtime)
     )
     contractRoutes(dependencies) <+>
+      staticPageRoutes(dependencies) <+>
       shellRoutes(dependencies) <+>
       synchronizedRoutes(dependencies) <+>
       queryRoutes(dependencies) <+>
@@ -886,6 +889,7 @@ object MarcelServer:
       servedIndex: ServedIndex,
       publicSite: Option[PublicSite],
       serverPages: Option[ServerPages],
+      staticPages: StaticPages,
       handshakeWebhook: WebhookGetHandshake
   ):
     val authorizedProjection =
@@ -946,6 +950,26 @@ object MarcelServer:
         .as(NextWakeResponse(status.nextWakeAt, status.activeAttempts))
     }
 
+  private def staticPageRoutes[A](dependencies: RouteDependencies[A]): HttpRoutes[IO] =
+    Kleisli { req =>
+      val answer =
+        if req.method == Method.GET then dependencies.staticPages.at(req.uri.path.renderString)
+        else None
+      answer.fold(OptionT.none[IO, Response[IO]])(page =>
+        OptionT.liftF(page.flatMap {
+          case StaticPages.Answer.Written(document) =>
+            revalidated(req, document, `Content-Type`(MediaType.text.html, Charset.`UTF-8`))
+              .map(_.putHeaders(StaticPages.SharedCaching))
+          case StaticPages.Answer.NotReady(reason) =>
+            IO.pure(
+              Response[IO](Status.ServiceUnavailable)
+                .withEntity(reason)(using EntityEncoder.stringEncoder[IO])
+                .putHeaders("Refresh" -> "1", "Cache-Control" -> "no-store")
+            )
+        })
+      )
+    }
+
   private def shellRoutes[A](dependencies: RouteDependencies[A]): HttpRoutes[IO] =
     import dependencies.*
     HttpRoutes.of[IO] {
@@ -998,7 +1022,7 @@ object MarcelServer:
           if req.method == Method.GET &&
             req.uri.path.renderString.startsWith("/assets/") =>
         val rawPath = req.uri.path.renderString.stripPrefix("/assets/")
-        webAsset(req, webDir, rawPath)
+        webAsset(req, webDir, rawPath, staticPages)
 
     }
 
@@ -2983,17 +3007,32 @@ object MarcelServer:
         )
       )
       publicSite = PublicSite.of(opts.publicPages, opts.appPublicUrl)
+      replaceableViews <- Resource.eval(viewsJar.traverse(ServerPages.replaceableViews))
+      staticPages <- Resource.eval(
+        StaticPages
+          .settle(
+            webDir.toNioPath,
+            opts.publicPages,
+            replaceableViews,
+            servedIndex,
+            publicSite,
+            i18nCatalogs.default
+          )
+          .flatMap(
+            _.fold(error => IO.raiseError(new IllegalStateException(error.toString)), IO.pure)
+          )
+      )
       anonymousReads = ServerPages.AnonymousReads(
         runtime.publishedState,
         state => anonymousRowsOf(opts.readPolicy, visibilityDefs)(state.db),
         runtime.admitLiveQuery
       )
-      serverPages <- publicSite.flatTraverse(_ =>
-        viewsJar match
-          case Some(jar) =>
-            ServerPages.replaceable(opts.name, jar, anonymousReads).map(Some(_))
+      serverPages <- Option
+        .when(opts.publicPages.hasAppPages)(replaceableViews)
+        .flatTraverse {
+          case Some(views) => ServerPages.of(opts.name, views, anonymousReads).map(Some(_))
           case None => ServerPages.packaged(opts.name, anonymousReads)
-      )
+        }
       server <- httpServer(host, port)
         .withHttpWebSocketApp(ws =>
           HttpRequestLogging(
@@ -3020,7 +3059,8 @@ object MarcelServer:
                     invitationAcceptance,
                     signedInAccess,
                     managedPeople,
-                    i18nCatalogs
+                    i18nCatalogs,
+                    staticPages.signedInPath
                   ) <+>
                     routes(
                       runtime,
@@ -3038,7 +3078,8 @@ object MarcelServer:
                       i18nCatalogs,
                       servedIndex,
                       publicSite,
-                      serverPages
+                      serverPages,
+                      staticPages
                     )
                 )
               )

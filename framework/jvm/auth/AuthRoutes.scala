@@ -24,6 +24,7 @@ import marcel.auth.RouteResponses.{
 }
 import marcel.contracts.AppServedContract
 import marcel.i18n.{CopyText, FrameworkCopy, I18nCatalogs, Locale, Locales, Message, Messages}
+import marcel.routes.Routes
 import marcel.transport.AuthMeResponse
 import org.jsoup.Jsoup
 import org.http4s.{
@@ -107,7 +108,8 @@ object AuthRoutes:
       invitationAcceptance: InvitationAcceptance,
       signedInAccess: SignedInAccess,
       managedPeople: ManagedPeople,
-      i18n: I18nCatalogs = I18nCatalogs.empty(Locales.frameworkDefault)
+      i18n: I18nCatalogs = I18nCatalogs.empty(Locales.frameworkDefault),
+      signedInPath: IO[String] = IO.pure(Routes.RootPath)
   ): HttpRoutes[IO] =
     val messages = i18n.default
     val apiRoutes = HttpRoutes.of[IO] {
@@ -189,7 +191,7 @@ object AuthRoutes:
       membershipRoutes(runtime, messages, signedInAccess) <+>
       PeopleRoutes.routes(runtime, messages, managedPeople) <+>
       metadataRoutes(cfg, i18n, passwordResets) <+>
-      pageAssetRoutes(webDir, messages, runtime.name)
+      pageAssetRoutes(webDir, messages, runtime.name, signedInPath)
 
   private def passwordResetRoutes(
       runtime: Runtime[IO, ?, ?, ?],
@@ -353,10 +355,11 @@ object AuthRoutes:
   private def pageAssetRoutes(
       webDir: fs2.io.file.Path,
       messages: Messages,
-      appName: Option[String]
+      appName: Option[String],
+      signedInPath: IO[String]
   ): HttpRoutes[IO] =
     HttpRoutes.of[IO] { case GET -> AuthPageAssetAt(asset) =>
-      serveAsset(asset, webDir, messages, appName)
+      serveAsset(asset, webDir, messages, appName, signedInPath)
     }
 
   private object AuthPageAssetAt:
@@ -896,7 +899,8 @@ object AuthRoutes:
       asset: AuthPageAsset,
       webDir: fs2.io.file.Path,
       messages: Messages,
-      appName: Option[String]
+      appName: Option[String],
+      signedInPath: IO[String]
   ): IO[Response[IO]] =
     def readOverride(fileName: String): IO[Either[Throwable, String]] =
       fs2.io.file.Files[IO].readUtf8(webDir / fileName).compile.string.attempt
@@ -929,15 +933,18 @@ object AuthRoutes:
       .flatMap {
         case None => NotFound()
         case Some(body) =>
-          AuthPageText.substitute(body, messages, asset.context, appName) match
-            // Never put a raw `{{copy:...}}` marker in front of a user.
-            case Left(failure) =>
-              InternalServerError(s"${asset.overrideFileName}: ${failure.render}")
-            case Right(rendered) =>
-              IO.pure(
-                Response[IO](Status.Ok)
-                  .withEntity(rendered)(using EntityEncoder.stringEncoder[IO])
-                  .withContentType(`Content-Type`(mediaTypeOf(asset.context)))
-                  .putHeaders("Cache-Control" -> "no-cache")
-              )
+          signedInPath
+            .map(AuthPageText.substitute(body, messages, asset.context, appName, _))
+            .flatMap {
+              // Never put a raw `{{copy:...}}` marker in front of a user.
+              case Left(failure) =>
+                InternalServerError(s"${asset.overrideFileName}: ${failure.render}")
+              case Right(rendered) =>
+                IO.pure(
+                  Response[IO](Status.Ok)
+                    .withEntity(rendered)(using EntityEncoder.stringEncoder[IO])
+                    .withContentType(`Content-Type`(mediaTypeOf(asset.context)))
+                    .putHeaders("Cache-Control" -> "no-cache")
+                )
+            }
       }

@@ -4,9 +4,19 @@ import marcel.runtime.*
 
 import marcel.server.*
 
+import cats.data.EitherT
 import cats.effect.{ExitCode, IO, IOApp}
-import cats.syntax.traverse.*
-import marcel.i18n.{I18nBootstrap, I18nCatalogs, I18nLoadError, Locale, Locales}
+import cats.syntax.all.*
+import marcel.i18n.{
+  CopyCatalog,
+  I18nBootstrap,
+  I18nCatalogs,
+  I18nLoadError,
+  Locale,
+  Locales,
+  Messages
+}
+import marcel.routes.PublicPages
 import org.jsoup.Jsoup
 import org.jsoup.nodes.{DataNode, Document, Element}
 
@@ -22,6 +32,8 @@ import scala.util.Try
   * one. The runtime serves them with only its `<base href>` added.
   */
 object PublishedIndex:
+
+  private val UiRuntimeMark = "data-marcel-ui-runtime"
 
   private val UrlAttributes = List("src", "href")
 
@@ -80,12 +92,12 @@ object PublishedIndex:
     document.outerHtml()
 
   private def injectUiRuntime(document: Document): Unit =
-    val _ = document.select("script[data-marcel-ui-runtime]").remove()
+    val _ = document.select(s"script[$UiRuntimeMark]").remove()
     val _ = document
       .head()
       .prependElement("script")
       .attr("src", UiRuntime.versionedPath)
-      .attr("data-marcel-ui-runtime", "")
+      .attr(UiRuntimeMark, "")
 
   /** `index` with a `<base href>` naming the path of `publicUrl` first in `<head>`, replacing any
     * base it carried.
@@ -98,11 +110,36 @@ object PublishedIndex:
 
   /** `index` with `root` in place of its empty `<div id="root">`; `None` when it has none. */
   private[marcel] def withRoot(index: String, root: String): Option[String] =
-    val document = parse(index)
+    withRoot(parse(index), root)
+
+  private def withRoot(document: Document, root: String): Option[String] =
     Option(document.selectFirst("div#root")).filter(_.childNodeSize == 0).map { empty =>
       empty.replaceWith(DataNode(root))
       document.outerHtml()
     }
+
+  /** A served `index` as the document of `page`: without the app's scripts, and with the page's
+    * content, scripts and styles.
+    */
+  private[marcel] def staticDocument(
+      index: String,
+      page: WrittenStaticPage
+  ): Either[StaticPagesError, String] =
+    val document = parse(index)
+    val _ = document.select(s"script[$UiRuntimeMark]").remove()
+    document
+      .select("script[src]")
+      .asScala
+      .toList
+      .filter(script => shellAssetAt(script.attr("src"))(_.servedPath).isDefined)
+      .foreach(_.remove())
+    page.styleUrls.foreach { url =>
+      val _ = document.head().appendElement("link").attr("rel", "stylesheet").attr("href", url)
+    }
+    page.scriptUrls.foreach { url =>
+      val _ = document.body().appendElement("script").attr("type", "module").attr("src", url)
+    }
+    withRoot(document, page.html).toRight(StaticPagesError.IndexWithoutRoot)
 
   private[publication] def parse(index: String): Document =
     val document = Jsoup.parse(index)
@@ -113,18 +150,18 @@ object PublishedIndex:
     for
       element <- document.select("[src], [href]").asScala.toList
       attribute <- UrlAttributes
-      asset <- shellAssetAt(element.attr(attribute))
+      asset <- shellAssetAt(element.attr(attribute))(_.fileName)
     yield (element, attribute, asset)
 
   private val AppRoot = URI.create("http://index.invalid/")
 
-  private def shellAssetAt(url: String): Option[ShellAsset] =
+  private def shellAssetAt(url: String)(pathOf: ShellAsset => String): Option[ShellAsset] =
     Try(AppRoot.resolve(url.trim)).toOption
       .filter(resolved =>
         resolved.getScheme == AppRoot.getScheme && resolved.getRawAuthority == AppRoot.getRawAuthority
       )
       .flatMap(resolved =>
-        ShellAsset.values.find(asset => resolved.normalize().getPath == s"/${asset.fileName}")
+        ShellAsset.values.find(asset => resolved.normalize().getPath == s"/${pathOf(asset)}")
       )
 
 /** A built file the index links at [[servedPath]]; a prepared index adds `?v=<hash>`. */
@@ -231,6 +268,9 @@ enum IndexRequirement:
   * revision of that locale's `GET /__marcel/i18n` body, read through the runtime's own loader. A
   * locale whose catalog fails to load gets no variant and is reported: a runtime serving it refuses
   * to boot on that catalog. The directory's own `index.html` is left as it is.
+  *
+  * For an app with static pages it also writes them for each of those locales, with the views
+  * packaged in the assembly. It fails when a page has a problem or the views are missing.
   */
 object PublishedIndexPreparer extends IOApp:
 
@@ -240,17 +280,84 @@ object PublishedIndexPreparer extends IOApp:
   def run(args: List[String]): IO[ExitCode] =
     args match
       case List(webDir) =>
+        def fail(error: Any): IO[ExitCode] =
+          IO.blocking(System.err.println(error)).as(FailureExitCode)
         prepare(Path.of(webDir)).flatMap(
           _.fold(
-            error => IO.blocking(System.err.println(error)).as(FailureExitCode),
+            fail,
             skipped =>
               IO.blocking(
                 skipped.foreach(error => System.err.println(s"no index prepared: ${error.render}"))
-              ).as(ExitCode.Success)
+              ) *> writeStaticPages(Path.of(webDir))
+                .flatMap(_.fold(fail, _ => IO.pure(ExitCode.Success)))
           )
         )
       case _ =>
         IO.blocking(System.err.println("usage: PublishedIndexPreparer <web dir>")).as(UsageExitCode)
+
+  private def writeStaticPages(webDir: Path): IO[Either[StaticPagesError, Unit]] =
+    val server = getClass.getClassLoader
+    GeneratedApp.load.flatMap { app =>
+      val paths = app.publicPages.staticPaths
+      if paths.isEmpty then IO.pure(Right(()))
+      else if !ViewsLoader.isPackaged(server) then
+        IO.pure(Left(StaticPagesError.ViewsNotPackaged(paths)))
+      else
+        IO.blocking(ViewsLoader.load(server))
+          .flatMap(
+            writeStaticPages(webDir, app.publicPages, app.copy, _)
+          )
+    }
+
+  /** Writes the static pages for every locale whose catalog loads, then settles them as a server
+    * does when it starts, so that what would stop that server stops the build.
+    */
+  private[marcel] def writeStaticPages(
+      webDir: Path,
+      publicPages: PublicPages,
+      copy: CopyCatalog,
+      views: PublicPageViews
+  ): IO[Either[StaticPagesError, Unit]] =
+    def write(messages: Messages): IO[Either[StaticPagesError, Unit]] = IO.blocking(
+      views
+        .staticSite(messages)
+        .left
+        .map(StaticPagesError.Site(_))
+        .flatMap(WrittenStaticSite.of(_, webDir))
+        .map(WrittenStaticSite.save(_, webDir, messages.locale))
+    )
+    def check(messages: Messages): IO[Either[StaticPagesError, Unit]] =
+      ServedIndex
+        .settle(
+          webDir,
+          Locales.only(messages.locale),
+          IndexRequirement.Published,
+          AppPublicUrl.whileBuilding
+        )
+        .flatMap(
+          _.fold(
+            _ => IO.pure(Left(StaticPagesError.MissingIndex)),
+            StaticPages
+              .settle(
+                webDir,
+                publicPages,
+                None,
+                _,
+                PublicSite.of(publicPages, AppPublicUrl.whileBuilding),
+                messages
+              )
+              .map(_.void)
+          )
+        )
+    Locale.values.toList
+      .traverse(locale => I18nCatalogs.load(webDir, Locales.only(locale), copy).map(_.toOption))
+      .flatMap(
+        _.flatten
+          .map(_.default)
+          .traverse(messages => EitherT(write(messages)) *> EitherT(check(messages)))
+          .void
+          .value
+      )
 
   /** Writes the variants and answers the catalog errors of the locales it skipped. */
   def prepare(webDir: Path): IO[Either[PublishedIndexError, List[I18nLoadError]]] =
@@ -275,7 +382,7 @@ object PublishedIndexPreparer extends IOApp:
       val index = Files.readString(indexPath)
       val assetVersions = ShellAsset.values.toList
         .filter(asset => Files.isRegularFile(webDir.resolve(asset.fileName)))
-        .map(asset => asset -> sha256Hex(Files.readAllBytes(webDir.resolve(asset.fileName))))
+        .map(asset => asset -> ContentHash.of(Files.readAllBytes(webDir.resolve(asset.fileName))))
         .toMap
       bootstraps
         .traverse(bootstrap =>
@@ -287,5 +394,7 @@ object PublishedIndexPreparer extends IOApp:
           val _ = Files.writeString(variant, prepared, StandardCharsets.UTF_8)
         ))
 
-  private def sha256Hex(bytes: Array[Byte]): String =
+private[publication] object ContentHash:
+  /** The SHA-256 of `bytes` in hexadecimal. */
+  def of(bytes: Array[Byte]): String =
     HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes))

@@ -1,6 +1,6 @@
 package marcel.auth
 
-import marcel.routes.NativePage
+import marcel.routes.{NativePage, Routes}
 import marcel.i18n.{CopyCatalog, CopyEntry, FrameworkCopy, Message, Messages}
 
 import java.util.regex.Matcher
@@ -176,24 +176,30 @@ object AuthPageText:
       .filter(_.namespace == CopyNamespace.App)
       .map(_.render)
 
-  /** Substitutes copy references and `{{appName}}`, escaped for the asset context. Unknown copy
-    * references fail; unnamed runtimes use the translated sign-in label. In scripts, `{{appName}}`
-    * must be inside a string literal.
+  /** Substitutes copy references, `{{appName}}` and `{{signedInPath}}`, the app page after sign-in
+    * relative to the app root (empty for the root itself), escaped for the asset context. Unknown
+    * copy references fail; unnamed runtimes use the translated sign-in label. In scripts, the last
+    * two must be inside a string literal.
     */
   def substitute(
       body: String,
       messages: Messages,
       context: PageTextContext,
-      appName: Option[String] = None
+      appName: Option[String] = None,
+      signedInPath: String = Routes.RootPath
   ): Either[AuthPageTextError, String] =
     val unknown = unknownReferences(body, messages.sourceCopy).map(_.render)
     if unknown.nonEmpty then Left(AuthPageTextError.UnknownReferences(unknown))
     else
       val name = appName.getOrElse(messages.render(Message(FrameworkCopy.signIn)))
-      val escapedName = context match
-        case PageTextContext.Html => escapeHtml(name)
-        case PageTextContext.JavaScript => escapeJs(name)
-      Right(substituteKnownReferences(body, messages, context).replace("{{appName}}", escapedName))
+      def escaped(value: String): String = context match
+        case PageTextContext.Html => escapeHtml(value)
+        case PageTextContext.JavaScript => escapeJs(value)
+      Right(
+        substituteKnownReferences(body, messages, context)
+          .replace("{{appName}}", escaped(name))
+          .replace("{{signedInPath}}", escaped(signedInPath.stripPrefix("/")))
+      )
 
   private def unknownReferences(body: String, appCopy: CopyCatalog): List[CopyReference] =
     references(body)

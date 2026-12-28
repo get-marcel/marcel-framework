@@ -3,9 +3,12 @@ package marcel.server
 import cats.effect.{Deferred, IO, Ref, Resource}
 import cats.effect.std.Semaphore
 import cats.syntax.all.*
+import io.circe.Json
 import marcel.handlers.LiveQueryAdmission
 import marcel.i18n.Messages
 import marcel.policy.{SettledRows, ViewerRows}
+import marcel.read.LiveQueryKey
+import marcel.routes.{StaticSite, StaticSiteProblem}
 import marcel.runtime.{MarcelLog, PublishedState}
 
 import java.nio.file.attribute.{BasicFileAttributes, FileTime}
@@ -142,23 +145,11 @@ private[marcel] object ServerPages:
           )
       )
 
-  /** Pages from the views in the jar at `viewsJar`, which may be replaced or absent at any time.
-    * While it is absent the browser draws every page.
-    */
-  def replaceable(
-      appName: Option[String],
-      viewsJar: Path,
-      anonymousReads: AnonymousReads
-  ): Resource[IO, ServerPages] =
-    Resource
-      .eval(replaceableViews(viewsJar))
-      .flatMap(of(appName, _, anonymousReads))
-
+  /** The views in the jar at `viewsJar`, which may be replaced or absent at any time. */
   private[marcel] def replaceableViews(viewsJar: Path): IO[IO[Option[PublicPageViews]]] =
     IO.ref(Option.empty[(JarVersion, LoadedViews)]).map { latest =>
       val load = IO.blocking(attempt {
-        val views = onOwnThread(ViewsLoader.loadJar(viewsJar, getClass.getClassLoader))
-        (path, rows, resultOf, messages) => onOwnThread(views.html(path, rows, resultOf, messages))
+        OwnThreadViews(onOwnThread(ViewsLoader.loadJar(viewsJar, getClass.getClassLoader)))
       }: Either[Throwable, PublicPageViews])
       IO.blocking(JarVersion.of(viewsJar))
         .flatMap(_.traverse { version =>
@@ -181,6 +172,17 @@ private[marcel] object ServerPages:
     val _ = Thread.ofPlatform().daemon().start(task)
     try task.get()
     catch case failed: ExecutionException => throw failed.getCause
+
+  private final class OwnThreadViews(views: PublicPageViews) extends PublicPageViews:
+    def html(
+        path: String,
+        rows: SettledRows[?],
+        resultOf: LiveQueryKey => Option[Json],
+        messages: Messages
+    ): Option[String] = onOwnThread(views.html(path, rows, resultOf, messages))
+
+    def staticSite(messages: Messages): Either[StaticSiteProblem, StaticSite] =
+      onOwnThread(views.staticSite(messages))
 
   private type LoadedViews = Deferred[IO, Either[Throwable, PublicPageViews]]
 

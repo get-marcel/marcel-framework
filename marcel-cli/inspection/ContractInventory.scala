@@ -43,6 +43,7 @@ private[cli] object ContractInventory:
             navigations = pages.navigations,
             pageWirings = pages.pageWirings,
             builtCommandHandleRefs = pages.builtCommandHandleRefs,
+            staticPageRoutes = pages.staticPageRoutes,
             registrations = operations.registrations,
             schemaEntities = declarationSurface.schemaEntities,
             products = declarationSurface.products,

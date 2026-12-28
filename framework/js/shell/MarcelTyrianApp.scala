@@ -2,6 +2,7 @@ package marcel.shell
 
 import cats.data.NonEmptyList
 import cats.effect.IO
+import cats.syntax.traverse.*
 import io.circe.{Decoder as CirceDecoder, Encoder as CirceEncoder}
 import io.circe.Json
 import io.circe.parser.decode
@@ -866,7 +867,8 @@ abstract class MarcelTyrianApp[Page[+_], PageMsg, AppState, AppMsg, S, AuthConte
     case _: Location.Internal =>
       val location = org.scalajs.dom.window.location
       AppBasePath.pagePath(location.pathname, AppBasePath.current) match
-        case Some(pagePath) if !Routes.isServerPath(pagePath) => Msg.RouteChanged(pagePath)
+        case Some(pagePath) if !Routes.isServerPath(pagePath) && !publicPages.isStatic(pagePath) =>
+          Msg.RouteChanged(pagePath)
         case _ => Msg.ReplaceDocument(location.href)
     case external: Location.External => Msg.HardNavigate(external.href)
 
@@ -1737,6 +1739,44 @@ abstract class MarcelTyrianApp[Page[+_], PageMsg, AppState, AppMsg, S, AuthConte
       page <- matched.resolve(rows.readable).toOption
       view <- LiveQueryRuntime.answered(resultOf)(anonymousView(page, db, authContext))
     yield ServerHtml.page(view)
+
+  /** The app's static pages with the content that `views` gives them. Throws when a view does. */
+  private[marcel] def staticSite(
+      views: List[StaticView],
+      messages: Messages
+  ): Either[StaticSiteProblem, StaticSite] =
+    I18n.installSource(copy)
+    I18n.install(messages)
+    def contentAt(path: String): Either[StaticSiteProblem, StaticPageContent] =
+      views.filter(_.path == path) match
+        case Nil => Left(StaticSiteProblem.WithoutView(path))
+        case List(found) =>
+          LiveQueryRuntime
+            .answered(_ => None)(found.view())
+            .toRight(StaticSiteProblem.ReadsAppData(path))
+            .map(view =>
+              StaticPageContent(path, ServerHtml.fragment(view), found.scripts, found.styles)
+            )
+        case _ => Left(StaticSiteProblem.SeveralViews(path))
+    val paths = publicPages.staticPaths
+    for
+      _ <- views
+        .find(view => !paths.contains(view.path))
+        .map(view => StaticSiteProblem.ViewNotListed(view.path))
+        .toLeft(())
+      pages <- paths.traverse(contentAt)
+      landing <- signedInPath
+    yield StaticSite(landing, pages)
+
+  private def signedInPath: Either[StaticSiteProblem, String] =
+    if !publicPages.isStatic(Routes.RootPath) then Right(Routes.RootPath)
+    else
+      val path = initialPageUrl.destination.path
+      Either.cond(
+        !publicPages.isStatic(path),
+        path,
+        StaticSiteProblem.InitialPageIsStatic(path)
+      )
 
   private def anonymousView(
       page: AppPage,

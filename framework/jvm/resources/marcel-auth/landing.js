@@ -1,6 +1,9 @@
 // Where a person who just signed in belongs: the app, or their access status.
 export const appRoot = new URL('../../', import.meta.url).href;
 
+/** Where the app opens; its root may be a static page. */
+const appHome = appRoot + '{{signedInPath}}';
+
 // Must list every marcel.ReservedNamespace; LandingScriptSpec checks it.
 const reservedNamespaces = new Set(['__marcel', 'auth', 'webhooks', 'assets']);
 
@@ -17,22 +20,22 @@ export const withNext = (url, next) => {
 /**
  * The app page `next` names, resolved against a placeholder for the app root:
  * a page path with an optional query and no fragment, outside every framework
- * namespace. A `next` that resolves anywhere else, or no `next`, lands on the
- * app root.
+ * namespace. A `next` that resolves anywhere else, or no `next`, lands on
+ * `appHome`.
  */
 export const destinationUrl = (next) => {
-  if (!next) return appRoot;
+  if (!next) return appHome;
   try {
     const target = new URL(next, relativeBase);
-    if (!target.href.startsWith(relativeBase) || target.href.includes('#')) return appRoot;
+    if (!target.href.startsWith(relativeBase) || target.href.includes('#')) return appHome;
     const page = target.href.slice(relativeBase.length);
     const [firstSegment = ''] = target.pathname
       .slice(new URL(relativeBase).pathname.length)
       .split('/')
       .filter((segment) => segment !== '');
-    return reservedNamespaces.has(decodeURIComponent(firstSegment)) ? appRoot : appRoot + page;
+    return reservedNamespaces.has(decodeURIComponent(firstSegment)) ? appHome : appRoot + page;
   } catch (_) {
-    return appRoot;
+    return appHome;
   }
 };
 

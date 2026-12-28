@@ -319,7 +319,9 @@ update or confirmation does not compile.
 
 Page addresses live in `shared/AppPaths.scala`. Pages meant for people outside the app also get a
 title, description and image in `shared/AppPublicPages.scala`, which feeds search engines, link
-previews and the browser tab (`frontend-tyrian`, "Public pages").
+previews and the browser tab (`frontend-tyrian`, "Public pages"). A page that is the same for
+everyone, such as a landing page, is a `StaticPage` there, with its view in
+`js/AppStaticViews.scala` and no route (`frontend-tyrian`, "Static pages").
 
 Links and navigation come from `AppRoutes.table.urlFor[Page.X](...)` (`js/AppRoutes.scala`): pages
 link with `Link(...)`, menus in `viewApp` mark the page shown with `NavLink(..., currentUrl)`, and

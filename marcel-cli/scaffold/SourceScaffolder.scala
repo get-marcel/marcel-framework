@@ -92,8 +92,11 @@ object SourceScaffolder:
       ))
       .filterNot { case (name, _) => declared(name) }
     val existingPages = scaffoldContext.existingNavigationRefs
+    val staticPageRoutes = scaffoldContext.snapshot.staticPageRoutes.toSet
     val pageBlocks = contract.document.navigations
-      .filter(page => !existingPages(page.ref) && !declared(page.ref))
+      .filter(page =>
+        !existingPages(page.ref) && !staticPageRoutes(page.route) && !declared(page.ref)
+      )
       .map(renderPage(_, contract))
     val lifecycleBlocks = lifecyclePendingBlocks(sources, contract, scaffoldContext)
     val testBlocks = contractTestBlocks(sources, contract, scaffoldContext, active)

@@ -31,6 +31,8 @@ final case class AppContractSnapshot(
     pageWirings: List[ActualPageWiring] = Nil,
     /** Every built command handle, in a page or not. */
     builtCommandHandleRefs: List[String] = Nil,
+    /** The addresses of the static pages in `PublicPages(...)`. */
+    staticPageRoutes: List[String] = Nil,
     access: List[ActualAccessDeclaration] = Nil
 ) derives Codec.AsObject:
 
@@ -90,6 +92,7 @@ final case class AppContractSnapshot(
       handlers = handlers ++ other.handlers,
       pageWirings = pageWirings ++ other.pageWirings,
       builtCommandHandleRefs = builtCommandHandleRefs ++ other.builtCommandHandleRefs,
+      staticPageRoutes = staticPageRoutes ++ other.staticPageRoutes,
       access = access ++ other.access
     )
 

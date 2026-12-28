@@ -815,11 +815,15 @@ string rather than a `classOf` derivation because the framework jar the CLI link
 has the route table, compares each `PublicPages(...)` entry with it and with the entries before it:
 an address without a route, a described page that requires login, an address listed twice or taken by
 an earlier entry, and a described address that also fits URLs of an earlier route the declaration
-does not list first are `PUBLIC_PAGE_ROUTE_MISMATCH`; an entry not written in place is
-`PUBLIC_PAGES_UNREADABLE`. Both passes require the platform's entry point to override
+does not list first are `PUBLIC_PAGE_ROUTE_MISMATCH`. A static address that a route also has, a
+`StaticPage` without a `StaticView`, and a `StaticView` or `StaticUrl` without a `StaticPage` are
+`STATIC_PAGE_MISMATCH`. An entry, or the address of a `StaticView` or `StaticUrl`, not written in
+place is `PUBLIC_PAGES_UNREADABLE`. Both passes require the platform's entry point to override
 `publicPages` once the declaration has an entry (`PUBLIC_PAGES_NOT_CONNECTED`). Addresses are read
 with the framework's own `RoutePatterns`, so the rule and the `Routes(...)` macro agree on which
 URLs two addresses share.
+
+A static page has no route, so a `navigation` use case with its address counts as declared.
 
 ## Code layout
 

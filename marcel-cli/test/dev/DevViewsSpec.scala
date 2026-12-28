@@ -132,7 +132,8 @@ class DevViewsSpec extends FunSuite:
     dev.answer(Left(ViewsFailure.Rejected("js/Home.scala:3: not found")), savedPage = "a")
     assertEquals(
       dev.nextReport(),
-      "the views do not compile for the server, so the browser draws the public pages:\n" +
+      "the views do not compile for the server, so the browser draws the public pages and " +
+        "static pages do not open:\n" +
         "js/Home.scala:3: not found"
     )
     dev.save(app("a"))
@@ -149,7 +150,8 @@ class DevViewsSpec extends FunSuite:
     dev.answer(Left(ViewsFailure.BuildUnavailable("no network")), savedPage = "a")
     assertEquals(
       dev.nextReport(),
-      "the views for the server could not be built, so the browser draws the public pages. " +
+      "the views for the server could not be built, so the browser draws the public pages " +
+        "and static pages do not open. " +
         "The next save tries again:\nno network"
     )
     dev.save(app("a"))

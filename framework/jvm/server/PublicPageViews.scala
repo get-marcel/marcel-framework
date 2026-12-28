@@ -4,6 +4,7 @@ import io.circe.Json
 import marcel.i18n.Messages
 import marcel.policy.SettledRows
 import marcel.read.LiveQueryKey
+import marcel.routes.{StaticSite, StaticSiteProblem}
 
 /** The app's views as the server calls them. */
 private[marcel] trait PublicPageViews:
@@ -19,3 +20,6 @@ private[marcel] trait PublicPageViews:
       resultOf: LiveQueryKey => Option[Json],
       messages: Messages
   ): Option[String]
+
+  /** The static pages. Throws when a view does. */
+  def staticSite(messages: Messages): Either[StaticSiteProblem, StaticSite]

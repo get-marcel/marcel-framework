@@ -5,7 +5,13 @@ import marcel.cli.compile.ScalaCliCompiler
 import marcel.cli.env.CliEnv
 import marcel.cli.workspace.WorkspaceLayout
 import marcel.effects.LocalFileStorage
-import marcel.server.{AppEnv, AppPublicUrlEnv, AuthSecretSource, BootstrapTokenSource}
+import marcel.server.{
+  AppEnv,
+  AppPublicUrlEnv,
+  AuthSecretSource,
+  BootstrapTokenSource,
+  StaticPageReload
+}
 
 import java.io.IOException
 import java.net.http.HttpClient
@@ -143,7 +149,11 @@ final class DevServer(workspace: WorkspaceLayout, port: Int, sdkRoot: Path, http
     if needsRestart then stopApp()
     WebDirectory.sync(
       workspace.resolve("web"),
-      Map("app.js" -> app.page.output, "app.css" -> app.style.output),
+      Map(
+        "app.js" -> app.page.output,
+        "app.css" -> app.style.output,
+        StaticPageReload.ScriptPath -> directory.writeReloadScript()
+      ),
       directory.web
     )
     if needsRestart then

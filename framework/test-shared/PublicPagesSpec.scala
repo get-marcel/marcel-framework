@@ -154,6 +154,57 @@ class PublicPagesSpec extends FunSuite:
       List(true, true, false)
     )
 
+  test("a static page is described and listed, and is the only kind that is static"):
+    val terms = StaticPage("/termos-é")(PageInfo("Terms", "Our terms"))
+    val declared = PublicPages(terms, newRecipe, anyRecipe)
+    assertEquals(declared.staticPaths, List("/termos-%C3%A9"))
+    assertEquals(
+      List("./termos-%C3%A9/?from=x", "termos-é", "/recipes/new", "/recipes/r1", "/other")
+        .map(declared.isStatic),
+      List(true, true, false, false, false)
+    )
+    assertEquals(
+      declared
+        .visit("/termos-%C3%A9")
+        .flatMap(_.infoFrom(_ => None))
+        .flatMap(_.titleIn(Messages.source)),
+      Some("Terms")
+    )
+    assertEquals(
+      declared.listedPaths(_ => List(Ref("r1"))),
+      List("/termos-%C3%A9", "/recipes/r1")
+    )
+    assertEquals(
+      List(PublicPages(terms), PublicPages(newRecipe), declared)
+        .map(pages => pages.isEmpty -> pages.hasAppPages),
+      List(false -> false, true -> false, false -> true)
+    )
+
+  test("a URL opens its static page however its escapes are written"):
+    val declared = PublicPages(
+      StaticPage("/@school")(PageInfo("School", "")),
+      StaticPage("/termos-é")(PageInfo("Terms", "")),
+      newRecipe
+    )
+    assertEquals(
+      List("/@school", "/%40school?x=1", "/termos-%c3%a9", "termos-é/", "/recipes/new", "/other")
+        .map(declared.staticPathAt),
+      List(
+        Some("/%40school"),
+        Some("/%40school"),
+        Some("/termos-%C3%A9"),
+        Some("/termos-%C3%A9"),
+        None,
+        None
+      )
+    )
+
+  test("a static address links relative to the app's base"):
+    assertEquals(
+      List("/", "/about/us", "/termos-é").map(StaticUrl(_).href),
+      List("./", "./about/us", "./termos-%C3%A9")
+    )
+
   test("a literal address an earlier one takes is refused"):
     def refusal(entries: PublicPageEntry*): String =
       intercept[IllegalArgumentException](PublicPages(entries*)).getMessage

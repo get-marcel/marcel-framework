@@ -39,6 +39,12 @@ private[marcel] object ServerHtml:
     write(view.copy(attributes = marks ++ view.attributes), out)
     out.toString
 
+  /** `view` for a page that no script takes over. */
+  def fragment(view: Html[?]): String =
+    val out = StringBuilder()
+    write(view, out)
+    out.toString
+
   private def write(html: Html[?], out: StringBuilder): Unit = html match
     case RawTag(name, attributes, innerHtml, _) =>
       writeOpening(name, attributesOf(attributes), out)

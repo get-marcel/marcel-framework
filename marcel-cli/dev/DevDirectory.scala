@@ -31,6 +31,10 @@ final class DevDirectory(workspace: WorkspaceLayout):
   private val startingFile: Path = root.resolve("starting-pid")
   private val stateFile: String = s"$Location/web/${ReloadScript.StatePath}"
 
+  /** The [[ReloadScript]] as a file, for the pages that do not load the app's script. */
+  def writeReloadScript(): Path =
+    Files.writeString(Files.createDirectories(build).resolve("reload.js"), ReloadScript.line)
+
   /** Holds the app for this process until it exits; `None` when another does. */
   def lock(): Option[FileLock] =
     val _ = Files.createDirectories(root)

@@ -424,6 +424,7 @@ class PublicSiteRoutesSpec extends CatsEffectSuite:
     yield assertEquals((thrown, unloaded), (List("", "", "", "Year 3"), ""))
 
   private final class ViewsVersion(isBroken: Boolean) extends PublicPageViews:
+    export RecipeViews.staticSite
     def html(
         path: String,
         rows: SettledRows[?],
@@ -524,6 +525,7 @@ class PublicSiteRoutesSpec extends CatsEffectSuite:
     val end = CountDownLatch(1)
     val started = AtomicInteger()
     val views = new PublicPageViews:
+      export RecipeViews.staticSite
       def html(
           path: String,
           rows: SettledRows[?],

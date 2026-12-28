@@ -75,9 +75,10 @@ views_status=0
 bash infra/package-views.sh "$STAGE" "$STAGE/data/app.jar" || views_status=$?
 case "$views_status" in
   0) ;;
-  3) log "WARNING: the app's views do not compile for the server, so browsers draw every page" ;;
+  3) log "WARNING: the app's views do not compile for the server, so browsers draw every page" \
+       "and static pages stop the build" ;;
   *) log "WARNING: adding the views failed (exit $views_status), which is not the app's fault;" \
-       "browsers draw every page" ;;
+       "browsers draw every page and static pages stop the build" ;;
 esac
 
 # Validate after assembly; the copy manifest lives inside the jar.

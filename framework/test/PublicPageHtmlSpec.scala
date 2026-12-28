@@ -47,13 +47,16 @@ object RecipeViews extends PublicPageViews:
         .watch(After(from))
         .fold(List("loading"))(next => from :: chain(next, length - 1))
 
-  object App
-      extends MarcelTyrianApp[Page, Nothing, Unit, Nothing, Any, Boolean](using
+  val App: RecipeApp = RecipeApp()
+
+  final class RecipeApp(
+      override val publicPages: PublicPages = PublicPages.none,
+      val initialPage: Page[Any] = Page.Home
+  ) extends MarcelTyrianApp[Page, Nothing, Unit, Nothing, Any, Boolean](using
         new SchemaEntities[Any](List(entityDef)),
         Decoder[Boolean],
         Encoder[Boolean]
       ):
-    val initialPage: Page[Any] = Page.Home
     val initialAppState: Unit = ()
     val readPolicy: ReadPolicy.Aux[Any, Boolean] = new ReadPolicy[Any]:
       type AuthContext = Boolean
@@ -117,6 +120,9 @@ object RecipeViews extends PublicPageViews:
       messages: Messages
   ): Option[String] =
     App.publicPageHtml(path, rows, resultOf, messages)
+
+  def staticSite(messages: Messages): Either[StaticSiteProblem, StaticSite] =
+    App.staticSite(Nil, messages)
 
 class PublicPageHtmlSpec extends CatsEffectSuite:
   import PublicPagesFixture.*
