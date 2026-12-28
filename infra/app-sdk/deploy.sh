@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
-USAGE="usage: marcel deploy [--workspace PATH] [--name NAME] [--region REGION] [--org ORG] [--admin EMAIL] [--accept-tigris-terms] [--local-only]"
+USAGE="usage: marcel deploy --to cloud [--workspace PATH] [--name NAME]
+       marcel deploy [--to fly] [--workspace PATH] [--name NAME] [--region REGION] [--org ORG] [--admin EMAIL] [--accept-tigris-terms] [--local-only]"
 die() { echo "marcel deploy: $*" >&2; exit 1; }
 step() { echo "[deploy] $*"; }
 
 WORKSPACE="."
+TARGET=""
 NAME=""
 REGION=""
 ORG=""
@@ -19,6 +21,7 @@ while [ "$#" -gt 0 ]; do
   esac
   [ "$#" -ge 2 ] && [ -n "$2" ] || die "$USAGE"
   case "$1" in
+    --to) TARGET="$2" ;;
     --workspace) WORKSPACE="$2" ;;
     --name) NAME="$2" ;;
     --region) REGION="$2" ;;
@@ -32,6 +35,19 @@ done
 [ -f "$WORKSPACE/project.scala" ] || die "$WORKSPACE is not a Marcel app"
 WORKSPACE="$(cd "$WORKSPACE" && pwd)"
 CONFIG="$WORKSPACE/fly.toml"
+
+if [ -z "$TARGET" ] && [ -f "$WORKSPACE/marcel-cloud.json" ]; then
+  [ ! -f "$CONFIG" ] || die "this app is on Marcel Cloud and on your Fly account; add --to cloud or --to fly"
+  TARGET=cloud
+fi
+case "${TARGET:-fly}" in
+  fly) ;;
+  cloud)
+    [ -z "$REGION$ORG$ADMIN$ACCEPTS_TERMS$LOCAL_ONLY" ] \
+      || die "--to cloud takes only --workspace and --name; your account is the first administrator"
+    exec bash "$ROOT/infra/app-sdk/deploy-to-cloud.sh" "$WORKSPACE" "$NAME" ;;
+  *) die "--to takes cloud or fly, not $TARGET" ;;
+esac
 
 config_value() { sed -n "s/^[[:space:]]*$1[[:space:]]*=[[:space:]]*[\"']\([^\"']*\)[\"'].*/\1/p" "$CONFIG" | head -n 1; }
 

@@ -54,6 +54,11 @@ enum TokenGrant:
   case Account
   case App(appId: CloudAppId, permissions: NonEmptyList[AppPermission])
 
+  def canPublish(app: CloudAppId): Boolean = this match
+    case Login | Account => true
+    case App(appId, permissions) =>
+      appId == app && permissions.exists(_ == AppPermission.Publish)
+
 /** What a new token is asked to reach. */
 enum TokenScope:
   case Account

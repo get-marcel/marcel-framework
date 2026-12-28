@@ -14,7 +14,7 @@ fail() {
 sdk="$fixture_root/sdk with space"
 mkdir -p "$fixture_root/bin" "$sdk/infra/app-sdk" "$sdk/infra/app-image"
 cp "$repository_root/marcel" "$sdk/"
-cp "$repository_root/infra/app-sdk/deploy.sh" "$sdk/infra/app-sdk/"
+cp "$repository_root/infra/app-sdk/deploy.sh" "$repository_root/infra/app-sdk/deploy-to-cloud.sh" "$sdk/infra/app-sdk/"
 cp "$repository_root/infra/app-image/fly.toml" "$sdk/infra/app-image/"
 cat > "$sdk/infra/app-sdk/build-image.sh" <<'EOS'
 echo build >> "$CALLS"
@@ -209,3 +209,38 @@ expect_output "no auth secret" "If it never ran, an earlier deploy stopped halfw
 expect_output "no auth secret" "fly storage destroy shop-data-"
 expect_output "no auth secret" 'fly secrets set --app shop MARCEL_AUTH_SECRET="$(openssl rand -base64 32)"'
 expect_no_call "no auth secret" "^build|fly deploy"
+
+touch "$fixture_root/cli.jar"
+export MARCEL_CLI_JAR="$fixture_root/cli.jar"
+cat > "$fixture_root/bin/java" <<'EOS'
+#!/usr/bin/env bash
+while [ "$1" != -jar ]; do shift; done
+shift 2
+echo "marcel $*" >> "$CALLS"
+[ "$2" != "${CLOUD_FAILS:-}" ] || exit 8
+[ "$2" != publish ] || tar -tzf "${!#}" | sed 's/^/bundled /' >> "$CALLS"
+EOS
+chmod +x "$fixture_root/bin/java"
+
+new_app
+mkdir -p "$app/dist/web"
+touch "$app/dist/app.jar" "$app/dist/Dockerfile" "$app/dist/web/index.html"
+deploy --to cloud --name shop || fail "a cloud deploy"
+[ "$(sed 's/ --bundle .*//' "$CALLS")" = "marcel cloud prepare --workspace $app --name shop
+build
+marcel cloud publish --workspace $app
+bundled app.jar
+bundled web/
+bundled web/index.html" ] || fail "a cloud deploy: other steps"
+! CLOUD_FAILS=prepare deploy --to cloud || fail "no sign-in: deployed"
+expect_no_call "no sign-in" "^build$|publish"
+! deploy --to cloud --admin ana@example.com || fail "a cloud deploy with a Fly option: deployed"
+expect_output "a cloud deploy with a Fly option" "takes only --workspace and --name"
+! deploy --to mars || fail "another target: deployed"
+
+echo '{"app": "shop"}' > "$app/marcel-cloud.json"
+deploy || fail "a second cloud deploy"
+expect_call "a second cloud deploy" "^marcel cloud publish"
+touch "$app/fly.toml"
+! deploy || fail "two targets: deployed"
+expect_output "two targets" "add --to cloud or --to fly"

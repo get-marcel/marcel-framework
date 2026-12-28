@@ -3,6 +3,8 @@ package marcel.cli.cloud
 import cats.data.NonEmptyList
 import munit.FunSuite
 
+import java.nio.file.Path
+
 class CloudArgumentsSpec extends FunSuite:
 
   private def parse(args: String*) = CloudArguments.parse(args.toList)
@@ -69,5 +71,22 @@ class CloudArgumentsSpec extends FunSuite:
         refusal("--account", "--expires", value),
         Some(Left(s"--expires needs a number of days from 1d to 365d, not '$value'."))
       )
+    )
+  }
+
+  test("the steps of a cloud deploy read an absolute workspace") {
+    val here = Path.of("").toAbsolutePath
+    assertEquals(
+      parse("cloud", "prepare", "--workspace", "shop", "--name", "loja"),
+      Some(Right(CloudCommand.AppPrepare(here.resolve("shop"), Some(CloudAppSlug("loja")))))
+    )
+    assertEquals(
+      parse("cloud", "publish", "--workspace", "/shop", "--bundle", "/tmp/app.tar.gz"),
+      Some(Right(CloudCommand.AppPublish(Path.of("/shop"), Path.of("/tmp/app.tar.gz"))))
+    )
+    assertEquals(parse("cloud", "publish"), Some(Left("marcel cloud publish needs --bundle.")))
+    assertEquals(
+      parse("cloud", "prepare", "--name"),
+      Some(Left("Unknown option, or one without a value: --name"))
     )
   }
