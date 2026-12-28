@@ -522,13 +522,11 @@ object MarcelServer:
           Ordering.Tuple2(using Ordering[Instant], newestFirst)
         )
         .headOption
-      val terminalJobs = jobs.filter(_.status.isTerminal)
-      val lastJobOpt =
-        if terminalJobs.nonEmpty then Some(terminalJobs.maxBy(_.updatedAt))
-        else if jobs.isEmpty then None
-        else Some(jobs.maxBy(_.updatedAt))
-      val activeExecution = activeJobOpt.map(cronExecutionRow)
-      val lastExecution = lastJobOpt.map(cronExecutionRow)
+      val currentJobOpt = activeJobOpt.orElse(jobs.maxByOption(_.updatedAt))
+      val lastJobOpt = jobs
+        .filter(job => job.status.isTerminal && job.attempts.nonEmpty)
+        .maxByOption(_.updatedAt)
+        .orElse(currentJobOpt)
       CronDebugRow(
         key = cron.key,
         schedule = cron.schedule,
@@ -537,9 +535,9 @@ object MarcelServer:
         remainingRuns = cron.remainingRuns,
         activeJobId = activeJobOpt.map(_.id.value),
         nextRunAt = activeJobOpt.map(_.runAt),
-        status = activeExecution.orElse(lastExecution).map(_.status),
-        activeExecution = activeExecution,
-        lastExecution = lastExecution
+        status = currentJobOpt.map(job => jobStatusName(job.status)),
+        activeExecution = activeJobOpt.map(cronExecutionRow),
+        lastExecution = lastJobOpt.map(cronExecutionRow)
       )
     }
 
