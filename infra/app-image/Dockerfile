@@ -15,12 +15,25 @@ ENV MARCEL_PORT=8080 \
   MARCEL_DB_PATH=/data/app.db \
   MARCEL_FILE_STORAGE_ROOT=/data/files
 
+# Java refuses the cache if ENTRYPOINT's jar or object header option differs.
+RUN training="$(mktemp -d)" \
+  && { MARCEL_APP_NAME=startup-cache MARCEL_APP_PUBLIC_URL=http://localhost/ \
+    MARCEL_AUTH_SECRET="$(head -c 32 /dev/urandom | base64)" \
+    MARCEL_DB_PATH="$training/app.db" MARCEL_FILE_STORAGE_ROOT="$training/files" \
+    java -XX:+UseCompactObjectHeaders --enable-native-access=ALL-UNNAMED \
+      -XX:AOTCacheOutput=/opt/marcel/startup.aot \
+      -cp /opt/marcel/app.jar marcel.server.StartupCacheTrainer \
+    || { rm -f /opt/marcel/startup.aot* \
+      && echo "WARNING: no startup cache, so this app will start slower" >&2; }; } \
+  && rm -rf "$training"
+
 USER marcel
 VOLUME /data
 EXPOSE 8080
 
 # Exec form: java receives SIGTERM and releases its S3 lease.
 ENTRYPOINT ["java", \
+  "-XX:AOTCache=/opt/marcel/startup.aot", \
   "-XX:MaxRAMPercentage=50", \
   "-XX:+UseCompactObjectHeaders", \
   "--enable-native-access=ALL-UNNAMED", \
