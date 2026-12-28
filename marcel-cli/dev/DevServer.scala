@@ -37,7 +37,7 @@ final class DevServer(workspace: WorkspaceLayout, port: Int, sdkRoot: Path, http
     directory.viewsJar,
     DevViewsBuild(
       workspace,
-      directory.build.resolve("views"),
+      directory.viewsScratch,
       sdkRoot.resolve("infra/compile-views.sh")
     ).jarOf,
     () => SourceSnapshot.read(workspace).fingerprintOf(BuildPart.Page)
@@ -109,12 +109,12 @@ final class DevServer(workspace: WorkspaceLayout, port: Int, sdkRoot: Path, http
     publish(snapshot, outcome.fold(DevOutcome.Failed(_), _ => DevOutcome.Ready))
     outcome match
       case Left(problems) => sayFailed(problems)
-      case Right(()) =>
+      case Right(app) =>
         val seconds = (System.nanoTime() - startedAt) / 1e9
         say(f"ready at $url ($seconds%.1f s)")
         if directory.hasDevAccount && !isAccountKnown then say(DevAccount.signInHint)
         running.get.foreach(_.process.echoOutput())
-        parts.app.foreach(app => views.buildAfterwards(app)(say))
+        views.buildAfterwards(app)(say)
     val next = awaitChange(snapshot, outcome.fold(_.toList, _ => Nil))
     say(s"rebuilding: ${summary(next.changedSince(snapshot))}")
     watch(next, parts)
@@ -122,12 +122,12 @@ final class DevServer(workspace: WorkspaceLayout, port: Int, sdkRoot: Path, http
   private def update(
       snapshot: SourceSnapshot,
       previous: BuiltParts
-  ): (BuiltParts, Either[NonEmptyList[DevProblem], Unit]) =
+  ): (BuiltParts, Either[NonEmptyList[DevProblem], BuiltApp]) =
     try
       val (parts, built) = build.update(snapshot, previous)
       parts -> built.flatMap { app =>
         views.withdrawUnlessFrom(app)
-        serve(AppVersion.of(snapshot), app)
+        serve(AppVersion.of(snapshot), app).map(_ => app)
       }
     catch
       case NonFatal(error) =>

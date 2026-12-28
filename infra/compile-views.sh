@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Prints the class path the views compiled against. Exit code 3: they do not compile.
+# Prints the views' class path. Exit code 3: they do not compile.
 set -euo pipefail
 USAGE="usage: compile-views.sh <workspace dir> <server class path> <sources dir> <classes dir>"
 WS="$(cd "${1:?$USAGE}" && pwd)"

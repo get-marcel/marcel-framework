@@ -23,6 +23,8 @@ final class DevDirectory(workspace: WorkspaceLayout):
   val build: Path = root.resolve("build")
   val web: Path = root.resolve("web")
   val viewsJar: Path = build.resolve("views.jar")
+  // scala-cli compiles any copy of the sources outside a dot folder.
+  val viewsScratch: Path = build.resolve(".views")
   private val accountMarker: Path = root.resolve("account-created")
   private val processFile: Path = root.resolve("app-process.json")
   private val lockFile: Path = root.resolve("lock")

@@ -23,8 +23,7 @@ final case class BuiltParts(
     server: Option[BuiltPart[List[Path]]] = None,
     page: Option[BuiltPart[Path]] = None,
     style: Option[BuiltPart[Path]] = None
-):
-  def app: Option[BuiltApp] = (server, page, style).mapN(BuiltApp(_, _, _))
+)
 
 /** Rebuilds only the parts whose sources changed. */
 final class DevBuild(

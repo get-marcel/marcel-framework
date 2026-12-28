@@ -4,7 +4,6 @@ import munit.FunSuite
 
 import java.nio.file.{Files, Path}
 import java.util.concurrent.{LinkedBlockingQueue, SynchronousQueue, TimeUnit}
-import java.util.concurrent.atomic.AtomicReference
 
 class DevViewsSpec extends FunSuite:
   private type Built = Either[String, Option[String]]
@@ -19,25 +18,24 @@ class DevViewsSpec extends FunSuite:
       BuiltPart(sources("style"), Path.of("app.css"))
     )
 
-  /** A build waits in `started` until the test hands it an answer. */
+  /** A build waits in `started` until the test hands it an answer, and then the saved page. */
   private final class Fixture:
     private val directory = Files.createTempDirectory("dev-views-spec")
     val jar: Path = directory.resolve("views.jar")
-    val saved: AtomicReference[Fingerprint] = AtomicReference(sources("a"))
     val said: LinkedBlockingQueue[String] = LinkedBlockingQueue()
     private val started = LinkedBlockingQueue[BuiltApp]()
     private val answers = SynchronousQueue[Built]()
+    private val savedPages = SynchronousQueue[Fingerprint]()
     val views: DevViews = DevViews(
       jar,
       built =>
         started.put(built)
         answers.take().map(_.map(Files.writeString(directory.resolve("built.jar"), _)))
       ,
-      () => saved.get
+      () => savedPages.take()
     )
 
     def save(built: BuiltApp): Unit =
-      saved.set(built.page.sources)
       views.withdrawUnlessFrom(built)
       views.buildAfterwards(built)(said.put)
 
@@ -45,7 +43,14 @@ class DevViewsSpec extends FunSuite:
 
     def isBuilding: Boolean = started.poll(200, TimeUnit.MILLISECONDS) != null
 
-    def answer(built: Built): Unit = answers.put(built)
+    def answer(built: Built): Unit = hand(answers, built)
+
+    def answer(built: Built, savedPage: String): Unit =
+      answer(built)
+      hand(savedPages, sources(savedPage))
+
+    private def hand[A](queue: SynchronousQueue[A], value: A): Unit =
+      assert(queue.offer(value, 10, TimeUnit.SECONDS), s"nothing asked for $value")
 
     def served: Option[String] = Option.when(Files.exists(jar))(Files.readString(jar))
 
@@ -59,7 +64,7 @@ class DevViewsSpec extends FunSuite:
     dev.save(app("a"))
     assertEquals(dev.nextBuild(), Some(app("a")))
     assertEquals(dev.served, None)
-    dev.answer(Right(Some("views of a")))
+    dev.answer(Right(Some("views of a")), savedPage = "a")
     dev.awaitServed("views of a")
     dev.save(app("b"))
     assertEquals(dev.served, None)
@@ -69,7 +74,7 @@ class DevViewsSpec extends FunSuite:
     val dev = Fixture()
     dev.save(app("a"))
     val _ = dev.nextBuild()
-    dev.answer(Right(Some("views of a")))
+    dev.answer(Right(Some("views of a")), savedPage = "a")
     dev.awaitServed("views of a")
     dev.save(app("a", server = "changed"))
     assertEquals(dev.served, Some("views of a"))
@@ -80,10 +85,10 @@ class DevViewsSpec extends FunSuite:
     val dev = Fixture()
     dev.save(app("a"))
     val _ = dev.nextBuild()
-    dev.answer(Right(None))
+    dev.answer(Right(None), savedPage = "a")
     dev.save(app("a", server = "changed"))
     assertEquals(dev.nextBuild(), Some(app("a", server = "changed")))
-    dev.answer(Right(Some("views of a")))
+    dev.answer(Right(Some("views of a")), savedPage = "a")
     dev.awaitServed("views of a")
   }
 
@@ -96,7 +101,7 @@ class DevViewsSpec extends FunSuite:
     dev.answer(Right(Some("views of a")))
     assertEquals(dev.nextBuild(), Some(app("c")))
     assertEquals(dev.served, None)
-    dev.answer(Right(Some("views of c")))
+    dev.answer(Right(Some("views of c")), savedPage = "c")
     dev.awaitServed("views of c")
   }
 
@@ -104,14 +109,11 @@ class DevViewsSpec extends FunSuite:
     val dev = Fixture()
     dev.save(app("a"))
     val _ = dev.nextBuild()
-    dev.saved.set(sources("broken"))
-    dev.answer(Right(Some("views of a broken save")))
-    // The dropped build ends after its answer is taken.
-    Thread.sleep(200)
-    assertEquals(dev.served, None)
+    dev.answer(Right(Some("views of a broken save")), savedPage = "broken")
     dev.save(app("a"))
     assertEquals(dev.nextBuild(), Some(app("a")))
-    dev.answer(Right(Some("views of a")))
+    assertEquals(dev.served, None)
+    dev.answer(Right(Some("views of a")), savedPage = "a")
     dev.awaitServed("views of a")
   }
 
@@ -119,7 +121,7 @@ class DevViewsSpec extends FunSuite:
     val dev = Fixture()
     dev.save(app("a"))
     val _ = dev.nextBuild()
-    dev.answer(Left("js/Home.scala:3: not found"))
+    dev.answer(Left("js/Home.scala:3: not found"), savedPage = "a")
     val report = Option(dev.said.poll(10, TimeUnit.SECONDS))
     assert(report.exists(_.contains("js/Home.scala:3: not found")), report)
     assertEquals(dev.served, None)

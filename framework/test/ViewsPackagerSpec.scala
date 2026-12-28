@@ -51,7 +51,13 @@ class ViewsPackagerSpec extends FunSuite:
       "README" -> "library"
     )
     val packaged = root.resolve("packaged.jar")
-    ViewsPackager.write(server, root.resolve("views"), List(library, server, views), packaged)
+    val absent = root.resolve("absent.jar")
+    ViewsPackager.write(
+      server,
+      root.resolve("views"),
+      List(library, server, views, absent),
+      packaged
+    )
     assertEquals(
       contentOf(packaged),
       Map(

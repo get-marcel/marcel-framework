@@ -1,6 +1,6 @@
 package marcel.server
 
-import cats.effect.{IO, Ref, Resource}
+import cats.effect.{Deferred, IO, Ref, Resource}
 import cats.effect.std.Semaphore
 import cats.syntax.all.*
 import marcel.i18n.Messages
@@ -114,7 +114,7 @@ private[marcel] object ServerPages:
       .eval(IO.blocking(ViewsLoader.isPackaged(server)))
       .flatMap(isPackaged =>
         Option
-          .when(isPackaged)(loading(ViewsLoader.load(server)))
+          .when(isPackaged)(IO.blocking(attempt(ViewsLoader.load(server))).rethrow)
           .traverse(load =>
             Resource
               .eval(load.memoize)
@@ -135,24 +135,25 @@ private[marcel] object ServerPages:
       .eval(replaceableViews(viewsJar))
       .flatMap(of(appName, _, publishedState, anonymousRowsOf))
 
-  private[marcel] def replaceableViews(
-      viewsJar: Path,
-      load: Path => PublicPageViews = ViewsLoader.loadJar(_, getClass.getClassLoader)
-  ): IO[IO[Option[PublicPageViews]]] =
-    IO.ref(Option.empty[(JarVersion, IO[PublicPageViews])]).map { latest =>
+  private[marcel] def replaceableViews(viewsJar: Path): IO[IO[Option[PublicPageViews]]] =
+    IO.ref(Option.empty[(JarVersion, LoadedViews)]).map { latest =>
+      val load = IO.blocking(attempt(ViewsLoader.loadJar(viewsJar, getClass.getClassLoader)))
       IO.blocking(JarVersion.of(viewsJar))
         .flatMap(_.traverse { version =>
-          loading(load(viewsJar)).memoize.flatMap { fresh =>
-            latest.modify {
-              case held @ Some((`version`, views)) => held -> views
-              case _ => Some(version -> fresh) -> fresh
-            }.flatten
-          }
+          IO.deferred[Either[Throwable, PublicPageViews]]
+            .flatMap { fresh =>
+              // A visitor who leaves must not stop the load for the next one.
+              latest.flatModify {
+                case held @ Some((`version`, views)) => held -> IO.pure(views)
+                case _ => Some(version -> fresh) -> load.flatMap(fresh.complete).start.as(fresh)
+              }
+            }
+            .flatMap(_.get)
+            .rethrow
         })
     }
 
-  private def loading(load: => PublicPageViews): IO[PublicPageViews] =
-    IO.blocking(attempt(load)).rethrow
+  private type LoadedViews = Deferred[IO, Either[Throwable, PublicPageViews]]
 
   private final case class JarVersion(modifiedAt: FileTime, size: Long) derives CanEqual
 

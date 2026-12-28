@@ -22,7 +22,7 @@ private[marcel] final class ViewsLoader(
     viewClassFile(ViewsLoader.fileOf(name)).map(bytes => defineClass(name, bytes, 0, bytes.length))
 
 private[marcel] object ViewsLoader:
-  /** Where [[ViewsPackager]] writes the view classes in the app's jar. */
+  /** Where [[ViewsPackager]] writes the view classes in a jar. */
   val Root = "marcel-views/"
 
   private val Entry = "marcel.views.AppViews"

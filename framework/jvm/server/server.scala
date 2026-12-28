@@ -28,6 +28,7 @@ import marcel.sync.*
 import marcel.webhooks.*
 import marcel.write.*
 
+import java.nio.file.Path as JPath
 import java.time.Instant
 
 import cats.data.{Kleisli, OptionT}
@@ -2883,7 +2884,7 @@ object MarcelServer:
       httpSecurity: HttpSecurityEnv = HttpSecurityEnv.fromProcessEnv,
       indexRequirement: IndexRequirement,
       promotion: Promotion,
-      viewsJar: Option[java.nio.file.Path] = None
+      viewsJar: Option[JPath]
   ): Resource[IO, org.http4s.server.Server] =
     for
       bootT0 <- Resource.eval(IO.monotonic)

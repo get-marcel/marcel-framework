@@ -8,18 +8,22 @@ import munit.CatsEffectSuite
 import java.nio.file.{Files, Path, StandardCopyOption}
 import java.util.zip.{ZipEntry, ZipOutputStream}
 import javax.tools.ToolProvider
+import scala.concurrent.duration.*
 import scala.util.Using
 
 class ReplaceableViewsSpec extends CatsEffectSuite:
 
-  /** A jar whose views draw `text` on every page, in a file of its own. */
-  private def viewsDrawing(text: String): Path =
+  /** A jar whose views draw `text` on every page, in a file of its own. Loading them runs the Java
+    * statements `onLoad`.
+    */
+  private def viewsDrawing(text: String, onLoad: String = ""): Path =
     val directory = Files.createTempDirectory("replaceable-views-spec-")
     val source = directory.resolve("AppViews.java")
     val _ = Files.writeString(
       source,
       s"""package marcel.views;
          |public class AppViews implements marcel.server.PublicPageViews {
+         |  public AppViews() throws Exception { $onLoad }
          |  public scala.Option<String> html(
          |      String path, marcel.policy.SettledRows rows, marcel.i18n.Messages messages) {
          |    return scala.Option.apply("$text");
@@ -73,6 +77,33 @@ class ReplaceableViewsSpec extends CatsEffectSuite:
         List(None, Some("first"), Some("later"), None)
       )
       assert(first.zip(again).exists((held, reused) => held eq reused))
+
+  test("a load goes on after its only visitor leaves, and the next visitor gets it"):
+    for
+      directory <- IO.blocking(Files.createTempDirectory("replaceable-views-spec-"))
+      loads = directory.resolve("loads")
+      mayFinish = directory.resolve("may-finish")
+      waiting =
+        s"""var loads = java.nio.file.Path.of("$loads");
+           |java.nio.file.Files.writeString(loads, "load;",
+           |    java.nio.file.StandardOpenOption.CREATE, java.nio.file.StandardOpenOption.APPEND);
+           |while (!java.nio.file.Files.exists(java.nio.file.Path.of("$mayFinish")))
+           |  Thread.sleep(5);""".stripMargin
+      target = directory.resolve("views.jar")
+      _ <- place(viewsDrawing("slow", onLoad = waiting), target)
+      views <- ServerPages.replaceableViews(target)
+      visitor <- views.start
+      _ <- (IO.sleep(5.millis) *> IO.blocking(Files.exists(loads))).iterateUntil(identity)
+      _ <- visitor.cancel
+        .timeout(5.seconds)
+        .guarantee(IO.blocking {
+          val _ = Files.createFile(mayFinish)
+        })
+      next <- views
+      started <- IO.blocking(Files.readString(loads))
+    yield
+      assertEquals(drawn(next), Some("slow"))
+      assertEquals(started, "load;")
 
   test("a jar that does not load costs its pages, and the next jar brings them back"):
     for

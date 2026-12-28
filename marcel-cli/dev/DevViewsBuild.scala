@@ -8,6 +8,7 @@ import marcel.server.ViewsPackager
 import java.io.File
 import java.nio.charset.StandardCharsets
 import java.nio.file.{Files, Path}
+import java.util.concurrent.atomic.AtomicReference
 
 /** Compiles an app's views for the JVM, as a production build does.
   *
@@ -18,28 +19,50 @@ final class DevViewsBuild(workspace: WorkspaceLayout, scratch: Path, compileScri
   import DevViewsBuild.*
 
   private val classes = scratch.resolve("classes")
+  private val describesPagesAnswer = AtomicReference(Option.empty[BuiltPart[Boolean]])
 
   /** The jar with the views, or none when `app` describes no public page. */
   def jarOf(app: BuiltApp): Either[String, Option[Path]] =
     val serverClasspath = app.server.output
-    if !describesPages(serverClasspath) then Right(None)
-    else
-      compile(serverClasspath).map { classpath =>
-        val jar = scratch.resolve("views.jar")
-        ViewsPackager.writeViews(classes, classpath, serverClasspath, jar)
-        Some(jar)
-      }
+    describesPages(app.server).flatMap {
+      case false => Right(None)
+      case true =>
+        compile(serverClasspath).map { classpath =>
+          val jar = scratch.resolve("views.jar")
+          ViewsPackager.writeViews(classes, classpath, serverClasspath, jar)
+          Some(jar)
+        }
+    }
 
-  private def describesPages(serverClasspath: List[Path]): Boolean =
+  private def describesPages(server: BuiltPart[List[Path]]): Either[String, Boolean] =
+    describesPagesAnswer.get.filter(_.sources == server.sources) match
+      case Some(known) => Right(known.output)
+      case None =>
+        askWhetherDescribesPages(server.output).map { answer =>
+          describesPagesAnswer.set(Some(BuiltPart(server.sources, answer)))
+          answer
+        }
+
+  private def askWhetherDescribesPages(serverClasspath: List[Path]): Either[String, Boolean] =
+    val _ = Files.createDirectories(scratch)
+    val log = scratch.resolve("described-pages.log")
     val process = ProcessBuilder(
       "java",
       "-XX:TieredStopAtLevel=1",
       "-cp",
       joined(serverClasspath),
       PagesPrinter
-    ).redirectError(ProcessBuilder.Redirect.DISCARD).start()
-    val answer = String(process.getInputStream.readAllBytes(), StandardCharsets.UTF_8)
-    process.waitFor() == 0 && answer.linesIterator.toList.lastOption.contains("true")
+    ).redirectError(log.toFile).start()
+    val output = String(process.getInputStream.readAllBytes(), StandardCharsets.UTF_8)
+    val exitCode = process.waitFor()
+    output.linesIterator.toList.lastOption.filter(_ => exitCode == 0) match
+      case Some("true") => Right(true)
+      case Some("false") => Right(false)
+      case _ =>
+        Left(
+          s"cannot tell whether the app describes pages (exit code $exitCode):\n" +
+            (output + Files.readString(log)).trim
+        )
 
   private def compile(serverClasspath: List[Path]): Either[String, List[Path]] =
     val _ = Files.createDirectories(scratch)

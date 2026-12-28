@@ -369,6 +369,8 @@ jobs:
           kill %1
           wait %1 || true
           test ! -e data/dev/web/assets/marcel-dev/state.json
+          # What marcel dev leaves in data/ must stay out of the app's tests.
+          "$marcel" scala-cli compile --test . --platform scala-js
 
       - name: the library notices list what scala-cli resolves for the app
         run: |

@@ -37,7 +37,9 @@ object ViewsPackager:
       val server = use(ZipFile(serverJar.toFile))
       val serverEntries =
         entriesOf(server).filterNot((name, _) => name.startsWith(ViewsLoader.Root))
-      val added = libraries.filterNot(Files.isSameFile(_, serverJar))
+      val added = libraries.filter(library =>
+        Files.isRegularFile(library) && !Files.isSameFile(library, serverJar)
+      )
       val views = viewEntries(viewClasses, added, server.getEntry(_) != null, use)
       save(serverEntries ++ views, target, use)
     }.get
@@ -53,7 +55,8 @@ object ViewsPackager:
   ): Unit =
     Using.Manager { use =>
       val serverClasses = use(URLClassLoader(server.map(_.toUri.toURL).toArray, null))
-      val added = libraries.filterNot(server.contains)
+      val added =
+        libraries.filter(library => Files.isRegularFile(library) && !server.contains(library))
       save(
         viewEntries(viewClasses, added, serverClasses.findResource(_) != null, use),
         target,
@@ -73,7 +76,6 @@ object ViewsPackager:
       viewClasses.relativize(file).asScala.mkString("/") -> (() => Files.readAllBytes(file))
     )
     val added = libraries.iterator
-      .filter(Files.isRegularFile(_))
       .flatMap(library => entriesOf(use(ZipFile(library.toFile))))
       .filter((name, _) => isClass(name) && !isInServer(name))
     (own ++ added).map((name, read) => (ViewsLoader.Root + name) -> read)
