@@ -19,7 +19,10 @@ enum CloudFailure(val exitCode: Int, message: String):
           "that no token has. Set it again, or unset it."
       )
   case InvalidRequest(detail: String)
-      extends CloudFailure(4, s"Marcel Cloud refused the request: $detail")
+      extends CloudFailure(
+        4,
+        CloudFailure.withDetail("Marcel Cloud refused the request.", detail)
+      )
   case NotSignedIn extends CloudFailure(8, "You are not signed in. Run: marcel login")
   case InvalidToken(source: TokenSource) extends CloudFailure(8, CloudFailure.replacing(source))
   case LoginRequired
@@ -99,19 +102,30 @@ enum CloudFailure(val exitCode: Int, message: String):
   override def toString: String = message
 
 object CloudFailure:
+  private val TryAgainOrAsk =
+    "Deploy again. If it fails the same way, ask whoever runs this Marcel Cloud."
+
   private def explaining(app: CloudAppSlug, problem: DeploymentProblem): String =
     val summary = problem.code match
-      case "SUPERSEDED" => s"A newer deploy of ${app.value} replaced this one."
-      case "INTERRUPTED" => "Marcel Cloud restarted during the deploy. Deploy again."
-      case "BUNDLE_DAMAGED" => "The app did not arrive whole. Deploy again."
-      case "BUNDLE_REFUSED" => "Marcel Cloud refused the built app."
-      case "SETUP_FAILED" => s"Marcel Cloud could not prepare a place for ${app.value}."
-      case "PUBLISH_FAILED" => s"${app.value} could not be built or started."
-      case "APP_SILENT" => s"${app.value} was published, but does not answer."
-      case "ADMINISTRATOR_FAILED" =>
+      case DeploymentFailureCode.Superseded => s"A newer deploy of ${app.value} replaced this one."
+      case DeploymentFailureCode.Interrupted =>
+        "Marcel Cloud restarted during the deploy. Deploy again."
+      case DeploymentFailureCode.BundleDamaged => "The app did not arrive whole. Deploy again."
+      case DeploymentFailureCode.BundleRefused => "Marcel Cloud refused the built app."
+      case DeploymentFailureCode.SetupFailed =>
+        s"Marcel Cloud could not prepare a place for ${app.value}. $TryAgainOrAsk"
+      case DeploymentFailureCode.PublishFailed => s"${app.value} could not be built or started."
+      case DeploymentFailureCode.AppSilent => s"${app.value} was published, but does not answer."
+      case DeploymentFailureCode.AdministratorFailed =>
         s"${app.value} is running, but its first administrator may not exist. Deploy again."
-      case code => s"The deploy of ${app.value} failed ($code)."
-    if problem.detail.isEmpty then summary else s"$summary\n${problem.detail}"
+      case DeploymentFailureCode.Internal =>
+        s"Marcel Cloud broke while it deployed ${app.value}. $TryAgainOrAsk"
+      case DeploymentFailureCode.Unknown(code) => s"The deploy of ${app.value} failed ($code)."
+    withDetail(summary, problem.detail)
+
+  // The indent keeps text from Marcel Cloud apart from the CLI's own.
+  private def withDetail(summary: String, detail: String): String =
+    (summary +: detail.linesIterator.map(line => s"    $line").toList).mkString("\n")
 
   private def replacing(source: TokenSource): String = source match
     case TokenSource.Environment =>

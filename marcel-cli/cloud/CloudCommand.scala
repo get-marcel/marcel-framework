@@ -11,7 +11,7 @@ enum CloudCommand:
   case TokenCreate(newToken: NewToken)
   case TokenRevoke(id: CloudTokenId)
 
-  /** Checks everything a deploy needs, before the build, and reserves a new app's name. */
+  /** Checks the sign-in, its grant and the app's name, and reserves a new name. */
   case AppPrepare(workspace: Path, name: Option[CloudAppSlug])
   case AppPublish(workspace: Path, bundle: Path)
 
@@ -61,10 +61,12 @@ final class CloudCommandRunner(
         case (Some(current), Some(other)) if current != other =>
           Left(CloudFailure.OtherApp(current, store.file))
         case (Some(current), _) =>
-          session.client
-            .apps(session.bearer)
-            .ensure(CloudFailure.AppNotFound(current))(_.exists(_.slug == current))
-            .as(current)
+          for
+            access <- session.client.access(session.bearer)
+            apps <- session.client.apps(session.bearer)
+            app <- apps.find(_.slug == current).toRight(CloudFailure.AppNotFound(current))
+            _ <- Either.cond(access.grant.canPublish(app.id), (), CloudFailure.NotAllowed)
+          yield current
         case (None, Some(newName)) => reserve(session, store, newName)
         case (None, None) => Left(CloudFailure.AppNameNeeded)
     yield CloudResult.AppPrepared(app)
@@ -74,7 +76,7 @@ final class CloudCommandRunner(
       store: CloudAppStore,
       name: CloudAppSlug
   ): Either[CloudFailure, CloudAppSlug] =
-    session.client.createApp(name, session.bearer) match
+    store.checkWritable().flatMap(_ => session.client.createApp(name, session.bearer)) match
       case Right(app) => store.write(app.slug).as(app.slug)
       case Left(taken: CloudFailure.AppNameTaken) =>
         session.client.apps(session.bearer).flatMap { apps =>
@@ -95,34 +97,45 @@ final class CloudCommandRunner(
       password = AdministratorPassword.random()
       newDeployment = NewDeployment(bundle.description, password)
       requested <- session.client.requestDeployment(app, newDeployment, session.bearer)
-      id = requested.deployment.id
       _ = if requested.usesAdministratorOffer then
         terminal.showAdministrator(access.account.email, password)
       _ = terminal.showStep(s"sending ${app.value} to Marcel Cloud")
-      _ <- session.client.sendBundle(app, id, bundle, session.bearer)
-      _ = terminal.showStep(s"publishing ${app.value}, which takes a few minutes")
-      url <- awaitDeployment(session, app, id)
-    yield CloudResult.AppPublished(url)
+      upload = session.client.sendBundle(app, requested.deployment.id, bundle, session.bearer)
+      _ = terminal.showStep(
+        if upload.isRight then s"publishing ${app.value}, which takes a few minutes"
+        else "Marcel Cloud did not confirm the upload; asking how the deploy is"
+      )
+      published <- awaitDeployment(session, app, requested, upload)
+    yield published
 
   private def awaitDeployment(
       session: Session,
       app: CloudAppSlug,
-      id: DeploymentId
-  ): Either[CloudFailure, String] =
+      requested: RequestedDeployment,
+      upload: Either[CloudFailure, Unit]
+  ): Either[CloudFailure, CloudResult] =
+    val deadline = terminal.now + DeploymentLimit
     @tailrec
-    def poll(remaining: FiniteDuration): Either[CloudFailure, String] =
-      if remaining <= Duration.Zero then Left(CloudFailure.DeploymentUnconfirmed(app))
+    def poll(): Either[CloudFailure, CloudResult] =
+      if terminal.now >= deadline then Left(CloudFailure.DeploymentUnconfirmed(app))
       else
         terminal.pause(DeploymentPoll)
-        session.client.deployment(app, id, session.bearer) match
-          case Right(Deployment(_, url, DeploymentState.Live)) => Right(url)
+        session.client.deployment(app, requested.deployment.id, session.bearer) match
+          case Right(Deployment(_, url, DeploymentState.Live(administrator))) =>
+            Right(CloudResult.AppPublished(url, administrator, requested.usesAdministratorOffer))
           case Right(Deployment(_, _, DeploymentState.Failed(problem))) =>
             Left(CloudFailure.DeploymentFailed(app, problem))
+          // An upload can fail here and still have reached Marcel Cloud.
+          case Right(Deployment(_, _, DeploymentState.AwaitingBundle)) =>
+            upload match
+              case Left(failure) => Left(failure)
+              case Right(()) => poll()
           // The deploy goes on without this terminal, so an outage does not end it.
-          case Right(_) | Left(CloudFailure.Unreachable(_, _) | CloudFailure.Unavailable(_)) =>
-            poll(remaining - DeploymentPoll)
+          case Right(Deployment(_, _, DeploymentState.Running)) |
+              Left(CloudFailure.Unreachable(_, _) | CloudFailure.Unavailable(_)) =>
+            poll()
           case Left(failure) => Left(failure)
-    poll(DeploymentLimit)
+    poll()
 
   private def login(): Either[CloudFailure, CloudResult] =
     for

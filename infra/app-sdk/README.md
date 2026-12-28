@@ -125,6 +125,7 @@ with the names in `fly.toml`, then delete that file.
 ### Host it on Marcel Cloud
 
 ```bash
+export MARCEL_CLOUD_URL=https://cloud.example.com
 marcel login
 marcel deploy --to cloud --name my-app
 ```
@@ -134,8 +135,9 @@ Your computer builds the app and sends the result, without the source code. The 
 deploy reserves the name and writes `marcel-cloud.json` in the app's folder. Commit that
 file: after that, `marcel deploy` updates the app.
 
-Your account becomes the app's first administrator, and the first deploy shows its
-password once. The app's machine sleeps when nobody uses it, as on your own Fly account.
+Your account becomes the app's first administrator. The first deploy shows a password
+once, and says at the end whether the app uses it. The app's machine sleeps when nobody
+uses it, as on your own Fly account.
 
 ### Sign in to Marcel Cloud
 

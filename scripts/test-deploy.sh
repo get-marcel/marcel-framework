@@ -210,7 +210,6 @@ expect_output "no auth secret" "fly storage destroy shop-data-"
 expect_output "no auth secret" 'fly secrets set --app shop MARCEL_AUTH_SECRET="$(openssl rand -base64 32)"'
 expect_no_call "no auth secret" "^build|fly deploy"
 
-# The CLI jar is a stand-in that records its call and the bundle's contents.
 touch "$fixture_root/cli.jar"
 export MARCEL_CLI_JAR="$fixture_root/cli.jar"
 cat > "$fixture_root/bin/java" <<'EOS'

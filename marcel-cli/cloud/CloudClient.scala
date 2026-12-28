@@ -1,6 +1,6 @@
 package marcel.cli.cloud
 
-import io.circe.{Decoder, Encoder, Json}
+import io.circe.{Decoder, Encoder, Json, JsonObject}
 import io.circe.parser.parse
 import io.circe.syntax.*
 
@@ -188,9 +188,21 @@ object CloudClient:
   // Text with line breaks or escapes could forge what a person reads.
   private def printable(json: Json): Json =
     json
-      .mapString(_.replaceAll("[\\p{Cc}\\p{Cf}\\p{Zl}\\p{Zp}]", "\uFFFD"))
+      .mapString(withoutControls)
       .mapArray(_.map(printable))
-      .mapObject(_.mapValues(printable))
+      .mapObject { fields =>
+        JsonObject.fromIterable(fields.toIterable.map {
+          case ("detail", detail) => "detail" -> detail.mapString(printableLines)
+          case (name, value) => name -> printable(value)
+        })
+      }
+
+  // CloudFailure indents these lines, so they may stay apart.
+  private def printableLines(text: String): String =
+    text.split("\\R").map(line => withoutControls(line.replace("\t", "  "))).mkString("\n")
+
+  private def withoutControls(text: String): String =
+    text.replaceAll("[\\p{Cc}\\p{Cf}\\p{Zl}\\p{Zp}]", "\uFFFD")
 
   private def failureOf(answer: Answer): CloudFailure =
     answer.errorCode match
@@ -198,7 +210,7 @@ object CloudClient:
       case Some("FORBIDDEN") => CloudFailure.NotAllowed
       case Some("HOSTING_OFF") => CloudFailure.HostingOff
       case Some("INVALID_REQUEST") =>
-        CloudFailure.InvalidRequest(answer.error.flatMap(_.detail).getOrElse("invalid request"))
+        CloudFailure.InvalidRequest(answer.error.flatMap(_.detail).getOrElse(""))
       case _ if MomentaryStatuses.contains(answer.status) =>
         CloudFailure.Unavailable(answer.status)
       case _ => CloudFailure.UnexpectedAnswer(answer.status)

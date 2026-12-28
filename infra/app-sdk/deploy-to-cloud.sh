@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# Called by deploy.sh, which reads the options.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 WORKSPACE="${1:?usage: deploy-to-cloud.sh <workspace> <name or empty>}"

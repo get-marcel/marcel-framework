@@ -22,6 +22,11 @@ final class CloudAppStore(workspace: Path):
       case _: NoSuchFileException => Right(None)
       case error: IOException => Left(CloudFailure.InaccessibleAppFile(file, error.toString))
 
+  /** Finds out whether `write` can create the file, without creating it. */
+  def checkWritable(): Either[CloudFailure, Unit] =
+    try Right(Files.delete(Files.createTempFile(workspace, "marcel-cloud", ".tmp")))
+    catch case error: IOException => Left(CloudFailure.InaccessibleAppFile(file, error.toString))
+
   def write(app: CloudAppSlug): Either[CloudFailure, Unit] =
     try Right(Files.writeString(file, s"${Content(app).asJson.spaces2}\n"): Unit)
     catch case error: IOException => Left(CloudFailure.InaccessibleAppFile(file, error.toString))

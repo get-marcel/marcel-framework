@@ -19,7 +19,13 @@ enum CloudResult:
   case Tokens(tokens: List[TokenSummary], apps: List[CloudApp])
   case TokenRevoked(id: CloudTokenId)
   case AppPrepared(app: CloudAppSlug)
-  case AppPublished(url: String)
+
+  /** `wasPasswordShown` says that the person saw a password whose use was not yet known. */
+  case AppPublished(
+      url: String,
+      administrator: Option[AdministratorOutcome],
+      wasPasswordShown: Boolean
+  )
 
   /** The text for standard output. A new token is alone there, so that a script can read it. */
   def output: String = this match
@@ -34,7 +40,7 @@ enum CloudResult:
     case Tokens(tokens, apps) => tokens.map(CloudResult.line(_, apps)).mkString("\n")
     case TokenRevoked(id) => s"Token ${id.value} no longer works."
     case AppPrepared(app) => s"Marcel Cloud is ready for ${app.value}."
-    case AppPublished(url) => s"Running at $url"
+    case AppPublished(url, _, _) => s"Running at $url"
 
   /** Advice for the person, for standard error. */
   def notices: List[String] = this match
@@ -56,8 +62,22 @@ enum CloudResult:
            |Keep it as a secret and set it as MARCEL_TOKEN where you run marcel.""".stripMargin
       )
     case SignedOut(Revocation.Confirmed) | Identity(_, _) | Tokens(_, _) | TokenRevoked(_) |
-        AppPrepared(_) | AppPublished(_) =>
+        AppPrepared(_) =>
       Nil
+    case AppPublished(_, Some(AdministratorOutcome.Created), _) =>
+      List("Your account is the app's first administrator, with the password shown above.")
+    case AppPublished(_, Some(AdministratorOutcome.CreatedWithoutPassword), _) =>
+      List(
+        "Your account is the app's first administrator. The app has no email sign-in, so the " +
+          "password shown above opens nothing."
+      )
+    case AppPublished(_, None, wasPasswordShown) =>
+      Option
+        .when(wasPasswordShown)(
+          "This deploy created no administrator, so the password shown above opens nothing. " +
+            "One that an earlier deploy showed may still work."
+        )
+        .toList
 
 object CloudResult:
   private val Minute = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm 'UTC'")

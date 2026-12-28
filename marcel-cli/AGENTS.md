@@ -489,9 +489,9 @@ copy beside each `ShellAsset`, so it runs after every other step that writes one
 `infra/app-sdk/build-sdk.sh` packs, it always runs the packed assembly. Where `infra/app-sdk/`
 exists, it also owns `marcel new`, `marcel build`, `marcel deploy` and `marcel scala-cli`, which the
 jar does not know, and it checks the machine for `marcel dev`. `marcel deploy --to cloud`
-(`deploy-to-cloud.sh`) calls the CLI twice around the build: `cloud prepare`, which finds every
-refusal it can, and `cloud publish`. In that archive every `scala-cli` it or its scripts
-call is the pinned one that `infra/app-sdk/bin/scala-cli` downloads. Three scripts own the build:
+(`deploy-to-cloud.sh`) calls the CLI twice around the build: `cloud prepare`, which checks the
+sign-in and the app's name and reserves a new name, and `cloud publish`. In that archive every
+`scala-cli` it or its scripts call is the pinned one that `infra/app-sdk/bin/scala-cli` downloads. Three scripts own the build:
 
 - `ensure-framework-jar.sh` packages `framework/{shared,jvm}` into
   `marcel-cli/.lib/marcel-framework-jvm.jar`, which `marcelCli` links. It rebuilds when
