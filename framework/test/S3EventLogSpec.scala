@@ -1,5 +1,6 @@
 package marcel.test
 
+import cats.data.NonEmptyList
 import cats.effect.{IO, Ref}
 import cats.syntax.all.*
 import io.circe.parser.decode
@@ -449,6 +450,18 @@ class S3EventLogSpec extends CatsEffectSuite:
         List(evt("019ecc8f-c1cd-7fc2-ace1-f9f0231638fd"))
       )
     yield assertEquals((r1, r2), (Right(SegmentWrite.Stored), Right(SegmentWrite.AlreadyStored)))
+
+  test("segmentBytes counts the stored segment, with a line break for each event"):
+    val events = NonEmptyList.of(evt("a"), evt("\u00e7"))
+    for
+      (log, ops) <- freshLog
+      _ <- log.seedSegment(uuid, epoch = 1, firstSeq = 1, lastSeq = 2, events.toList)
+      keys <- ops.list("")
+      stored <- keys.traverse(ops.stored)
+    yield assertEquals(
+      stored.flatten.map((body, _) => body.length + 1L),
+      List(S3EventLog.segmentBytes(events))
+    )
 
   test("readContiguousTail round-trips events across an epoch boundary, in order"):
     val ids = (1 to 4).map(i => f"019ecc8f-c1cd-7fc2-ace1-f9f02316380$i").toList

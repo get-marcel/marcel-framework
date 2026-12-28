@@ -1844,7 +1844,8 @@ object Runtime:
         // Background poison must acquire the same writer lock as local appends.
         poisonFromBackground = Some(error => lock.permit.use(_ => writePoison.trip(error))),
         onLive = publish,
-        maxInflight = opts.shipQueueMaxInflight
+        maxInflight = opts.shipQueueMaxInflight,
+        segmentBytes = if s3State.isDefined then S3EventLog.segmentBytes else _ => 0L
       )
       runtimeImpl <- Resource.pure[IO, Runtime[IO, AuthContext, CPorts, EPorts]](
         newRuntimeImpl[AuthContext, CPorts, EPorts](
@@ -2614,10 +2615,11 @@ object Runtime:
                   }
                 }
               }
+              .handleErrorWith(refuseOnceConfirmed)
               .flatMap {
-                case Left(skipped) => IO.pure(Left(skipped))
+                case Left(skipped) => awaitConfirmed.as(Left(skipped))
                 case Right((prepared, Left(rejected))) =>
-                  recordDefects("async append", rejected.errors)
+                  awaitConfirmed *> recordDefects("async append", rejected.errors)
                     .as(Right(PreparedAppend(prepared, Left(rejected))))
                 case Right((prepared, Right((_, done)))) =>
                   publishedResult(done)
@@ -2730,6 +2732,7 @@ object Runtime:
                   _ <- logEvents(events)
                 yield (events, shipped._2)
               }
+              .handleErrorWith(refuseOnceConfirmed)
               .flatMap { case (events, done) => done.get.rethrow.as(events) }
           }.onError { case CommandRejectedError(errors) => recordDefects("appendBatch", errors) }
 
@@ -3026,7 +3029,8 @@ object Runtime:
         def evaluate(
             n: Int,
             invocation: CommandInvocation[CPorts],
-            uploads: StoredFileUploads.Ledger
+            uploads: StoredFileUploads.Ledger,
+            heldIncidents: HeldIncidents
         ): IO[InvocationEnd] =
           acceptedCommand(clientReqId).flatMap { accepted =>
             accepted match
@@ -3035,11 +3039,8 @@ object Runtime:
               case Some(cached) => cachedEnd(invocation, cached)
               case None =>
                 for
-                  // Start every optimistic evaluation from a canonically settled boundary. The
-                  // admission is released immediately after the snapshot, before handler IO: a
-                  // parked handler does not reserve ship capacity, while a still-unresolved prior
-                  // batch (or an already-poisoned runtime) prevents the handler from starting.
-                  snapshot <- withShipAdmission(_ => stateRef.get)
+                  // This may read commits S3 can still refuse: ours ships after them.
+                  snapshot <- requireWritable *> stateRef.get
                   tracking = new TrackingDb(snapshot.db)
                   evaluated <- runHandlerBody(
                     name,
@@ -3047,9 +3048,16 @@ object Runtime:
                     tracking.db,
                     invocation,
                     convertThrows,
-                    uploads
+                    uploads,
+                    heldIncidents
                   )
-                  handlerResult <- uploadDeclaredFiles(name, evaluated, uploads, convertThrows)
+                  handlerResult <- uploadDeclaredFiles(
+                    name,
+                    evaluated,
+                    uploads,
+                    convertThrows,
+                    heldIncidents
+                  )
                   // Keep trace IO and raises out of the writer lock.
                   attempt <- withShipAdmission { handed =>
                     lock.permit.use { _ =>
@@ -3094,7 +3102,7 @@ object Runtime:
                         log(
                           s"cmd.conflict name=${name.value} clientReqId=${clientReqId.value} " +
                             s"evaluation=$n retrying"
-                        ) *> evaluate(n + 1, invocation, uploads)
+                        ) *> evaluate(n + 1, invocation, uploads, heldIncidents)
                       else
                         log(
                           s"cmd.conflict name=${name.value} clientReqId=${clientReqId.value} " +
@@ -3122,7 +3130,8 @@ object Runtime:
                                           invocation,
                                           convertThrows,
                                           asyncPrincipal,
-                                          uploads
+                                          uploads,
+                                          heldIncidents
                                         )
                                   }
                                 }
@@ -3131,7 +3140,10 @@ object Runtime:
                 yield ended
           }
         def run: IO[InvokedCommand] =
-          transactionNow(opts.commandPorts.transactionClock).flatMap { commandInstant =>
+          (
+            transactionNow(opts.commandPorts.transactionClock),
+            CatsRef.of[IO, List[IO[Unit]]](Nil).map(HeldIncidents(_))
+          ).flatMapN { (commandInstant, heldIncidents) =>
             val invocation = CommandInvocation.of(
               name,
               opts.commandPorts,
@@ -3139,24 +3151,29 @@ object Runtime:
               msg => MarcelLog.lineSync(opts.name, msg)
             )
             StoredFileUploads.Ledger
-              .scoped(inFlight, fileFields)(evaluate(1, invocation, _))
+              .scoped(inFlight, fileFields)(evaluate(1, invocation, _, heldIncidents))
+              .handleErrorWith(refusal =>
+                awaitConfirmed *> heldIncidents.record *> IO.raiseError(refusal)
+              )
               .guarantee(traceInvocation(name, clientReqId, actor, invocation))
               .flatMap {
                 case InvocationEnd.Committed(_, rejection, done) =>
-                  publishedResult(done)
-                    .flatMap(finishCommitted(_, rejection))
-                    .map(InvokedCommand.Held(_))
+                  rejection
+                    .traverse_(errors => heldIncidents.hold(recordDefects(name.value, errors))) *>
+                    publishedResult(done)
+                      .flatTap(_ => heldIncidents.record)
+                      .flatMap(finishCommitted(_, rejection))
+                      .map(InvokedCommand.Held(_))
                 case InvocationEnd.Cached(cached) =>
                   resolveCached(cached)
+                    .flatTap(_ => heldIncidents.recordOnceConfirmed)
                     .flatMap(replayCachedCommand(_, name, argsMap, clientReqId, authorizeReplay))
               }
+              // A caller that gives up must not lose the incident.
+              .onCancel(heldIncidents.recordOnceConfirmed.voidError.start.void)
           }
 
-        // The drain gate and off-lock `done.get` await both sit INSIDE the keyed lock, so same-key
-        // FIFO ordering extends through durability. Each round briefly acquires ship admission for
-        // its settled snapshot, releases it during off-lock handler evaluation, then reacquires it
-        // immediately before the authoritative writer-lock attempt. A parked handler never
-        // monopolizes the sole fsynced-but-unshipped slot.
+        // The keyed lock spans the durability wait, so same-key order holds.
         keyedLocks.withPermit(serializationKey)(withJobStopAdmission(IO.defer(run)))
 
       /** The rejection raise, deferred to AFTER the lock releases and the trace is written. The
@@ -3184,6 +3201,22 @@ object Runtime:
               effectTraceLog.append(EffectTraceRecord.of(name, clientReqId, actor, settled))
             )
         )
+
+      /** Raises `refusal` once S3 holds every commit that may have caused it. */
+      private def refuseOnceConfirmed[A](refusal: Throwable): IO[A] =
+        awaitConfirmed *> IO.raiseError(refusal)
+
+      // The lock covers a commit that is in `stateRef` but not yet enqueued.
+      private def awaitConfirmed: IO[Unit] =
+        (lock.permit.use_ *> shipQueue.awaitEnqueued)
+          .handleErrorWith(failure => writePoison.check *> IO.raiseError(failure))
+
+      // One invocation's incidents, kept until S3 holds what they may describe.
+      private final class HeldIncidents(records: CatsRef[IO, List[IO[Unit]]]):
+        def hold(record: IO[Unit]): IO[Unit] = records.update(_ :+ record)
+        def record: IO[Unit] = records.getAndSet(Nil).flatMap(_.sequence_)
+        def recordOnceConfirmed: IO[Unit] =
+          records.get.flatMap(held => IO.whenA(held.nonEmpty)(awaitConfirmed *> record))
 
       private def publishedResult(
           done: Deferred[IO, Either[Throwable, PublishedCommit]]
@@ -3244,7 +3277,7 @@ object Runtime:
         publishedRef.get.flatMap { current =>
           IO.blocking(checkAccess(current.db))
             .handleErrorWith(thrown =>
-              reportHandlerThrow(name, thrown).map(error => Left(List(error)))
+              reportHandlerThrow(name, thrown, identity).map(error => Left(List(error)))
             )
             .flatMap {
               case Right(()) => IO.unit
@@ -3316,13 +3349,23 @@ object Runtime:
           case ActorRequirement.SignedInUser => actor.flatMap(Users.find(_))
         (user, opts.readPolicy.buildAuthContextForAdmitted(admitted, db))
 
-      private def reportHandlerThrow(name: CommandName, thrown: Throwable): IO[OperationError] =
+      private def reportHandlerThrow(
+          name: CommandName,
+          thrown: Throwable,
+          recordWith: IO[Unit] => IO[Unit]
+      ): IO[OperationError] =
         val stack = thrown.getStackTrace.take(10).mkString("\n  ")
         val message = Option(thrown.getMessage).getOrElse("(no message)")
         val diagnostic = s"${thrown.getClass.getSimpleName}: $message"
-        IO(
-          incidents
-            .record(kind = "handler", name = name.value, message = diagnostic, detail = Some(stack))
+        recordWith(
+          IO(
+            incidents.record(
+              kind = "handler",
+              name = name.value,
+              message = diagnostic,
+              detail = Some(stack)
+            )
+          )
         ) *> log(
           s"cmd.threw name=${name.value} ${thrown.getClass.getName}: $message\n  $stack"
         ).as(
@@ -3340,7 +3383,8 @@ object Runtime:
           db: TypedDb[Any],
           invocation: CommandInvocation[CPorts],
           convertThrows: Boolean,
-          uploads: StoredFileUploads.Ledger
+          uploads: StoredFileUploads.Ledger,
+          heldIncidents: HeldIncidents
       ): IO[HandlerResult] =
         IO(invocation.startEvaluation()).flatMap { (evaluation, ports) =>
           IO.blocking {
@@ -3351,7 +3395,7 @@ object Runtime:
             )
             HandlerResult(outcome, stagedPresence, evaluation)
           }.handleErrorWith { thrown =>
-            reportHandlerThrow(name, thrown).flatMap { error =>
+            reportHandlerThrow(name, thrown, heldIncidents.hold).flatMap { error =>
               if convertThrows then IO.pure(HandlerResult(Left(List(error)), Nil, evaluation))
               else IO.raiseError(thrown)
             }
@@ -3362,24 +3406,26 @@ object Runtime:
           name: CommandName,
           evaluated: HandlerResult,
           uploads: StoredFileUploads.Ledger,
-          convertThrows: Boolean
+          convertThrows: Boolean,
+          heldIncidents: HeldIncidents
       ): IO[HandlerResult] =
         evaluated.outcome match
           case Left(_) => IO.pure(evaluated)
           case Right(drafts) =>
             uploads.perform(drafts, opts.fileStorage).flatMap {
               case Right(rest) => IO.pure(evaluated.copy(outcome = Right(rest)))
-              case Left(failure) => uploadRefused(name, failure, convertThrows)
+              case Left(failure) => uploadRefused(name, failure, convertThrows, heldIncidents)
             }
 
       private def uploadRefused[A](
           name: CommandName,
           refusal: StoredFileUploads.Refusal,
-          convertThrows: Boolean
+          convertThrows: Boolean,
+          heldIncidents: HeldIncidents
       ): IO[A] =
         val error = refusal.toOperationError
         log(s"cmd.upload_refused name=${name.value} ${OperationError.diagnosticLine(error)}") *>
-          recordDefects(name.value, List(error)) *>
+          heldIncidents.hold(recordDefects(name.value, List(error))) *>
           IO.raiseError(
             if convertThrows then new CommandRejectedError(List(error))
             else new IllegalStateException(OperationError.diagnosticLine(error))
@@ -3401,17 +3447,26 @@ object Runtime:
           invocation: CommandInvocation[CPorts],
           convertThrows: Boolean,
           asyncPrincipal: JobPrincipal,
-          uploads: StoredFileUploads.Ledger
+          uploads: StoredFileUploads.Ledger,
+          heldIncidents: HeldIncidents
       ): IO[LockedRound[InvocationEnd]] =
         stateRef.get.flatMap { before =>
-          runHandlerBody(name, callHandle, before.db, invocation, convertThrows, uploads)
+          runHandlerBody(
+            name,
+            callHandle,
+            before.db,
+            invocation,
+            convertThrows,
+            uploads,
+            heldIncidents
+          )
             .flatMap { evaluated =>
               evaluated.outcome.traverse(uploads.committable) match
                 case None =>
                   IO.pure(
                     LockedRound.Unwritten(
                       evaluated.outcome.getOrElse(Nil),
-                      uploadRefused(name, _, convertThrows)
+                      uploadRefused(name, _, convertThrows, heldIncidents)
                     )
                   )
                 case Some(outcome) =>
@@ -3634,7 +3689,7 @@ object Runtime:
               log(
                 s"cmd.rejected name=${name.value} actor=${actor.map(_.value).getOrElse("-")} " +
                   s"errors='${errors.map(OperationError.diagnosticLine).mkString("; ")}'"
-              ) *> recordDefects(name.value, errors)
+              )
             case None =>
               log(
                 s"cmd.invoked name=${name.value} actor=${actor.map(_.value).getOrElse("-")} events=${events.size - 1}"
@@ -3663,27 +3718,7 @@ object Runtime:
         case _: Event.CommandRejected => true
         case _ => false
 
-      /** The slice of a committed batch that must be durably persisted. Events touching an
-        * `@ephemeral` entity are dropped; if the batch's only non-bookkeeping events are ephemeral,
-        * the `CommandInvoked` bookkeeping is dropped too (so an ephemeral-only command — e.g. a
-        * heartbeat — persists nothing). A batch carrying a `CommandRejected` is kept whole (durable
-        * rejection audit). Applied at EVERY append path — the command tail AND the framework-
-        * authority internal appends (`appendInternalWithDrafts` / `appendBatch`) — so ephemeral
-        * mutations emitted by event/job handlers, crons (including the presence reaper) and delayed
-        * emissions never reach the log either. The projection + broadcast still carry every event;
-        * only the durable append and the cursor advance use this slice.
-        */
-      /** Bracket one short canonical-boundary section with a ship slot. Optimistic commands use
-        * this once to take a settled snapshot, release during handler evaluation, then use it again
-        * immediately before the authoritative writer-lock attempt. Thus a parked handler cannot
-        * monopolize the sole production slot, and admission still happens outside the writer lock
-        * so a full queue never couples lock hold time to S3 latency. `body` releases the slot
-        * unless it enqueues a durable batch, which transfers ownership to the ship fiber until
-        * ship-ack (or fail-stop). `commitAndShip` flips `handed` inside the uncancelable enqueue,
-        * making release exactly-once across success, error, and cancellation. `bracketFull` passes
-        * its poll into `admit`, which polls only the semaphore wait; the post-acquire handoff stays
-        * masked until the bracket owns the permit.
-        */
+      // Take the slot before the writer lock; an enqueued commit keeps it.
       private def withAdmission[A](body: CatsRef[IO, Boolean] => IO[A]): IO[A] =
         withJobStopAdmission(withShipAdmission(body))
 
@@ -3821,6 +3856,7 @@ object Runtime:
               .handleErrorWith(error => writePoison.trip(error) *> IO.raiseError(error))
               .uncancelable)
 
+      // A rejection stays whole, for the audit.
       private def durableSlice(events: List[Event]): List[Event] =
         if events.exists {
             case _: Event.CommandRejected => true
