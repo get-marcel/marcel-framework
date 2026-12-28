@@ -2,7 +2,6 @@ package marcel.server
 
 import munit.FunSuite
 
-import java.io.InputStream
 import java.net.URLClassLoader
 import java.nio.file.{Files, Path}
 import java.util.zip.{ZipEntry, ZipFile, ZipOutputStream}
@@ -64,18 +63,42 @@ class ViewsPackagerSpec extends FunSuite:
     )
   }
 
+  directory.test("a jar of views leaves out what the server has, in jars or folders") { root =>
+    val server = Files.createDirectories(root.resolve("server/app"))
+    val _ = Files.writeString(server.resolve("Shared.class"), "server")
+    val serverLibrary = jar(root.resolve("common.jar"), "cats/Show.class" -> "server")
+    val views = Files.createDirectories(root.resolve("views/app"))
+    val _ = Files.writeString(views.resolve("Home.class"), "view")
+    val library = jar(
+      root.resolve("library.jar"),
+      "app/Shared.class" -> "library",
+      "cats/Show.class" -> "library",
+      "tyrian/Html.class" -> "library"
+    )
+    val packaged = root.resolve("views.jar")
+    ViewsPackager.writeViews(
+      root.resolve("views"),
+      List(library, serverLibrary),
+      List(root.resolve("server"), serverLibrary),
+      packaged
+    )
+    assertEquals(
+      contentOf(packaged),
+      Map("marcel-views/app/Home.class" -> "view", "marcel-views/tyrian/Html.class" -> "library")
+    )
+  }
+
   test("a view class comes from the views and what it shares comes from the server"):
     val own = getClass.getClassLoader
     val packaged = classOf[ViewsPackagerSpec.View].getName
-    val server = new ClassLoader(own):
-      override def getResourceAsStream(name: String): InputStream =
-        if name.startsWith(ViewsLoader.Root) then
-          val viewClass = name.stripPrefix(ViewsLoader.Root)
-          if viewClass == packaged.replace('.', '/') + ".class" then
-            own.getResourceAsStream(viewClass)
-          else null
-        else super.getResourceAsStream(name)
-    val views = ViewsLoader(server)
+    val viewFile = packaged.replace('.', '/') + ".class"
+    val views = ViewsLoader(
+      own,
+      file =>
+        Option.when(file == ViewsLoader.Root + viewFile)(
+          Using.resource(own.getResourceAsStream(viewFile))(_.readAllBytes())
+        )
+    )
     val loaded = views.loadClass(packaged)
     assert(loaded ne classOf[ViewsPackagerSpec.View])
     assertEquals(loaded.getClassLoader, views)

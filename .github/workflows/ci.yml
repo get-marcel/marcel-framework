@@ -363,6 +363,9 @@ jobs:
           curl -fsS -o /dev/null http://localhost:8090/
           cp "$RUNNER_TEMP/HomePage.scala" js/pages/HomePage.scala
           timeout 300 "$marcel" dev status
+          # The views for the server build after the app is ready.
+          timeout 60 bash -c "until curl -fsS -H 'Accept: text/html' http://localhost:8090/ \
+            | grep -c data-marcel-server-page; do sleep 1; done"
           kill %1
           wait %1 || true
           test ! -e data/dev/web/assets/marcel-dev/state.json

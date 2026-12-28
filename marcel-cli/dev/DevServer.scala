@@ -33,6 +33,15 @@ final class DevServer(workspace: WorkspaceLayout, port: Int, sdkRoot: Path, http
     sdkRoot.resolve("infra/tailwind.sh"),
     sdkRoot.resolve("framework/.skeleton/tailwind.config.js")
   )
+  private val views = DevViews(
+    directory.viewsJar,
+    DevViewsBuild(
+      workspace,
+      directory.build.resolve("views"),
+      sdkRoot.resolve("infra/compile-views.sh")
+    ).jarOf,
+    () => SourceSnapshot.read(workspace).fingerprintOf(BuildPart.Page)
+  )
   private val running = AtomicReference(Option.empty[RunningApp])
   // Held to start or stop the app and to write its state.
   private val appLock = ReentrantLock()
@@ -105,6 +114,7 @@ final class DevServer(workspace: WorkspaceLayout, port: Int, sdkRoot: Path, http
         say(f"ready at $url ($seconds%.1f s)")
         if directory.hasDevAccount && !isAccountKnown then say(DevAccount.signInHint)
         running.get.foreach(_.process.echoOutput())
+        parts.app.foreach(app => views.buildAfterwards(app)(say))
     val next = awaitChange(snapshot, outcome.fold(_.toList, _ => Nil))
     say(s"rebuilding: ${summary(next.changedSince(snapshot))}")
     watch(next, parts)
@@ -115,7 +125,10 @@ final class DevServer(workspace: WorkspaceLayout, port: Int, sdkRoot: Path, http
   ): (BuiltParts, Either[NonEmptyList[DevProblem], Unit]) =
     try
       val (parts, built) = build.update(snapshot, previous)
-      parts -> built.flatMap(serve(AppVersion.of(snapshot), _))
+      parts -> built.flatMap { app =>
+        views.withdrawUnlessFrom(app)
+        serve(AppVersion.of(snapshot), app)
+      }
     catch
       case NonFatal(error) =>
         BuiltParts() -> Left(NonEmptyList.one(DevProblem(DevStep.RunBuild, error.toString)))
@@ -128,7 +141,7 @@ final class DevServer(workspace: WorkspaceLayout, port: Int, sdkRoot: Path, http
     if needsRestart then stopApp()
     WebDirectory.sync(
       workspace.resolve("web"),
-      Map("app.js" -> app.pageScript, "app.css" -> app.stylesheet),
+      Map("app.js" -> app.page.output, "app.css" -> app.style.output),
       directory.web
     )
     if needsRestart then
@@ -174,7 +187,7 @@ final class DevServer(workspace: WorkspaceLayout, port: Int, sdkRoot: Path, http
 
   private def launch(app: BuiltApp): AppLaunch =
     AppLaunch(
-      classpath = app.serverClasspath,
+      classpath = app.server.output,
       environment = appEnvironment,
       removedVariables = CliEnv.names().filter(isDeploymentVariable),
       log = directory.log
@@ -186,6 +199,7 @@ final class DevServer(workspace: WorkspaceLayout, port: Int, sdkRoot: Path, http
     AppEnv.EnvAppName -> workspace.root.getFileName.toString,
     AppPublicUrlEnv.EnvAppPublicUrl -> url,
     AppEnv.EnvWebDir -> directory.web.toString,
+    AppEnv.EnvViewsJar -> directory.viewsJar.toString,
     AppEnv.EnvDbPath -> directory.database.toString,
     LocalFileStorage.EnvRoot -> directory.uploads.toString,
     AuthSecretSource.EnvSecretPath -> directory.authSecret.toString,

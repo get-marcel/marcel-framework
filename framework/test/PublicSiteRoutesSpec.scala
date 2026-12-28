@@ -221,10 +221,10 @@ class PublicSiteRoutesSpec extends CatsEffectSuite:
         )
       )
       ws <- Resource.eval(WebSocketBuilder2[IO])
-      serverPages <- views.traverse(
+      serverPages <- views.traverse(load =>
         ServerPages.of(
           None,
-          _,
+          load.map(Some(_)),
           runtime.publishedState,
           state => RecipePolicy.viewerRows(None, state.db, Map(entityDef.name -> entityDef)),
           limits

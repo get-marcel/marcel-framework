@@ -22,6 +22,7 @@ final class DevDirectory(workspace: WorkspaceLayout):
   val log: Path = root.resolve("app.log")
   val build: Path = root.resolve("build")
   val web: Path = root.resolve("web")
+  val viewsJar: Path = build.resolve("views.jar")
   private val accountMarker: Path = root.resolve("account-created")
   private val processFile: Path = root.resolve("app-process.json")
   private val lockFile: Path = root.resolve("lock")

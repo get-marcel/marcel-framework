@@ -2872,7 +2872,9 @@ object MarcelServer:
   private def warmUpMimeCatalogBeforeServingAssets: IO[Unit] =
     IO.blocking(MediaType.forExtension("js")).void
 
-  /** Serves an app; under [[Promotion.AtBoot]] it listens only once its boot state is canonical. */
+  /** Serves an app; under [[Promotion.AtBoot]] it listens only once its boot state is canonical.
+    * `viewsJar` replaces the views packaged with the app.
+    */
   def run[AuthContext, CPorts, EPorts](
       opts: RuntimeOptions[AuthContext, CPorts, EPorts],
       webDir: fs2.io.file.Path = fs2.io.file.Path("./web"),
@@ -2880,7 +2882,8 @@ object MarcelServer:
       port: Port = port"8080",
       httpSecurity: HttpSecurityEnv = HttpSecurityEnv.fromProcessEnv,
       indexRequirement: IndexRequirement,
-      promotion: Promotion
+      promotion: Promotion,
+      viewsJar: Option[java.nio.file.Path] = None
   ): Resource[IO, org.http4s.server.Server] =
     for
       bootT0 <- Resource.eval(IO.monotonic)
@@ -2992,12 +2995,15 @@ object MarcelServer:
         )
       )
       publicSite = PublicSite.of(opts.publicPages, opts.appPublicUrl)
+      pageRows = (state: PublishedState) =>
+        anonymousRowsOf(opts.readPolicy, visibilityDefs)(state.db)
       serverPages <- publicSite.flatTraverse(_ =>
-        ServerPages.packaged(
-          opts.name,
-          runtime.publishedState,
-          state => anonymousRowsOf(opts.readPolicy, visibilityDefs)(state.db)
-        )
+        viewsJar match
+          case Some(jar) =>
+            ServerPages
+              .replaceable(opts.name, jar, runtime.publishedState, pageRows)
+              .map(Some(_))
+          case None => ServerPages.packaged(opts.name, runtime.publishedState, pageRows)
       )
       server <- httpServer(host, port)
         .withHttpWebSocketApp(ws =>
