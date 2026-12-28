@@ -2,7 +2,7 @@ package marcel.runtime.db
 
 import marcel.core.*
 
-/** The durable entities, whose rows are read from tables instead of memory. */
+/** The durable entities, whose rows are read from their tables. */
 private[marcel] final class StoredEntities(tables: EntityTables, reads: TableReads):
   private val readers = tables.tables.map(table => table.entity -> EntityTableReader(table, reads))
 

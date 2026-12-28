@@ -120,8 +120,12 @@ object AppPeople:
     AccessActor.of(forUser(user), policy, ManagerRoster.of(possibleManagers(policy), policy))
 
   private def possibleManagers(policy: AccessPolicy)(using db: TypedDb[?]): List[PersonAccess] =
-    if ManagerRoster.canManage(policy, Set.empty) then everyone
-    else db.view[User].foundBy(UserKey.lookup, UserKey.HoldingAnyScope).map(forUser)
+    ManagerRoster
+      .managingRoles(policy)
+      .toList
+      .flatMap(role => db.view[User].foundBy(UserKey.lookup, UserKey.Holding(role)))
+      .distinctBy(_.id)
+      .map(forUser)
 
   def awaitingApproval(using db: TypedDb[?]): List[PersonAccess] =
     db.view[AppMembership]

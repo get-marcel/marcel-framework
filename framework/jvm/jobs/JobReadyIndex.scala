@@ -232,9 +232,7 @@ private[marcel] object JobReadyIndex:
     )
     active.values.toList.sortBy(_.id.value).foldLeft(empty)(_.insertIfPending(_, handledTypes))
 
-  /** Runtime-side active-only projection. Called once at boot. Stream recovery reads this bounded
-    * map instead of the rows.
-    */
+  /** The jobs that are not terminal, and how many rows it decoded. */
   def activeFromRaw(raw: RawDb): Either[String, (Map[RefTo[TrackedJob], TrackedJob], Long)] =
     val pending = TrackedJobKey.pendingIn(raw)
     pending

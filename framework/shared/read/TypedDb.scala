@@ -49,7 +49,7 @@ final class EntityView[A] @publicInBinary private[marcel] (
   def where(filter: RowFilter[A]): List[A] =
     db.meeting(ed, RowFilter.condition(filter)).map(_.value)
 
-  /** Every instance by ref, decoded as the iterator goes on and never held all at once. */
+  /** Every instance, decoded one at a time, in no set order. */
   private[marcel] def iterator: Iterator[A] =
     db.rowsOf(ed).iterator.flatMap((ref, row) => EntityRows.decoded(ed, ref, row))
 

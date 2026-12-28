@@ -16,18 +16,23 @@ import java.time.Instant
   * to `E` lazily using the [[EffectRequestedMeta]]'s decoder, so apps never see the raw JSON.
   */
 final class TrackedEffectQuery[E <: EffectRequested[?]] private[effects] (
-    read: Option[Ref] => List[TrackedEffect],
-    about: Set[Ref],
+    read: Set[TrackedEffectKey] => List[TrackedEffect],
+    keys: Set[TrackedEffectKey],
     meta: EffectRequestedMeta[E]
 ):
   private lazy val rows: List[TrackedEffect] =
-    read(about.headOption).filter(effect => about.subsetOf(effect.context.toSet))
+    read(keys).filter(effect =>
+      effect.effectType == meta.effectType && keys.subsetOf(TrackedEffectKey.keysOf(effect))
+    )
+
+  private def under(key: TrackedEffectKey): TrackedEffectQuery[E] =
+    new TrackedEffectQuery(read, keys + key, meta)
 
   /** Narrow to rows whose `context` contains the given ref. Heterogeneous targets are fine —
     * `RefTo[Account]` and `RefTo[Invoice]` both narrow against their respective context refs.
     */
   def forEntity(ref: Ref): TrackedEffectQuery[E] =
-    new TrackedEffectQuery(read, about + ref, meta)
+    under(TrackedEffectKey.About(meta.effectType, ref))
 
   /** Same as `forEntity(Ref)` but lifts a typed `RefTo[X]`. Handy at call sites where the ref's
     * target type carries useful context (`q.forEntity(user.id)` reads better than
@@ -57,7 +62,7 @@ final class TrackedEffectQuery[E <: EffectRequested[?]] private[effects] (
 
   /** Rows still in flight, including effects whose unknown outcome is being looked up. */
   def pending: List[TrackedEffectRecord[E]] =
-    rows.filterNot(_.status.isTerminal).flatMap(decode)
+    under(TrackedEffectKey.Pending).all
 
   /** Rows that completed successfully. */
   def succeeded: List[TrackedEffectRecord[E]] =
@@ -152,10 +157,20 @@ extension (db: RawDb)
     // Look the entity up now, so that a tracked read counts when it starts.
     val effects = TrackedEffectKey.rowsOf(db)
     new TrackedEffectQuery[E](
-      about => decodedEffects(TrackedEffectKey.ofType(effects, meta.effectType, about), meta),
+      keys => decodedEffects(TrackedEffectKey.effectsIn(effects, searchKeys(keys, meta)*), meta),
       Set.empty,
       meta
     )
+
+private def searchKeys(
+    keys: Set[TrackedEffectKey],
+    meta: EffectRequestedMeta[?]
+): List[TrackedEffectKey] =
+  TrackedEffectKey
+    .narrowest(keys)
+    .fold(
+      EffectDeliveryMode.values.toList.map(TrackedEffectKey.OfType(meta.effectType, _))
+    )(List(_))
 
 private def decodedEffects(
     found: List[(Ref, Either[DecodingFailure, TrackedEffect])],

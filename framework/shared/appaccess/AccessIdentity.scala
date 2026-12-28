@@ -10,7 +10,8 @@ import marcel.i18n.{FrameworkCopy, Message}
 private[marcel] object AccessIdentity:
   private val RowsPerPage = 500
 
-  /** The rows of `db` keep invited emails apart from registered ones, but for the `changed` rows.
+  /** An error when a `changed` row leaves an email with both an account and a membership that is
+    * not linked to it. The other rows of `db` must already be valid.
     */
   def registeredEmailErrors(db: TypedDb[Any], changed: List[RowKey]): List[ValidationError] =
     given TypedDb[Any] = db

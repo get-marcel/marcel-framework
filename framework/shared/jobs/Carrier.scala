@@ -184,12 +184,7 @@ object Carrier:
 
   /** Every job in `raw` that actively carries `effect`, linked or not. */
   private[marcel] def activeCarriers(raw: RawDb, effect: RefTo[TrackedEffect]): List[TrackedJob] =
-    raw
-      .getOrElse(TrackedJobEntity, Map.empty)
-      .values
-      .toList
-      .flatMap(TrackedJobCodec.decodeFromMap(_).toOption)
-      .filter(carriedBy(_).contains(effect))
+    TrackedJobKey.pendingIn(raw).flatMap(_._2.toOption).filter(carriedBy(_).contains(effect))
 
   private[marcel] def isOpenAttempt(raw: RawDb, attempt: CarrierAttempt): Boolean =
     jobRow(raw, attempt.carrier).exists(

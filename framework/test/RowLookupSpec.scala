@@ -3,6 +3,7 @@ package marcel.test
 import marcel.async.*
 import marcel.auth.{ExternalIdentity, UserCredential, UserCredentials}
 import marcel.core.*
+import marcel.effects.*
 import marcel.entity.*
 import marcel.jobs.*
 import marcel.policy.*
@@ -20,21 +21,30 @@ import java.nio.file.Files
 import java.time.Instant
 
 class RowLookupSpec extends CatsEffectSuite:
+  import EffectDeliveryMode.{AtMostOnce, ProviderIdempotent}
+
   private val job = MarcelEntity.of[TrackedJob]
+  private val effect = MarcelEntity.of[TrackedEffect]
   private val user = MarcelEntity.of[User]
   private val credential = MarcelEntity.of[UserCredential]
 
   private val tables =
-    EntityTables.of(List(job, user, credential), Nil, Nil, Right(BuildFingerprint("test")))
+    EntityTables.of(List(job, effect, user, credential), Nil, Nil, Right(BuildFingerprint("test")))
 
-  private def jobRow(id: String, jobType: String, status: JobStatus, context: List[Ref]) =
+  private def jobRow(
+      id: String,
+      jobType: String,
+      status: JobStatus,
+      context: List[Ref],
+      payload: Json = Json.obj()
+  ) =
     Ref(id) -> TrackedJobCodec.encodeAsMap(
       TrackedJob(
         id = RefTo(id),
         createdAt = Instant.EPOCH,
         updatedAt = Instant.EPOCH,
         jobType = jobType,
-        payload = Json.obj(),
+        payload = payload,
         context = context,
         runAt = Instant.EPOCH,
         groupKey = s"group-$jobType",
@@ -132,6 +142,114 @@ class RowLookupSpec extends CatsEffectSuite:
         found <- IO.blocking(refsFound(stored(job.name)))
       yield assertEquals(found, refsFound(changed))
     }
+
+  test("the active carriers of an effect are its unfinished jobs"):
+    def carrier(id: String, carried: EffectJob, status: JobStatus) =
+      jobRow(id, carried.jobType, status, Nil, carried.payload)
+    val carriers = Map(
+      carrier("c1", EffectJob.Execution(RefTo("e1")), JobStatus.Queued),
+      carrier("c2", EffectJob.Execution(RefTo("e1")), done),
+      carrier("c3", EffectJob.Reconciliation(RefTo("e1")), JobStatus.Retrying(Instant.EPOCH)),
+      carrier("c4", EffectJob.Execution(RefTo("e2")), JobStatus.Queued)
+    )
+    def found(db: RawDb) = Carrier.activeCarriers(db, RefTo("e1")).map(_.id.value).toSet
+    val rows: RawDb = Map(job.name -> (jobs ++ carriers + broken))
+    assertEquals(found(rows), Set("c1", "c3"))
+    withRows(rows)(stored => assertEquals(found(stored), Set("c1", "c3")))
+
+  private def effectOf(
+      id: String,
+      effectType: String,
+      deliveryMode: EffectDeliveryMode,
+      status: EffectStatus = EffectStatus.Queued,
+      context: List[Ref] = Nil
+  ): TrackedEffect =
+    TrackedEffect(
+      id = RefTo(id),
+      createdAt = Instant.EPOCH,
+      updatedAt = Instant.EPOCH,
+      effectType = effectType,
+      deliveryMode = deliveryMode,
+      providerIdempotencyKey = Option.when(deliveryMode == ProviderIdempotent)(id),
+      payload = Json.obj(),
+      context = context,
+      status = status,
+      execution = ExecutionLink.Idle,
+      attempts = Nil,
+      localCompletionFailure = None,
+      reconciledThroughAttempt = None,
+      principalKind = JobPrincipalKind.System,
+      principalActorId = None,
+      principalSystemScope = AsyncWriteScope.none
+    )
+
+  private def attempt(number: Int) =
+    EffectAttempt(
+      number,
+      CarrierAttempt(RefTo("c1"), number),
+      Instant.EPOCH,
+      Some(AttemptOutcome.Succeeded(Instant.EPOCH))
+    )
+
+  test("each effect key finds the same rows in memory and in the table"):
+    val sent = EffectStatus.Sent(Instant.EPOCH)
+    val (mail, charge) = ("mail", "charge")
+    val queued = ExecutionLink.Queued(RefTo("c1"))
+    val effects = List(
+      effectOf("e1", mail, ProviderIdempotent, context = List(rowA)).copy(execution = queued),
+      effectOf("e2", mail, AtMostOnce, sent, List(rowA, Ref("b"))),
+      effectOf("e3", charge, AtMostOnce, sent).copy(providerIdempotencyKey = Some("e3")),
+      effectOf("e4", charge, ProviderIdempotent, sent).copy(execution = queued),
+      effectOf("e5", mail, ProviderIdempotent, EffectStatus.Retrying(Instant.EPOCH))
+    ).map(row => row.id.toRef -> TrackedEffectCodec.encodeAsMap(row)).toMap
+    val expected = List[(TrackedEffectKey, List[String])](
+      TrackedEffectKey.OfType(mail, ProviderIdempotent) -> List("e1", "e5"),
+      TrackedEffectKey.OfType(mail, AtMostOnce) -> List("e2"),
+      TrackedEffectKey.OfType(charge, ProviderIdempotent) -> List("e4"),
+      TrackedEffectKey.OfType(charge, AtMostOnce) -> List("e3"),
+      TrackedEffectKey.Pending -> List("e1", "e5"),
+      TrackedEffectKey.About(mail, rowA) -> List("e1", "e2"),
+      TrackedEffectKey.About(mail, Ref("b")) -> List("e2"),
+      TrackedEffectKey.About(charge, rowA) -> Nil,
+      TrackedEffectKey.Flawed -> List("e3", "e4")
+    )
+    def found(rows: Map[Ref, EntityInstance]) =
+      expected.map((key, _) =>
+        key -> TrackedEffectKey
+          .effectsIn(rows, key)
+          .map((ref, decoded) => (ref.value, decoded.isRight))
+      )
+    def withDecoded(broken: List[String]) =
+      expected.map((key, refs) => key -> (broken.map(_ -> false) ++ refs.map(_ -> true)))
+    val withBroken = effects + (Ref("e0") -> Map("effectType" -> 1.asJson))
+    assertEquals(found(effects), withDecoded(Nil))
+    assertEquals(found(withBroken), withDecoded(List("e0")))
+    withRows(Map(effect.name -> effects))(stored =>
+      assertEquals(found(stored(effect.name)), withDecoded(Nil))
+    ) *> withRows(Map(effect.name -> withBroken))(stored =>
+      assertEquals(found(stored(effect.name)), withDecoded(List("e0")))
+    )
+
+  test("the errors of an effect record name its provider key and its attempt numbers"):
+    val idempotent = effectOf("e1", "mail", ProviderIdempotent)
+    val atMostOnce = effectOf("e2", "mail", AtMostOnce)
+    val keyMissing = "ProviderIdempotent requires providerIdempotencyKey='e1'"
+    assertEquals(idempotent.copy(attempts = List(attempt(1), attempt(2))).recordErrors, Nil)
+    assertEquals(atMostOnce.recordErrors, Nil)
+    assertEquals(idempotent.copy(providerIdempotencyKey = None).recordErrors, List(keyMissing))
+    assertEquals(
+      idempotent.copy(providerIdempotencyKey = Some("e9")).recordErrors,
+      List(keyMissing)
+    )
+    assertEquals(
+      atMostOnce
+        .copy(providerIdempotencyKey = Some("e2"), attempts = List(attempt(1), attempt(3)))
+        .recordErrors,
+      List(
+        "AtMostOnce must not carry a provider idempotency key",
+        "effect attempts must be contiguous; position 2 carries 3"
+      )
+    )
 
   test("users are found by the scopes they hold"):
     def userRow(id: String, scopes: String*) =

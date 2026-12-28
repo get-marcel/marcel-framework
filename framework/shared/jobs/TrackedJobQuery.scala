@@ -11,7 +11,7 @@ import scala.math.Ordering.Implicits.infixOrderingOps
   * by `jobType`, `groupKey`, `context`, and lifecycle state for admin/debug UI.
   */
 final class TrackedJobQuery private (
-    rows: Iterable[TrackedJobKey] => List[TrackedJob],
+    rows: Set[TrackedJobKey] => List[TrackedJob],
     keys: Set[TrackedJobKey]
 ):
   private lazy val found: List[TrackedJob] =
@@ -63,10 +63,10 @@ private[marcel] object TrackedJobQuery:
 
   private def narrowest(
       rows: Map[Ref, EntityInstance],
-      keys: Iterable[TrackedJobKey]
+      keys: Set[TrackedJobKey]
   ): Iterator[EntityInstance] =
-    keys
-      .maxByOption(_.ordinal)
+    TrackedJobKey
+      .narrowest(keys)
       .fold(rows.valuesIterator)(key =>
         EntityRows.foundBy(rows, TrackedJobKey.lookup, key).iterator.map(_._2)
       )
@@ -96,7 +96,6 @@ private[marcel] object TrackedJobQuery:
 extension (db: RawDb)
   def trackedJobs: TrackedJobQuery = TrackedJobQuery.over(db)
 
-  /** The jobs of the temporal rules of the rows `refs`. */
   def temporalJobsFor(refs: Set[Ref]): List[TrackedJob] = TrackedJobQuery.timersOf(db, refs)
 
 extension [S](db: TypedDb[S]) def trackedJobs: TrackedJobQuery = db.rawDb.trackedJobs

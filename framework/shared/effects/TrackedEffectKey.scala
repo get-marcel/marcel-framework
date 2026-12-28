@@ -5,7 +5,6 @@ import marcel.read.{EntityRows, RowLookup}
 
 import io.circe.DecodingFailure
 
-/** What the framework finds effects by. */
 private[marcel] enum TrackedEffectKey:
   case OfType(effectType: String, deliveryMode: EffectDeliveryMode)
 
@@ -46,13 +45,12 @@ private[marcel] object TrackedEffectKey:
       .distinctBy(_._1)
       .map((ref, row) => ref -> TrackedEffectCodec.decodeFromMap(row))
 
-  /** The effects of `effectType`, only those about a ref if one is given. */
-  def ofType(
-      rows: Map[Ref, EntityInstance],
-      effectType: String,
-      about: Option[Ref]
-  ): List[(Ref, Either[DecodingFailure, TrackedEffect])] =
-    val keys = about.fold[List[TrackedEffectKey]](
-      EffectDeliveryMode.values.toList.map(OfType(effectType, _))
-    )(ref => List(About(effectType, ref)))
-    effectsIn(rows, keys*)
+  /** The key to search by for the effects that have all of `keys`. */
+  def narrowest(keys: Set[TrackedEffectKey]): Option[TrackedEffectKey] =
+    // Only pending effects stay few as the history grows.
+    keys.minByOption {
+      case Pending => 0
+      case About(_, _) => 1
+      case Flawed => 2
+      case OfType(_, _) => 3
+    }

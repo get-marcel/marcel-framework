@@ -3,7 +3,6 @@ package marcel.entity
 import marcel.policy.PermissionScope
 import marcel.read.{RowLookup, decodeInstance}
 
-/** What the framework finds users by. */
 private[marcel] enum UserKey:
   case HoldingAnyScope
   case Holding(scope: PermissionScope)

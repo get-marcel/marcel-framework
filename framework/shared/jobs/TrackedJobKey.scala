@@ -5,7 +5,6 @@ import marcel.read.{EntityRows, RowLookup}
 
 import io.circe.DecodingFailure
 
-/** What the framework finds jobs by, from the widest search to the narrowest. */
 private[marcel] enum TrackedJobKey:
   case OfType(jobType: String)
 
@@ -35,6 +34,17 @@ private[marcel] object TrackedJobKey:
       Option.when(!job.status.isTerminal)(Pending) ++
       job.context.map(About(_)) ++
       (if isTimer then job.context.map(TimerOf(_)) else Nil)
+
+  /** The key to search by for the jobs that have all of `keys`. */
+  def narrowest(keys: Set[TrackedJobKey]): Option[TrackedJobKey] =
+    // Only pending jobs stay few as the history grows.
+    keys.minByOption {
+      case Pending => 0
+      case TimerOf(_) => 1
+      case About(_) => 2
+      case InGroup(_) => 3
+      case OfType(_) => 4
+    }
 
   def rowsOf(db: RawDb): Map[Ref, EntityInstance] = db.getOrElse(entity, Map.empty)
 
