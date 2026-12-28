@@ -398,32 +398,26 @@ class CommandPatchVisibilitySpec extends ScalaCheckSuite:
         assertEquals(readable.contains(key), wholeRows.contains(key))
         assertEquals(readable.containsId(key.ref), wholeRows.keySet.exists(_.ref == key.ref))
       }
-      val wanted = projects.head.asJson
-      def isWanted(row: EntityInstance): Boolean = row.get("projectId").contains(wanted)
       defs.keys.foreach { entity =>
         val rows = whole.getOrElse(entity, Map.empty)
-        assertEquals(readable.matching(entity, isWanted), rows.filter((_, row) => isWanted(row)))
+        assertEquals(readable.of(entity), rows)
+        assertEquals(readable.refsOf(entity).toSet, rows.keySet)
         assertEquals(
-          readable.first(entity, count)((ref, _) => ref.value)(using Ordering.String.reverse),
-          rows.toList.sortBy((ref, _) => ref.value)(using Ordering.String.reverse).take(count)
+          readable.newest(entity, count),
+          rows.toList
+            .sortBy((ref, row) => (readCreatedAt(row), ref))(using latestWindowOrder)
+            .take(count)
         )
       }
       assertEquals(readable.ofEntities(_ == taskName), whole.filter((name, _) => name == taskName))
     }
 
-  test("the first rows of an entity read one key per row and check none past the last one taken"):
+  test("the newest rows of an entity are checked up to the last one taken"):
     val checked = scala.collection.mutable.ListBuffer.empty[Ref]
     val counting = Rules(checked += _)
     val db = published(fullDb, 1).db
-    val keyed = scala.collection.mutable.ListBuffer.empty[Ref]
-    val taken = counting
-      .viewerRows(Some(caller), db, defs)
-      .first(projectName, 2) { (ref, _) =>
-        keyed += ref
-        ref.value
-      }
+    val taken = counting.viewerRows(Some(caller), db, defs).newest(projectName, 2)
     assertEquals(taken.map(_._1), projects.take(2).map(_.toRef))
-    assertEquals(keyed.toList.sortBy(_.value), projects.map(_.toRef))
     assertEquals(checked.toList, projects.take(2).map(_.toRef))
 
   property(

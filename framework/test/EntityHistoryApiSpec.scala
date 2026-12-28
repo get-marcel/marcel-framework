@@ -287,7 +287,9 @@ class EntityHistoryApiSpec extends SalonScenarioSuite:
       shipperOverride = shipper
     )
 
-  test("a db right after a local commit reads it before the canonical upload finishes"):
+  test(
+    "the history of a commit reaches readers only after the canonical upload, and the writer before it"
+  ):
     val tail = Runtime.OperatorEventLogQuery(100, Runtime.OperatorEventFilter.Tail(None))
     for
       path <- IO(Files.createTempFile("entity-history-api-", ".db"))
@@ -304,17 +306,23 @@ class EntityHistoryApiSpec extends SalonScenarioSuite:
           _ <- shipStarted.get.timeout(5.seconds)
           local <- EventStore.readAll(path)
           creation = local.collect { case event: Event.EntityCreated => event }.last
-          db <- runtime.currentDb
-          read = db.view(using member).readHistory(RefTo[Json](creation.ref.value))
+          historyIn = (db: TypedDb[Any]) =>
+            db.view(using member).readHistory(RefTo[Json](creation.ref.value)).map(_.event)
+          pending <- runtime.currentDb.map(historyIn)
+          written <- runtime.writerDb.map(historyIn)
           durable <- runtime.durableEventPage(tail)
           _ <- releaseShip.complete(())
           _ <- append.joinWithNever
-        yield (creation, read, durable)
+          confirmed <- runtime.currentDb.map(historyIn)
+        yield (creation, durable, List(pending, written, confirmed))
       }
     yield
-      val (creation, read, durable) = observed
+      val (creation, durable, histories) = observed
       assert(!durable.events.map(_.event).contains(creation), durable)
-      assertEquals(read.map(_.event), List(creation.envelope.id))
+      assertEquals(
+        histories,
+        List(Nil, List(creation.envelope.id), List(creation.envelope.id))
+      )
 
   test("a db reads only the history committed at its own position"):
     for

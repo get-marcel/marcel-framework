@@ -260,13 +260,14 @@ object DevServer:
 
   private final case class RunningApp(process: AppProcess, version: AppVersion)
 
-  // A production bucket in the shell must never receive development data.
+  // App code in development must not read or reach what belongs to production.
   private[dev] def isDeploymentVariable(name: String): Boolean =
     name.startsWith("MARCEL_S3_") ||
       Set(
         AppEnv.EnvRequirePublishedIndex,
         AuthSecretSource.EnvSecret,
-        BootstrapTokenSource.EnvBootstrapTokenPath
+        BootstrapTokenSource.EnvBootstrapTokenPath,
+        CliEnv.CloudTokenVariable
       ).contains(name)
 
   private[dev] def summary(paths: List[String]): String =

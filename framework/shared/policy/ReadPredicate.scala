@@ -147,10 +147,12 @@ object ReadPredicate:
   /** Structural evaluation. `ViaRef` resolves target rows through the ctx's db snapshot — missing
     * target row evaluates to false.
     */
+  // complexity-allow: one flat case per ReadPredicate variant.
   private[marcel] def eval[S, AC, A](
       pred: ReadPredicate[S, AC, A],
       row: A,
-      ctx: AccessCtx[S, AC]
+      ctx: AccessCtx[S, AC],
+      verdicts: TargetVerdicts
   ): Boolean =
     pred match
       case Always() => true
@@ -160,13 +162,22 @@ object ReadPredicate:
       case Where(f) => f(row)
       case Auth(f) => f(row, ctx.authContext)
       case HasScope(scope) => ctx.actor.exists(_.scopes.has(scope))
-      case node: ViaRef[S, AC, A, b] =>
-        val view = ctx.db.view[b](using node.target)
-        node.refsOf(row).exists { ref =>
-          view.findByRef(ref).exists(target => eval(node.inner, target, ctx))
-        }
-      case And(l, r) => eval(l, row, ctx) && eval(r, row, ctx)
-      case Or(l, r) => eval(l, row, ctx) || eval(r, row, ctx)
+      case node: ViaRef[S, AC, A, b] => allowsTarget(node, row, ctx, verdicts)
+      case And(l, r) => eval(l, row, ctx, verdicts) && eval(r, row, ctx, verdicts)
+      case Or(l, r) => eval(l, row, ctx, verdicts) || eval(r, row, ctx, verdicts)
+
+  private def allowsTarget[S, AC, A, B](
+      rule: ViaRef[S, AC, A, B],
+      row: A,
+      ctx: AccessCtx[S, AC],
+      verdicts: TargetVerdicts
+  ): Boolean =
+    val targets = ctx.db.view[B](using rule.target)
+    rule.refsOf(row).exists { ref =>
+      verdicts.of(rule, ref)(
+        targets.findByRef(ref).exists(target => eval(rule.inner, target, ctx, verdicts))
+      )
+    }
 
   /** Does the verdict need a full rescan when the viewer's state changes? Inferred, never hand-set.
     * The flag puts the rule's rows in the rescan set whenever `patchForCommit` detects an auth

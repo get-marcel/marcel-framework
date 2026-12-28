@@ -6,8 +6,8 @@ import marcel.sync.AuthorizedViewer
 
 import scala.collection.immutable.AbstractMap
 
-/** The rows `viewer` may read. An entity's rules run once, when it is first read, so reads of it
-  * agree whenever they run.
+/** The rows `viewer` may read. A read rule runs once for each row, by the first read that needs its
+  * answer, so reads agree whenever they run.
   */
 private[marcel] final class SettledRows[+A] private[policy] (
     val readable: DbRows,

@@ -374,6 +374,74 @@ class ReadPolicySpec extends FunSuite:
     assert(!patch.upserts.getOrElse(projectEntity, Map.empty).contains(project2))
     assert(nextVisible.get(projectEntity).exists(_.contains(project1)))
 
+  test("rows that share a target evaluate its rule once in one read"):
+    var checks = 0
+    var rulesBuilt = 0
+    object CountingTargets extends ReadPolicy[Schema]:
+      type AuthContext = Boolean
+      def buildAuthContext(actor: Option[User])(using db: TypedDb[Schema]): AuthContext =
+        db.view[Org].find(orgA).isDefined
+      def rules: ReadRules[Schema, AuthContext] =
+        rulesBuilt += 1
+        val ofReadableProject = ReadRule.fromPredicate(
+          ReadPredicate.viaRef[Schema, AuthContext, Task, Project](_.projectId)(
+            ReadPredicate.auth { (_, hasOrg) =>
+              checks += 1
+              hasOrg
+            }
+          )
+        )
+        ReadRules.exhaustive[Schema, AuthContext](
+          ReadRuleEntry.of[Schema, AuthContext, Org](ReadRule.hidden),
+          ReadRuleEntry.of[Schema, AuthContext, Project](ReadRule.hidden),
+          ReadRuleEntry.of[Schema, AuthContext, Task](
+            ReadRule.hidden
+              .or(ofReadableProject.and(ReadRule.public))
+              .invalidatedBy[Project](_.projectId)
+          )
+        )
+    def checksOf[A](read: => A): (A, Int) =
+      checks = 0
+      val answer = read
+      (answer, checks)
+    val withoutOrg: RawDb = dbWithoutOrgs(project1Org = orgA, project2Org = orgA).updated(
+      taskEntity,
+      List("t1" -> project1, "t2" -> project1, "t3" -> project2, "t4" -> Ref("missing"))
+        .map((task, project) =>
+          Ref(task) -> row(Ref(task), "projectId" -> project.value.asJson, "title" -> "T".asJson)
+        )
+        .toMap
+    )
+    val withOrg =
+      withoutOrg.updated(orgEntity, Map(orgA.toRef -> row(orgA.toRef, "name" -> "A".asJson)))
+    val expected = Set("t1", "t2", "t3").map(Ref(_))
+    val rows = CountingTargets.viewerRows(None, TypedDb.detached(withOrg), defs)
+    // Sessions keep these rows, so they build rules only for a read.
+    assertEquals(rulesBuilt, 0)
+    assertEquals(checksOf(rows.of(taskEntity).keySet), (expected, 2))
+    assertEquals(rulesBuilt, 1)
+    val taskKeys = withOrg(taskEntity).keySet.map(RowKey(taskEntity, _))
+    assertEquals(
+      checksOf(
+        CountingTargets.visibleKeys(
+          None,
+          TypedDb.detached(withOrg),
+          authContext = true,
+          taskKeys,
+          defs
+        )
+      ),
+      (expected.map(RowKey(taskEntity, _)), 2)
+    )
+    val commit = Commit(List(orgCreated), withoutOrg, withOrg, EventId("a"), EventId("b"))
+    // Two projects, each checked before and after the commit.
+    assertEquals(
+      checksOf(
+        CountingTargets.patchForCommit(None, commit, defs).upserts.view.mapValues(_.keySet).toMap
+      ),
+      (Map(taskEntity -> expected), 4)
+    )
+
   private object SignedInSeesProjects extends ReadPolicy[Schema]:
     type AuthContext = Unit
     def buildAuthContext(actor: Option[User])(using db: TypedDb[Schema]): AuthContext = ()

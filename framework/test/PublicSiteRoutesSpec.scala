@@ -467,13 +467,13 @@ class PublicSiteRoutesSpec extends CatsEffectSuite:
       printed
     )
 
-  test("a row that a rule fails on costs only the pages that read its entity"):
+  test("a row that a rule fails on costs only the pages that read it"):
     val broken = recipe("01980000-0000-7000-8000-000000000001", "Bread", "broken rule")
     val open = recipe("01980000-0000-7000-8000-000000000002", "Soup")
     appWith(Some(IO.pure(RecipeViews)), pages, broken, open).use { app =>
-      List("/years/2026", s"/shown/${open.id.value}")
+      List("/years/2026", s"/shown/${open.id.value}", s"/shown/${broken.id.value}")
         .traverse(rootAt(app, _))
-        .assertEquals(List("Year 2026", ""))
+        .assertEquals(List("Year 2026", "Soup", ""))
     }
 
   test("settled rows keep the answers of an entity's first read"):
@@ -482,7 +482,7 @@ class PublicSiteRoutesSpec extends CatsEffectSuite:
     val settled = rows.settled
     val first = settled.readable(entityDef.name)
     isOfferOver.set(true)
-    assertEquals(rows.matching(entityDef.name, _ => true).keySet, Set.empty)
+    assertEquals(rows.of(entityDef.name).keySet, Set.empty)
     assertEquals(first.keySet.map(_.value), Set("r1"))
     assert(settled.readable(entityDef.name) eq first)
     val keys = List("r1", "r2").map(id => RowKey(entityDef.name, Ref(id)))

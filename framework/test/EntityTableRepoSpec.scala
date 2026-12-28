@@ -380,6 +380,17 @@ class EntityTableRepoSpec extends CatsEffectSuite:
       )
     )
 
+  test("only an entity read through `latest` has an index by recency"):
+    def recencyIndexes(definition: EntityDef[?]) =
+      EntityTable(definition, Nil).createIndexes.filter(_.contains("_recency"))
+    assertEquals(recencyIndexes(MarcelEntity.of[Visit]), Nil)
+    assertEquals(
+      recencyIndexes(MarcelEntity.of[TableRowsSpec.Note]),
+      List(
+        """CREATE INDEX IF NOT EXISTS "entity_note._recency" ON "entity_note" ("_recency", "id")"""
+      )
+    )
+
   test("the group of a row, and what the row gives it, are in one index"):
     val byRoom = RowGrouping.Measured(EntityName("visit"), _ => None)
     val byDay = RowGrouping.Timed(EntityName("visit"), _ => None)

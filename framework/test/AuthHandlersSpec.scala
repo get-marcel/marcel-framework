@@ -20,6 +20,7 @@ import marcel.auth.{
   ChangePasswordHandler,
   LinkOrCreateOAuthUserCommand,
   LinkOrCreateOAuthUserHandler,
+  PasswordHash,
   PasswordResetSettings,
   RegisterUserCommand,
   RegisterUserHandler
@@ -152,7 +153,7 @@ class AuthHandlersSpec extends CatsEffectSuite:
         .use { rt =>
           rt.invoke(
             ChangePasswordHandler,
-            ChangePasswordCommand(newHashedPassword = "new-hash"),
+            ChangePasswordCommand(SeededAccounts.passwordHash, newHashedPassword = "new-hash"),
             actor = None,
             clientReqId = ClientReqId("rid-1")
           ).attempt
@@ -166,42 +167,80 @@ class AuthHandlersSpec extends CatsEffectSuite:
         )
       case other => fail(s"expected REQUIRES_LOGIN, got: $other")
 
-  test("ChangePassword as the actor rotates the user's hashedPassword"):
+  private def registeredBob(rt: Runtime[IO, Unit, Unit, Unit], hash: PasswordHash) =
+    rt.invoke(
+      RegisterUserHandler,
+      RegisterUserCommand(email = Email.unsafe("bob@x.com"), hashedPassword = hash.value),
+      clientReqId = ClientReqId.fresh()
+    ).flatMap(created =>
+      IO.fromOption(created.collectFirst {
+        case ev: Event.EntityCreated if ev.entity == userEntity => RefTo[User](ev.ref.value)
+      })(new RuntimeException(s"no User created in: $created"))
+    )
+
+  private def changePassword(
+      rt: Runtime[IO, Unit, Unit, Unit],
+      actor: RefTo[User],
+      verified: PasswordHash,
+      newHash: String
+  ) =
+    rt.invoke(
+      ChangePasswordHandler,
+      ChangePasswordCommand(verified, newHash),
+      actor = Some(actor),
+      clientReqId = ClientReqId.fresh()
+    )
+
+  private def storedHash(rt: Runtime[IO, Unit, Unit, Unit]): IO[Option[String]] =
+    rt.state.map(onlyRow(_, credentialEntity).get("hashedPassword").flatMap(_.asString))
+
+  test("ChangePassword rotates the hash, also after an unrelated change to the account"):
     for
       opts <- freshOpts
-      finalState <- Runtime
+      verified = SeededAccounts.passwordHash
+      (events, stored) <- Runtime
         .create(opts)
         .use { rt =>
           for
-            createdEvents <- rt.invoke(
-              RegisterUserHandler,
-              RegisterUserCommand(email = Email.unsafe("bob@x.com"), hashedPassword = "old-hash"),
-              clientReqId = ClientReqId("rid-1")
-            )
-            // Find the user's ref from the EntityCreated event.
-            userRef <- IO.fromOption(
-              createdEvents
-                .collectFirst {
-                  case ev: Event.EntityCreated if ev.entity == userEntity =>
-                    RefTo[User](ev.ref.value)
-                }
-            )(new RuntimeException(s"no User created in: $createdEvents"))
+            bob <- registeredBob(rt, verified)
             _ <- rt.invoke(
-              ChangePasswordHandler,
-              ChangePasswordCommand(newHashedPassword = "new-hash"),
-              actor = Some(userRef),
-              clientReqId = ClientReqId("rid-2")
+              ChangeFixtureUserEmailHandler,
+              ChangeFixtureUserEmail(bob, Email.unsafe("robert@x.com")),
+              clientReqId = ClientReqId.fresh()
             )
-            db <- rt.state
-          yield db
+            events <- changePassword(rt, bob, verified, "new-hash")
+            stored <- storedHash(rt)
+          yield (events, stored)
         }
     yield
-      val credential = onlyRow(finalState, credentialEntity)
+      assertEquals(stored, Some("new-hash"))
+      val loggedHash = events.collectFirst { case invoked: Event.CommandInvoked =>
+        invoked.args.get("verifiedPasswordHash").flatMap(_.asString)
+      }.flatten
+      assert(loggedHash.exists(_.startsWith("<redacted:")), s"args must be redacted: $loggedHash")
+
+  test("ChangePassword is refused when the account no longer holds the verified hash"):
+    for
+      opts <- freshOpts
+      verified = SeededAccounts.passwordHash
+      (refusal, stored) <- Runtime
+        .create(opts)
+        .use { rt =>
+          for
+            bob <- registeredBob(rt, verified)
+            _ <- changePassword(rt, bob, verified, "first-hash")
+            refusal <- changePassword(rt, bob, verified, "second-hash").attempt
+            stored <- storedHash(rt)
+          yield (refusal, stored)
+        }
+    yield
       assertEquals(
-        credential.get("hashedPassword").flatMap(_.asString),
-        Some("new-hash"),
-        s"hashedPassword should be rotated, full row: $credential"
+        refusal.left.toOption.collect { case rejected: CommandRejectedError =>
+          rejected.errors.map(OperationError.code)
+        },
+        Some(List("INVALID_CREDENTIALS"))
       )
+      assertEquals(stored, Some("first-hash"))
 
   test("LinkOrCreateOAuthUser creates a password-less user with the external identity (new email)"):
     for

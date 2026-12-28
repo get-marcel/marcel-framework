@@ -161,20 +161,36 @@ object DependencyPath:
       else kept ++ (matching(beforeRows) -- kept).filterNot(afterRows.contains)
 
 final class ReadRule[S, AuthContext, A] private[marcel] (
-    val access: AccessRule[S, AuthContext, A, Any],
+    private val accessWith: TargetVerdicts => AccessRule[S, AuthContext, A, Any],
     val dependencies: List[DependencyPath[A]],
     val dependsOnAuthContext: Boolean,
     /** One-line human description for the boot-time effective-visibility report and
       * `/__marcel/schema`. Predicate-built rules render their AST; framework presets carry their
       * name; opaque rules say so out loud.
       */
-    val rendered: String = "opaque access rule"
+    val rendered: String
 ):
+  val access: AccessRule[S, AuthContext, A, Any] =
+    val reachability = accessWith(TargetVerdicts())
+    new AccessRule(
+      // Its callers may keep the rule, so no verdict outlives one check.
+      (row, ctx) => accessWith(TargetVerdicts()).check(row, ctx),
+      reachability.anonReachable,
+      reachability.authReachable
+    )
+
   val allows: (A, AccessCtx[S, AuthContext]) => Boolean = access.allows
+
+  /** `allows`, for a caller that checks many rows of one state. */
+  private[marcel] def allowsWith(
+      row: A,
+      ctx: AccessCtx[S, AuthContext],
+      verdicts: TargetVerdicts
+  ): Boolean = accessWith(verdicts).allows(row, ctx)
 
   def and(other: ReadRule[S, AuthContext, A]): ReadRule[S, AuthContext, A] =
     new ReadRule(
-      access.and(other.access),
+      verdicts => accessWith(verdicts).and(other.accessWith(verdicts)),
       dependencies ++ other.dependencies,
       dependsOnAuthContext || other.dependsOnAuthContext,
       s"$rendered AND ${other.rendered}"
@@ -182,7 +198,7 @@ final class ReadRule[S, AuthContext, A] private[marcel] (
 
   def or(other: ReadRule[S, AuthContext, A]): ReadRule[S, AuthContext, A] =
     new ReadRule(
-      access.or(other.access),
+      verdicts => accessWith(verdicts).or(other.accessWith(verdicts)),
       dependencies ++ other.dependencies,
       dependsOnAuthContext || other.dependsOnAuthContext,
       s"($rendered OR ${other.rendered})"
@@ -201,8 +217,8 @@ final class ReadRule[S, AuthContext, A] private[marcel] (
   def invalidatedByRefs[B](
       refsOf: A => Iterable[Ref]
   )(using target: EntityDef[B]): ReadRule[S, AuthContext, A] =
-    ReadRule.fromAccess(
-      access,
+    new ReadRule(
+      accessWith,
       dependencies :+ DependencyPath.direct[A](target.name, refsOf),
       dependsOnAuthContext,
       rendered
@@ -241,7 +257,7 @@ object ReadRule:
       dependsOnAuthContext: Boolean = true,
       rendered: String = "opaque access rule"
   ): ReadRule[S, AuthContext, A] =
-    new ReadRule(access, dependencies, dependsOnAuthContext, rendered)
+    new ReadRule(_ => access, dependencies, dependsOnAuthContext, rendered)
 
   /** UNSAFE — full-power escape hatch for visibility logic the `ReadPredicate` AST cannot express.
     * The lambda may read anything (including `ctx.db`), which means *you* now own the staleness
@@ -264,7 +280,7 @@ object ReadRule:
     val invalidationDesc =
       if invalidation.paths.isEmpty then "self-row only"
       else s"invalidated by: ${invalidation.paths.map(_.target.value).distinct.mkString(", ")}"
-    new ReadRule(
+    fromAccess(
       AccessRule.when(f),
       invalidation.paths,
       dependsOnAuthContext,
@@ -279,22 +295,22 @@ object ReadRule:
       pred: ReadPredicate[S, AuthContext, A]
   ): ReadRule[S, AuthContext, A] =
     new ReadRule(
-      AccessRule.when((row, ctx) => ReadPredicate.eval(pred, row, ctx)),
+      verdicts => AccessRule.when(ReadPredicate.eval(pred, _, _, verdicts)),
       ReadPredicate.dependencies(pred),
       ReadPredicate.usesAuth(pred),
       ReadPredicate.render(pred)
     )
 
   def public[S, AuthContext, A]: ReadRule[S, AuthContext, A] =
-    new ReadRule(AccessRule.public, Nil, dependsOnAuthContext = false, rendered = "public")
+    fromAccess(AccessRule.public, Nil, dependsOnAuthContext = false, rendered = "public")
 
   def hidden[S, AuthContext, A]: ReadRule[S, AuthContext, A] =
-    new ReadRule(AccessRule.deny(), Nil, dependsOnAuthContext = false, rendered = "hidden")
+    fromAccess(AccessRule.deny(), Nil, dependsOnAuthContext = false, rendered = "hidden")
 
   // Both verdicts are fixed for a given actor (logged-in? / actor.id == row.userOf?) and never read
   // the precomputed AuthContext, so they don't need re-evaluation when only the AuthContext changes.
   def authenticated[S, AuthContext, A]: ReadRule[S, AuthContext, A] =
-    new ReadRule(
+    fromAccess(
       AccessRule.authenticated,
       Nil,
       dependsOnAuthContext = false,
@@ -318,7 +334,14 @@ final case class ReadRuleEntry[S, AuthContext, A](
   def entityName: EntityName = entity.name
 
   def allowsJson(row: EntityInstance, ctx: AccessCtx[S, AuthContext]): Boolean =
-    entity.decoder.decodeJson(Json.fromFields(row)).toOption.exists(rule.allows(_, ctx))
+    allowsJson(row, ctx, TargetVerdicts())
+
+  private[marcel] def allowsJson(
+      row: EntityInstance,
+      ctx: AccessCtx[S, AuthContext],
+      verdicts: TargetVerdicts
+  ): Boolean =
+    entity.decoder.decodeJson(Json.fromFields(row)).exists(rule.allowsWith(_, ctx, verdicts))
 
   def affectedByDependencies(
       touched: Map[EntityName, Set[Ref]],
@@ -373,12 +396,21 @@ final case class ReadRules[S, AuthContext] private[marcel] (
       ctx: AccessCtx[S, AuthContext],
       defs: Map[EntityName, EntityDef[?]]
   ): Boolean =
+    visible(entity, row, ctx, defs, TargetVerdicts())
+
+  private[marcel] def visible(
+      entity: EntityName,
+      row: EntityInstance,
+      ctx: AccessCtx[S, AuthContext],
+      defs: Map[EntityName, EntityDef[?]],
+      verdicts: TargetVerdicts
+  ): Boolean =
     defs.get(entity) match
       case Some(ed) if ed.system => false
       case None => allowUnlisted
       case Some(_) =>
         byName.get(entity) match
-          case Some(e) => e.allowsJson(row, ctx)
+          case Some(e) => e.allowsJson(row, ctx, verdicts)
           case None => allowUnlisted
 
   private[marcel] def isVisibleAs[A](
@@ -448,9 +480,11 @@ trait ReadPolicy[S]:
       access: AccessCtx[S, AuthContext],
       defs: Map[EntityName, EntityDef[?]]
   ): ViewerRows[AuthContext] =
-    ViewerRows(access.db.rawDb, AuthorizedViewer.of(access.actor, access.authContext))(
-      rules.visible(_, _, access, defs)
-    )
+    ViewerRows(access.db.rawDb, AuthorizedViewer.of(access.actor, access.authContext)) { () =>
+      // An app may build its rules anew on each call, and sessions keep ViewerRows.
+      val (readRules, verdicts) = (rules, TargetVerdicts())
+      readRules.visible(_, _, access, defs, verdicts)
+    }
 
   /** Filters supplied row payloads using admission, context, and dependencies from currentDb. */
   private[marcel] final def filterReadableRows(
@@ -459,9 +493,9 @@ trait ReadPolicy[S]:
       rows: DbRows,
       defs: Map[EntityName, EntityDef[?]]
   ): DbRows =
-    val access = accessAt(actor, currentDb)
+    val reading = viewerRows(actor, currentDb, defs).reading
     rows.flatMap { case (entity, candidates) =>
-      val readable = candidates.filter((_, row) => rules.visible(entity, row, access, defs))
+      val readable = candidates.filter((_, row) => reading.isReadable(entity, row))
       Option.when(readable.nonEmpty)(entity -> readable)
     }
 
@@ -475,7 +509,8 @@ trait ReadPolicy[S]:
   ): Set[RowKey] =
     val typedDb = db.as[S]
     val access = AccessCtx(actorUser(actor, typedDb), typedDb, authContext)
-    keys.filter(rowsReadableBy(access, defs).contains)
+    val reading = rowsReadableBy(access, defs).reading
+    keys.filter(reading.row(_).isDefined)
 
   /** `ref`'s history at `db` as `actor` may see it there. `Pending` passes through. Otherwise
     * `Absent` unless the read rule allows the last version (the current row, or the row as
@@ -550,19 +585,17 @@ trait ReadPolicy[S]:
   ): DbPatch =
     val current = state.rows
     val touched = touchedRefs(tail)
-    val candidates = candidateRows(touched, authChanged = false, current, current, defs)
-    val currentDb = state.db.as[S]
-    val admitted = actorUser(actor, currentDb)
-    val ctx = AccessCtx(admitted, currentDb, buildAuthContext(admitted)(using currentDb))
+    val candidates = candidateRows(touched, current, current, defs)
+    val reading = viewerRows(actor, state.db, defs).reading
     def isUnbounded(entity: EntityName): Boolean = defs.get(entity).exists(_.unbounded)
 
     var upserts: DbRows = Map.empty
     var deletes = Map.empty[EntityName, Set[Ref]]
     candidates.foreach { key =>
-      current.get(key.entity).flatMap(_.get(key.ref)) match
-        case Some(row) if rules.visible(key.entity, row, ctx, defs) =>
+      reading.row(key) match
+        case Some(row) =>
           if !isUnbounded(key.entity) then upserts = addUpsert(upserts, key.entity, key.ref, row)
-        case _ =>
+        case None =>
           deletes = addDelete(deletes, key.entity, key.ref)
     }
     DbPatch(baseCursor, state.cursor, upserts, deletes, clientReqIdsFrom(tail))
@@ -586,21 +619,28 @@ trait ReadPolicy[S]:
       if held.committed eq commit.before then held
       else viewerRows(actor, commit.beforeDb, defs)
     val rowsAfter = viewerRows(actor, commit.afterDb, defs)
-    val candidates =
-      if rowsAfter.viewer.actor != rowsBefore.viewer.actor then
-        (rowKeys(commit.before) ++ rowKeys(commit.after))
-          .filter(key => defs.get(key.entity).forall(!_.system))
-      else
-        candidateRows(
-          touchedRefs(commit.events),
-          rowsAfter.viewer.authContext != rowsBefore.viewer.authContext,
-          commit.before,
+    val candidates = candidateRows(touchedRefs(commit.events), commit.before, commit.after, defs)
+    val (readingBefore, readingAfter) = (rowsBefore.reading, rowsAfter.reading)
+    // The commit left these rows alone, so one read serves both sides.
+    val recheckedRows =
+      for
+        entity <- entitiesToRecheck(
+          rowsBefore.viewer,
+          rowsAfter.viewer,
           commit.after,
           defs
-        )
-    val changed = candidates.toList
-      .map(key => (key, rowsBefore.row(key), rowsAfter.row(key)))
-      .filter((_, before, after) => before != after)
+        ).iterator
+        (ref, row) <- commit.after.getOrElse(entity, Map.empty).iterator
+        key = RowKey(entity, ref)
+        if !candidates.contains(key)
+      yield (
+        key,
+        Option.when(readingBefore.isReadable(entity, row))(row),
+        Option.when(readingAfter.isReadable(entity, row))(row)
+      )
+    val changed =
+      (candidates.iterator.map(key => (key, readingBefore.row(key), readingAfter.row(key))) ++
+        recheckedRows).filter((_, before, after) => before != after).toList
     val upserts = changed
       .collect { case (key, _, Some(row)) => key -> row }
       .groupMap((key, _) => key.entity)((key, row) => key.ref -> row)
@@ -615,12 +655,21 @@ trait ReadPolicy[S]:
       gained = changed.collect { case (key, None, Some(_)) => key }.toSet
     )
 
-  private def rowKeys(db: RawDb): Set[RowKey] =
-    db.toSet.flatMap { case (entity, rows) => rows.keySet.map(RowKey(entity, _)) }
+  private def entitiesToRecheck(
+      before: AuthorizedViewer[AuthContext],
+      after: AuthorizedViewer[AuthContext],
+      rows: RawDb,
+      defs: Map[EntityName, EntityDef[?]]
+  ): Set[EntityName] =
+    val entities =
+      if after.actor != before.actor then rows.keySet
+      else if after.authContext != before.authContext then
+        rules.entries.filter(_.rule.dependsOnAuthContext).map(_.entityName).toSet
+      else Set.empty
+    entities.filter(defs.get(_).forall(!_.system))
 
   private def candidateRows(
       touched: Map[EntityName, Set[Ref]],
-      authChanged: Boolean,
       before: RawDb,
       after: RawDb,
       defs: Map[EntityName, EntityDef[?]]
@@ -629,24 +678,10 @@ trait ReadPolicy[S]:
       refs.map(RowKey(entity, _))
     }.toSet
 
-    val authCandidates =
-      if !authChanged then Set.empty[RowKey]
-      else
-        rules.entries
-          .filter(_.rule.dependsOnAuthContext)
-          .flatMap { entry =>
-            val entity = entry.entityName
-            val refs = before
-              .getOrElse(entity, Map.empty)
-              .keySet ++ after.getOrElse(entity, Map.empty).keySet
-            refs.map(RowKey(entity, _))
-          }
-          .toSet
-
     val dependencyCandidates =
       rules.entries.flatMap(_.affectedByDependencies(touched, before, after)).toSet
 
-    (direct ++ authCandidates ++ dependencyCandidates).filter { key =>
+    (direct ++ dependencyCandidates).filter { key =>
       defs.get(key.entity).forall(!_.system)
     }
 

@@ -1453,9 +1453,9 @@ object MarcelServer:
             // `@unbounded` entities never ship whole: their rows reach the client through WS
             // slice subscriptions (and `?since=` catch-up patches for already-covered slices).
             val visibleDb =
-              visibleDbFor(readPolicy, actor, published.db, appDefs).filter { case (entity, _) =>
-                appDefs.get(entity).forall(!_.unbounded)
-              }
+              readPolicy
+                .viewerRows(actor, published.db, appDefs)
+                .ofEntities(entity => appDefs.get(entity).forall(!_.unbounded))
             val total = visibleDb.values.foldLeft(0)(_ + _.size)
             MarcelLog.line(
               runtime.name,
@@ -1517,8 +1517,7 @@ object MarcelServer:
         runtime.currentDb.flatMap { db =>
           val actor = AuthMiddleware.session(req).actor
           val entityName = EntityName(entity)
-          val visibleDb = visibleDbFor(readPolicy, actor, db, appDefs)
-          val rows = visibleDb.getOrElse(entityName, Map.empty[Ref, Map[String, Json]])
+          val rows = readPolicy.viewerRows(actor, db, appDefs).of(entityName)
           MarcelLog.line(runtime.name, s"query db.entity name=$entity rows=${rows.size}") *>
             Ok(rows.asJson)
         }
@@ -1526,8 +1525,8 @@ object MarcelServer:
       case req @ GET -> Root / "__marcel" / "db" / entity / ref =>
         runtime.currentDb.flatMap { db =>
           val actor = AuthMiddleware.session(req).actor
-          val visibleDb = visibleDbFor(readPolicy, actor, db, appDefs)
-          visibleDb.get(EntityName(entity)).flatMap(_.get(Ref(ref))) match
+          val key = RowKey(EntityName(entity), Ref(ref))
+          readPolicy.viewerRows(actor, db, appDefs).row(key) match
             case Some(inst) =>
               MarcelLog.line(runtime.name, s"query db.entity.ref entity=$entity ref=$ref hit=1") *>
                 Ok(inst.asJson)
@@ -2641,14 +2640,6 @@ object MarcelServer:
         .withEntity(body)
         .withAttribute(OperationRejectedBody.errorsKey, errors)
     )
-
-  private def visibleDbFor(
-      policy: ReadPolicy[?],
-      actor: Option[RefTo[User]],
-      db: TypedDb[Any],
-      defs: Map[EntityName, EntityDef[?]]
-  ): RawDb =
-    policy.asInstanceOf[ReadPolicy[Any]].visibleDb(actor, db, defs)
 
   private val migrationRecordEntity: EntityName = MarcelEntity.of[MigrationRecord].name
 

@@ -111,7 +111,7 @@ class RuntimeWritePoisonSpec extends CatsEffectSuite:
               for
                 firstWrite <- runtime.append(createMember("first")).attempt
                 signaled <- fatal.get.timeout(2.seconds)
-                inMemory <- runtime.state.map(rowsInMemory)
+                inMemory <- runtime.writerDb.map(db => rowsInMemory(db.rawDb))
                 later <- runtime.append(createMember("forbidden")).attempt
                 persisted <- durableStore.readAll
               yield (firstWrite, signaled, inMemory, later, persisted)
@@ -373,7 +373,7 @@ class RuntimeWritePoisonSpec extends CatsEffectSuite:
             first <- durable.joinWithNever
             _ <- releaseEphemeral.complete(())
             second <- ephemeral.joinWithNever
-            state <- runtime.state
+            state <- runtime.writerDb.map(_.rawDb)
           yield (first, second, state)
         }
     yield
@@ -427,7 +427,7 @@ class RuntimeWritePoisonSpec extends CatsEffectSuite:
             _ <- runtime.append(createMember("poison")).attempt // next ship poisons the runtime
             worker = new JobWorker[Unit](runtime, Map("PoisonJob" -> handler), ())
             claimed <- worker.tick.attempt.timeout(2.seconds)
-            state <- runtime.state
+            state <- runtime.writerDb.map(_.rawDb)
           yield
             assert(claimed.isLeft)
             assertEquals(calls.get(), 0)

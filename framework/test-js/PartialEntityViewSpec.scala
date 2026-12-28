@@ -51,6 +51,7 @@ class PartialEntityViewSpec extends FunSuite:
       "id" -> ref.asJson,
       "createdAt" -> createdAt.asJson,
       "updatedAt" -> createdAt.asJson,
+      EntityRecord.CreatedAtField -> createdAt.asJson,
       "topicId" -> topic.value.asJson,
       "body" -> body.asJson
     )

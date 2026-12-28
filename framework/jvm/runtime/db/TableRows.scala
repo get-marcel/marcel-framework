@@ -1,14 +1,12 @@
 package marcel.runtime.db
 
 import marcel.core.*
-import marcel.read.{GroupedRows, IndexedRows, RowCondition, RowGrouping}
+import marcel.read.{GroupedRows, IndexedRows, RowCondition, RowGrouping, refOrder}
 import marcel.values.DateTimeInterval
 
 import io.circe.Json
 
 import java.lang.ref.{ReferenceQueue, WeakReference}
-import java.nio.charset.StandardCharsets.UTF_8
-import java.util.Arrays
 import scala.annotation.tailrec
 import scala.collection.immutable.{AbstractMap, HashMap}
 import scala.util.Try
@@ -64,30 +62,50 @@ private[marcel] final class TableRows private (
       TableRows(source, Place.Ahead(base, changes, isCommitted = true))
     case _ => this
 
-  def iterator: Iterator[(Ref, EntityInstance)] = pages(_.page(_, _))(identity)
+  def iterator: Iterator[(Ref, EntityInstance)] =
+    pages[Ref, EntityInstance](_.page(_, _), RowsPerPage)(identity, (ref, _) => ref)(using refOrder)
 
-  override def keysIterator: Iterator[Ref] = pages(_.refPage(_, _))(_ => ()).map(_._1)
+  override def keysIterator: Iterator[Ref] =
+    pages[Ref, Unit](_.refPage(_, _), RowsPerPage)(_ => (), (ref, _) => ref)(using refOrder)
+      .map(_._1)
+
+  def newestFirst: Option[Iterator[(Ref, EntityInstance)]] =
+    source.table.recencyColumn.map { recency =>
+      pages[(Long, Ref), (Long, EntityInstance)](
+        _.newestPage(recency, _, _),
+        NewestRowsFirstRead
+      )(
+        row => EntityTable.recencyOf(row) -> row,
+        { case (ref, (recency, _)) => recency -> ref }
+      )(using Ordering.Tuple2(using Ordering.Long, refOrder))
+        .map { case (ref, (_, row)) => ref -> row }
+    }
 
   override def keySet: Set[Ref] = keysIterator.toSet
 
-  private def pages[A](
-      readPage: (EntityTableReader.Snapshot, Option[Ref], Int) => List[(Ref, A)]
-  )(valueOf: EntityInstance => A): Iterator[(Ref, A)] =
+  // readPage must return rows in the order of their keys.
+  private def pages[K, A](
+      readPage: (EntityTableReader.Snapshot, Option[K], Int) => List[(Ref, A)],
+      firstPageSize: Int
+  )(valueOf: EntityInstance => A, keyOf: (Ref, A) => K)(using
+      order: Ordering[K]
+  ): Iterator[(Ref, A)] =
     Iterator
-      .unfold(Option(Option.empty[Ref])) {
-        _.map { after =>
+      .unfold(Option((Option.empty[K], firstPageSize))) {
+        _.map { (after, pageSize) =>
           inTable { (snapshot, changes) =>
-            val stored = readPage(snapshot, after, RowsPerPage)
-            val last = Option.when(stored.size == RowsPerPage)(stored.last._1)
-            val changed = changes.toList.collect {
-              case (ref, Some(row))
-                  if after.forall(refOrder.lt(_, ref)) && last.forall(refOrder.lteq(ref, _)) =>
-                ref -> valueOf(row)
-            }
+            val stored = readPage(snapshot, after, pageSize)
+            val last = Option.when(stored.size == pageSize)(keyOf.tupled(stored.last))
+            val changed = changes.toList
+              .collect { case (ref, Some(row)) => ref -> valueOf(row) }
+              .filter { entry =>
+                val key = keyOf.tupled(entry)
+                after.forall(order.lt(_, key)) && last.forall(order.lteq(key, _))
+              }
             val page =
               (stored.filterNot((ref, _) => changes.contains(ref)) ++ changed)
-                .sortBy(_._1)(using refOrder)
-            (page, last.map(Some(_)))
+                .sortBy(keyOf.tupled)
+            (page, last.map(key => (Some(key), (pageSize * 2).min(RowsPerPage))))
           }
         }
       }
@@ -258,12 +276,11 @@ private[marcel] object TableRows:
 
   private val RowsPerPage = 500
 
+  // Most windows are small, and their rows readable.
+  private val NewestRowsFirstRead = 32
+
   // Decoded rows of a large table would take the memory the table saves.
   private val MaxDecodedRowsKept = 1_000
-
-  // SQLite orders text by its UTF-8 bytes.
-  private val refOrder: Ordering[Ref] = (left, right) =>
-    Arrays.compareUnsigned(left.value.getBytes(UTF_8), right.value.getBytes(UTF_8))
 
   private object EntityRow:
     def unapply(value: Any): Option[EntityInstance] = value match
