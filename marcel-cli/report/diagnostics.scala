@@ -87,7 +87,7 @@ enum ReportSubject(
       extends ReportSubject(
         "Page bundle",
         cleanVerdict = "written",
-        compileErrorVerdict = "Scala compilation failed"
+        compileErrorVerdict = "the page does not compile or link"
       )
   case Translations extends ReportSubject("Translations")
 

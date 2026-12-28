@@ -19,18 +19,17 @@ import scala.util.control.NonFatal
   */
 final class PageLinker private (
     config: StandardConfig,
-    command: String,
     largerHeap: String,
     exitCode: Int
 ):
   private given ExecutionContext = PageLinker.endingOn(endProcess)
 
-  // Without free memory, a failure could not reach the caller.
+  // Reporting a failure takes memory, which may have run out.
   private def endProcess(error: Throwable): Unit =
     try
       System.err.println(
-        s"[$command] linking the page failed with $error. " +
-          s"More memory may help, for example: MARCEL_CLI_HEAP=$largerHeap $command"
+        s"marcel: linking the page failed with $error. " +
+          s"More memory may help: set MARCEL_CLI_HEAP=$largerHeap and run the command again."
       )
     finally sys.exit(exitCode)
 
@@ -65,13 +64,14 @@ object PageLinker:
   private val CompileHint = "//# allFunctionsCalledOnLoad\n"
 
   def forDevelopment(): PageLinker =
-    new PageLinker(DevelopmentConfig, "marcel dev", largerHeap = "2g", exitCode = 1)
+    new PageLinker(DevelopmentConfig, largerHeap = "2g", exitCode = 1)
 
-  /** Links the smallest script. `license` is the JavaScript comment it carries, or it is refused.
+  /** Links the smallest script, which carries `license`. Answers the problem when that is not a
+    * JavaScript comment.
     */
   def forRelease(license: String): Either[String, PageLinker] =
     Try(ReleaseConfig.withJSHeader(CompileHint + license)).toEither
-      .bimap(_.getMessage, new PageLinker(_, "marcel build", largerHeap = "4g", exitCode = 4))
+      .bimap(_.getMessage, new PageLinker(_, largerHeap = "4g", exitCode = 4))
 
   // A Future whose body throws a fatal error never completes.
   private[page] def endingOn(end: Throwable => Unit): ExecutionContext =

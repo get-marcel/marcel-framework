@@ -136,7 +136,7 @@ enum ShellAsset(val fileName: String):
 
   def servedPath: String = s"${ShellAsset.Directory}/$fileName"
 
-  /** The file beside this one that holds it in Brotli; a build may not write one. */
+  /** The file beside this one that holds it in Brotli, absent when the build wrote none. */
   def brotliFileName: String = s"$fileName.br"
 
 object ShellAsset:

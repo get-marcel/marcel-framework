@@ -92,6 +92,19 @@ class AppBundleCommandSpec extends FunSuite:
     assertEquals(app.read("web/app.js.br"), Some("its copy"))
   }
 
+  workspace.test("a page that exports nothing is the app's error and keeps the script it had") {
+    app =>
+      app.write("js/App.scala", "object App:\n  val greeting = Greeting.text\n")
+      val report = AppBundleCommand.run(app)
+      assertEquals(report.status, ReportStatus.CompileError)
+      assertEquals(report.issues.map(_.code), List(InspectionCode.PageCompileFailed))
+      assertEquals(
+        report.compilerOutput,
+        Some("The page exports nothing. js/App.scala needs an object with @JSExportTopLevel.")
+      )
+      assertEquals(app.read("web/app.js"), Some("the previous build"))
+  }
+
   workspace.test("a page without the license header is refused before it compiles") { app =>
     app.write("js/project.scala", "//> using target.platform scala-js\n")
     assertEquals(

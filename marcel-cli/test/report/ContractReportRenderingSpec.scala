@@ -117,7 +117,7 @@ class ContractReportRenderingSpec extends FunSuite:
   test("a page that does not compile is not reported as an inspection") {
     assertEquals(
       ContractReport(status = ReportStatus.CompileError).renderHuman(ReportSubject.Bundle),
-      "Page bundle: Scala compilation failed."
+      "Page bundle: the page does not compile or link."
     )
   }
 

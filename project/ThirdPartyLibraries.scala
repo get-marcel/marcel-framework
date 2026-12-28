@@ -82,7 +82,7 @@ object ThirdPartyLibraries:
     ),
     CopiedTextsWithPackedCode(
       "closure-compiler",
-      Seq("MPL 1.1", "CDDL 1.0", "BSD-3-Clause", "MIT"),
+      Seq("MPL 1.1", "CDDL 1.0", "BSD-3-Clause", "MIT", "CC BY 2.5"),
       "https://github.com/google/closure-compiler/tree/v20220202",
       "com.google.javascript:closure-compiler:v20220202"
     ),
@@ -446,7 +446,8 @@ object ThirdPartyLibraries:
         s"""${library.coordinates} (${library.licenseNames.mkString(", ")}): notice unknown.
            |  Read the license and notice files its project publishes for this release, and the
            |  headers in its sources jar, which can carry the license of code from others.
-           |  Copy them to framework/third-party-licenses and add CopiedTexts to upstreamRecords.
+           |  Copy them to framework/third-party-licenses and add CopiedTexts to upstreamRecords,
+           |  or CopiedTextsWithPackedCode when the library packs code under other licenses.
            |  An Apache library with neither goes there as ApacheWithoutNotice.""".stripMargin
       case CoversNothing(coordinateGlob, record) =>
         s"""$coordinateGlob: no library matches.

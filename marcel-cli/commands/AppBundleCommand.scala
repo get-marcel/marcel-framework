@@ -2,6 +2,7 @@ package marcel.cli.commands
 
 import io.circe.parser.decode
 import marcel.cli.compile.*
+import marcel.cli.inspection.{AppInspection, InspectingCommand, InspectionFailure}
 import marcel.cli.page.*
 import marcel.cli.report.*
 import marcel.cli.workspace.*
@@ -17,11 +18,11 @@ object AppBundleCommand:
   def run(workspace: WorkspaceLayout): ContractReport =
     val bundled = for
       linker <- linkerWithLicense(workspace).left.map(ContractReport.toolError)
-      written <- ScalaCliCompiler
+      _ <- ScalaCliCompiler
         .withCompiled(workspace, Platform.ScalaJs)(linkAndWrite(workspace, linker, _))
         .left
-        .map(compileFailure)
-      _ <- written.left.map(ContractReport.toolError)
+        .map(AppInspection.compileFailure(Platform.ScalaJs, _).report(InspectingCommand.Bundle))
+        .flatten
     yield ContractReport(status = ReportStatus.Clean)
     bundled.merge
 
@@ -42,32 +43,18 @@ object AppBundleCommand:
         .map(reason => s"$JsProjectFile has a bad jsHeader: $reason")
     yield linker
 
-  private def compileFailure(failure: ScalaCliCompiler.Failure): ContractReport = failure match
-    case ScalaCliCompiler.Failure.SourcesRejected(log) =>
-      ContractReport(
-        status = ReportStatus.CompileError,
-        issues = List(
-          Diagnostic(
-            InspectionCode.PageCompileFailed,
-            Platform.ScalaJs.cliName,
-            "the page does not compile"
-          )
-        ),
-        compilerOutput = Some(log)
-      )
-    case ScalaCliCompiler.Failure.DestinationUnavailable(reason) =>
-      ContractReport.toolError(s"the page could not be compiled: $reason")
-    case ScalaCliCompiler.Failure.CompilerUnavailable(reason) =>
-      ContractReport.toolError(s"the page could not be compiled: $reason")
-
   private def linkAndWrite(
       workspace: WorkspaceLayout,
       linker: PageLinker,
       page: ScalaCliCompiler.Output
-  ): Either[String, Unit] =
+  ): Either[ContractReport, Unit] =
     val linkDirectory = workspace.compileOutputs.resolve(s"linked-${UUID.randomUUID}")
     try
       linker
         .link(page.classpath, linkDirectory)
-        .flatMap(ReleasePage.write(workspace, _))
+        .left
+        .map(
+          InspectionFailure.AppDoesNotCompile(Platform.ScalaJs, _).report(InspectingCommand.Bundle)
+        )
+        .flatMap(ReleasePage.write(workspace, _).left.map(ContractReport.toolError))
     finally ScalaCliCompiler.cleanupBestEffort(linkDirectory)

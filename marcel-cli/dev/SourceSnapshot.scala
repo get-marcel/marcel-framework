@@ -74,8 +74,8 @@ object SourceSnapshot:
 
   /** Built files an earlier build may have left in the app's `web/`. */
   val GeneratedWebFiles: Set[String] =
-    val linked = List(ShellAsset.AppJs.fileName, "app.js.map", ShellAsset.AppCss.fileName)
-    (linked ++ ShellAsset.values.map(_.brotliFileName)).map(WorkspaceLayout.webFile).toSet
+    val builtFiles = List(ShellAsset.AppJs.fileName, "app.js.map", ShellAsset.AppCss.fileName)
+    (builtFiles ++ ShellAsset.values.map(_.brotliFileName)).map(WorkspaceLayout.webFile).toSet
 
   def read(workspace: WorkspaceLayout): SourceSnapshot =
     val compiled = CompiledDirectories

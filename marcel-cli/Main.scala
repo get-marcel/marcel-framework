@@ -200,10 +200,10 @@ with 8 when they need a new sign-in or token."""
         i18nScope: Option[I18nScope] = None
     )
 
-    private type Reporting = (WorkspaceLayout, Boolean) => Command
+    private type CommonOptionsCommand = (WorkspaceLayout, Boolean) => Command
 
     /** The commands whose only options are `--workspace` and `--json`. */
-    private val reportingCommands: Map[(String, String), Reporting] = Map(
+    private val commonOptionsCommands: Map[(String, String), CommonOptionsCommand] = Map(
       ("contract", "validate") -> Command.ContractValidate.apply,
       ("app", "scaffold") -> Command.AppScaffold.apply,
       ("app", "verify") -> Command.AppVerify.apply,
@@ -213,17 +213,17 @@ with 8 when they need a new sign-in or token."""
     )
 
     private enum Selected:
-      case Reports(command: Reporting)
+      case CommonOptions(create: CommonOptionsCommand)
       case AppDev, AppDevStatus
       case I18n(mode: I18nMode)
 
       def isI18n: Boolean = this match
         case I18n(_) => true
-        case Reports(_) | AppDev | AppDevStatus => false
+        case CommonOptions(_) | AppDev | AppDevStatus => false
 
       def printsJson: Boolean = this match
         case AppDev | AppDevStatus => false
-        case Reports(_) | I18n(_) => true
+        case CommonOptions(_) | I18n(_) => true
 
     def isJsonRequested(args: List[String]): Boolean = args.contains("--json")
 
@@ -247,7 +247,7 @@ with 8 when they need a new sign-in or token."""
         case "i18n" :: "check" :: rest => Some(Selected.I18n(I18nMode.Check) -> rest)
         case "i18n" :: "translate" :: rest => Some(Selected.I18n(I18nMode.Translate) -> rest)
         case group :: verb :: rest =>
-          reportingCommands.get((group, verb)).map(Selected.Reports(_) -> rest)
+          commonOptionsCommands.get((group, verb)).map(Selected.CommonOptions(_) -> rest)
         case _ => None
       selected.toRight("Unknown command.").flatMap { case (command, rest) =>
         read(command, rest, Options()).flatMap(build(command, _))
@@ -288,7 +288,7 @@ with 8 when they need a new sign-in or token."""
 
     private def build(command: Selected, parsed: Options): Either[String, Command] =
       command match
-        case Selected.Reports(command) => Right(command(parsed.workspace, parsed.isJson))
+        case Selected.CommonOptions(create) => Right(create(parsed.workspace, parsed.isJson))
         case Selected.AppDev => Right(Command.AppDev(parsed.workspace, parsed.port))
         case Selected.AppDevStatus => Right(Command.AppDevStatus(parsed.workspace))
         case Selected.I18n(mode) =>
