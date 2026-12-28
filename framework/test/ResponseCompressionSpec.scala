@@ -2,6 +2,7 @@ package marcel.test
 
 import cats.effect.{IO, Resource}
 import cats.syntax.all.*
+import com.comcast.ip4s.{host, port}
 import fs2.Stream
 import fs2.io.file.{Files, Path}
 import marcel.server.{HttpSecurityEnv, MarcelServer}
@@ -11,6 +12,11 @@ import org.http4s.dsl.io.*
 import org.http4s.headers.{ETag, `Content-Length`, `Content-Type`}
 import org.http4s.implicits.*
 import org.typelevel.ci.CIString
+
+import java.net.URI
+import java.net.http.HttpResponse.BodyHandlers
+import java.net.http.{HttpClient, HttpRequest}
+import scala.concurrent.duration.*
 
 class ResponseCompressionSpec extends CatsEffectSuite:
 
@@ -149,3 +155,28 @@ class ResponseCompressionSpec extends CatsEffectSuite:
           assertEquals(values(received, name), values(original, name), name)
         }
   }
+
+  test("a compressed response over a reused connection ends without waiting for the client"):
+    val app = appAnswering(taggedResponse(MediaType.text.html))
+    MarcelServer
+      .httpServer(host"127.0.0.1", port"0")
+      .withHttpApp(app)
+      .withShutdownTimeout(1.second)
+      .build
+      .use { server =>
+        IO.blocking {
+          val client = HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1).build()
+          val request = HttpRequest
+            .newBuilder(URI.create(s"http://127.0.0.1:${server.address.getPort}/"))
+            .header("Accept-Encoding", "gzip")
+            .build()
+          // A new connection acknowledges at once, so only later requests can wait.
+          val durations = Vector.fill(100) {
+            val start = System.nanoTime()
+            client.send(request, BodyHandlers.ofByteArray())
+            (System.nanoTime() - start).nanos
+          }
+          durations.drop(50).sorted.apply(25)
+        }
+      }
+      .map(median => assert(median < 20.millis, s"median ${median.toMillis} ms"))
