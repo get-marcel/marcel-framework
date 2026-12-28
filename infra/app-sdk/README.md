@@ -103,6 +103,9 @@ it has an administrator, and any later deploy can add the first one. The first d
 also takes `--org` and `--region`, which is `iad` by default and must be a region where
 Tigris can keep a bucket.
 
+If Fly says you must agree to Tigris's terms, read them and repeat the command with
+`--accept-tigris-terms`. With a Fly API token, every first deploy needs it.
+
 **The machine sleeps.** Fly suspends it a few minutes after the last open page
 closes, and the next visit wakes it, usually in 1 to 3 seconds. Sometimes Fly drops
 the suspended state, and that visit takes about 11 seconds. Crons and background jobs

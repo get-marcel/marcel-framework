@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
-USAGE="usage: marcel deploy [--workspace PATH] [--name NAME] [--region REGION] [--org ORG] [--admin EMAIL]"
+USAGE="usage: marcel deploy [--workspace PATH] [--name NAME] [--region REGION] [--org ORG] [--admin EMAIL] [--accept-tigris-terms]"
 die() { echo "marcel deploy: $*" >&2; exit 1; }
 step() { echo "[deploy] $*"; }
 
@@ -10,7 +10,13 @@ NAME=""
 REGION=""
 ORG=""
 ADMIN=""
+ACCEPTS_TERMS=""
 while [ "$#" -gt 0 ]; do
+  if [ "$1" = --accept-tigris-terms ]; then
+    ACCEPTS_TERMS=1
+    shift
+    continue
+  fi
   [ "$#" -ge 2 ] && [ -n "$2" ] || die "$USAGE"
   case "$1" in
     --workspace) WORKSPACE="$2" ;;
@@ -104,11 +110,10 @@ fi
 if [ -n "$NEEDS_SETUP" ]; then
   step "creating the bucket $BUCKET"
   # Captured because it prints the bucket's keys, and only this once.
-  CREATED="$(fly storage create --app "$APP" --name "$BUCKET" 2>&1)" \
+  CREATED="$(fly storage create --app "$APP" --name "$BUCKET" ${ACCEPTS_TERMS:+--yes} 2>&1)" \
     || die "could not create the bucket:
 $(grep -v SECRET <<<"$CREATED")
-If Fly asks you to accept Tigris's terms, accept them with this command, then run the same deploy again:
-  fly storage dashboard --org ${ORG:-personal}"
+If Fly asks you to agree to Tigris's terms, read them, then run the same deploy again with --accept-tigris-terms"
   key() { sed -n "s/^.*$1[: =]*\([^[:space:]]*\).*$/\1/p" <<<"$CREATED" | head -n 1; }
   ACCESS_KEY="$(key AWS_ACCESS_KEY_ID)"
   SECRET_KEY="$(key AWS_SECRET_ACCESS_KEY)"

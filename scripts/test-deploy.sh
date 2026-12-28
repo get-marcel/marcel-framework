@@ -34,11 +34,8 @@ case "$1 $2" in
   "secrets unset")
     grep -vx "$3" "$FLY/secrets" > "$FLY/kept" || true
     mv "$FLY/kept" "$FLY/secrets" ;;
-  "storage dashboard")
-    [ "${3:-}" = --org ] || [ -e "$FLY/bucket" ] || refuse "No project found."
-    touch "$FLY/terms" ;;
   "storage create")
-    [ -e "$FLY/terms" ] || refuse "To agree, the --yes flag must be specified"
+    [ -e "$FLY/terms" ] || [[ " $* " = *" --yes "* ]] || refuse "To agree, the --yes flag must be specified"
     [ ! -e "$FLY/bucket" ] || refuse "A Tigris bucket already exists for app"
     touch "$FLY/bucket"
     printf 'AWS_ACCESS_KEY_ID\nAWS_SECRET_ACCESS_KEY\n' >> "$FLY/secrets"
@@ -112,6 +109,7 @@ expect_no_call "a failed build" "fly (apps|storage|deploy)"
 [ ! -e "$app/fly.toml" ] || fail "a failed build: wrote fly.toml"
 
 LOCATION_FAILURES=2 deploy --name shop --region gru --org acme || fail "a first deploy"
+expect_no_call "a first deploy" "fly storage create .*--yes"
 expect_call "a first deploy" "^fly apps create shop --org acme$"
 expect_call "a first deploy" "^npx .* set-locations shop-data-[0-9a-f]{8} --locations gru as tid_x tsec_x$"
 expect_call "a first deploy" "^fly deploy .*/dist --config .*/fly.toml --ha=false$"
@@ -170,9 +168,9 @@ expect_token_removed "an unneeded administrator"
 new_app
 rm "$FLY/terms"
 ! deploy --name shop --admin ana@example.com || fail "unaccepted terms: deployed"
-accept_terms="$(sed -n 's/^  \(fly storage .*\)$/\1/p' "$fixture_root/output")"
-(cd "$app" && $accept_terms) || fail "unaccepted terms: '$accept_terms' failed"
-deploy --name shop --admin ana@example.com || fail "accepted terms"
+expect_output "unaccepted terms" "the --yes flag must be specified"
+expect_output "unaccepted terms" "again with --accept-tigris-terms"
+deploy --accept-tigris-terms --name shop --admin ana@example.com || fail "accepted terms"
 expect_no_call "accepted terms" "fly apps"
 expect_output "accepted terms" "Running at https://shop.fly.dev/"
 
