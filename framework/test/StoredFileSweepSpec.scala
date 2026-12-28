@@ -15,7 +15,7 @@ import marcel.policy.*
 import marcel.read.*
 import marcel.runtime.*
 import marcel.runtime.files.StoredFileSweep
-import marcel.runtime.store.S3EventLog
+import marcel.runtime.store.{S3EventLog, Shipper}
 import marcel.server.*
 import marcel.runtime.files.StoredFileSweep.{Disabled, Outcome, Schedule, Sweeper}
 import marcel.runtime.files.StoredFileUploads.UploadKey
@@ -150,9 +150,13 @@ class StoredFileSweepSpec extends CatsEffectSuite:
           .getOrElse(fail(s"no avatar for $name"))
       )
 
-  private def withStand[A](storage: FileStorageBackend)(body: Stand => IO[A]): IO[A] =
+  private def withStand[A](storage: FileStorageBackend, shipper: Shipper = Shipper.noop)(
+      body: Stand => IO[A]
+  ): IO[A] =
     freshPath.flatMap(path =>
-      Runtime.create(optsAt(path, storage)).use(runtime => body(Stand(runtime, storage)))
+      Runtime
+        .create(optsAt(path, storage).copy(shipperOverride = Some(shipper)))
+        .use(runtime => body(Stand(runtime, storage)))
     )
 
   private def mintedKey(): UploadKey =
@@ -186,6 +190,23 @@ class StoredFileSweepSpec extends CatsEffectSuite:
       yield
         assertEquals(outcome, Outcome.Swept(considered = 2, deleted = List(previous)))
         assertEquals(storage.storedKeys, List(current.path))
+    }
+
+  test("a replaced upload is kept until its replacement is confirmed"):
+    val storage = new InMemoryFileStorage
+    HeldShipper.create.flatMap { shipper =>
+      withStand(storage, shipper) { stand =>
+        for
+          _ <- stand.setAvatar("ana")
+          previous <- stand.avatarOf("ana")
+          (_, whilePending) <- shipper.during(stand.setAvatar("ana"))(stand.sweepLater)
+          current <- stand.avatarOf("ana")
+          confirmed <- stand.sweepLater
+        yield
+          assertEquals(whilePending, Outcome.Swept(considered = 1, deleted = Nil))
+          assertEquals(confirmed, Outcome.Swept(considered = 2, deleted = List(previous)))
+          assertEquals(storage.storedKeys, List(current.path))
+      }
     }
 
   test("a key held by a required or an optional file field is kept"):

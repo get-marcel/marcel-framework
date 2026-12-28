@@ -385,9 +385,13 @@ trait Runtime[F[_], AuthContext, CPorts, EPorts]:
     */
   def currentDb: F[TypedDb[Any]]
 
-  /** The writer's state, whose newest commits S3 may still refuse. Outside the writer, only the job
-    * lanes, an operator's effect resolution and, through `writerRowsIfWritable`, the stored-file
-    * sweep read it; everyone else reads `currentDb`.
+  /** `currentDb` once the commits already on their way to S3 are published. Raises when one of them
+    * fails or this runtime may not write. Async work reads it before a handler or a hook runs.
+    */
+  private[marcel] def settledDb: F[TypedDb[Any]]
+
+  /** The writer's state, whose newest commits S3 may still refuse. Outside the writer, only the
+    * stored-file sweep reads it, through `writerRowsIfWritable`; everyone else reads `currentDb`.
     */
   private[marcel] def writerDb: F[TypedDb[Any]]
 
@@ -2618,7 +2622,7 @@ object Runtime:
       private[marcel] def validateAsyncActor(
           principal: JobPrincipal
       ): IO[Either[String, Unit]] =
-        writerDb.map(Runtime.asyncActorValidation(principal, _))
+        currentDb.map(Runtime.asyncActorValidation(principal, _))
 
       def appendBatch(
           drafts: List[EventDraft],
@@ -3880,6 +3884,8 @@ object Runtime:
         StoredFileUploads.FileFields.of(defs.values)
 
       def currentDb: IO[TypedDb[Any]] = publishedState.map(_.db)
+
+      private[marcel] def settledDb: IO[TypedDb[Any]] = withShipAdmission(_ => currentDb)
 
       private[marcel] def writerDb: IO[TypedDb[Any]] = stateRef.get.map(_.db)
 

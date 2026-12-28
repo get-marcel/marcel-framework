@@ -11,7 +11,7 @@ import marcel.codec.*
 import marcel.effects.{CommandPortRegistry, IdempotentWriteEffect}
 import marcel.entity.User
 import marcel.handlers.*
-import marcel.jobs.{JobCtx, JobError, SingleStepJobHandler}
+import marcel.jobs.{JobCtx, JobError, JobWorker, SingleStepJobHandler, TrackedJob}
 import marcel.policy.*
 import marcel.read.*
 import marcel.runtime.*
@@ -26,6 +26,7 @@ import org.http4s.server.websocket.WebSocketBuilder2
 
 import java.nio.file.Files as JFiles
 import java.time.Instant
+import java.util.concurrent.atomic.AtomicReference
 import scala.concurrent.duration.*
 
 /** Until its upload completes, a commit is visible only to the writer. */
@@ -33,39 +34,11 @@ class ConfirmedReadsSpec extends CatsEffectSuite:
 
   override val munitIOTimeout: Duration = 60.seconds
 
-  private final class HeldShipper(
-      isHolding: Ref[IO, Boolean],
-      reached: Deferred[IO, Unit],
-      released: Deferred[IO, Unit]
-  ) extends Shipper:
-    def ship(firstSeq: Long, lastSeq: Long, events: List[Event]): IO[Unit] =
-      isHolding.get.flatMap(IO.whenA(_)(reached.complete(()) *> released.get))
-
-    def during[W, P](write: IO[W])(whilePending: IO[P]): IO[(W, P)] =
-      isHolding.set(true) *> write.background.use { written =>
-        for
-          _ <- IO.race(written.flatMap(_.embedError), reached.get)
-          pending <- whilePending
-          _ <- released.complete(())
-          result <- written.flatMap(_.embedError)
-        yield (result, pending)
-      }
-
-    def around[A](write: IO[Any])(read: IO[A]): IO[(A, A)] =
-      during(write)(read).flatMap((_, pending) => read.map(pending -> _))
-
-  private val heldShipper: IO[HeldShipper] =
-    for
-      isHolding <- Ref.of[IO, Boolean](false)
-      reached <- Deferred[IO, Unit]
-      released <- Deferred[IO, Unit]
-    yield HeldShipper(isHolding, reached, released)
-
   test("a new password logs in only after its commit is confirmed"):
     val email = AppAccessFixtures.stewardEmail
     val identity = ExternalIdentity("google", "steward-subject")
     for
-      shipper <- heldShipper
+      shipper <- HeldShipper.create
       statuses <- AccessRoutesStand
         .resource(AppAccessFixtures.openSignUpAccess, shipper = Some(shipper))
         .use { stand =>
@@ -98,7 +71,7 @@ class ConfirmedReadsSpec extends CatsEffectSuite:
     val email = AppAccessFixtures.stewardEmail
     val identity = ExternalIdentity("google", "steward-subject")
     for
-      shipper <- heldShipper
+      shipper <- HeldShipper.create
       isFirstPending <- Ref.of[IO, Boolean](false)
       secondVerified <- Deferred[IO, Unit]
       observed <- AccessRoutesStand
@@ -162,33 +135,42 @@ class ConfirmedReadsSpec extends CatsEffectSuite:
 
   final case class RemindJob() derives MarcelCodec
 
-  private object Remind extends SingleStepJobHandler[Any, Unit, RemindJob]("RemindJob"):
+  private final class Remind(seenNotes: Int => Unit = _ => ())
+      extends SingleStepJobHandler[Any, Unit, RemindJob]("RemindJob"):
     def handle(job: RemindJob, ctx: JobCtx, ports: Unit)(using
         db: TypedDb[Any],
         cap: IdempotentWriteEffect
-    ): Either[JobError, List[EventDraft]] = Right(Nil)
+    ): Either[JobError, List[EventDraft]] =
+      seenNotes(noteCount(db.rawDb))
+      Right(Nil)
 
   private val secret = Array.fill[Byte](32)(7)
+
+  private def noteOptions(shipper: Shipper): Resource[IO, RuntimeOptions[Unit, Unit, Unit]] =
+    Resource
+      .eval(IO(JFiles.createTempFile("confirmed-reads-", ".db")))
+      .map(path =>
+        RuntimeOptions[Unit, Unit, Unit](
+          appPublicUrl = AppPublicUrl.forScenarios,
+          dbPath = path,
+          entities = List(note),
+          queries = List(CountNotes),
+          commandPorts = CommandPortRegistry(()),
+          ports = (),
+          readPolicy = ReadPolicy.unsafeUnfiltered,
+          authContextEncoder = Encoder.encodeUnit,
+          jobHandlers = List(Remind()),
+          startJobWorker = false,
+          adminJobsEnabled = true,
+          shipperOverride = Some(shipper)
+        )
+      )
 
   private def noteApp(
       shipper: Shipper
   ): Resource[IO, (Runtime[IO, Unit, Unit, Unit], HttpApp[IO])] =
     for
-      path <- Resource.eval(IO(JFiles.createTempFile("confirmed-reads-", ".db")))
-      options = RuntimeOptions[Unit, Unit, Unit](
-        appPublicUrl = AppPublicUrl.forScenarios,
-        dbPath = path,
-        entities = List(note),
-        queries = List(CountNotes),
-        commandPorts = CommandPortRegistry(()),
-        ports = (),
-        readPolicy = ReadPolicy.unsafeUnfiltered,
-        authContextEncoder = Encoder.encodeUnit,
-        jobHandlers = List(Remind),
-        startJobWorker = false,
-        adminJobsEnabled = true,
-        shipperOverride = Some(shipper)
-      )
+      options <- noteOptions(shipper)
       runtime <- Runtime.create(options)
       webDir <- Resource.eval(IO(JFiles.createTempDirectory("confirmed-reads-web-")))
       sockets <- Resource.eval(WebSocketBuilder2[IO])
@@ -262,7 +244,7 @@ class ConfirmedReadsSpec extends CatsEffectSuite:
       )
     )
     for
-      shipper <- heldShipper
+      shipper <- HeldShipper.create
       observed <- noteApp(shipper).use((runtime, app) =>
         shipper.around(runtime.appendBatch(drafts))(
           observe(runtime, app).product(runtime.writerDb.map(db => noteCount(db.rawDb)))
@@ -275,3 +257,74 @@ class ConfirmedReadsSpec extends CatsEffectSuite:
         (Observed(Right(1.asJson), 1, 1, hasNextWake = true, 2, 1, 1), 1)
       )
     )
+
+  private final case class PendingNote(
+      shipper: HeldShipper,
+      seenNotes: IO[List[Int]],
+      ticking: IO[Option[RefTo[TrackedJob]]]
+  )
+
+  /** A note's upload is open, and the due job waits for its turn at the writer. */
+  private def withNotePendingAtJobStart[A](test: PendingNote => IO[A]): IO[A] =
+    for
+      shipper <- HeldShipper.create
+      isPending <- Ref.of[IO, Boolean](false)
+      jobAtWriter <- Deferred[IO, Unit]
+      seen = AtomicReference(List.empty[Int])
+      result <- noteOptions(shipper)
+        .map(
+          _.copy(beforeShipQueueAdmission =
+            isPending.get.flatMap(IO.whenA(_)(jobAtWriter.complete(()).void))
+          )
+        )
+        .flatMap(Runtime.create(_))
+        .use { runtime =>
+          val worker = new JobWorker[Unit](
+            runtime = runtime,
+            handlers = Map("RemindJob" -> Remind(count => seen.updateAndGet(_ :+ count): Unit)),
+            ports = (),
+            hooks = JobWorker.Hooks.noop.copy(beforeHandlerSnapshot =
+              shipper.pend(
+                runtime.append(
+                  EventDraft.EntityCreated(note.name, Map("text" -> "hello".asJson))
+                )
+              ) *> isPending.set(true)
+            )
+          )
+          for
+            _ <- runtime.append(
+              EventDraft.JobRequested(
+                jobType = "RemindJob",
+                payload = RemindJob().asJson,
+                context = Nil,
+                runAt = Instant.EPOCH,
+                groupKey = "remind"
+              )
+            )
+            ticking <- worker.tick.start
+            _ <- jobAtWriter.get
+            result <- test(PendingNote(shipper, IO(seen.get), ticking.joinWithNever))
+          yield result
+        }
+    yield result
+
+  test("a job's handler runs only after the commits before it are confirmed"):
+    withNotePendingAtJobStart { pending =>
+      for
+        whilePending <- pending.seenNotes
+        _ <- pending.shipper.release
+        _ <- pending.ticking
+        confirmed <- pending.seenNotes
+      yield assertEquals((whilePending, confirmed), (Nil, List(1)))
+    }
+
+  test("a job's handler never runs on a commit whose upload failed"):
+    withNotePendingAtJobStart { pending =>
+      for
+        _ <- pending.shipper.fail(RuntimeException("S3 refused the upload"))
+        ticked <- pending.ticking.attempt
+        seen <- pending.seenNotes
+      yield
+        assert(ticked.isLeft, ticked.toString)
+        assertEquals(seen, Nil)
+    }

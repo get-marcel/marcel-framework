@@ -5,7 +5,7 @@ import java.time.Instant
 import java.util.concurrent.atomic.{AtomicBoolean, AtomicInteger, AtomicLong}
 
 import cats.effect.std.Mutex
-import cats.effect.{IO, Ref as CatsRef}
+import cats.effect.{Deferred, IO, Ref as CatsRef}
 import cats.syntax.all.*
 import io.circe.Json
 import io.circe.syntax.*
@@ -238,8 +238,13 @@ class EffectSettlementSpec extends CatsEffectSuite:
     )
 
   private def withOpenAttempt[A](test: OpenAttempt => IO[A]): IO[A] =
+    withOpenAttemptOn(identity)(test)
+
+  private def withOpenAttemptOn[A](
+      configure: RuntimeOptions[Unit, Unit, Unit] => RuntimeOptions[Unit, Unit, Unit]
+  )(test: OpenAttempt => IO[A]): IO[A] =
     IO(Files.createTempFile("effect-settlement-spec-", ".db")).flatMap { path =>
-      Runtime.create(options(path)).use { runtime =>
+      Runtime.create(configure(options(path))).use { runtime =>
         val clock = new AtomicLong(System.currentTimeMillis())
         val expireLease = new AtomicBoolean(false)
         val append = new InternalAppend(
@@ -584,6 +589,42 @@ class EffectSettlementSpec extends CatsEffectSuite:
         assert(effect.status.isSent, effect.status.toString)
         assert(job.status.isSucceeded, job.status.toString)
     }
+
+  test("a completion runs only after the commits before it are confirmed"):
+    val runs = new AtomicInteger(0)
+    for
+      shipper <- HeldShipper.create
+      isPending <- CatsRef.of[IO, Boolean](false)
+      settlementAtWriter <- Deferred[IO, Unit]
+      observed <- withOpenAttemptOn(
+        _.copy(
+          shipperOverride = Some(shipper),
+          beforeShipQueueAdmission =
+            isPending.get.flatMap(IO.whenA(_)(settlementAtWriter.complete(()).void))
+        )
+      ) { attempt =>
+        for
+          relabeling <- shipper.pend(relabel(attempt, "renamed"))
+          _ <- isPending.set(true)
+          settling <- attempt
+            .settlement()
+            .settleSucceeded(
+              attempt.succeeded,
+              stampLabel(attempt, runs),
+              attempt.expected(),
+              None,
+              principal
+            )
+            .start
+          _ <- settlementAtWriter.get
+          runsWhilePending <- IO(runs.get())
+          _ <- shipper.release
+          _ <- relabeling.joinWithNever
+          settled <- settling.joinWithNever
+          (_, _, label) <- attempt.stateOf
+        yield (runsWhilePending, settled, runs.get(), label)
+      }
+    yield assertEquals(observed, (0, Settlement.Settled(None), 1, "renamed|sent"))
 
   test("each settlement call uploads under its own ledger"):
     withOpenAttempt { attempt =>
