@@ -7,9 +7,16 @@ import io.circe.derivation.{Configuration, ConfiguredCodec, ConfiguredDecoder}
 import java.time.Instant
 import scala.concurrent.duration.*
 
+/** Redeems an approved sign-in, so it prints as itself only through `value`. */
+final case class DeviceCode(value: String):
+  override def toString: String = "DeviceCode(hidden)"
+
+object DeviceCode:
+  given Decoder[DeviceCode] = Decoder[String].map(DeviceCode(_))
+
 /** The answer that starts a device login (RFC 8628, section 3.2). */
 final case class DeviceLogin(
-    deviceCode: String,
+    deviceCode: DeviceCode,
     userCode: String,
     verificationUri: String,
     verificationUriComplete: String,

@@ -28,7 +28,7 @@ enum CloudFailure(val exitCode: Int, message: String):
         "Only a browser sign-in can manage tokens. Unset MARCEL_TOKEN and run: marcel login"
       )
   case UnreadableCredential(file: Path)
-      extends CloudFailure(1, s"$file does not hold a valid sign-in. Run: marcel login")
+      extends CloudFailure(8, s"$file does not hold a valid sign-in. Run: marcel login")
   case InaccessibleCredential(file: Path, detail: String)
       extends CloudFailure(
         1,
@@ -44,7 +44,19 @@ enum CloudFailure(val exitCode: Int, message: String):
   case UnexpectedAnswer(status: Int)
       extends CloudFailure(1, s"Marcel Cloud gave an unexpected answer (HTTP $status).")
   case LoginDenied extends CloudFailure(1, "The sign-in was refused in the browser.")
-  case LoginExpired extends CloudFailure(1, "The code expired. Run marcel login again.")
+  case LoginExpired extends CloudFailure(8, "The code expired. Run marcel login again.")
+  case LoginUnconfirmed(address: CloudAddress)
+      extends CloudFailure(
+        8,
+        "The sign-in did not reach this machine. If you approved it in the browser, it may " +
+          s"still be valid. ${Revocation.byHand(address)}"
+      )
+  case UnsavedSignIn(cause: CloudFailure, address: CloudAddress)
+      extends CloudFailure(
+        cause.exitCode,
+        s"$cause\n${address.value} did not confirm that it revoked the new sign-in. " +
+          Revocation.byHand(address)
+      )
   case AppNotFound(app: CloudAppSlug)
       extends CloudFailure(1, s"Your account has no app named ${app.value}.")
   case TokenNotFound(id: CloudTokenId)

@@ -533,7 +533,8 @@ input and its HTTP contract cannot change from here alone.
 - `MARCEL_TOKEN` wins over the saved sign-in, and the saved sign-in is sent only to the address it
   came from. A refused token names which of the two to replace.
 - No sign-in is left valid without a holder: `login` checks that it can save before it asks for
-  approval, saves before anything else can fail, and revokes the sign-in it replaces.
+  approval, saves before anything else can fail, and revokes the sign-in it replaces. When one may
+  stay valid all the same, the command names its address and says how to end it.
 - Exit code 8 means that only a new sign-in or token helps. It is distinct from every other code so
   that an agent knows to ask its person.
 
@@ -545,7 +546,8 @@ entries through the translator. Each runs in one of two modes:
 
 - `--jar PATH` reads the app's copy catalog by running app code: `AppCopyCatalogReader` launches
   `java -cp <jar> marcel.i18n.CopyCatalogPrinter` in a subprocess (60 s timeout), which
-  initializes app modules. This is the one CLI path that executes the app.
+  initializes app modules. Besides `marcel dev`, this is the one CLI path that executes the app;
+  `MARCEL_TOKEN` does not reach it.
 - `--contract-only` covers the contract translations alone and never writes an app catalog,
   since without the app's manifest reconciling one would prune every key.
 

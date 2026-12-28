@@ -1,7 +1,7 @@
 package marcel.cli.cloud
 
-import io.circe.Decoder
-import io.circe.parser.decode
+import io.circe.{Decoder, Json}
+import io.circe.parser.parse
 import io.circe.syntax.*
 
 import java.io.IOException
@@ -9,13 +9,19 @@ import java.net.http.{HttpClient, HttpRequest, HttpResponse}
 import java.net.http.HttpRequest.BodyPublishers
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
-import java.time.Duration
+import java.util.concurrent.{ExecutionException, TimeoutException}
+import scala.concurrent.duration.*
 
 enum LoginPoll:
   case Granted(token: CloudToken)
   case Pending, SlowDown
 
-final class CloudClient(address: CloudAddress, http: HttpClient):
+/** `answerLimit` bounds each request until its whole answer is here. */
+final class CloudClient(
+    val address: CloudAddress,
+    http: HttpClient,
+    answerLimit: FiniteDuration = 30.seconds
+):
   import CloudClient.*
 
   def startLogin(deviceName: String): Either[CloudFailure, DeviceLogin] =
@@ -24,7 +30,7 @@ final class CloudClient(address: CloudAddress, http: HttpClient):
 
   def pollLogin(login: DeviceLogin): Either[CloudFailure, LoginPoll] =
     val request =
-      form("/oauth/token", "grant_type" -> DeviceCodeGrant, "device_code" -> login.deviceCode)
+      form("/oauth/token", "grant_type" -> DeviceCodeGrant, "device_code" -> login.deviceCode.value)
     send(request).flatMap { answer =>
       if answer.isSuccess then
         read[GrantedToken](answer).map(granted => LoginPoll.Granted(granted.accessToken))
@@ -33,7 +39,9 @@ final class CloudClient(address: CloudAddress, http: HttpClient):
           case Some("authorization_pending") => Right(LoginPoll.Pending)
           case Some("slow_down") => Right(LoginPoll.SlowDown)
           case Some("access_denied") => Left(CloudFailure.LoginDenied)
-          case Some("expired_token" | "invalid_grant") => Left(CloudFailure.LoginExpired)
+          case Some("expired_token") => Left(CloudFailure.LoginExpired)
+          // Marcel Cloud answers this too once the code has given its token.
+          case Some("invalid_grant") => Left(CloudFailure.LoginUnconfirmed(address))
           case _ => Left(failureOf(answer))
     }
 
@@ -84,28 +92,36 @@ final class CloudClient(address: CloudAddress, http: HttpClient):
       )
 
   private def request(path: String): HttpRequest.Builder =
-    HttpRequest.newBuilder(address.resolve(path)).timeout(RequestTimeout)
+    HttpRequest.newBuilder(address.resolve(path))
 
   private def send(request: HttpRequest.Builder): Either[CloudFailure, Answer] =
+    // HttpRequest.timeout would stop counting when the headers arrive.
+    val exchange = http.sendAsync(request.build(), HttpResponse.BodyHandlers.ofString())
     try
-      val response = http.send(request.build(), HttpResponse.BodyHandlers.ofString())
+      val response = exchange.get(answerLimit.toMillis, MILLISECONDS)
       Right(Answer(response.statusCode(), response.body()))
     catch
-      case error: IOException =>
-        val detail = Option(error.getMessage).getOrElse(error.getClass.getSimpleName)
-        Left(CloudFailure.Unreachable(address, detail))
+      case _: TimeoutException =>
+        exchange.cancel(true): Unit
+        Left(CloudFailure.Unreachable(address, s"no complete answer in $answerLimit"))
+      case error: ExecutionException =>
+        error.getCause match
+          case cause: IOException =>
+            val detail = Option(cause.getMessage).getOrElse(cause.getClass.getSimpleName)
+            Left(CloudFailure.Unreachable(address, detail))
+          case cause => throw cause
 
 object CloudClient:
   private val ClientId = "marcel-cli"
   private val DeviceCodeGrant = "urn:ietf:params:oauth:grant-type:device_code"
   private val MaxDeviceNameLength = 100
   private val MomentaryStatuses = Set(429, 502, 503, 504)
-  private val RequestTimeout = Duration.ofSeconds(30)
 
   private final case class Answer(status: Int, body: String):
     def isSuccess: Boolean = status / 100 == 2
-    lazy val error: Option[ErrorAnswer] =
-      if isSuccess then None else decode[ErrorAnswer](body).toOption
+    def as[A: Decoder]: Option[A] =
+      parse(body).toOption.map(printable).flatMap(_.as[A].toOption)
+    lazy val error: Option[ErrorAnswer] = if isSuccess then None else as[ErrorAnswer]
     def errorCode: Option[String] = error.map(_.error)
 
   private def accepted(answer: Answer): Either[CloudFailure, Unit] =
@@ -113,8 +129,15 @@ object CloudClient:
 
   private def read[A: Decoder](answer: Answer): Either[CloudFailure, A] =
     accepted(answer).flatMap(_ =>
-      decode[A](answer.body).left.map(_ => CloudFailure.UnexpectedAnswer(answer.status))
+      answer.as[A].toRight(CloudFailure.UnexpectedAnswer(answer.status))
     )
+
+  // Text with line breaks or escapes could forge what a person reads.
+  private def printable(json: Json): Json =
+    json
+      .mapString(_.replaceAll("[\\p{Cc}\\p{Cf}\\p{Zl}\\p{Zp}]", "\uFFFD"))
+      .mapArray(_.map(printable))
+      .mapObject(_.mapValues(printable))
 
   private def failureOf(answer: Answer): CloudFailure =
     answer.errorCode match

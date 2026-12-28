@@ -1,6 +1,7 @@
 package marcel.cli.i18n
 
 import io.circe.parser
+import marcel.cli.env.CliEnv
 import marcel.i18n.CopyCatalog
 
 import java.io.InputStream
@@ -56,7 +57,10 @@ object AppCopyCatalogReader:
   ): Either[I18nFailure, String] =
     val source = appJar.toString
     try
-      val process = ProcessBuilder(command(appJar).asJava).start()
+      val builder = ProcessBuilder(command(appJar).asJava)
+      // App code must not read the person's Marcel Cloud account.
+      builder.environment().remove(CliEnv.CloudTokenVariable): Unit
+      val process = builder.start()
       process.getOutputStream.close()
       // Drain both pipes concurrently so neither can block the child.
       val printed = drain(process.getInputStream)

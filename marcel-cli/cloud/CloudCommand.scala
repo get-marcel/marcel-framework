@@ -55,19 +55,22 @@ final class CloudCommandRunner(
       // Login also repairs a saved sign-in that cannot be read.
       replaced = credentials.read().toOption.flatten
       _ <- save(credential)
-      unrevoked = replaced.filterNot(revoke)
+      // Only now, so that a login that fails leaves the old sign-in working.
+      replacedRevocation = replaced.map(revoke)
       access = client.access(credential.bearer).toOption
     yield CloudResult.SignedIn(
       access.map(_.account.email),
-      unrevoked.map(_.address),
+      address,
+      replacedRevocation,
       isEnvironmentTokenSet = settings.token.isDefined
     )
 
   // Nobody could use or end a sign-in that is not saved, so it is revoked.
   private def save(credential: CloudCredential): Either[CloudFailure, Unit] =
     credentials.write(credential).leftMap { failure =>
-      revoke(credential): Unit
-      failure
+      revoke(credential) match
+        case Revocation.Confirmed => failure
+        case Revocation.Unconfirmed(address) => CloudFailure.UnsavedSignIn(failure, address)
     }
 
   private def awaitToken(
@@ -77,34 +80,37 @@ final class CloudCommandRunner(
     @tailrec
     def poll(
         interval: FiniteDuration,
-        remaining: FiniteDuration
+        remaining: FiniteDuration,
+        atDeadline: CloudFailure
     ): Either[CloudFailure, CloudToken] =
-      if remaining < interval then Left(CloudFailure.LoginExpired)
+      if remaining < interval then Left(atDeadline)
       else
         terminal.pause(interval)
         client.pollLogin(login) match
           case Right(LoginPoll.Granted(token)) => Right(token)
-          case Right(LoginPoll.Pending) => poll(interval, remaining - interval)
-          case Right(LoginPoll.SlowDown) => poll(interval + SlowDownStep, remaining - interval)
+          case Right(LoginPoll.Pending) =>
+            poll(interval, remaining - interval, CloudFailure.LoginExpired)
+          case Right(LoginPoll.SlowDown) =>
+            poll(interval + SlowDownStep, remaining - interval, CloudFailure.LoginExpired)
           // A short outage must not lose a sign-in the person is approving.
           case Left(CloudFailure.Unreachable(_, _) | CloudFailure.Unavailable(_)) =>
-            poll(interval + SlowDownStep, remaining - interval)
+            val unconfirmed = CloudFailure.LoginUnconfirmed(client.address)
+            poll(interval + SlowDownStep, remaining - interval, unconfirmed)
           case Left(failure) => Left(failure)
-    poll(login.interval, login.expiresIn)
+    poll(login.interval, login.expiresIn, CloudFailure.LoginExpired)
 
   private def logout(): Either[CloudFailure, CloudResult] =
     for
       saved <- credentials.read()
       credential <- saved.toRight(CloudFailure.NotSignedIn)
-      isTokenRevoked = revoke(credential)
+      revocation = revoke(credential)
       _ <- credentials.delete()
-    yield CloudResult.SignedOut(isTokenRevoked)
+    yield CloudResult.SignedOut(revocation)
 
-  // False when the sign-in may still work.
-  private def revoke(credential: CloudCredential): Boolean =
+  private def revoke(credential: CloudCredential): Revocation =
     clientFor(credential.address).revokeOwn(credential.bearer) match
-      case Right(()) | Left(CloudFailure.InvalidToken(_)) => true
-      case Left(_) => false
+      case Right(()) | Left(CloudFailure.InvalidToken(_)) => Revocation.Confirmed
+      case Left(_) => Revocation.Unconfirmed(credential.address)
 
   // The saved sign-in goes only to the address that issued it.
   private def session(): Either[CloudFailure, Session] =
