@@ -207,6 +207,12 @@ object S3EventLog:
       case SegRe(e, f, l) => Some(SegMeta(e.toLong, f.toLong, l.toLong, key))
       case _ => None
 
+  private def segmentLine(event: Event): String = event.asJson.noSpaces
+
+  /** The bytes `events` add to a segment, counting a line break for each. */
+  private[marcel] def segmentBytes(events: NonEmptyList[Event]): Long =
+    events.foldMap(event => segmentLine(event).getBytes("UTF-8").length + 1L)
+
   /** `segment` as the chain reads it: from `readFrom` to its end. */
   private[marcel] final case class ChainLink(segment: SegMeta, readFrom: Long):
     def skippedEvents: Long = readFrom - segment.firstSeq
@@ -539,7 +545,7 @@ final class S3EventLog private (
       lastSeq: Long,
       events: List[Event]
   ): IO[Either[S3Failure, SegmentWrite]] =
-    val ndjson = events.map(_.asJson.noSpaces).mkString("\n").getBytes("UTF-8")
+    val ndjson = events.map(segmentLine).mkString("\n").getBytes("UTF-8")
     ops.put(segKey(uuid, epoch, firstSeq, lastSeq), ndjson, Precondition.IfAbsent).map {
       case Right(_) => Right(SegmentWrite.Stored)
       case Left(S3Failure.PreconditionFailed) => Right(SegmentWrite.AlreadyStored)

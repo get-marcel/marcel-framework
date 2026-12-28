@@ -228,9 +228,9 @@ Application state has one canonical logical source: the append-only event histor
 - **Commits in flight:** commits that arrive during a ship leave together in the next one, so the
   number of writes per second does not stop at one per ship. A command reads the writer's newest
   state, which may hold commits that S3 can still refuse. Its own commit ships after them, and a
-  refusal that leaves no event waits for them (`refuseOnceConfirmed`). So nobody is told "ok" or
-  "no" from a commit that is lost: when one ship fails, every commit behind it fails, and the writer
-  stops.
+  refusal that leaves no event waits for them (`refuseOnceConfirmed`), as does the incident of a
+  refusal or a throw. So nobody is told "ok" or "no" from a commit that is lost: when one ship fails,
+  every commit behind it fails, and the writer stops.
 - **Promotion:** a served app writes nothing canonical until its supervisor promotes it;
   in-process runtimes, and apps served with `MARCEL_PROMOTION=at-boot`, promote themselves.
 - **Development without the S3 bucket:** local SQLite is canonical. The `events` table is append-only

@@ -1183,6 +1183,55 @@ class JobWorkerSpec extends CatsEffectSuite:
       }
     yield ()
 
+  test("a commit published right behind a job's claim leaves the ready index in place"):
+    val started = new CountDownLatch(1)
+    val release = new CountDownLatch(1)
+    val handler = new BlockingSuccessHandler(started, release)
+    val hasClaimed = new AtomicBoolean(false)
+    for
+      opts <- freshOpts
+      _ <- Runtime.create(opts).use { runtime =>
+        val follower = runtime.append(
+          EventDraft.createEntity[GeneratedReport](NewGeneratedReport("follower")).draft
+        )
+        val worker = new JobWorker[Unit](
+          runtime,
+          Map("ReportJob" -> handler),
+          (),
+          workerId = "worker-follower",
+          leaseMs = 60_000L,
+          parallelism = 1,
+          hooks = JobWorker.Hooks(
+            beforeClaim = IO.unit,
+            afterClaimPersisted = IO.unit,
+            beforeIndexRefresh = IO.defer(IO.whenA(!hasClaimed.getAndSet(true))(follower.void)),
+            beforeCommitApply = IO.unit
+          )
+        )
+        worker.start
+          .use { _ =>
+            for
+              _ <- runtime.append(
+                EventDraft.JobRequested(
+                  "ReportJob",
+                  ReportJob("claimed", Ref("u")).asJson,
+                  Nil,
+                  runAt = Instant.EPOCH
+                )
+              )
+              didStart <- IO.blocking(started.await(5L, TimeUnit.SECONDS))
+              whileRunning <- worker.queueMetrics
+              _ <- IO(release.countDown())
+              _ <- awaitJob(runtime, isSucceeded)
+            yield
+              assert(didStart)
+              assert(whileRunning.selectionCalls > 0L, "the index was dropped")
+              assertEquals(handler.callCount.get(), 1)
+          }
+          .guarantee(IO(release.countDown()))
+      }
+    yield ()
+
   test("a live slow handler renews its durable lease and cannot be reclaimed"):
     for
       opts <- freshOpts

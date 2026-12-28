@@ -331,9 +331,8 @@ final class JobWorker[Ports](
 
   private def refreshIndex(commit: Commit): IO[Unit] =
     hooks.beforeIndexRefresh *> runtime.activeJobsSnapshot.flatMap {
-      // An older commit's index could overwrite rows the subscriber advanced.
-      case (_, activeCursor, _) if activeCursor != commit.cursor =>
-        workerState.update(_.replaceIndex(None))
+      // The subscriber has it too, and an older row could overwrite a newer one.
+      case (_, activeCursor, _) if activeCursor != commit.cursor => IO.unit
       case _ =>
         workerState
           .modify {

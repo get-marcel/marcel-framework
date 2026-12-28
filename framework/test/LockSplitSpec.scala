@@ -763,15 +763,11 @@ class LockSplitSpec extends CatsEffectSuite:
     val inc = new IncrementHandler(spec("inc"))
     val refused = new IllegalStateException("ship admission refused")
     val isArmed = new java.util.concurrent.atomic.AtomicBoolean(false)
-    val armedAdmissions = new AtomicInteger(0)
-    val failSecondArmedAdmission = IO.defer {
-      val isCommitAdmission = isArmed.get() && armedAdmissions.incrementAndGet() == 2
-      IO.raiseWhen(isCommitAdmission)(refused)
-    }
+    val failCommitAdmission = IO.defer(IO.raiseWhen(isArmed.getAndSet(false))(refused))
     for
       opts <- freshOpts(List(inc), probe)
       outcome <- Runtime
-        .create(opts.copy(afterShipQueueAdmission = failSecondArmedAdmission))
+        .create(opts.copy(afterShipQueueAdmission = failCommitAdmission))
         .use { rt =>
           for
             ref <- createCounter(rt)
@@ -793,11 +789,7 @@ class LockSplitSpec extends CatsEffectSuite:
     val probe = new ProbeLive
     val inc = new IncrementHandler(spec("inc"))
     val isArmed = new java.util.concurrent.atomic.AtomicBoolean(false)
-    val armedAdmissions = new AtomicInteger(0)
-    val cancelCommitAdmission = IO.defer {
-      val isCommitAdmission = isArmed.get() && armedAdmissions.incrementAndGet() == 2
-      IO.whenA(isCommitAdmission)(IO.canceled)
-    }
+    val cancelCommitAdmission = IO.defer(IO.whenA(isArmed.getAndSet(false))(IO.canceled))
     for
       opts <- freshOpts(List(inc), probe)
       (outcome, finalValue) <- Runtime

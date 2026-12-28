@@ -6,6 +6,7 @@ import io.circe.{Codec, Json}
 import marcel.async.JobPrincipal
 import marcel.boot.*
 import marcel.core.*
+import marcel.entity.*
 import marcel.effects.{Clock, CommandPortRegistry}
 import marcel.forms.*
 import marcel.handlers.*
@@ -18,6 +19,7 @@ import marcel.webhooks.*
 import munit.CatsEffectSuite
 
 import java.nio.file.{Files as JFiles, Path}
+import java.time.Instant
 import scala.concurrent.duration.*
 
 /** A command may read a commit that S3 has not confirmed, but nobody is answered from it before S3
@@ -32,7 +34,11 @@ class UnconfirmedCommandsSpec extends CatsEffectSuite:
 
   private val booking = EntityDef[Json](
     name = EntityName("booking"),
-    fields = Map("person" -> FieldDef.Str(required = true))
+    fields = Map(
+      "person" -> FieldDef.Str(required = true),
+      "photo" -> FieldDef.File(required = false)
+    ),
+    uniqueness = List(UniqueKey(List("person")))
   )
 
   private def bookings(rows: RawDb): Int = rows.get(booking.name).fold(0)(_.size)
@@ -57,14 +63,44 @@ class UnconfirmedCommandsSpec extends CatsEffectSuite:
           )
         )
 
+  private abstract class Checking(commandName: String)
+      extends CommandHandler[Any, Unit, Any, BookArgs, Unit](
+        new CommandSpec[Any, Unit, BookArgs, Unit]:
+          override val name: CommandName = CommandName(commandName)
+          def access: AccessRule[Any, Unit, BookArgs, Unit] = AccessRule.public[Any, BookArgs]
+          def validate(args: BookArgs, db: TypedDb[Any], clock: Clock) = Nil
+          def optimisticHint(args: BookArgs, db: TypedDb[Any]) = Nil
+      )
+
+  private object FragileCommand extends Checking("fragile"):
+    def handle(args: BookArgs, proof: Unit, ports: Any)(using
+        db: TypedDb[Any]
+    ): Either[OperationError, List[EventDraft]] = throwOnceBooked(db)
+
+  /** Uploads once a booking exists; the app has no file storage. */
+  private object BookWithPhoto extends Checking("bookWithPhoto"):
+    def handle(args: BookArgs, proof: Unit, ports: Any)(using
+        db: TypedDb[Any]
+    ): Either[OperationError, List[EventDraft]] =
+      if bookings(db.rawDb) == 0 then Right(Nil)
+      else
+        val photo = StoredFileRef.upload(FileContent("a.png", Some("image/png"), Vector[Byte](1)))
+        val data = Map(
+          "person" -> Json.fromString(args.person),
+          "photo" -> Json.fromString(StoredFileRef.keyOf(photo.file))
+        )
+        Right(List(photo.draft, EventDraft.EntityCreated(booking.name, data)))
+
+  private def throwOnceBooked(db: TypedDb[Any]): Either[OperationError, List[EventDraft]] =
+    if bookings(db.rawDb) > 0 then throw new IllegalStateException("saw a booking")
+    Right(Nil)
+
   /** Throws once a booking exists, so its refusal leaves no event. */
   private object Fragile extends WebhookHandler[Any, Any]("fragile"):
     def verify: WebhookVerifier = WebhookVerifier.none
     def handle(req: WebhookRequest, ports: Any)(using
         db: TypedDb[Any]
-    ): Either[OperationError, List[EventDraft]] =
-      if bookings(db.rawDb) > 0 then throw new IllegalStateException("saw a booking")
-      Right(Nil)
+    ): Either[OperationError, List[EventDraft]] = throwOnceBooked(db)
 
   private final case class Stand(
       runtime: Runtime[IO, Unit, Unit, Unit],
@@ -72,8 +108,22 @@ class UnconfirmedCommandsSpec extends CatsEffectSuite:
       endUpload: Either[Throwable, Unit] => IO[Unit],
       segments: IO[List[List[String]]]
   ):
-    def book(person: String): IO[Either[Throwable, Unit]] =
-      runtime.invoke(Book, BookArgs(person), clientReqId = ClientReqId(person)).void.attempt
+    def book(person: String): IO[Either[Throwable, Unit]] = send(Book, person)
+
+    def send(
+        handler: CommandHandler[Any, Unit, Any, BookArgs, Unit],
+        person: String
+    ): IO[Either[Throwable, Unit]] =
+      runtime.invoke(handler, BookArgs(person), clientReqId = ClientReqId(person)).void.attempt
+
+    /** Each incident's kind and name, and its error code or exception class. */
+    def incidents: IO[List[(String, String, String)]] =
+      IO(
+        runtime.incidents
+          .since(0L)
+          ._2
+          .map(incident => (incident.kind, incident.name, incident.message.takeWhile(_ != ':')))
+      )
 
     /** Starts a booking and returns once the local log has it. */
     def startBooking(person: String): IO[FiberIO[Either[Throwable, Unit]]] =
@@ -111,7 +161,7 @@ class UnconfirmedCommandsSpec extends CatsEffectSuite:
             dbPath = path,
             entities = List(booking),
             ports = (),
-            handlers = List(Book),
+            handlers = List(Book, FragileCommand, BookWithPhoto),
             webhooks = List(Fragile),
             shipperOverride = Some(shipper)
           )
@@ -158,53 +208,148 @@ class UnconfirmedCommandsSpec extends CatsEffectSuite:
         assert(afterwards.left.exists(_.isInstanceOf[Runtime.WritePoisonedException]))
     }
 
-  private def pokeFragile(stand: Stand): IO[Either[Throwable, Any]] =
-    stand.runtime
-      .invokeWebhook(
-        Fragile.name,
-        WebhookRequest("{}".getBytes, Map.empty, Map.empty),
-        ClientReqId("poke")
-      )
-      .attempt
+  private final case class Refusal(
+      title: String,
+      ask: Stand => IO[Either[Throwable, Any]],
+      answer: Either[String, Any],
+      incidents: List[(String, String, String)]
+  )
 
-  /** Takes effect only while no booking exists. */
-  private def appendIfNoBooking(stand: Stand): IO[Either[Throwable, Any]] =
+  private def appendIf(condition: RawDb => Boolean, drafts: List[EventDraft])(
+      stand: Stand
+  ): IO[Either[Throwable, Any]] =
     stand.runtime
       .appendInternalWithDraftsWhenAdmitted(
-        db => IO.pure(bookings(db.rawDb) == 0),
+        db => IO.pure(condition(db.rawDb)),
         builders = Nil,
-        drafts = Nil,
+        drafts = drafts,
         principal = JobPrincipal.unprivilegedSystem
       )
       .attempt
 
-  List(
-    "a webhook that throws" -> pokeFragile,
-    "a condition that no longer holds" -> appendIfNoBooking
-  ).foreach { (refusal, run) =>
-    test(s"$refusal answers without an event, and still waits for the commit it read"):
+  private val refusals = List(
+    Refusal(
+      "a webhook that throws",
+      _.runtime
+        .invokeWebhook(
+          Fragile.name,
+          WebhookRequest("{}".getBytes, Map.empty, Map.empty),
+          ClientReqId("poke")
+        )
+        .attempt,
+      Left("saw a booking"),
+      List(("handler", "__webhook.fragile", "IllegalStateException"))
+    ),
+    Refusal(
+      "a condition that no longer holds",
+      appendIf(bookings(_) == 0, drafts = Nil),
+      Right(None),
+      Nil
+    ),
+    Refusal(
+      "an internal append of a job that no handler runs",
+      appendIf(
+        _ => true,
+        List(EventDraft.JobRequested("Unknown", Json.obj(), Nil, Instant.EPOCH))
+      ),
+      Left("JOB_HANDLER_UNREGISTERED"),
+      List(("defect", "async append", "JOB_HANDLER_UNREGISTERED"))
+    ),
+    Refusal(
+      "a batch that repeats a unique value",
+      _.runtime
+        .appendBatch(
+          List(EventDraft.EntityCreated(booking.name, Map("person" -> Json.fromString("ana"))))
+        )
+        .attempt,
+      Left("UNIQUENESS_VIOLATION"),
+      Nil
+    ),
+    Refusal(
+      "an upload without file storage",
+      _.send(BookWithPhoto, "photo"),
+      Left("FILE_STORAGE_MISSING"),
+      List(("defect", "bookWithPhoto", "FILE_STORAGE_MISSING"))
+    )
+  )
+
+  private def shown(answer: Either[Throwable, Any]): Either[String, Any] = answer.leftMap {
+    case CommandRejectedError(errors) => errors.map(OperationError.code).mkString(",")
+    case thrown => thrown.getMessage
+  }
+
+  refusals.foreach { refusal =>
+    test(s"${refusal.title} leaves no event, and still waits for the commit it read"):
       withStand { stand =>
         for
           ana <- stand.startBooking("ana")
-          refused <- run(stand).start
+          refused <- refusal.ask(stand).start
           isWaiting <- stillWaiting(List(refused))
+          incidentsEarly <- stand.incidents
           _ <- stand.endUpload(Right(()))
           _ <- ana.joinWithNever
           answer <- refused.joinWithNever
+          incidents <- stand.incidents
+          segments <- stand.segments
         yield
           assert(isWaiting)
-          assert(answer.fold(_.getMessage == "saw a booking", _ == None), answer)
+          assertEquals(incidentsEarly, Nil)
+          assertEquals(shown(answer), refusal.answer)
+          assertEquals(incidents, refusal.incidents)
+          assertEquals(segments, List(List("ana")))
       }
 
-    test(s"$refusal reports a failed write when S3 refuses the commit it read"):
+    test(s"${refusal.title} reports a failed write when S3 refuses the commit it read"):
       withStand { stand =>
         for
           ana <- stand.startBooking("ana")
-          refused <- run(stand).start
+          refused <- refusal.ask(stand).start
           _ <- stillWaiting(List(refused))
           _ <- stand.endUpload(Left(new RuntimeException("S3 refused the upload")))
           _ <- ana.joinWithNever
           answer <- refused.joinWithNever
-        yield assert(answer.left.exists(_.isInstanceOf[Runtime.WritePoisonedException]), answer)
+          incidents <- stand.incidents
+        yield
+          assert(answer.left.exists(_.isInstanceOf[Runtime.WritePoisonedException]), answer)
+          assertEquals(incidents, Nil)
       }
   }
+
+  private val thrownIncident =
+    List(("handler", "fragile", "IllegalStateException"))
+
+  List(
+    ("confirms", Right(()), thrownIncident),
+    ("refuses", Left(new RuntimeException("S3 refused the upload")), Nil)
+  ).foreach { (verdict, ended, expected) =>
+    test(s"a command's throw is an incident only after S3 confirms: S3 $verdict"):
+      withStand { stand =>
+        for
+          _ <- stand.startBooking("ana")
+          thrown <- stand.send(FragileCommand, "poke").start
+          isWaiting <- stillWaiting(List(thrown))
+          incidentsEarly <- stand.incidents
+          _ <- stand.endUpload(ended)
+          _ <- thrown.joinWithNever
+          incidents <- stand.incidents
+        yield
+          assert(isWaiting)
+          assertEquals(incidentsEarly, Nil)
+          assertEquals(incidents, expected)
+      }
+  }
+
+  test("a caller that gives up does not lose the incident of its command"):
+    withStand { stand =>
+      for
+        _ <- stand.startBooking("ana")
+        thrown <- stand.send(FragileCommand, "poke").start
+        _ <- stillWaiting(List(thrown))
+        _ <- thrown.cancel
+        incidentsEarly <- stand.incidents
+        _ <- stand.endUpload(Right(()))
+        incidents <- stand.incidents.iterateUntil(_.nonEmpty).timeout(5.seconds)
+      yield
+        assertEquals(incidentsEarly, Nil)
+        assertEquals(incidents, thrownIncident)
+    }

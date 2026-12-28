@@ -5,7 +5,7 @@ import cats.effect.{Deferred, IO, Ref as CatsRef, Resource}
 import cats.syntax.all.*
 import marcel.core.*
 import marcel.runtime.*
-import marcel.runtime.store.{LoggedEvents, ShipQueue, Shipper}
+import marcel.runtime.store.{LoggedEvents, S3EventLog, ShipQueue, Shipper}
 import munit.CatsEffectSuite
 
 import java.time.Instant
@@ -335,7 +335,13 @@ class ShipQueueSpec extends CatsEffectSuite:
           }
       publish = (commit: Commit) =>
         beforePublish(commit) *> published.update(_ :+ commit.cursor.value)
-      queue <- ShipQueue.start(shipper, publish, publish, maxInflight = 8)
+      queue <- ShipQueue.start(
+        shipper,
+        publish,
+        publish,
+        maxInflight = 8,
+        segmentBytes = S3EventLog.segmentBytes
+      )
     yield HeldFirst(queue, opened.complete(()).void, shipments.get, published.get)
 
   test("commits that arrive during a ship leave together in the next one, in order"):
@@ -502,9 +508,14 @@ class ShipQueueSpec extends CatsEffectSuite:
         )
     }
 
-  test("consecutive runs keep the order, fill up to the limit and leave a heavier item alone"):
+  test(
+    "splitting by weight keeps the order, fills up to the limit and leaves a heavier item alone"
+  ):
     def runs(limit: Long)(first: Int, rest: Int*): List[List[Int]] =
-      ShipQueue.consecutive(NonEmptyList(first, rest.toList), limit)(_.toLong).map(_.toList).toList
+      ShipQueue
+        .splitByWeight(NonEmptyList(first, rest.toList), limit)(_.toLong)
+        .map(_.toList)
+        .toList
     assertEquals(runs(10)(3), List(List(3)))
     assertEquals(runs(10)(4, 6, 1, 9, 2), List(List(4, 6), List(1, 9), List(2)))
     assertEquals(runs(10)(1, 25, 2, 3), List(List(1), List(25), List(2, 3)))

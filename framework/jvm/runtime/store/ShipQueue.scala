@@ -2,7 +2,6 @@ package marcel.runtime.store
 
 import marcel.runtime.*
 
-import marcel.codec.Codecs.given
 import marcel.core.*
 
 import cats.effect.std.{Queue, Semaphore}
@@ -10,9 +9,6 @@ import cats.effect.kernel.Poll
 import cats.data.NonEmptyList
 import cats.effect.{Deferred, IO, Ref, Resource}
 import cats.syntax.all.*
-import io.circe.syntax.*
-
-import java.nio.charset.StandardCharsets.UTF_8
 
 /** Returns only after the committed batch is durable in the canonical log. */
 trait Shipper:
@@ -27,8 +23,6 @@ object Shipper:
 /** Events that the log holds one after another, from `firstSeq` on. */
 final case class LoggedEvents(firstSeq: Long, events: NonEmptyList[Event]):
   def lastSeq: Long = firstSeq + events.size - 1
-  private[store] def encodedBytes: Long =
-    events.foldMap(_.asJson.noSpaces.getBytes(UTF_8).length.toLong)
 
 private final case class ShipEntry[A](
     logged: Option[LoggedEvents],
@@ -44,13 +38,14 @@ final class ShipQueue[A] private (
     queue: Queue[IO, ShipEntry[A]],
     admission: Semaphore[IO],
     dead: Ref[IO, Option[Throwable]],
-    newest: Ref[IO, Option[Deferred[IO, Either[Throwable, A]]]],
+    lastEnqueued: Ref[IO, Option[Deferred[IO, Either[Throwable, A]]]],
     poison: RuntimeWritePoison,
     poisonFromBackground: Throwable => IO[Unit],
     shipper: Shipper,
     onDurable: Commit => IO[A],
     onLive: Commit => IO[A],
-    maxInflight: Int
+    maxInflight: Int,
+    segmentBytes: NonEmptyList[Event] => Long
 ):
 
   /** Acquire before taking the writer lock. */
@@ -77,7 +72,7 @@ final class ShipQueue[A] private (
   def settled[B](read: IO[B]): IO[B] = allPermits.surround(poison.check *> read)
 
   /** Waits for the commits enqueued so far, and raises when one of them was not published. */
-  def awaitEnqueued: IO[Unit] = newest.get.flatMap(_.traverse_(_.get.rethrow))
+  def awaitEnqueued: IO[Unit] = lastEnqueued.get.flatMap(_.traverse_(_.get.rethrow))
 
   // One atomic acquire: two callers taking permits one by one could deadlock.
   private def allPermits: Resource[IO, Unit] =
@@ -102,7 +97,7 @@ final class ShipQueue[A] private (
       dead.get.flatMap {
         case Some(err) => failEntry(entry, err).as(done)
         case None =>
-          queue.offer(entry) *> newest.set(Some(done)) *> dead.get.flatMap {
+          queue.offer(entry) *> lastEnqueued.set(Some(done)) *> dead.get.flatMap {
             case Some(err) => failEntry(entry, err).as(done)
             case None => IO.pure(done)
           }
@@ -117,7 +112,7 @@ final class ShipQueue[A] private (
     }.flatMap(_ => loop)
 
   private def processGroup(group: NonEmptyList[ShipEntry[A]]): IO[Unit] =
-    ShipQueue.segments(group).traverse_(processSegment).handleErrorWith { err =>
+    ShipQueue.segments(group, segmentBytes).traverse_(processSegment).handleErrorWith { err =>
       // Poison is serialized with the writer before admission reopens.
       (poisonFromBackground(err) *>
         dead.set(Some(err)) *>
@@ -172,15 +167,17 @@ object ShipQueue:
   val MaxSegmentBytes: Long = 1024L * 1024L
 
   private def segments[A](
-      group: NonEmptyList[ShipEntry[A]]
+      group: NonEmptyList[ShipEntry[A]],
+      segmentBytes: NonEmptyList[Event] => Long
   ): NonEmptyList[NonEmptyList[ShipEntry[A]]] =
     if group.tail.isEmpty then NonEmptyList.one(group)
-    else consecutive(group, MaxSegmentBytes)(_.logged.foldMap(_.encodedBytes))
+    else
+      splitByWeight(group, MaxSegmentBytes)(_.logged.foldMap(entry => segmentBytes(entry.events)))
 
   /** Splits `items` in order into runs that weigh at most `maxWeight`; a heavier item is alone but
     * for weightless ones after it.
     */
-  private[marcel] def consecutive[B](items: NonEmptyList[B], maxWeight: Long)(
+  private[marcel] def splitByWeight[B](items: NonEmptyList[B], maxWeight: Long)(
       weigh: B => Long
   ): NonEmptyList[NonEmptyList[B]] =
     val first = (NonEmptyList.one(items.head), weigh(items.head))
@@ -198,12 +195,15 @@ object ShipQueue:
   val Cancelled: Throwable =
     new java.util.concurrent.CancellationException("ship queue shut down with a batch in flight")
 
-  /** Owns the FIFO publisher fiber; callbacks finish before waiters succeed. */
+  /** Owns the FIFO publisher fiber; callbacks finish before waiters succeed. `segmentBytes` weighs
+    * a commit's events against `MaxSegmentBytes`.
+    */
   def start[A](
       shipper: Shipper,
       onDurable: Commit => IO[A],
       onLive: Commit => IO[A],
       maxInflight: Int = DefaultMaxInflight,
+      segmentBytes: NonEmptyList[Event] => Long = _ => 0L,
       sharedPoison: Option[RuntimeWritePoison] = None,
       poisonFromBackground: Option[Throwable => IO[Unit]] = None
   ): Resource[IO, ShipQueue[A]] =
@@ -211,20 +211,21 @@ object ShipQueue:
       queue <- Resource.eval(Queue.unbounded[IO, ShipEntry[A]])
       admission <- Resource.eval(Semaphore[IO](maxInflight.toLong))
       dead <- Resource.eval(Ref.of[IO, Option[Throwable]](None))
-      newest <- Resource.eval(Ref.of[IO, Option[Deferred[IO, Either[Throwable, A]]]](None))
+      lastEnqueued <- Resource.eval(Ref.of[IO, Option[Deferred[IO, Either[Throwable, A]]]](None))
       poison <- Resource.eval(sharedPoison.fold(RuntimeWritePoison.create())(IO.pure))
       publishPoison = poisonFromBackground.getOrElse(poison.trip)
       sq = new ShipQueue(
         queue,
         admission,
         dead,
-        newest,
+        lastEnqueued,
         poison,
         publishPoison,
         shipper,
         onDurable,
         onLive,
-        maxInflight
+        maxInflight,
+        segmentBytes
       )
       _ <- sq.loop.onCancel(dead.set(Some(Cancelled)) *> sq.drainFailing(Cancelled)).background
     yield sq
