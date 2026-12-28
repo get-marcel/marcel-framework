@@ -799,6 +799,9 @@ object RecipePublicPages:
   a longer path needs its `sitemap.xml` submitted to the search engine by hand.
 - `web/index.html` keeps the app's own title, description and image. Pages
   outside the list show them.
+- An image is `PageImage.Asset("share.png")` for `web/assets/share.png`,
+  `PageImage.Stored(ref)` for an uploaded file anyone may read, or
+  `PageImage.External(url)`.
 
 ### Static pages: landing page, pricing, terms
 
@@ -866,11 +869,12 @@ object AppStaticViews extends StaticViews:
 - `STATIC_PAGE_MISMATCH` from `marcel app verify` names a static page without a
   view, one that shares its address with a route, or a view or `StaticUrl`
   without a static page.
+  `PUBLIC_PAGES_UNREADABLE` names a `StaticView` or `StaticUrl` whose address
+  is computed: write one of `shared/AppPaths.scala` in place.
+- In the AppContract a static page is a `navigation` with the page's address as
+  its `route`, `public` access, and no `shows`, `triggers` or `uses`.
 - In `marcel dev`, a save that changes the page's code takes a few seconds more
   to appear on a static page, which reloads by itself.
-- An image is `PageImage.Asset("share.png")` for `web/assets/share.png`,
-  `PageImage.Stored(ref)` for an uploaded file anyone may read, or
-  `PageImage.External(url)`.
 
 ### Framework pages
 

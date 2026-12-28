@@ -26,6 +26,21 @@ final class UseCaseDriftSpec extends FunSuite:
     )
   }
 
+  test("a static page satisfies the navigation with its address") {
+    val landing = UseCase.Navigation("landing", "Landing", "LandingPage", "/")
+    val contract = ContractFixtures.loadedContract(
+      ContractFixtures.initializedDocument.copy(domains =
+        List(Domain("main", None, None, List(landing), Nil, Nil))
+      )
+    )
+    def codes(staticPageRoutes: String*): List[DiagnosticCode] =
+      ContractDiff
+        .compare(contract, AppContractSnapshot(staticPageRoutes = staticPageRoutes.toList))
+        .map(_.code)
+    assertEquals(codes("/", "/terms"), Nil)
+    assertEquals(codes("/terms"), List(DriftCode.MissingNavigationDeclaration))
+  }
+
   test("a live query drifts when its declaration, handler or contract case is missing") {
     val source = SourceLocation("shared/Queries.scala", 1)
     val openSlots =

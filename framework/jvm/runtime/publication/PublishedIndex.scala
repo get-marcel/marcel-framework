@@ -4,10 +4,19 @@ import marcel.runtime.*
 
 import marcel.server.*
 
+import cats.data.EitherT
 import cats.effect.{ExitCode, IO, IOApp}
-import cats.syntax.traverse.*
-import marcel.i18n.{CopyCatalog, I18nBootstrap, I18nCatalogs, I18nLoadError, Locale, Locales}
-import marcel.routes.StaticPageContent
+import cats.syntax.all.*
+import marcel.i18n.{
+  CopyCatalog,
+  I18nBootstrap,
+  I18nCatalogs,
+  I18nLoadError,
+  Locale,
+  Locales,
+  Messages
+}
+import marcel.routes.PublicPages
 import org.jsoup.Jsoup
 import org.jsoup.nodes.{DataNode, Document, Element}
 
@@ -101,46 +110,36 @@ object PublishedIndex:
 
   /** `index` with `root` in place of its empty `<div id="root">`; `None` when it has none. */
   private[marcel] def withRoot(index: String, root: String): Option[String] =
-    val document = parse(index)
+    withRoot(parse(index), root)
+
+  private def withRoot(document: Document, root: String): Option[String] =
     Option(document.selectFirst("div#root")).filter(_.childNodeSize == 0).map { empty =>
       empty.replaceWith(DataNode(root))
       document.outerHtml()
     }
 
-  /** `index` as the document of a static page: without the app's scripts, and with the page's own.
-    * The answer takes a last edit of the document, such as its [[PageHead]], before the content
-    * goes in, so that no parser rewrites the content.
+  /** A served `index` as the document of `page`: without the app's scripts, and with the page's
+    * content, scripts and styles.
     */
   private[marcel] def staticDocument(
       index: String,
-      page: StaticPageContent
-  ): Either[StaticPagesError, (String => String) => String] =
+      page: WrittenStaticPage
+  ): Either[StaticPagesError, String] =
     val document = parse(index)
     val _ = document.select(s"script[$UiRuntimeMark]").remove()
     document
       .select("script[src]")
       .asScala
       .toList
-      .filter(script => isAppScript(script.attr("src")))
+      .filter(script => shellAssetAt(script.attr("src"))(_.servedPath).isDefined)
       .foreach(_.remove())
-    page.styles.foreach { url =>
+    page.styleUrls.foreach { url =>
       val _ = document.head().appendElement("link").attr("rel", "stylesheet").attr("href", url)
     }
-    page.scripts.foreach { url =>
+    page.scriptUrls.foreach { url =>
       val _ = document.body().appendElement("script").attr("type", "module").attr("src", url)
     }
-    val framed = document.outerHtml()
-    Either.cond(
-      withRoot(framed, page.html).isDefined,
-      edit => withRoot(edit(framed), page.html).getOrElse(framed),
-      StaticPagesError.IndexWithoutRoot
-    )
-
-  private def isAppScript(url: String): Boolean =
-    val path = url.trim.takeWhile(_ != '?').stripPrefix("./").stripPrefix("/")
-    List(ShellAsset.AppJs, ShellAsset.BootJs).exists(asset =>
-      path == asset.fileName || path == asset.servedPath
-    )
+    withRoot(document, page.html).toRight(StaticPagesError.IndexWithoutRoot)
 
   private[publication] def parse(index: String): Document =
     val document = Jsoup.parse(index)
@@ -151,18 +150,18 @@ object PublishedIndex:
     for
       element <- document.select("[src], [href]").asScala.toList
       attribute <- UrlAttributes
-      asset <- shellAssetAt(element.attr(attribute))
+      asset <- shellAssetAt(element.attr(attribute))(_.fileName)
     yield (element, attribute, asset)
 
   private val AppRoot = URI.create("http://index.invalid/")
 
-  private def shellAssetAt(url: String): Option[ShellAsset] =
+  private def shellAssetAt(url: String)(pathOf: ShellAsset => String): Option[ShellAsset] =
     Try(AppRoot.resolve(url.trim)).toOption
       .filter(resolved =>
         resolved.getScheme == AppRoot.getScheme && resolved.getRawAuthority == AppRoot.getRawAuthority
       )
       .flatMap(resolved =>
-        ShellAsset.values.find(asset => resolved.normalize().getPath == s"/${asset.fileName}")
+        ShellAsset.values.find(asset => resolved.normalize().getPath == s"/${pathOf(asset)}")
       )
 
 /** A built file the index links at [[servedPath]]; a prepared index adds `?v=<hash>`. */
@@ -303,31 +302,61 @@ object PublishedIndexPreparer extends IOApp:
       if paths.isEmpty then IO.pure(Right(()))
       else if !ViewsLoader.isPackaged(server) then
         IO.pure(Left(StaticPagesError.ViewsNotPackaged(paths)))
-      else IO.blocking(ViewsLoader.load(server)).flatMap(writeStaticPages(webDir, app.copy, _))
+      else
+        IO.blocking(ViewsLoader.load(server))
+          .flatMap(
+            writeStaticPages(webDir, app.publicPages, app.copy, _)
+          )
     }
 
-  /** Writes the static pages for every locale whose catalog loads. */
+  /** Writes the static pages for every locale whose catalog loads, then settles them as a server
+    * does when it starts, so that what would stop that server stops the build.
+    */
   private[marcel] def writeStaticPages(
       webDir: Path,
+      publicPages: PublicPages,
       copy: CopyCatalog,
       views: PublicPageViews
   ): IO[Either[StaticPagesError, Unit]] =
+    def write(messages: Messages): IO[Either[StaticPagesError, Unit]] = IO.blocking(
+      views
+        .staticSite(messages)
+        .left
+        .map(StaticPagesError.Site(_))
+        .flatMap(WrittenStaticSite.of(_, webDir))
+        .map(WrittenStaticSite.save(_, webDir, messages.locale))
+    )
+    def check(messages: Messages): IO[Either[StaticPagesError, Unit]] =
+      ServedIndex
+        .settle(
+          webDir,
+          Locales.only(messages.locale),
+          IndexRequirement.Published,
+          AppPublicUrl.whileBuilding
+        )
+        .flatMap(
+          _.fold(
+            _ => IO.pure(Left(StaticPagesError.MissingIndex)),
+            StaticPages
+              .settle(
+                webDir,
+                publicPages,
+                None,
+                _,
+                PublicSite.of(publicPages, AppPublicUrl.whileBuilding),
+                messages
+              )
+              .map(_.void)
+          )
+        )
     Locale.values.toList
       .traverse(locale => I18nCatalogs.load(webDir, Locales.only(locale), copy).map(_.toOption))
-      .flatMap(loaded =>
-        IO.blocking(
-          loaded.flatten
-            .traverse { catalogs =>
-              val messages = catalogs.default
-              views
-                .staticSite(messages)
-                .left
-                .map(StaticPagesError.Site(_))
-                .flatMap(WrittenStaticSite.of(_, webDir))
-                .map(messages.locale -> _)
-            }
-            .map(_.foreach((locale, written) => WrittenStaticSite.save(written, webDir, locale)))
-        )
+      .flatMap(
+        _.flatten
+          .map(_.default)
+          .traverse(messages => EitherT(write(messages)) *> EitherT(check(messages)))
+          .void
+          .value
       )
 
   /** Writes the variants and answers the catalog errors of the locales it skipped. */

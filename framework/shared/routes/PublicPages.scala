@@ -204,6 +204,7 @@ object UndescribedPage:
 final class StaticPage private (private[routes] val described: DescribedPage)
     extends PublicPageEntry:
   private[routes] val pattern: UrlPattern = described.pattern
+  private[routes] def path: String = pattern.render(Nil)
 
 object StaticPage:
   def apply(path: String)(info: => PageInfo): StaticPage =
@@ -246,14 +247,15 @@ final class PublicPages private (entries: List[PublicPageEntry]):
   }
 
   private[marcel] def staticPaths: List[String] =
-    entries.collect { case page: StaticPage => page.pattern.render(Nil) }
+    entries.collect { case page: StaticPage => page.path }
 
-  /** Takes a URL as [[visit]] does. */
-  private[marcel] def isStatic(url: String): Boolean =
-    entryAt(Routes.pathOf(url)).exists {
-      case (_: StaticPage, _) => true
-      case _ => false
-    }
+  /** The one of [[staticPaths]] that `url` opens, however its escapes are written. Takes a URL as
+    * [[visit]] does.
+    */
+  private[marcel] def staticPathAt(url: String): Option[String] =
+    entryAt(Routes.pathOf(url)).collect { case (page: StaticPage, _) => page.path }
+
+  private[marcel] def isStatic(url: String): Boolean = staticPathAt(url).isDefined
 
   /** Takes a URL relative to the app's base; ignores its query and fragment. */
   private[marcel] def visit(url: String): Option[PublicPageVisit] =

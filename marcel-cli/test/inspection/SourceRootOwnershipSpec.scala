@@ -86,6 +86,7 @@ class SourceRootOwnershipSpec extends FunSuite:
     ),
     pageWirings = List(ActualPageWiring("OrdersPage", source = jsFile)),
     builtCommandHandleRefs = List("CreateOrderCommand"),
+    staticPageRoutes = List("/terms"),
     access = List(ActualAccessDeclaration.Unreadable(UnreadableAccess.NotDeclaredAccess, jsFile))
   )
 
@@ -126,7 +127,8 @@ class SourceRootOwnershipSpec extends FunSuite:
   test("declaredUnder keeps every sourced field under the root and no unsourced one") {
     assertEquals(
       everyFieldUnderJs.declaredUnder(SourceRoot.Js),
-      everyFieldUnderJs.copy(schemaEntities = Nil, builtCommandHandleRefs = Nil)
+      everyFieldUnderJs
+        .copy(schemaEntities = Nil, builtCommandHandleRefs = Nil, staticPageRoutes = Nil)
     )
     assertEquals(everyFieldUnderJs.declaredUnder(SourceRoot.Jvm), AppContractSnapshot())
     assertEquals(everyFieldUnderJs.declaredUnder(SourceRoot.Shared), AppContractSnapshot())
@@ -148,7 +150,8 @@ class SourceRootOwnershipSpec extends FunSuite:
       schemaEntities = List("Order"),
       navigations = List(sharedRoute),
       pageWirings = List(ActualPageWiring("OrdersPage", source = jsFile)),
-      builtCommandHandleRefs = List("CreateOrderCommand")
+      builtCommandHandleRefs = List("CreateOrderCommand"),
+      staticPageRoutes = List("/terms")
     )
     assertEquals(
       SourceRootOwnership.combine(jvm, scalaJs),
@@ -156,7 +159,8 @@ class SourceRootOwnershipSpec extends FunSuite:
         products = product("Model", jsFile) :: jvm.products,
         navigations = List(sharedRoute),
         pageWirings = List(ActualPageWiring("OrdersPage", source = jsFile)),
-        builtCommandHandleRefs = List("CreateOrderCommand")
+        builtCommandHandleRefs = List("CreateOrderCommand"),
+        staticPageRoutes = List("/terms")
       )
     )
   }

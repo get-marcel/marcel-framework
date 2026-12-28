@@ -2,17 +2,19 @@ package marcel.cli.inspection.readers
 
 import marcel.cli.inspection.inventory.*
 import marcel.cli.inspection.tasty.*
+import marcel.macros.RoutePatterns
 import scala.quoted.Quotes
 
-/** The Scala.js route table, page wiring and command handle builds. */
+/** The Scala.js route table, static pages, page wiring and command handle builds. */
 private[cli] final case class PageSurface(
     navigations: List[ActualNavigation],
     pageWirings: List[ActualPageWiring],
-    builtCommandHandleRefs: List[String]
+    builtCommandHandleRefs: List[String],
+    staticPageRoutes: List[String]
 )
 
 private[cli] object PageSurface:
-  val empty: PageSurface = PageSurface(Nil, Nil, Nil)
+  val empty: PageSurface = PageSurface(Nil, Nil, Nil, Nil)
 
 private[cli] object PageReader:
 
@@ -198,6 +200,17 @@ private[cli] object PageReader:
       .sortBy((file, offset, _) => (file, offset))
       .map(_._3)
 
+    val staticPageRoutes = tasty.applications
+      .flatMap(application => FrameworkCall.of(application.apply))
+      .filter(_.isOneOf(FrameworkTypes.PublicPagesForms))
+      .flatMap(_.literalElements.toList.flatten)
+      .flatMap(FrameworkCall.of(_))
+      .filter(_.isOneOf(FrameworkTypes.StaticPageForms))
+      .flatMap(_.arguments.headOption)
+      .flatMap(RoutePatterns.segmentsOf)
+      .map(RoutePatterns.show)
+      .distinct
+
     PageSurface(
       navigations = navigations,
       pageWirings = tasty.classes
@@ -209,5 +222,6 @@ private[cli] object PageReader:
         .flatMap(application => builtHandle(application.apply))
         .collect { case WiringFact.CommandHandle(ref) => ref }
         .distinct
-        .sorted
+        .sorted,
+      staticPageRoutes = staticPageRoutes
     )

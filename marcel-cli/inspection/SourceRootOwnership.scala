@@ -38,7 +38,8 @@ object SourceRootOwnership:
       .copy(
         navigations = scalaJs.navigations,
         pageWirings = scalaJs.pageWirings,
-        builtCommandHandleRefs = scalaJs.builtCommandHandleRefs
+        builtCommandHandleRefs = scalaJs.builtCommandHandleRefs,
+        staticPageRoutes = scalaJs.staticPageRoutes
       )
     // Lookups by name keep the last entry, so shared and jvm/ facts win.
     scalaJsOwned ++ jvm

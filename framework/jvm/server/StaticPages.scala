@@ -3,8 +3,14 @@ package marcel.server
 import cats.effect.IO
 import cats.syntax.all.*
 import marcel.i18n.Messages
-import marcel.routes.{Routes, StaticPageContent}
-import marcel.runtime.publication.{PublishedIndex, ServedIndex, StaticPagesError, WrittenStaticSite}
+import marcel.routes.{PublicPages, Routes}
+import marcel.runtime.publication.{
+  PublishedIndex,
+  ServedIndex,
+  StaticPagesError,
+  WrittenStaticPage,
+  WrittenStaticSite
+}
 
 import java.nio.file.Path
 
@@ -16,13 +22,15 @@ import java.nio.file.Path
   *   the hash of each file under `web/assets/` that a page names, by path
   */
 private[marcel] final class StaticPages private (
-    pages: Map[String, IO[StaticPages.Answer]],
+    publicPages: PublicPages,
+    answers: Map[String, IO[StaticPages.Answer]],
     val signedInPath: IO[String],
     val assetVersions: Map[String, String]
 ):
-  def isEmpty: Boolean = pages.isEmpty
+  def isEmpty: Boolean = answers.isEmpty
 
-  def at(path: String): Option[IO[StaticPages.Answer]] = pages.get(Routes.pathOf(path))
+  def at(path: String): Option[IO[StaticPages.Answer]] =
+    publicPages.staticPathAt(path).flatMap(answers.get)
 
 private[marcel] object StaticPages:
   enum Answer:
@@ -31,62 +39,52 @@ private[marcel] object StaticPages:
     /** Only in development, while the views are building or after they failed. */
     case NotReady(reason: String)
 
-  /** Lets a CDN answer visitors by itself, also while it asks for a newer copy or the app is down.
-    * `s-maxage`, `no-cache` and `must-revalidate` would forbid that. Browsers ignore this header
-    * and follow `Cache-Control`.
-    */
+  // `s-maxage`, `no-cache` or `must-revalidate` would forbid stale answers.
   val SharedCaching: (String, String) =
     "CDN-Cache-Control" ->
       "public, max-age=60, stale-while-revalidate=86400, stale-if-error=86400"
 
   val none: StaticPages =
-    StaticPages(Map.empty, IO.pure(Routes.RootPath), Map.empty)
+    StaticPages(PublicPages.none, Map.empty, IO.pure(Routes.RootPath), Map.empty)
 
   /** Reads the pages the build wrote to `webDir`; with `developmentViews`, writes them again for
     * each request instead.
     */
   def settle(
       webDir: Path,
-      declaredPaths: List[String],
+      publicPages: PublicPages,
       developmentViews: Option[IO[Option[PublicPageViews]]],
       servedIndex: ServedIndex,
       publicSite: Option[PublicSite],
       messages: Messages
   ): IO[Either[StaticPagesError, StaticPages]] =
-    def documentOf(
-        page: StaticPageContent,
-        reloadScript: Option[String]
-    ): IO[Either[StaticPagesError, RevisedBody]] =
+    val declaredPaths = publicPages.staticPaths
+
+    def documentOf(page: WrittenStaticPage): IO[Either[StaticPagesError, RevisedBody]] =
+      def withHead(index: String): String =
+        publicSite
+          .flatMap(_.pageAt(page.path))
+          .fold(index)(_.writeInto(index, _ => None, messages))
       servedIndex
         .page(messages.locale)
-        .map(index =>
-          PublishedIndex
-            .staticDocument(
-              index.fold("")(_.body),
-              page.copy(scripts = page.scripts ++ reloadScript)
-            )
-            .map(document =>
-              RevisedBody.of(
-                document(html =>
-                  publicSite
-                    .flatMap(_.pageAt(page.path))
-                    .fold(html)(_.writeInto(html, _ => None, messages))
-                )
-              )
-            )
+        .map(
+          _.toRight(StaticPagesError.MissingIndex)
+            .flatMap(index => PublishedIndex.staticDocument(withHead(index.body), page))
+            .map(RevisedBody.of)
         )
 
     def built: IO[Either[StaticPagesError, StaticPages]] =
       IO.blocking(WrittenStaticSite.read(webDir, messages.locale, declaredPaths))
         .flatMap(
           _.flatTraverse(written =>
-            written.site.pages
-              .traverse(page => documentOf(page, None).map(_.map(page.path -> _)))
+            written.pages
+              .traverse(page => documentOf(page).map(_.map(page.path -> _)))
               .map(
                 _.sequence.map(documents =>
                   StaticPages(
+                    publicPages,
                     documents.toMap.fmap(document => IO.pure(Answer.Written(document))),
-                    IO.pure(written.site.signedInPath),
+                    IO.pure(written.signedInPath),
                     written.assetVersions
                   )
                 )
@@ -115,15 +113,20 @@ private[marcel] object StaticPages:
             IO.blocking(WrittenStaticSite.of(drawn, webDir))
               .flatMap(
                 _.flatTraverse(written =>
-                  written.site.pages
+                  written.pages
                     .find(_.path == path)
                     .toRight(StaticPagesError.NotBuilt(List(path)))
-                    .flatTraverse(documentOf(_, Some(StaticPageReload.ScriptPath)))
+                    .flatTraverse(page =>
+                      documentOf(
+                        page.copy(scriptUrls = page.scriptUrls :+ StaticPageReload.ScriptPath)
+                      )
+                    )
                 )
               )
               .map(_.fold(error => Answer.NotReady(error.toString), Answer.Written(_)))
         }
       StaticPages(
+        publicPages,
         declaredPaths.map(path => path -> answer(path)).toMap,
         site.map(_.fold(_ => Routes.RootPath, _.signedInPath)),
         Map.empty
@@ -132,7 +135,7 @@ private[marcel] object StaticPages:
     if declaredPaths.isEmpty then IO.pure(Right(none))
     else developmentViews.fold(built)(views => IO.pure(Right(inDevelopment(views))))
 
-/** Apart from [[StaticPages]], because `marcel dev` runs without its libraries. */
+// `marcel dev` runs without the libraries that `StaticPages` needs.
 object StaticPageReload:
   /** Where `marcel dev` puts the script that reloads an open static page. */
   val ScriptPath = "assets/marcel-dev/reload.js"

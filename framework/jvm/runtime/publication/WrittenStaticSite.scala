@@ -18,8 +18,16 @@ import scala.util.Try
   * `web/assets/` carries `?v=<hash of that file>`. `assetVersions` holds those hashes by path.
   */
 private[marcel] final case class WrittenStaticSite(
-    site: StaticSite,
+    signedInPath: String,
+    pages: List[WrittenStaticPage],
     assetVersions: Map[String, String]
+) derives Codec.AsObject
+
+private[marcel] final case class WrittenStaticPage(
+    path: String,
+    html: String,
+    scriptUrls: List[String],
+    styleUrls: List[String]
 ) derives Codec.AsObject
 
 private[marcel] object WrittenStaticSite:
@@ -45,7 +53,7 @@ private[marcel] object WrittenStaticSite:
 
     def written(
         page: StaticPageContent
-    ): Either[StaticPagesError, (StaticPageContent, List[(String, String)])] =
+    ): Either[StaticPagesError, (WrittenStaticPage, List[(String, String)])] =
       val body = Jsoup.parseBodyFragment(page.html).body()
       val _ = body.ownerDocument().outputSettings().prettyPrint(false)
       val references =
@@ -65,19 +73,20 @@ private[marcel] object WrittenStaticSite:
           versionOf(page, path).map(path -> _)
         )
         urlOf = inHead.toMap.map((path, version) => path -> versioned(assetUrl(path), version))
-      yield page.copy(
+      yield WrittenStaticPage(
+        page.path,
         html = body.html(),
-        scripts = page.scripts.map(urlOf),
-        styles = page.styles.map(urlOf)
+        scriptUrls = page.scripts.map(urlOf),
+        styleUrls = page.styles.map(urlOf)
       ) -> (inContent ++ inHead)
 
     site.pages
       .traverse(written)
       .map(pages =>
-        WrittenStaticSite(site.copy(pages = pages.map(_._1)), pages.flatMap(_._2).toMap)
+        WrittenStaticSite(site.signedInPath, pages.map(_._1), pages.flatMap(_._2).toMap)
       )
 
-  /** The path under `web/assets/` that `url` names, and the URL without its query. */
+  /** The path under `web/assets/` that `url` names, and `url` as an absolute one. */
   private def assetNamedBy(url: String): Option[(String, URI)] =
     // Browsers accept a raw space in a URL, which `URI` does not.
     Try(AppRoot.resolve(url.trim.replace(" ", "%20"))).toOption
@@ -110,17 +119,17 @@ private[marcel] object WrittenStaticSite:
       decode[WrittenStaticSite](Files.readString(source)).left
         .map(error => StaticPagesError.Unreadable(source, error.getMessage))
         .filterOrElse(
-          _.site.pages.map(_.path) == declaredPaths,
+          _.pages.map(_.path) == declaredPaths,
           StaticPagesError.NotBuilt(declaredPaths)
         )
 
-/** Why the app's static pages cannot be built or served. */
 private[marcel] enum StaticPagesError:
   case Site(problem: StaticSiteProblem)
   case MissingAsset(page: String, path: String)
   case ViewsNotPackaged(pages: List[String])
   case NotBuilt(pages: List[String])
   case Unreadable(source: Path, reason: String)
+  case MissingIndex
   case IndexWithoutRoot
 
   override def toString: String = this match
@@ -128,10 +137,11 @@ private[marcel] enum StaticPagesError:
     case MissingAsset(page, path) =>
       s"the static page $page uses assets/$path, which web/assets does not have"
     case ViewsNotPackaged(pages) =>
-      s"the static pages ${pages.mkString(", ")} cannot be written, because the app's views did " +
-        "not compile for the server"
+      s"the static pages ${pages.mkString(", ")} cannot be written, because the app jar holds no " +
+        "views for the server; the build says above why it did not add them"
     case NotBuilt(pages) =>
       s"the app declares the static pages ${pages.mkString(", ")}, but its web directory does not " +
         "hold them; build the app again"
     case Unreadable(source, reason) => s"$source cannot be read: $reason"
+    case MissingIndex => "the app's web directory has no index.html"
     case IndexWithoutRoot => "web/index.html has no empty <div id=\"root\"></div>"

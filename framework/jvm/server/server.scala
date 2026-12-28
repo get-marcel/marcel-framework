@@ -748,16 +748,7 @@ object MarcelServer:
         )
     }
 
-  /** Serve author-promoted app assets under `web/assets/`. Unlike the shell-asset routes (app.js,
-    * app.css, …) this is a catch-all over an author-owned directory: images, fonts and icons that a
-    * chat upload was promoted into the app source. Referenced from Tyrian / index.html as
-    * `/assets/<name>`.
-    *
-    * `no-cache` (not `immutable` like the shell assets) because these change whenever the author
-    * re-uploads, except under the `?v=` that a static page names its files with. StaticFile infers
-    * the Content-Type from the file extension. The containment check rejects any `..` traversal out
-    * of the assets directory.
-    */
+  // Only the `?v=` that a static page wrote names fixed content.
   private def webAsset(
       req: Request[IO],
       webDir: fs2.io.file.Path,
@@ -3021,7 +3012,7 @@ object MarcelServer:
         StaticPages
           .settle(
             webDir.toNioPath,
-            opts.publicPages.staticPaths,
+            opts.publicPages,
             replaceableViews,
             servedIndex,
             publicSite,

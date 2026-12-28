@@ -70,6 +70,14 @@ private enum PublicPagesProblem(
           "takes AppRoutes.table.urlFor."
       )
 
+  case UnreadableAddress(form: String)
+      extends PublicPagesProblem(
+        InspectionCode.PublicPagesUnreadable,
+        s"the address of this $form is not written in place, so it cannot be compared with the " +
+          "static pages",
+        s"Pass an address of shared/AppPaths.scala straight to $form(...)."
+      )
+
   case NotInPlace
       extends PublicPagesProblem(
         InspectionCode.PublicPagesUnreadable,
@@ -106,6 +114,11 @@ object PublicPagesRule:
 
       final case class TableRoute(address: List[PatternSegment], requiresLogin: Boolean)
       final case class PageEntry(address: List[PatternSegment], kind: EntryKind)
+      final case class StaticUse(
+          form: String,
+          address: Option[List[PatternSegment]],
+          position: Position
+      )
 
       def report(problem: PublicPagesProblem, site: SourceLocation): Diagnostic =
         Diagnostic(
@@ -180,34 +193,36 @@ object PublicPagesRule:
                 PublicPagesProblem.TakesRouteUrls(address, RoutePatterns.show(route.address))
               )
 
-      // An address that is not a literal is left to the build, which knows its value.
-      def addressesOf(forms: Set[String]): List[(List[PatternSegment], Position)] =
-        callsOf(forms).flatMap(call =>
-          call.arguments.headOption
-            .flatMap(RoutePatterns.segmentsOf)
-            .map(_ -> call.position)
+      def usesOf(form: String, names: Set[String]): List[StaticUse] =
+        callsOf(names).map(call =>
+          StaticUse(
+            form,
+            call.arguments.headOption.flatMap(RoutePatterns.segmentsOf),
+            call.position
+          )
         )
 
-      lazy val viewAddresses = addressesOf(FrameworkTypes.StaticViewForms)
-
-      def isAmong(
-          address: List[PatternSegment],
-          others: List[List[PatternSegment]]
-      ): Boolean = others.exists(RoutePatterns.isSameAddress(_, address))
+      lazy val views = usesOf("StaticView", FrameworkTypes.StaticViewForms)
 
       def viewProblem(entry: PageEntry): Option[PublicPagesProblem] =
-        Option.when(
-          entry.kind == EntryKind.Static && !isAmong(entry.address, viewAddresses.map(_._1))
-        )(PublicPagesProblem.StaticWithoutView(RoutePatterns.show(entry.address)))
+        val isViewMissing = entry.kind == EntryKind.Static &&
+          views.forall(_.address.exists(!RoutePatterns.isSameAddress(_, entry.address)))
+        Option.when(isViewMissing)(
+          PublicPagesProblem.StaticWithoutView(RoutePatterns.show(entry.address))
+        )
 
       def staticUseFindings(staticPages: List[List[PatternSegment]]): List[Diagnostic] =
-        (viewAddresses ++ addressesOf(FrameworkTypes.StaticUrlForms))
-          .filterNot((address, _) => isAmong(address, staticPages))
-          .flatMap((address, position) =>
-            tasty.sources
-              .spannedLocation(position)
-              .map(report(PublicPagesProblem.NoStaticPage(RoutePatterns.show(address)), _))
-          )
+        def problemOf(use: StaticUse): Option[PublicPagesProblem] = use.address match
+          case None => Some(PublicPagesProblem.UnreadableAddress(use.form))
+          case Some(address) =>
+            Option.unless(staticPages.exists(RoutePatterns.isSameAddress(_, address)))(
+              PublicPagesProblem.NoStaticPage(RoutePatterns.show(address))
+            )
+        for
+          use <- views ++ usesOf("StaticUrl", FrameworkTypes.StaticUrlForms)
+          problem <- problemOf(use)
+          site <- tasty.sources.spannedLocation(use.position)
+        yield report(problem, site)
 
       def tableFindings(pages: List[Term], table: List[TableRoute]): List[Diagnostic] =
         val entries = pages.map(entryOf)

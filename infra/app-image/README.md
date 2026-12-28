@@ -90,12 +90,17 @@ disk is disposable. The bucket must support conditional writes (`If-Match`,
 
 ## Put a CDN in front
 
-Optional, for an app with static pages (`StaticPage`). They and every file under
-`/assets/` carry `CDN-Cache-Control`: a CDN may answer with its copy for a
-minute, and for a day more while it asks the app for a new one or the app is down.
-The app sets no cookie on them, and browsers still check for a new version. No
-deploy has to clear the CDN: a new page appears after the next visit that finds the
-copy older than a minute.
+Optional, for an app with static pages (`StaticPage`). They carry
+`CDN-Cache-Control`: a CDN may answer with its copy for a minute, and for a day
+more while it asks the app for a new one or the app is down. Browsers still check
+for a new version, and the app sets no cookie. No deploy has to clear the CDN: a
+new page appears after the next visit that finds the copy older than a minute.
+
+A file under `/assets/` answers in one of two ways:
+
+- With the `?v=` that a static page adds to it, the address names that exact
+  content, so a CDN and browsers may keep it for a year without checking.
+- With any other address, it follows the rule of the pages above.
 
 Cloudflare does not keep HTML by default. Add one
 [Cache Rule](https://developers.cloudflare.com/cache/how-to/cache-rules/) for the

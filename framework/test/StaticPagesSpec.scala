@@ -96,7 +96,7 @@ class StaticPagesSpec extends CatsEffectSuite:
       Left(StaticSiteProblem.InitialPageIsStatic("/"))
     )
 
-  private final class Views(views: StaticView*) extends PublicPageViews:
+  private final class Views(app: RecipeApp, views: StaticView*) extends PublicPageViews:
     def html(
         path: String,
         rows: SettledRows[?],
@@ -104,9 +104,9 @@ class StaticPagesSpec extends CatsEffectSuite:
         messages: Messages
     ): Option[String] = None
     def staticSite(messages: Messages): Either[StaticSiteProblem, StaticSite] =
-      recipes.staticSite(views.toList, messages)
+      app.staticSite(views.toList, messages)
 
-  private val views = Views(landingView, termsView)
+  private val views = Views(recipes, landingView, termsView)
   private val assets = Map(
     "home.js" -> "start()",
     "home.css" -> "h1{}",
@@ -114,7 +114,10 @@ class StaticPagesSpec extends CatsEffectSuite:
     "font.woff2" -> "font"
   )
 
-  private def webDirectory(assets: Map[String, String] = assets): IO[Path] = IO.blocking {
+  private def webDirectory(
+      assets: Map[String, String] = assets,
+      root: String = ""
+  ): IO[Path] = IO.blocking {
     val webDir = Files.createTempDirectory("static-pages-spec-")
     val _ = Files.createDirectories(webDir.resolve("assets"))
     assets.foreach((name, content) => Files.writeString(webDir.resolve(s"assets/$name"), content))
@@ -123,17 +126,21 @@ class StaticPagesSpec extends CatsEffectSuite:
     )
     val _ = Files.writeString(
       webDir.resolve("index.html"),
-      """<!doctype html><html><head><title>Cookbook</title>
-        |<link rel="stylesheet" href="app.css"></head><body><div id="root"></div>
+      s"""<!doctype html><html><head><title>Cookbook</title>
+        |<link rel="stylesheet" href="app.css"></head><body><div id="root">$root</div>
         |<script src="app.js"></script><script src="./boot.js"></script>
         |<script src="assets/visits.js"></script></body></html>""".stripMargin
     )
     webDir
   }
 
-  private def build(webDir: Path, views: PublicPageViews): IO[Either[StaticPagesError, Unit]] =
+  private def build(
+      webDir: Path,
+      views: PublicPageViews,
+      publicPages: PublicPages = declared
+  ): IO[Either[StaticPagesError, Unit]] =
     PublishedIndexPreparer.prepare(webDir) *>
-      PublishedIndexPreparer.writeStaticPages(webDir, app.Copy.definitions, views)
+      PublishedIndexPreparer.writeStaticPages(webDir, publicPages, app.Copy.definitions, views)
 
   test("a page that names a missing file is not built"):
     for
@@ -141,12 +148,26 @@ class StaticPagesSpec extends CatsEffectSuite:
       result <- build(webDir, views)
     yield assertEquals(result, Left(StaticPagesError.MissingAsset("/", "bread one.png")))
 
+  test("a page that no server could show is not built"):
+    val untitled = PublicPages(landing, StaticPage("/terms")(sys.error("a broken title")))
+    for
+      splash <- webDirectory(root = "<p>Loading</p>").flatMap(build(_, views))
+      unprepared <- webDirectory().flatMap(webDir =>
+        PublishedIndexPreparer.writeStaticPages(webDir, declared, app.Copy.definitions, views)
+      )
+      broken <- webDirectory().flatMap(build(_, views, untitled)).attempt
+    yield
+      assertEquals(splash, Left(StaticPagesError.IndexWithoutRoot))
+      assertEquals(unprepared, Left(StaticPagesError.MissingIndex))
+      assertEquals(broken.left.map(_.getMessage), Left("a broken title"))
+
   private val publicUrl = AppPublicUrl.parse("https://cook.example/apps/book/").get
   private val site = PublicSite.of(declared, publicUrl)
 
   private def settled(
       webDir: Path,
-      developmentViews: Option[IO[Option[PublicPageViews]]] = None
+      developmentViews: Option[IO[Option[PublicPageViews]]] = None,
+      publicPages: PublicPages = declared
   ): IO[Either[StaticPagesError, StaticPages]] =
     for
       catalogs <- I18nCatalogs
@@ -157,10 +178,10 @@ class StaticPagesSpec extends CatsEffectSuite:
         .map(_.toOption.get)
       pages <- StaticPages.settle(
         webDir,
-        declared.staticPaths,
+        publicPages,
         developmentViews,
         index,
-        site,
+        PublicSite.of(publicPages, publicUrl),
         catalogs.default
       )
     yield pages
@@ -251,6 +272,29 @@ class StaticPagesSpec extends CatsEffectSuite:
       }
     }
 
+  test("a page opens however the address writes its escapes"):
+    val escaped = PublicPages(
+      StaticPage("/@school")(PageInfo("School", "")),
+      StaticPage("/termos-é")(PageInfo("Terms", ""))
+    )
+    val escapedViews = Views(
+      RecipeApp(escaped),
+      StaticView("/@school")(p("Our school")),
+      StaticView("/termos-é")(p("Be kind"))
+    )
+    val served =
+      for
+        webDir <- Resource.eval(webDirectory())
+        _ <- Resource.eval(build(webDir, escapedViews, escaped).assertEquals(Right(())))
+        pages <- Resource.eval(settled(webDir, publicPages = escaped).map(_.toOption.get))
+        app <- server(webDir, pages)
+      yield app
+    served.use(app =>
+      List("/@school", "/%40school", "/termos-%c3%a9", "/termos-%C3%A9/")
+        .traverse(get(app, _).map(answer => Jsoup.parse(answer.body).select("p").text))
+        .assertEquals(List("Our school", "Our school", "Be kind", "Be kind"))
+    )
+
   test("a CDN may keep a page and its files, and a browser asks again"):
     builtServer.use { app =>
       for
@@ -292,7 +336,7 @@ class StaticPagesSpec extends CatsEffectSuite:
       _ <- build(webDir, views)
       _ <- IO.blocking {
         val file = WrittenStaticSite.file(webDir, Locale.En)
-        val other = WrittenStaticSite(StaticSite("/", Nil), Map.empty)
+        val other = WrittenStaticSite("/", Nil, Map.empty)
         WrittenStaticSite.save(other, webDir, Locale.En)
         assert(Files.exists(file))
       }
@@ -313,8 +357,8 @@ class StaticPagesSpec extends CatsEffectSuite:
         List(
           None,
           Some(views),
-          Some(Views(landingView)),
-          Some(Views(landingView, StaticView("/terms")(sys.error("a broken view"))))
+          Some(Views(recipes, landingView)),
+          Some(Views(recipes, landingView, StaticView("/terms")(sys.error("a broken view"))))
         ).traverse(visit)
       }
     yield answers match

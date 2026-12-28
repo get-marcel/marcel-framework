@@ -180,6 +180,25 @@ class PublicPagesSpec extends FunSuite:
       List(false -> false, true -> false, false -> true)
     )
 
+  test("a URL opens its static page however its escapes are written"):
+    val declared = PublicPages(
+      StaticPage("/@school")(PageInfo("School", "")),
+      StaticPage("/termos-é")(PageInfo("Terms", "")),
+      newRecipe
+    )
+    assertEquals(
+      List("/@school", "/%40school?x=1", "/termos-%c3%a9", "termos-é/", "/recipes/new", "/other")
+        .map(declared.staticPathAt),
+      List(
+        Some("/%40school"),
+        Some("/%40school"),
+        Some("/termos-%C3%A9"),
+        Some("/termos-%C3%A9"),
+        None,
+        None
+      )
+    )
+
   test("a static address links relative to the app's base"):
     assertEquals(
       List("/", "/about/us", "/termos-é").map(StaticUrl(_).href),

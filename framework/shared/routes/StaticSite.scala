@@ -1,15 +1,11 @@
 package marcel.routes
 
-import io.circe.Codec
-
 /** The static pages of one app in one language. `signedInPath` is where a person goes after signing
   * in without a page to return to.
   */
 private[marcel] final case class StaticSite(signedInPath: String, pages: List[StaticPageContent])
-    derives Codec.AsObject
 
 private[marcel] object StaticSite:
-  /** The app's object that lists the views. */
   val ViewsObject = "app.AppStaticViews"
 
 /** `scripts` and `styles` are paths under `web/assets/`. */
@@ -18,9 +14,8 @@ private[marcel] final case class StaticPageContent(
     html: String,
     scripts: List[String],
     styles: List[String]
-) derives Codec.AsObject
+)
 
-/** Why the app's static pages cannot be written. */
 private[marcel] enum StaticSiteProblem:
   case WithoutView(path: String)
   case SeveralViews(path: String)

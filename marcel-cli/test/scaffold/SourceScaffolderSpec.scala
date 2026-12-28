@@ -121,6 +121,27 @@ object CreateLeadHandler
     }
   }
 
+  test("a navigation whose address is a static page gets no page shell") {
+    val landing = UseCase.Navigation("landing", "Landing", "LandingPage", "/")
+    val contract = ContractFixtures.loadedContract(
+      ContractFixtures.initializedDocument.copy(domains =
+        List(Domain("main", None, None, List(landing), Nil, Nil))
+      )
+    )
+    def scaffolded(prefix: String, actual: AppContractSnapshot): Set[String] =
+      val root = AppWorkspace.fixture(prefix, Platform.Jvm)()
+      ScaffoldFixtures
+        .cleanScaffold(SourceScaffolder.addMissing(root, contract, actual))
+        .flatMap(_.declarations)
+        .toSet
+    assert(scaffolded("marcel-app-landing", AppContractSnapshot())("LandingPage"))
+    assert(
+      !scaffolded("marcel-static-landing", AppContractSnapshot(staticPageRoutes = List("/")))(
+        "LandingPage"
+      )
+    )
+  }
+
   test("scaffold decisions require the compiled declaration inventory") {
     val root = AppWorkspace.fixture("marcel-declaration-inventory-blind", Platform.Jvm)(
       "shared/Marcel.scala" -> frameworkStub,

@@ -134,6 +134,7 @@ private[cli] object UseCaseDrift:
     contract.document.navigations.flatMap { expected =>
       val path = contract.document.useCasePath(expected)
       actualNavigations.get(expected.ref) match
+        case None if actual.staticPageRoutes.contains(expected.route) => None
         case None =>
           Some(missing(DriftCode.MissingNavigationDeclaration, s"$path.ref", expected.ref))
         case Some(found) if expected.route != found.route =>
