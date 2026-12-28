@@ -106,11 +106,12 @@ Tigris can keep a bucket.
 If Fly says you must agree to Tigris's terms, read them and repeat the command with
 `--accept-tigris-terms`. With a Fly API token, every first deploy needs it.
 
-**The machine sleeps.** Fly suspends it a few minutes after the last open page
-closes, and the next visit wakes it, usually in 1 to 3 seconds. Sometimes Fly drops
-the suspended state, and that visit takes about 11 seconds. Crons and background jobs
-do not run while it sleeps: they wait for the next visit. For an app that needs them
-on time, `fly.toml` says how to keep the machine on.
+**The machine sleeps.** Fly suspends it when no connection is open, and the next visit
+wakes it. On December 28, 2026, a small app was suspended 6 to 8 minutes after the
+last request and answered 1 to 2 seconds after a visit. Sometimes Fly drops the
+suspended state, and the app starts from zero: that visit took 14 seconds. Crons and
+background jobs do not run while it sleeps: they wait for the next visit. For an app
+that needs them on time, `fly.toml` says how to keep the machine on.
 
 To remove the app and all its data, run `fly apps destroy` and `fly storage destroy`
 with the names in `fly.toml`, then delete that file.
