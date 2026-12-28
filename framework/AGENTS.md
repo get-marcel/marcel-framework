@@ -231,6 +231,9 @@ Application state has one canonical logical source: the append-only event histor
   on the live path, uses WAL and `synchronous=FULL`, and commits a multi-event batch atomically.
 - **Projection:** state is a pure fold of the event history. Boot folds the log in pages and never
   holds it whole in memory, but it does hold the state until its tables are ready.
+- **Reads:** a login, a query or a route reads `Runtime.currentDb`, which gets a commit only after S3
+  holds it. `Runtime.writerDb` also has the commits still on their way to S3, which a restart may
+  drop. Only the job lanes read it, and the writer checks what they decide.
 - **Entity tables:** the SQLite file also holds one table per durable entity (`EntityTables`), a
   disposable copy of the state the runtime publishes. That state includes the events boot itself
   wrote, which S3 holds only after promotion; every later commit reaches its tables after S3 holds

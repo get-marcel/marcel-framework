@@ -835,8 +835,8 @@ class LockSplitSpec extends CatsEffectSuite:
             _ <- IO(isArmed.set(true))
             fiber <- rt.invoke(inc, RefArgs(ref.value), clientReqId = ClientReqId("cut")).start
             outcome <- fiber.join
-            db <- rt.state
-          yield (outcome, counterValue(db, ref))
+            db <- rt.writerDb
+          yield (outcome, counterValue(db.rawDb, ref))
         }
       traces <- readTraces(opts.dbPath)
     yield

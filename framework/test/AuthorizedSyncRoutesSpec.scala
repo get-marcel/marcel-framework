@@ -1143,7 +1143,7 @@ class AuthorizedSyncRoutesSpec extends CatsEffectSuite:
           started.complete(()).void *> release.get
       _ <- stand(Some(shipper)).use { stand =>
         stand.socket(sync = true).use { socket =>
-          def awaitLiveHead: IO[Unit] = stand.runtime.state.flatMap { state =>
+          def awaitLiveHead: IO[Unit] = stand.runtime.writerDb.map(_.rawDb).flatMap { state =>
             if state.get(pulse.name).exists(_.contains(pulseRef)) then IO.unit
             else IO.cede *> awaitLiveHead
           }

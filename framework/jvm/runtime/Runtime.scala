@@ -360,18 +360,26 @@ trait Runtime[F[_], AuthContext, CPorts, EPorts]:
 
   private[marcel] def resetJobDrainAfterWake: F[Boolean]
 
+  /** The rows of `currentDb`. */
   private[marcel] def state: F[RawDb]
 
+  /** The rows of `writerDb`, or `None` when this runtime may not write. */
   private[marcel] def stateIfWriter: F[Option[RawDb]]
 
   private[marcel] def uploadsInFlight: StoredFileUploads.InFlight
 
   private[marcel] def fileFields: StoredFileUploads.FileFields
 
-  /** The writer's current state at its cursor. Read it through the app schema with
+  /** The latest published state: in production, only commits that S3 already holds. A command's own
+    * commit is in it once the command returns. Read it through the app schema with
     * `runtime.currentDb.map(_.as[Schema])`.
     */
   def currentDb: F[TypedDb[Any]]
+
+  /** The writer's state, whose newest commits S3 may still refuse. Only work that the writer checks
+    * again before it commits may read it; everyone else reads `currentDb`.
+    */
+  private[marcel] def writerDb: F[TypedDb[Any]]
 
   /** State and cursor of the latest ordered publication, including live-only rows. */
   def snapshot: F[(RawDb, EventId)]
@@ -2587,7 +2595,7 @@ object Runtime:
       private[marcel] def validateAsyncActor(
           principal: JobPrincipal
       ): IO[Either[String, Unit]] =
-        currentDb.map(Runtime.asyncActorValidation(principal, _))
+        writerDb.map(Runtime.asyncActorValidation(principal, _))
 
       def appendBatch(
           drafts: List[EventDraft],
@@ -3834,14 +3842,14 @@ object Runtime:
                 kind = InvocationKind.Webhook
               ).map(_.events)
 
-      private[marcel] def state: IO[RawDb] = stateRef.get.map(_.rows)
+      private[marcel] def state: IO[RawDb] = publishedState.map(_.rows)
 
       private[marcel] def stateIfWriter: IO[Option[RawDb]] =
         (writerState.get, currentLease.get, writePoison.check.attempt).flatMapN {
           (current, lease, poison) =>
             val hasLease = s3State.isEmpty || lease.nonEmpty
             if current != WriterState.Writer || !hasLease || poison.isLeft then IO.pure(None)
-            else state.map(Some(_))
+            else stateRef.get.map(committed => Some(committed.rows))
         }
 
       private[marcel] def uploadsInFlight: StoredFileUploads.InFlight = inFlight
@@ -3849,7 +3857,9 @@ object Runtime:
       private[marcel] val fileFields: StoredFileUploads.FileFields =
         StoredFileUploads.FileFields.of(defs.values)
 
-      def currentDb: IO[TypedDb[Any]] = stateRef.get.map(_.db)
+      def currentDb: IO[TypedDb[Any]] = publishedState.map(_.db)
+
+      private[marcel] def writerDb: IO[TypedDb[Any]] = stateRef.get.map(_.db)
 
       private[marcel] def activeJobsSnapshot
           : IO[(Map[RefTo[TrackedJob], TrackedJob], EventId, Long)] = activeJobsRef.get
@@ -3932,7 +3942,7 @@ object Runtime:
       def stateAt(at: EventId): IO[RawDb] =
         // UUIDv7 event ids sort lexicographically in time order (same invariant the `?since=`
         // catch-up relies on), so a string `<=` selects the prefix up to and including `at`.
-        stateRef.get.flatMap { current =>
+        publishedState.flatMap { current =>
           // Common case: the as-of point is at/after the latest event (e.g. the user clicked a
           // recent event) — that's just the live projection, no full re-read/re-fold needed.
           if at.value >= current.cursor.value then IO.pure(current.rows)
@@ -4004,7 +4014,7 @@ object Runtime:
         events.foldLeft(before)(Projection.applyEvent(_, _, defs, registry))
 
       def viewState(lens: Lens): IO[RawDb] =
-        stateRef.get.map(state => Lens.view(state.rows, lens))
+        state.map(Lens.view(_, lens))
 
       def subscribe(maxQueued: Int = 32): Resource[IO, Stream[IO, Commit]] =
         subscribePublished(maxQueued).map(_.map(_.commit))

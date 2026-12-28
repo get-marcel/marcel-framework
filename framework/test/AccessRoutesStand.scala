@@ -13,7 +13,7 @@ import marcel.handlers.*
 import marcel.policy.*
 import marcel.read.*
 import marcel.runtime.*
-import marcel.runtime.store.EventStore
+import marcel.runtime.store.{EventStore, Shipper}
 import marcel.server.*
 import marcel.values.*
 import marcel.appaccess.*
@@ -224,7 +224,8 @@ object AccessRoutesStand:
       enabledLoginMethods: Set[LoginMethod] = Set(LoginMethod.EmailPassword),
       mailOutcomes: List[Either[PortFailure[EmailError], EmailMessageId]] = Nil,
       beforeShipQueueHandoff: IO[Unit] = IO.unit,
-      appPtBrCatalog: Option[String] = None
+      appPtBrCatalog: Option[String] = None,
+      shipper: Option[Shipper] = None
   ): Resource[IO, AccessRoutesStand] =
     Resource
       .eval(
@@ -245,7 +246,8 @@ object AccessRoutesStand:
           enabledLoginMethods,
           seedsSteward = true,
           beforeShipQueueHandoff,
-          appPtBrCatalog
+          appPtBrCatalog,
+          shipper
         )
       )
 
@@ -262,7 +264,8 @@ object AccessRoutesStand:
       enabledLoginMethods,
       seedsSteward = false,
       beforeShipQueueHandoff = IO.unit,
-      appPtBrCatalog = None
+      appPtBrCatalog = None,
+      shipper = None
     )
 
   private def open(
@@ -273,7 +276,8 @@ object AccessRoutesStand:
       enabledLoginMethods: Set[LoginMethod],
       seedsSteward: Boolean,
       beforeShipQueueHandoff: IO[Unit],
-      appPtBrCatalog: Option[String]
+      appPtBrCatalog: Option[String],
+      shipper: Option[Shipper]
   ): Resource[IO, AccessRoutesStand] =
     val clock = new MovableClock(startedAt)
     val opts = RuntimeOptions[Unit, ClockPorts, Unit](
@@ -294,7 +298,8 @@ object AccessRoutesStand:
       ),
       access = access,
       startJobWorker = false,
-      beforeShipQueueHandoff = beforeShipQueueHandoff
+      beforeShipQueueHandoff = beforeShipQueueHandoff,
+      shipperOverride = shipper
     )
     for
       runtime <- Runtime.create(opts)
