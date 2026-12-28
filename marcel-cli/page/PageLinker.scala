@@ -12,14 +12,14 @@ import scala.concurrent.{Await, ExecutionContext}
 import scala.jdk.CollectionConverters.*
 import scala.util.control.NonFatal
 
-/** Links the page to one script. Reuse one instance: its first link is slow. `command` is the one
-  * the person ran, which the advice about memory names.
+/** Links the page to one script. Reuse one instance: its first link is slow. When memory runs out,
+  * it advises to run `command` with `largerHeap`.
   */
-final class PageLinker(config: StandardConfig, command: String):
+final class PageLinker(config: StandardConfig, command: String, largerHeap: String):
   private given ExecutionContext = PageLinker.endingOn { error =>
     System.err.println(
       s"[$command] linking the page failed with $error. " +
-        s"More memory may help, for example: MARCEL_CLI_HEAP=4g $command"
+        s"More memory may help, for example: MARCEL_CLI_HEAP=$largerHeap $command"
     )
     sys.exit(1)
   }
@@ -59,7 +59,6 @@ object PageLinker:
       }
     )
 
-  /** Links fast, for `marcel dev`. */
   val DevelopmentConfig: StandardConfig = StandardConfig()
     .withSemantics(Semantics.Defaults)
     .withESFeatures(_.withESVersion(ESVersion.ES2018))

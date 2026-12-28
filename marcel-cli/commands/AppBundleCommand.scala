@@ -2,7 +2,6 @@ package marcel.cli.commands
 
 import io.circe.parser.decode
 import marcel.cli.compile.*
-import marcel.cli.inspection.*
 import marcel.cli.page.*
 import marcel.cli.report.*
 import marcel.cli.workspace.*
@@ -26,26 +25,42 @@ object AppBundleCommand:
       linked <- ScalaCliCompiler
         .withCompiled(workspace, Platform.ScalaJs)(link(workspace, license, _))
         .left
-        .map(
-          AppInspection
-            .compileFailure(Platform.ScalaJs, _)
-            .report(InspectingCommand.Contract)
-        )
+        .map(compileFailure)
       _ <- linked.left.map(ContractReport.toolError)
       _ <- compress(workspace).left.map(ContractReport.toolError)
     yield ContractReport(status = ReportStatus.Clean)
     bundled.merge
 
-  /** The license text of the app's `js/project.scala`, which only scala-cli would add. */
+  // The linker ignores the app's jsHeader directive.
   private def licenseHeader(workspace: WorkspaceLayout): Either[String, String] =
-    workspace
-      .read(JsProjectFile)
-      .flatMap(_.linesIterator.find(_.startsWith(HeaderDirective)))
-      .toRight(s"$JsProjectFile has no jsHeader")
-      .flatMap(line =>
-        decode[String](line.stripPrefix(HeaderDirective)).left
-          .map(error => s"$JsProjectFile has a bad jsHeader: ${error.getMessage}")
+    for
+      project <- workspace
+        .read(JsProjectFile)
+        .toRight(s"${workspace.root} is not a Marcel app: it has no $JsProjectFile")
+      directive <- project.linesIterator
+        .find(_.startsWith(HeaderDirective))
+        .toRight(s"$JsProjectFile has no jsHeader")
+      license <- decode[String](directive.stripPrefix(HeaderDirective)).left
+        .map(error => s"$JsProjectFile has a bad jsHeader: ${error.getMessage}")
+    yield license
+
+  private def compileFailure(failure: ScalaCliCompiler.Failure): ContractReport = failure match
+    case ScalaCliCompiler.Failure.SourcesRejected(log) =>
+      ContractReport(
+        status = ReportStatus.CompileError,
+        issues = List(
+          Diagnostic(
+            InspectionCode.PageCompileFailed,
+            Platform.ScalaJs.cliName,
+            "the page does not compile"
+          )
+        ),
+        compilerOutput = Some(log)
       )
+    case ScalaCliCompiler.Failure.DestinationUnavailable(reason) =>
+      ContractReport.toolError(s"the page could not be compiled: $reason")
+    case ScalaCliCompiler.Failure.CompilerUnavailable(reason) =>
+      ContractReport.toolError(s"the page could not be compiled: $reason")
 
   private def link(
       workspace: WorkspaceLayout,
@@ -54,11 +69,12 @@ object AppBundleCommand:
   ): Either[String, Unit] =
     val linkDirectory = Files.createTempDirectory("marcel-app-bundle-")
     try
-      PageLinker(PageLinker.releaseConfig(CompileHint + license), "marcel build")
+      PageLinker(PageLinker.releaseConfig(CompileHint + license), "marcel build", largerHeap = "4g")
         .link(page.classpath, linkDirectory)
         .map { script =>
           val target = workspace.resolve(WorkspaceLayout.webFile(ShellAsset.AppJs.fileName))
-          val _ = Files.createDirectories(target.getParent)
+          val web = Files.createDirectories(target.getParent)
+          BrotliCopy.deleteAll(web)
           val _ = Files.copy(script, target, StandardCopyOption.REPLACE_EXISTING)
         }
     finally ScalaCliCompiler.cleanupBestEffort(linkDirectory)

@@ -16,8 +16,7 @@ import org.typelevel.ci.CIString
 class ShellAssetFileSpec extends CatsEffectSuite:
 
   private val script = "console.log('marcel');".repeat(200)
-  // Only the encoding of the response matters, not the bytes.
-  private val brotliCopy = "the brotli copy"
+  private val notReallyBrotli = "the brotli copy"
 
   private def webDirectory(files: (String, String)*): Resource[IO, Path] =
     Files[IO].tempDirectory.evalTap(directory =>
@@ -47,9 +46,9 @@ class ShellAssetFileSpec extends CatsEffectSuite:
   test("a browser that accepts Brotli gets the copy as the type of the asset"):
     webDirectory(
       "app.js" -> script,
-      "app.js.br" -> brotliCopy,
+      "app.js.br" -> notReallyBrotli,
       "app.css" -> "body {}",
-      "app.css.br" -> brotliCopy
+      "app.css.br" -> notReallyBrotli
     ).use { webDir =>
       List(uri"/app.js" -> "application/javascript", uri"/app.css" -> "text/css").traverse_ {
         (uri, contentType) =>
@@ -57,7 +56,7 @@ class ShellAssetFileSpec extends CatsEffectSuite:
             response <- appServing(webDir).run(get(uri, "Accept-Encoding" -> "gzip, deflate, br"))
             body <- response.as[String]
           yield
-            assertEquals(body, brotliCopy)
+            assertEquals(body, notReallyBrotli)
             assertEquals(values(response, "Content-Encoding"), List("br"))
             assertEquals(values(response, "Content-Type"), List(contentType))
             assertEquals(values(response, "Vary"), List("Accept-Encoding"))
@@ -65,7 +64,7 @@ class ShellAssetFileSpec extends CatsEffectSuite:
     }
 
   test("a browser that does not accept Brotli gets the asset, as gzip when it accepts that"):
-    webDirectory("app.js" -> script, "app.js.br" -> brotliCopy).use { webDir =>
+    webDirectory("app.js" -> script, "app.js.br" -> notReallyBrotli).use { webDir =>
       List("gzip" -> List("gzip"), "br;q=0, gzip" -> List("gzip"), "identity" -> Nil).traverse_ {
         (accepted, encoding) =>
           appServing(webDir)
@@ -85,7 +84,7 @@ class ShellAssetFileSpec extends CatsEffectSuite:
     }
 
   test("a file that is not a shell asset is not served, not even a copy"):
-    webDirectory("app.js.br" -> brotliCopy).use { webDir =>
+    webDirectory("app.js.br" -> notReallyBrotli).use { webDir =>
       List(uri"/app.js.br", uri"/app.js").traverse_(uri =>
         appServing(webDir)
           .run(get(uri))
@@ -94,7 +93,7 @@ class ShellAssetFileSpec extends CatsEffectSuite:
     }
 
   test("the tag of the copy revalidates it, and does not match the asset"):
-    webDirectory("app.js" -> script, "app.js.br" -> brotliCopy).use { webDir =>
+    webDirectory("app.js" -> script, "app.js.br" -> notReallyBrotli).use { webDir =>
       val app = appServing(webDir)
       for
         first <- app.run(get(uri"/app.js", "Accept-Encoding" -> "br"))

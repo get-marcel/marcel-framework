@@ -29,13 +29,10 @@ private[marcel] object ShellAssetFile:
       else
         // `ResponseCompression` adds Vary only to what it can compress.
         response
-          .withContentType(contentTypeOf(asset))
+          .withContentType(`Content-Type`(mediaTypeOf(asset)))
           .putHeaders(`Content-Encoding`(ContentCoding.br), "Vary" -> "Accept-Encoding")
     }
 
-  // The name of the copy ends in .br, which says nothing about its content.
-  private def contentTypeOf(asset: ShellAsset): `Content-Type` =
-    val extension = asset.fileName.split('.').last
-    `Content-Type`(
-      MediaType.forExtension(extension).getOrElse(MediaType.application.`octet-stream`)
-    )
+  private def mediaTypeOf(asset: ShellAsset): MediaType = asset match
+    case ShellAsset.AppJs | ShellAsset.BootJs => MediaType.application.javascript
+    case ShellAsset.AppCss | ShellAsset.ThemePresetsCss => MediaType.text.css

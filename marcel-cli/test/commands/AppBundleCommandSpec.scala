@@ -28,6 +28,8 @@ class AppBundleCommandSpec extends FunSuite:
       app.write("shared/Greeting.scala", "object Greeting:\n  val text = \"Hello\"\n")
       app.write("js/project.scala", jsProject)
       app.write("web/app.js", "the previous build")
+      app.write("web/app.js.br", "its copy")
+      app.write("web/app.css.br", "a copy without its file")
       app
     ,
     teardown = app => ScalaCliCompiler.cleanupBestEffort(app.root)
@@ -53,14 +55,17 @@ class AppBundleCommandSpec extends FunSuite:
     Brotli4jLoader.ensureAvailability()
     val copy = Files.readAllBytes(app.resolve("web/app.js.br"))
     assertEquals(String(Decoder.decompress(copy).getDecompressedData), script)
+    assertEquals(app.read("web/app.css.br"), None)
   }
 
   workspace.test("an app that does not compile keeps the script it had") { app =>
     app.write("js/App.scala", "object App:\n  val broken: Int = \"text\"\n")
     val report = AppBundleCommand.run(app)
     assertEquals(report.status, ReportStatus.CompileError)
+    assertEquals(report.issues.map(_.code), List(InspectionCode.PageCompileFailed))
     assert(report.compilerOutput.exists(_.contains("js/App.scala")), report.toString)
     assertEquals(app.read("web/app.js"), Some("the previous build"))
+    assertEquals(app.read("web/app.js.br"), Some("its copy"))
   }
 
   workspace.test("a page without the license header is refused before it compiles") { app =>
@@ -68,5 +73,13 @@ class AppBundleCommandSpec extends FunSuite:
     assertEquals(
       AppBundleCommand.run(app),
       ContractReport.toolError("js/project.scala has no jsHeader")
+    )
+  }
+
+  workspace.test("a folder that is not an app is named") { app =>
+    Files.delete(app.resolve("js/project.scala"))
+    assertEquals(
+      AppBundleCommand.run(app),
+      ContractReport.toolError(s"${app.root} is not a Marcel app: it has no js/project.scala")
     )
   }

@@ -68,6 +68,7 @@ enum ReportSubject(
     val noun: String,
     val cleanVerdict: String = "up to date",
     val conflictVerdict: String = "blocking findings",
+    val compileErrorVerdict: String = "Scala compilation failed before inspection",
     val footer: Option[String] = None
 ):
   case Contract extends ReportSubject("Contract", cleanVerdict = "valid")
@@ -82,7 +83,12 @@ enum ReportSubject(
       extends ReportSubject("Publish gate", cleanVerdict = "passed", conflictVerdict = "blocked")
   case ApiCard extends ReportSubject("API card")
   case Snapshot extends ReportSubject("App snapshot")
-  case Bundle extends ReportSubject("Page bundle", cleanVerdict = "written")
+  case Bundle
+      extends ReportSubject(
+        "Page bundle",
+        cleanVerdict = "written",
+        compileErrorVerdict = "Scala compilation failed"
+      )
   case Translations extends ReportSubject("Translations")
 
 final case class ContractReport(
@@ -126,7 +132,7 @@ final case class ContractReport(
     val noun = subject.noun
     val head = status match
       case ReportStatus.InvalidContract => "The contract is invalid."
-      case ReportStatus.CompileError => s"$noun: Scala compilation failed before inspection."
+      case ReportStatus.CompileError => s"$noun: ${subject.compileErrorVerdict}."
       case ReportStatus.ToolError => s"$noun: tooling failed."
       case ReportStatus.Clean => s"$noun: ${subject.cleanVerdict}.$alsoWarned"
       case ReportStatus.Changed if isBlocking =>

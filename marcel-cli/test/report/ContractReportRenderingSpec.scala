@@ -114,6 +114,13 @@ class ContractReportRenderingSpec extends FunSuite:
     )
   }
 
+  test("a page that does not compile is not reported as an inspection") {
+    assertEquals(
+      ContractReport(status = ReportStatus.CompileError).renderHuman(ReportSubject.Bundle),
+      "Page bundle: Scala compilation failed."
+    )
+  }
+
   test("the JSON report has no snapshot field") {
     val report = ContractReport(status = ReportStatus.Clean)
     assertEquals(report.asJson.hcursor.downField("actual").focus, None)

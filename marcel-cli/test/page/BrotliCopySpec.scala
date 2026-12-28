@@ -31,6 +31,14 @@ class BrotliCopySpec extends FunSuite:
     assert(!Files.exists(web.resolve("logo.svg.br")))
   }
 
+  webDirectory.test("deleteAll deletes the copies and keeps the assets") { web =>
+    Files.writeString(web.resolve("app.js"), "script")
+    BrotliCopy.writeAll(web)
+    BrotliCopy.deleteAll(web)
+    assert(!Files.exists(web.resolve("app.js.br")))
+    assertEquals(Files.readString(web.resolve("app.js")), "script")
+  }
+
   webDirectory.test("a copy whose asset is gone is deleted") { web =>
     Files.writeString(web.resolve("boot.js.br"), "stale")
     BrotliCopy.writeAll(web)

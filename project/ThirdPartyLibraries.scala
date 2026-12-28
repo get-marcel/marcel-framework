@@ -67,6 +67,11 @@ object ThirdPartyLibraries:
       "io.circe:*:0.14.17"
     ),
     CopiedTexts(
+      "closure-compiler",
+      "https://github.com/google/closure-compiler/tree/v20220202",
+      "com.google.javascript:closure-compiler:v20220202"
+    ),
+    CopiedTexts(
       "commons-codec",
       "https://github.com/apache/commons-codec/tree/rel/commons-codec-1.17.1",
       "commons-codec:commons-codec:1.17.1"
@@ -336,6 +341,12 @@ object ThirdPartyLibraries:
     )
   )
 
+  // The pom of a library that packs others names only its own license.
+  private val licensesOfPackedCode = Map(
+    "com.google.javascript:closure-compiler" ->
+      Seq("MPL 1.1", "CDDL 1.0", "BSD-3-Clause", "MIT")
+  )
+
   // THIRD-PARTY-NOTICES.md covers what this repository vendors.
   private val coveredElsewhere = Set("dev.marcel", "io.github.felipehummel")
 
@@ -383,6 +394,12 @@ object ThirdPartyLibraries:
   ):
     def name: String = s"$organization:$artifact"
     def coordinates: String = s"$name:$version"
+
+    def allLicenses: String =
+      val packed = licensesOfPackedCode
+        .get(name)
+        .fold("")(_.mkString("; contains code under ", ", ", ""))
+      licenseNames.mkString(", ") + packed
 
     def matches(coordinateGlob: String): Boolean = GlobFilter(coordinateGlob).accept(coordinates)
 
@@ -501,9 +518,7 @@ object ThirdPartyLibraries:
       (library.packagedTexts.map(_.text) ++ copied).map(_ -> library.name)
     }
     val list = libraries
-      .map(library =>
-        s"- ${library.name} ${library.version}: ${library.licenseNames.mkString(", ")}"
-      )
+      .map(library => s"- ${library.name} ${library.version}: ${library.allLicenses}")
       .distinct
       .sorted
     val sections = texts
