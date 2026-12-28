@@ -3747,7 +3747,7 @@ object Runtime:
               now
             )
           ) ++
-            toCancel.map(j => temporalCancelEvent(j, txn, now))
+            toCancel.map(jobCancelledEvent(_, "temporal-reconcile", txn, now))
 
       // Requires the writer lock and one admission permit.
       private def commitAndShip(
@@ -4313,21 +4313,23 @@ object Runtime:
       // The cron's first-run time derives from THIS instant, so it must come from the transaction
       // clock: a runtime booted on an injected clock arms its crons on that clock's time.
       now <- transactionNow(transactionClock)
-      activeKeys = rows.trackedJobs.all.collect {
-        case job
-            if job.jobType == BuiltInJobTypes.CronExecution && job.groupKey.nonEmpty &&
-              !job.status.isTerminal =>
-          job.groupKey
-      }.toSet
-      missing = crons.filterNot(cron => activeKeys(cron.key))
+      activeRuns <- IO.fromEither(
+        rows.trackedJobs.all
+          .filter(job =>
+            job.jobType == BuiltInJobTypes.CronExecution && job.groupKey.nonEmpty &&
+              !job.status.isTerminal
+          )
+          .traverse(job => job.payload.as[CronExecution].map(AppCronPlan.ActiveRun(job, _)))
+      )
+      plan = AppCronPlan.of(crons, activeRuns, now)
       result <-
-        if missing.isEmpty then
+        if plan.toSchedule.isEmpty && plan.toCancel.isEmpty then
           if crons.isEmpty then IO.pure(state)
-          else log(s"app.crons reconciled scheduled=0 active=${activeKeys.size}").as(state)
+          else log(s"app.crons reconciled scheduled=0 active=${activeRuns.size}").as(state)
         else
           for
             txn <- IO.delay(newTxnId())
-            drafts = missing.map(_.toDraft(now))
+            drafts = plan.toSchedule.map(_.toDraft(now))
             _ <- IO.fromEither(
               scheduledScopeGrantErrors(drafts) ++
                 unhandledAppEventErrors(drafts, eventHandlerKeysByType) ++
@@ -4347,7 +4349,8 @@ object Runtime:
                     )
                   )
             )
-            events = missing.map(cron =>
+            cancellations = plan.toCancel.map(jobCancelledEvent(_, "app-cron-reconcile", txn, now))
+            events = cancellations ++ plan.toSchedule.map(cron =>
               enrich(
                 cron.toDraft(now),
                 txn,
@@ -4380,8 +4383,9 @@ object Runtime:
             _ <- writer.append(events)
             after = events.foldLeft(rows)(Projection.applyEvent(_, _, defs, registry))
             _ <- log(
-              s"app.crons reconciled scheduled=${missing.size} " +
-                s"keys=${missing.map(_.key).mkString(",")}"
+              s"app.crons reconciled scheduled=${plan.toSchedule.size} " +
+                s"cancelled=${plan.toCancel.size} " +
+                s"keys=${plan.toSchedule.map(_.key).mkString(",")}"
             )
           yield state.advance(after, events)
     yield result
@@ -4440,14 +4444,16 @@ object Runtime:
       dataMode = PersistedAsyncDataMode.BuiltInJob
     )
 
-  /** Build the `JobCancelled` disarming a temporal timer that is no longer desired. `JobCancelled`
-    * is `private[marcel]` — constructed here, never handed to app code as an `EventDraft`.
-    */
-  private def temporalCancelEvent(job: TrackedJob, txn: TxnId, now: Instant): Event =
+  private def jobCancelledEvent(
+      job: TrackedJob,
+      reason: String,
+      txn: TxnId,
+      now: Instant
+  ): Event =
     Event.JobCancelled(
       eventEnvelope = EventEnvelope(newEventId(), t = now, txn = txn, causation = None),
       trackedJobId = job.id,
-      reason = "temporal-reconcile",
+      reason = reason,
       cancelledAt = now
     )
 
@@ -4514,7 +4520,7 @@ object Runtime:
     for
       txn <- IO.delay(newTxnId())
       events = toSchedule.map(desired => temporalScheduleEvent(desired, txn, now)) ++
-        toCancel.map(job => temporalCancelEvent(job, txn, now))
+        toCancel.map(jobCancelledEvent(_, "temporal-reconcile", txn, now))
       _ <- IO.fromEither(
         WriteValidation
           .validateAll(

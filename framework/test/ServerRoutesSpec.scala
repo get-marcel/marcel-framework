@@ -3677,83 +3677,80 @@ class ServerRoutesSpec extends CatsEffectSuite:
       (opts, logPath) <- opts0
       _ <- seedMember(logPath, adminUser(actorRef))
       _ <- withAuthApp(opts.copy(adminJobsEnabled = true), cronSchema) { (app, secret, runtime) =>
+        def queueRun(runAt: Instant): IO[RefTo[TrackedJob]] =
+          runtime
+            .appendInternal(
+              List(envelope =>
+                Event.JobRequested(
+                  envelope,
+                  RefTo[TrackedJob](envelope.id.value),
+                  BuiltInJobTypes.CronExecution,
+                  CronExecution(Nil, 1.day.toMillis, None, "daily-report", 3).asJson,
+                  Nil,
+                  runAt,
+                  "daily-report",
+                  3,
+                  principal = JobPrincipal.unprivilegedSystem
+                )
+              ),
+              principal = JobPrincipal.unprivilegedSystem
+            )
+            .map(_.head.asInstanceOf[Event.JobRequested].trackedJobId)
+        def appendDrafts(drafts: EventDraft*): IO[Unit] =
+          runtime
+            .appendInternalWithDrafts(
+              builders = Nil,
+              drafts = drafts.toList,
+              principal = JobPrincipal.unprivilegedSystem
+            )
+            .void
+        val token = JwtCodec.sign(secret, actorRef, Instant.now(), 1.hour)
+        val fetchCron = app
+          .run(
+            Request[IO](Method.GET, uri"/__marcel/admin/jobs").withHeaders(
+              Header.Raw(org.typelevel.ci.CIString("Authorization"), s"Bearer $token")
+            )
+          )
+          .flatMap { response =>
+            assertEquals(response.status, Status.Ok)
+            response.as[Json].map(_.hcursor.downField("crons").downArray)
+          }
         for
           now <- IO.realTime.map(_.toMillis)
-          failedEvents <- runtime.appendInternal(
-            List(envelope =>
-              Event.JobRequested(
-                envelope,
-                RefTo[TrackedJob](envelope.id.value),
-                BuiltInJobTypes.CronExecution,
-                CronExecution(Nil, 1.day.toMillis, None, "daily-report", 3).asJson,
-                Nil,
-                Instant.ofEpochMilli(now + 10000L),
-                "daily-report",
-                3,
-                principal = JobPrincipal.unprivilegedSystem
-              )
+          failedId <- queueRun(Instant.ofEpochMilli(now + 10000L))
+          _ <- appendDrafts(
+            EventDraft.JobAttempted(
+              failedId,
+              1,
+              Some("test-worker"),
+              Instant.ofEpochMilli(now + 10000L),
+              Some(Instant.ofEpochMilli(now + 11000L))
             ),
-            principal = JobPrincipal.unprivilegedSystem
+            EventDraft.JobFailed(
+              failedId,
+              1,
+              "bad cron payload",
+              Instant.ofEpochMilli(now + 10001L),
+              None
+            )
           )
-          failedId = failedEvents.head.asInstanceOf[Event.JobRequested].trackedJobId
-          _ <- runtime.appendInternalWithDrafts(
-            builders = Nil,
-            drafts = List(
-              EventDraft.JobAttempted(
-                failedId,
-                1,
-                Some("test-worker"),
-                Instant.ofEpochMilli(now + 10000L),
-                Some(Instant.ofEpochMilli(now + 11000L))
-              ),
-              EventDraft.JobFailed(
-                failedId,
-                1,
-                "bad cron payload",
-                Instant.ofEpochMilli(now + 10001L),
-                None
-              )
-            ),
-            principal = JobPrincipal.unprivilegedSystem
+          cancelledId <- queueRun(Instant.ofEpochMilli(now + 60000L))
+          _ <- appendDrafts(
+            EventDraft.JobCancelled(cancelledId, "moved", Instant.ofEpochMilli(now + 10002L))
           )
-          _ <- runtime.appendInternal(
-            List(envelope =>
-              Event.JobRequested(
-                envelope,
-                RefTo[TrackedJob](envelope.id.value),
-                BuiltInJobTypes.CronExecution,
-                CronExecution(Nil, 1.day.toMillis, None, "daily-report", 3).asJson,
-                Nil,
-                Instant.ofEpochMilli(now + 60000L),
-                "daily-report",
-                3,
-                principal = JobPrincipal.unprivilegedSystem
-              )
-            ),
-            principal = JobPrincipal.unprivilegedSystem
-          )
-          token = JwtCodec.sign(
-            secret,
-            actorRef,
-            Instant.now(),
-            1.hour
-          )
-          req = Request[IO](Method.GET, uri"/__marcel/admin/jobs").withHeaders(
-            Header.Raw(org.typelevel.ci.CIString("Authorization"), s"Bearer $token")
-          )
-          resp <- app.run(req)
-          json <- resp.as[Json]
+          stopped <- fetchCron
+          queuedId <- queueRun(Instant.ofEpochMilli(now + 120000L))
+          rescheduled <- fetchCron
         yield
-          assertEquals(resp.status, Status.Ok)
-          val cron = json.hcursor.downField("crons").downArray
-          assertEquals(cron.downField("key").as[String].toOption, Some("daily-report"))
-          val activeJobId = cron.downField("activeJobId").as[String].toOption
-          assert(activeJobId.exists(_ != failedId.value))
-          assertEquals(cron.downField("status").as[String].toOption, Some("Queued"))
-          assertEquals(
-            cron.downField("lastExecution").downField("lastError").as[String].toOption,
-            Some("bad cron payload")
-          )
+          assertEquals(stopped.downField("status").as[String], Right("Cancelled"))
+          assertEquals(rescheduled.downField("key").as[String], Right("daily-report"))
+          assertEquals(rescheduled.downField("activeJobId").as[String], Right(queuedId.value))
+          assertEquals(rescheduled.downField("status").as[String], Right("Queued"))
+          List(stopped, rescheduled).foreach { cron =>
+            val lastExecution = cron.downField("lastExecution")
+            assertEquals(lastExecution.downField("jobId").as[String], Right(failedId.value))
+            assertEquals(lastExecution.downField("lastError").as[String], Right("bad cron payload"))
+          }
       }
     yield ()
   }

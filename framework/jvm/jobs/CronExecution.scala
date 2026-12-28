@@ -68,13 +68,14 @@ final class CronExecutionJobHandler(appCrons: List[AppCron])
   ): Either[JobError, List[EventDraft]] =
     val nextRemaining = job.remainingRuns.map(_ - 1)
     val shouldScheduleNext = nextRemaining.forall(_ > 0)
+    val intervalMs = declaredSchedules.get(job.groupKey).fold(job.intervalMs)(_.intervalMs)
     val nextDrafts =
       if shouldScheduleNext then
         List(
           EventDraft.CronScheduled(
             drafts = job.drafts,
-            firstRunAt = nextRunAt(job, ctx),
-            intervalMs = job.intervalMs,
+            firstRunAt = nextRunAt(job.groupKey, intervalMs, ctx),
+            intervalMs = intervalMs,
             remainingRuns = nextRemaining,
             groupKey = job.groupKey,
             priority = job.priority
@@ -84,12 +85,14 @@ final class CronExecutionJobHandler(appCrons: List[AppCron])
     Right(job.drafts ++ nextDrafts)
 
   // A queued job stores no schedule, so its run time may have drifted.
-  private def nextRunAt(job: CronExecution, ctx: JobCtx)(using db: TypedDb[Any]): Instant =
-    declaredSchedules.get(job.groupKey).filter(_.intervalMs == job.intervalMs) match
+  private def nextRunAt(groupKey: String, intervalMs: Long, ctx: JobCtx)(using
+      db: TypedDb[Any]
+  ): Instant =
+    declaredSchedules.get(groupKey) match
       case Some(schedule @ (AppCronSchedule.DailyAt(_, _) | AppCronSchedule.WeeklyOn(_, _, _))) =>
         schedule.nextRunAt(ctx.startedAt)
       case Some(AppCronSchedule.Every(_)) | None =>
-        CronExecution.nextRunAt(scheduledFor(ctx), job.intervalMs, ctx.startedAt)
+        CronExecution.nextRunAt(scheduledFor(ctx), intervalMs, ctx.startedAt)
 
   // An admin retry runs under a new job; its original holds the scheduled time.
   private def scheduledFor(ctx: JobCtx)(using db: TypedDb[Any]): Instant =

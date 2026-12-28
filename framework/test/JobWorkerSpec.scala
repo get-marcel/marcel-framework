@@ -4084,7 +4084,7 @@ class JobWorkerSpec extends CatsEffectSuite:
       }
     yield ()
 
-  test("only a declared wall-clock cron with its queued interval returns to its declared time"):
+  test("a due cron fires once and its successor follows the declared schedule"):
     val queuedAt = Instant.parse("2026-05-18T14:00:00Z")
     val startedAt = Instant.parse("2026-05-18T15:00:00Z")
     val day = 1.day.toMillis
@@ -4108,7 +4108,7 @@ class JobWorkerSpec extends CatsEffectSuite:
     )
     for
       base <- freshOpts
-      clock = new MovableClock(Instant.parse("2026-05-18T10:00:00Z"))
+      clock = new MovableClock(startedAt)
       undeclared = base.copy(
         commandPorts = CommandPortRegistry(ClockPorts(clock)),
         handlers = Nil,
@@ -4136,7 +4136,6 @@ class JobWorkerSpec extends CatsEffectSuite:
           Runtime.handDrivenWorkers(runtime, declared, IO(clock.currentInstant)).everyJob
         for
           atBoot <- runtime.state
-          _ <- IO(clock.moveTo(startedAt))
           _ <- worker.tick.replicateA_(queuedIntervals.size)
           afterRun <- runtime.state
         yield
@@ -4154,13 +4153,75 @@ class JobWorkerSpec extends CatsEffectSuite:
               "daily" -> List(Instant.parse("2026-05-19T12:00:00Z")),
               "weekly" -> List(Instant.parse("2026-05-25T12:00:00Z")),
               "every" -> List(Instant.parse("2026-05-19T14:00:00Z")),
-              "weekly-made-daily" -> List(Instant.parse("2026-05-25T14:00:00Z")),
-              "daily-made-hourly" -> List(Instant.parse("2026-05-19T14:00:00Z")),
+              "weekly-made-daily" -> List(Instant.parse("2026-05-19T12:00:00Z")),
+              "daily-made-hourly" -> List(Instant.parse("2026-05-18T16:00:00Z")),
               "undeclared" -> List(Instant.parse("2026-05-19T14:00:00Z"))
             )
           )
       }
     yield ()
+
+  test("a redeploy moves a queued AppCron to its new schedule and keeps the unchanged ones"):
+    val scope = AsyncWriteScope(entities = Set(EntityName("generatedReport")))
+    def report(key: String): EventDraft =
+      EventDraft.createEntity[GeneratedReport](NewGeneratedReport(reportId = key)).draft
+    val before = List(
+      AppCron.dailyAt(9, 0, key = "moved", remainingRuns = Some(5), systemWriteScope = scope)(
+        report("moved")
+      ),
+      AppCron.dailyAt(9, 0, key = "same", systemWriteScope = scope)(report("same")),
+      AppCron.every(1.day, key = "faster", systemWriteScope = scope)(report("faster")),
+      AppCron.every(2.hours, key = "same-interval", systemWriteScope = scope)(
+        report("same-interval")
+      ),
+      AppCron.weeklyOn(DayOfWeek.MONDAY, 9, 0, key = "moved-weekly", systemWriteScope = scope)(
+        report("moved-weekly")
+      ),
+      AppCron.weeklyOn(DayOfWeek.MONDAY, 9, 0, key = "same-weekly", systemWriteScope = scope)(
+        report("same-weekly")
+      )
+    )
+    val after = List(
+      AppCron.dailyAt(13, 30, key = "moved", remainingRuns = Some(5), systemWriteScope = scope)(
+        report("moved")
+      ),
+      before(1),
+      AppCron.every(1.hour, key = "faster", systemWriteScope = scope)(report("faster")),
+      before(3),
+      AppCron.weeklyOn(DayOfWeek.TUESDAY, 9, 0, key = "moved-weekly", systemWriteScope = scope)(
+        report("moved-weekly")
+      ),
+      before(5)
+    )
+    for
+      base <- freshOpts
+      clock = new MovableClock(Instant.parse("2026-05-18T10:00:00Z"))
+      original = base.copy(
+        commandPorts = CommandPortRegistry(ClockPorts(clock)),
+        handlers = Nil,
+        queries = Nil,
+        webhooks = Nil,
+        startJobWorker = false,
+        crons = before
+      )
+      _ <- Runtime.create(original).use_
+      _ <- IO(clock.moveTo(Instant.parse("2026-05-18T11:00:00Z")))
+      expected = Map(
+        "moved" -> List(Instant.parse("2026-05-18T16:30:00Z")),
+        "same" -> List(Instant.parse("2026-05-18T12:00:00Z")),
+        "faster" -> List(Instant.parse("2026-05-18T12:00:00Z")),
+        "same-interval" -> List(Instant.parse("2026-05-18T12:00:00Z")),
+        "moved-weekly" -> List(Instant.parse("2026-05-19T12:00:00Z")),
+        "same-weekly" -> List(Instant.parse("2026-05-18T12:00:00Z"))
+      )
+      redeployed <- Runtime.create(original.copy(crons = after)).use(_.state)
+      _ <- IO(clock.moveTo(Instant.parse("2026-05-18T11:30:00Z")))
+      rebooted <- Runtime.create(original.copy(crons = after)).use(_.state)
+    yield
+      assertEquals(queuedRunTimesByKey(redeployed), expected)
+      assertEquals(jobs(redeployed).count(_.status.isInstanceOf[JobStatus.Cancelled]), 3)
+      assertEquals(jobs(rebooted).size, jobs(redeployed).size)
+      assertEquals(queuedRunTimesByKey(rebooted), expected)
 
   test("the next cron run is the first declared occurrence after the start"):
     val scheduledFor = Instant.parse("2026-05-18T12:00:00Z")
