@@ -1,7 +1,6 @@
 package marcel.read
 
 import marcel.core.*
-import marcel.values.DateTimeInterval
 import marcel.write.{EntityTimestamps, ReverseRefIndex}
 
 import io.circe.{Decoder, Json}
@@ -103,38 +102,20 @@ private[marcel] object EntityRows:
       case indexed: IndexedRows => indexed.sharing(key)(visitAll)
       case _ => visitAll
 
-  /** Every group with a row. It throws when the group of a row cannot be told. */
-  def groups(rows: Map[Ref, EntityInstance], grouping: RowGrouping[?]): Set[Json] = rows match
-    case indexed: IndexedRows if indexed.isGrouped(grouping) => indexed.groups(grouping)
-    case _ => rows.valuesIterator.flatMap(grouping.placeOf(_)).map(_.group).toSet
+  def grouped[A](rows: Map[Ref, EntityInstance], grouping: RowGrouping[A]): GroupedRows[A] =
+    val indexed = rows match
+      case indexed: IndexedRows => indexed.grouped(grouping)
+      case _ => None
+    indexed.getOrElse(VisitedGroups(rows, grouping))
 
-  /** `group` as its first row writes it, where an index holds one form of all equal values. */
-  def spelling(rows: Map[Ref, EntityInstance], grouping: RowGrouping[?], group: Json): Json =
-    rows match
-      case indexed: IndexedRows if indexed.isGrouped(grouping) =>
-        indexed.spelling(grouping, group).getOrElse(group)
-      case _ => group
-
-  /** The sum of the [[RowGrouping.contributions]] to each of `groups`. */
-  def totals(
+  private final class VisitedGroups[A](
       rows: Map[Ref, EntityInstance],
-      grouping: RowGrouping.Measured,
-      groups: Set[Json]
-  ): Map[Json, Try[Long]] = rows match
-    case indexed: IndexedRows if indexed.isGrouped(grouping) => indexed.totals(grouping, groups)
-    case _ =>
-      grouping
-        .contributions(rows.valuesIterator, groups)
-        .map((group, measures) => group -> measures.map(_.sum))
+      grouping: RowGrouping[A]
+  ) extends GroupedRows[A]:
+    def groups: Set[Json] = rows.valuesIterator.flatMap(grouping.membershipOf(_)).map(_.group).toSet
 
-  /** The [[RowGrouping.contributions]] to each of `groups`. */
-  def periods(
-      rows: Map[Ref, EntityInstance],
-      grouping: RowGrouping.Timed,
-      groups: Set[Json]
-  ): Map[Json, Try[List[DateTimeInterval]]] = rows match
-    case indexed: IndexedRows if indexed.isGrouped(grouping) => indexed.periods(grouping, groups)
-    case _ => grouping.contributions(rows.valuesIterator, groups)
+    def contributions(groups: Set[Json]): Map[Json, Try[List[A]]] =
+      grouping.contributions(rows.valuesIterator, groups)
 
   private def decodeSorted[A](
       definition: EntityDef[A],

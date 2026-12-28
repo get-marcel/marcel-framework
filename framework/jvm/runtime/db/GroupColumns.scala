@@ -16,19 +16,19 @@ private[marcel] sealed trait GroupColumns[A]:
   final val group: String = s"_group_$index"
 
   /** 1 for a row that the table could not take its group or contribution from, else NULL. */
-  final val failed: String = s"_failed_$index"
+  final val failedMark: String = s"_failed_$index"
 
   val contribution: List[String]
   protected def integersOf(contribution: A): List[Long]
 
-  final def covered: List[String] = group :: contribution
-  final def all: List[String] = covered :+ failed
+  final def indexedColumns: List[String] = group :: contribution
+  final def columns: List[String] = indexedColumns :+ failedMark
 
-  /** One value per column, in the order of `all`. */
+  /** One value per column, in the order of `columns`. */
   final def valuesOf(instance: EntityInstance): List[Option[StoredScalar]] =
-    val place = Try(grouping.placeOf(instance))
-    val integers = Try(place.get.flatMap(_.contribution.get).map(integersOf))
-    val groupText = place.toOption.flatten.map(place => EntityTable.groupText(place.group))
+    val membership = Try(grouping.membershipOf(instance))
+    val integers = Try(membership.get.flatMap(_.contribution.get).map(integersOf))
+    val groupText = membership.toOption.flatten.map(member => EntityTable.groupText(member.group))
     val contributed = integers.toOption.flatten match
       case Some(integers) => integers.map(integer => Some(StoredScalar.Integer(integer)))
       case None => contribution.map(_ => None)

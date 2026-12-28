@@ -1,11 +1,8 @@
 package marcel.read
 
 import marcel.core.{EntityDef, EntityInstance, EntityRecord, Ref, UniqueKey}
-import marcel.values.DateTimeInterval
 
 import io.circe.Json
-
-import scala.util.Try
 
 /** The rows of one entity, when they can find some of them without visiting them all. Only
   * [[EntityRows]] looks for this type.
@@ -38,20 +35,5 @@ private[marcel] trait IndexedRows extends Map[Ref, EntityInstance]:
       decode: => List[EntityRecord[A]]
   ): List[EntityRecord[A]]
 
-  /** Whether the rows are indexed by the groups of `grouping`, as the methods below need. */
-  def isGrouped(grouping: RowGrouping[?]): Boolean
-
-  /** Every group with a row. It throws when the group of a row cannot be told. */
-  def groups(grouping: RowGrouping[?]): Set[Json]
-
-  /** `group` as its first row writes it. */
-  def spelling(grouping: RowGrouping[?], group: Json): Option[Json]
-
-  /** The sum of the [[RowGrouping.contributions]] to each of `groups`. */
-  def totals(grouping: RowGrouping.Measured, groups: Set[Json]): Map[Json, Try[Long]]
-
-  /** The [[RowGrouping.contributions]] to each of `groups`. */
-  def periods(
-      grouping: RowGrouping.Timed,
-      groups: Set[Json]
-  ): Map[Json, Try[List[DateTimeInterval]]]
+  /** The groups of these rows, when an index holds them. */
+  def grouped[A](grouping: RowGrouping[A]): Option[GroupedRows[A]]

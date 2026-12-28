@@ -14,7 +14,7 @@ import java.util.Locale
   * field's column holds the encoded form of the decoded value: a stored `"09:00"` that reads as a
   * `LocalTime` is `"09:00:00"`, an absent field is NULL and a Boolean is 1 or 0. A `FieldDef.Json`
   * field holds its JSON as the log has it. A row that does not decode is marked, and only its
-  * references and unique keys can be looked up. Each of `groupings` adds its [[GroupColumns]].
+  * references and unique keys can be looked up.
   */
 private[marcel] final class EntityTable(definition: EntityDef[?], groupings: List[RowGrouping[?]]):
   import EntityTable.*
@@ -36,7 +36,7 @@ private[marcel] final class EntityTable(definition: EntityDef[?], groupings: Lis
 
   val columns: List[String] =
     (if declaresRef then Nil else List(refColumn)) ++ fields.map(_._1) ++
-      uniqueColumns.map(_._2) ++ groupColumns.flatMap(_.all) ++ List(
+      uniqueColumns.map(_._2) ++ groupColumns.flatMap(_.columns) ++ List(
         UndecodedColumn,
         InstanceColumn
       )
@@ -53,26 +53,9 @@ private[marcel] final class EntityTable(definition: EntityDef[?], groupings: Lis
       .collectFirst { case (`key`, column) => column }
       .getOrElse(throw IllegalArgumentException(s"${entity.value} declares no $key"))
 
-  def isGrouped(grouping: RowGrouping[?]): Boolean = groupColumns.exists(_.grouping eq grouping)
-
-  def columnsOf(grouping: RowGrouping[?]): GroupColumns[?] = grouping match
-    case measured: RowGrouping.Measured => columnsOf(measured)
-    case timed: RowGrouping.Timed => columnsOf(timed)
-
-  def columnsOf(grouping: RowGrouping.Measured): GroupColumns.Measured = known(
-    groupColumns.collectFirst {
-      case columns: GroupColumns.Measured if columns.grouping eq grouping => columns
-    }
-  )
-
-  def columnsOf(grouping: RowGrouping.Timed): GroupColumns.Timed = known(
-    groupColumns.collectFirst {
-      case columns: GroupColumns.Timed if columns.grouping eq grouping => columns
-    }
-  )
-
-  private def known[C](columns: Option[C]): C =
-    columns.getOrElse(throw IllegalArgumentException(s"$name was made without a grouping"))
+  def columnsOf[A](grouping: RowGrouping[A]): Option[GroupColumns[A]] =
+    // The grouping in the columns fixes the type of their contribution.
+    groupColumns.find(_.grouping eq grouping).map(_.asInstanceOf[GroupColumns[A]])
 
   def decodes(instance: EntityInstance): Boolean = encodedInstance(definition, instance).isRight
 
@@ -115,7 +98,9 @@ private[marcel] final class EntityTable(definition: EntityDef[?], groupings: Lis
 
   val createTable: String =
     val columnTypes = fields.toMap.view.mapValues(columnType).toMap ++
-      (UndecodedColumn :: groupColumns.flatMap(columns => columns.contribution :+ columns.failed))
+      (UndecodedColumn :: groupColumns.flatMap(columns =>
+        columns.contribution :+ columns.failedMark
+      ))
         .map(_ -> "INTEGER")
     columns
       .map { column =>
@@ -141,8 +126,8 @@ private[marcel] final class EntityTable(definition: EntityDef[?], groupings: Lis
         s"CREATE INDEX IF NOT EXISTS $index ON ${quoted(name)} (${key.map(quoted).mkString(", ")})"
       } ++ groupColumns.map(columns =>
       s"CREATE INDEX IF NOT EXISTS ${quoted(s"$name.${columns.group}")} ON ${quoted(name)} " +
-        s"(${columns.covered.map(quoted).mkString(", ")})"
-    ) ++ (UndecodedColumn :: groupColumns.map(_.failed)).map(mark =>
+        s"(${(columns.indexedColumns :+ refColumn).map(quoted).mkString(", ")})"
+    ) ++ (UndecodedColumn :: groupColumns.map(_.failedMark)).map(mark =>
       s"CREATE INDEX IF NOT EXISTS ${quoted(s"$name.$mark")} ON ${quoted(name)} " +
         s"($mark) WHERE $mark = 1"
     )
@@ -174,7 +159,7 @@ private[marcel] object EntityTable:
 
   def groupText(group: Json): String = uniqueValue(List(group))
 
-  /** The group that [[groupText]] wrote as `text`. */
+  /** The group that [[groupText]] wrote as `text`, with its numbers in plain form. */
   def groupOf(text: String): Json =
     decode[List[Json]](text) match
       case Right(List(group)) => group

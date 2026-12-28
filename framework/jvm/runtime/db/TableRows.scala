@@ -1,7 +1,7 @@
 package marcel.runtime.db
 
 import marcel.core.*
-import marcel.read.{IndexedRows, RowCondition, RowGrouping}
+import marcel.read.{GroupedRows, IndexedRows, RowCondition, RowGrouping}
 import marcel.values.DateTimeInterval
 
 import io.circe.Json
@@ -129,72 +129,71 @@ private[marcel] final class TableRows private (
     inTable((snapshot, changes) => Option.when(changes.isEmpty)(snapshot.sharing(key)))
       .getOrElse(visitAll)
 
-  def isGrouped(grouping: RowGrouping[?]): Boolean = source.table.isGrouped(grouping)
-
-  def groups(grouping: RowGrouping[?]): Set[Json] =
-    val (sizes, replaced, rows) = inTable { (snapshot, changes) =>
-      val rows = rowsToPlace(snapshot, changes, grouping, Set.empty)
-      (snapshot.groupSizes(grouping), snapshot.groupsOf(grouping, rows.map(_._1)), rows)
-    }
-    val left = replaced.groupMapReduce(identity)(_ => 1)(_ + _)
-    val stored = sizes.collect {
-      case (group, size) if size > left.getOrElse(group, 0) => EntityTable.groupOf(group)
-    }
-    stored.toSet ++ rows.flatMap(_._2).flatMap(grouping.placeOf(_)).map(_.group)
-
-  def spelling(grouping: RowGrouping[?], group: Json): Option[Json] =
-    val (stored, changes) = inTable((snapshot, changes) =>
-      (snapshot.rowsIn(grouping, EntityTable.groupText(group), changes.size + 1), changes)
-    )
-    val changed = changes.toList.collect { case (ref, Some(row)) => ref -> row }
-    (stored.filterNot((ref, _) => changes.contains(ref)) ++ changed)
-      .sortBy(_._1)(using refOrder)
-      .iterator
-      .flatMap((_, row) => grouping.placeOf(row))
-      .map(_.group)
-      .find(_ == group)
-
-  def totals(grouping: RowGrouping.Measured, groups: Set[Json]): Map[Json, Try[Long]] =
-    val texts = groups.map(EntityTable.groupText)
-    val (stored, replaced, rows) = inTable { (snapshot, changes) =>
-      val rows = rowsToPlace(snapshot, changes, grouping, texts)
-      (snapshot.totals(grouping, texts), snapshot.measuresOf(grouping, rows.map(_._1)), rows)
-    }
-    val left = replaced.groupMapReduce(_._1)(_._2)(_ + _)
-    grouping.contributions(rows.iterator.flatMap(_._2), groups).map { (group, measures) =>
-      val text = EntityTable.groupText(group)
-      val kept = stored.getOrElse(text, 0L) - left.getOrElse(text, 0L)
-      group -> measures.map(kept + _.sum)
+  def grouped[A](grouping: RowGrouping[A]): Option[GroupedRows[A]] =
+    source.table.columnsOf(grouping).map[GroupedRows[A]] {
+      case measured: GroupColumns.Measured => MeasuredGroups(measured)
+      case timed: GroupColumns.Timed => TimedGroups(timed)
     }
 
-  def periods(
-      grouping: RowGrouping.Timed,
-      groups: Set[Json]
-  ): Map[Json, Try[List[DateTimeInterval]]] =
-    val texts = groups.map(EntityTable.groupText)
-    val (stored, rows) = inTable((snapshot, changes) =>
-      (snapshot.periods(grouping, texts), rowsToPlace(snapshot, changes, grouping, texts))
-    )
-    val replaced = rows.map(_._1).toSet
-    val kept = stored
-      .collect { case (group, (ref, period)) if !replaced(ref) => group -> period }
-      .groupMap(_._1)(_._2)
-    grouping.contributions(rows.iterator.flatMap(_._2), groups).map { (group, periods) =>
-      group -> periods.map(kept.getOrElse(EntityTable.groupText(group), Nil) ++ _)
-    }
+  private abstract class TableGroups[A](columns: GroupColumns[A]) extends GroupedRows[A]:
+    protected val grouping: RowGrouping[A] = columns.grouping
 
-  // Place them outside the read: a failure inside it counts as a broken table.
-  private def rowsToPlace(
-      snapshot: EntityTableReader.Snapshot,
-      changes: Changes,
-      grouping: RowGrouping[?],
-      groups: Set[String]
-  ): List[(Ref, Option[EntityInstance])] =
-    val unplaced = snapshot.unplaced(grouping).collect {
-      case (ref, group) if !changes.contains(ref) && group.forall(groups) =>
-        ref -> snapshot.find(ref)
-    }
-    (unplaced ++ changes).sortBy(_._1)(using refOrder)
+    def groups: Set[Json] =
+      val (stored, recomputed) = inTable { (snapshot, changes) =>
+        val recomputed = rowsToRecompute(snapshot, changes, Set.empty)
+        (snapshot.firstRefs(columns, recomputed.map(_._1)), recomputed)
+      }
+      stored.map(asWritten(_, _)).toSet ++
+        recomputed.flatMap(_._2).flatMap(grouping.membershipOf(_)).map(_.group)
+
+    // The table keeps one form of equal numbers and objects, and any text as it is.
+    private def asWritten(stored: String, member: Ref): Json =
+      val group = EntityTable.groupOf(stored)
+      if group.isString then group
+      else get(member).flatMap(grouping.membershipOf(_)).fold(group)(_.group)
+
+    // Recompute them outside the read: a failure inside counts as a broken table.
+    protected final def rowsToRecompute(
+        snapshot: EntityTableReader.Snapshot,
+        changes: Changes,
+        groups: Set[String]
+    ): List[(Ref, Option[EntityInstance])] =
+      val failed = snapshot.failedRows(columns).collect {
+        case (ref, group) if !changes.contains(ref) && group.forall(groups) =>
+          ref -> snapshot.find(ref)
+      }
+      (failed ++ changes).sortBy(_._1)(using refOrder)
+
+  private final class MeasuredGroups(columns: GroupColumns.Measured)
+      extends TableGroups[Long](columns):
+    def contributions(groups: Set[Json]): Map[Json, Try[List[Long]]] =
+      val texts = groups.map(EntityTable.groupText)
+      val (totals, replacedMeasures, recomputed) = inTable { (snapshot, changes) =>
+        val recomputed = rowsToRecompute(snapshot, changes, texts)
+        val replacedMeasures = snapshot.measuresOf(columns, recomputed.map(_._1))
+        (snapshot.totals(columns, texts), replacedMeasures, recomputed)
+      }
+      val replacedTotals = replacedMeasures.groupMapReduce(_._1)(_._2)(_ + _)
+      grouping.contributions(recomputed.iterator.flatMap(_._2), groups).map { (group, measures) =>
+        val text = EntityTable.groupText(group)
+        val kept = totals.getOrElse(text, 0L) - replacedTotals.getOrElse(text, 0L)
+        group -> measures.map(kept :: _)
+      }
+
+  private final class TimedGroups(columns: GroupColumns.Timed)
+      extends TableGroups[DateTimeInterval](columns):
+    def contributions(groups: Set[Json]): Map[Json, Try[List[DateTimeInterval]]] =
+      val texts = groups.map(EntityTable.groupText)
+      val (stored, recomputed) = inTable((snapshot, changes) =>
+        (snapshot.periods(columns, texts), rowsToRecompute(snapshot, changes, texts))
+      )
+      val replacedRefs = recomputed.map(_._1).toSet
+      val kept = stored
+        .collect { case (group, (ref, period)) if !replacedRefs(ref) => group -> period }
+        .groupMap(_._1)(_._2)
+      grouping.contributions(recomputed.iterator.flatMap(_._2), groups).map { (group, periods) =>
+        group -> periods.map(kept.getOrElse(EntityTable.groupText(group), Nil) ++ _)
+      }
 
   private def selected(select: EntityTableReader.Snapshot => List[(Ref, EntityInstance)])(
       isChangedRowSelected: EntityInstance => Boolean

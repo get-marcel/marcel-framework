@@ -102,7 +102,6 @@ class InvariantTablesSpec extends CatsEffectSuite:
   private def rowsOf(events: Event*): RawDb =
     events.foldLeft(Map.empty: RawDb)(Projection.applyEvent(_, _, byName))
 
-  /** What a write of `batch` on top of `rows` comes to. */
   private def assertWrite(invariant: InvariantEntry[?], rows: RawDb)(batch: Event*)(
       expected: Either[(String, Option[String]), Unit]
   )(using munit.Location): IO[Unit] =
@@ -116,8 +115,6 @@ class InvariantTablesSpec extends CatsEffectSuite:
   )(using munit.Location): IO[Unit] =
     val invariants = Invariants.unsafe(invariant)
     assertOutcome(rows, invariants, expected)(Invariants.validateState(invariants, _))
-
-  // A grouping that throws
 
   private val morning = booking("morning", roomA, 0, 10)
   private val evening = booking("evening", roomA, 20, 30)
@@ -173,6 +170,15 @@ class InvariantTablesSpec extends CatsEffectSuite:
     assertWrite(count, rows)(deleted(roomB))(accepted) *>
       assertBoot(count, rowsOf(created(roomA), created(backwards)))(accepted)
 
+  test("a group key that throws refuses a boot that has no live parent"):
+    val keyed = Invariant
+      .count[Booking](row =>
+        if row.end < row.start then throw IllegalArgumentException("backwards") else row.roomId
+      )
+      .atLeast(2)
+    assertBoot(keyed, rowsOf(created(backwards)))(threw("IllegalArgumentException: backwards")) *>
+      assertBoot(keyed, rowsOf(created(morning)))(accepted)
+
   test("a group key that throws fails every check of its invariant"):
     val keyed = Invariant
       .count[Booking](row =>
@@ -186,8 +192,6 @@ class InvariantTablesSpec extends CatsEffectSuite:
       assertWrite(keyed, rows)(created(roomA))(accepted) *>
       assertBoot(keyed, rows)(noKey) *>
       assertBoot(keyed, rowsOf(created(morning)))(accepted)
-
-  // What an invariant accepts and refuses
 
   test("a count and a sum go by the rows that the batch leaves"):
     val count =
@@ -263,6 +267,21 @@ class InvariantTablesSpec extends CatsEffectSuite:
         tooSmall
       )
 
+  test("a dynamic bound of a value group receives the key as a row writes it"):
+    def limited(written: String) = Invariant
+      .count[Booking](_.floor)
+      .atMost((floor, _) => if floor.toString == written then 1L else 5L)
+      .dependsOnAll[Room]
+    def onFloor(id: String, floor: String) =
+      created(booking(id, roomA, 0, 10).copy(floor = BigDecimal(floor)))
+    List("1.50", "100", "-20.0").foldLeft(IO.unit) { (done, floor) =>
+      val rows = rowsOf(created(roomA), onFloor("one", floor), onFloor("two", floor))
+      val tooMany = refused(s"entity=booking key=$floor kind=count measured=2 limit=1")
+      done *>
+        assertBoot(limited(floor), rows)(tooMany) *>
+        assertWrite(limited(floor), rows)(updated(roomA, "seats" -> 1.asJson))(tooMany)
+    }
+
   test("dependsOnAll checks every group, and names it as its rows write it"):
     def onFloor(id: String, floor: String) =
       booking(id, roomA, 0, 10).copy(floor = BigDecimal(floor), spot = Spot("z", 1))
@@ -285,8 +304,6 @@ class InvariantTablesSpec extends CatsEffectSuite:
     ) *>
       assertWrite(bySpot, pair("1"))(shrunk)(over("""{"row":"z","column":1}""")) *>
       assertWrite(byFloor, pair("100"))(updated(roomA, "seats" -> 3.asJson))(accepted)
-
-  // At the runtime
 
   private def options(
       log: Path,
