@@ -101,8 +101,13 @@ The first deploy creates a Fly app and a Tigris bucket, which Fly bills you for,
 writes `fly.toml` in the app's folder. Commit that file. After that, `marcel deploy`
 updates the app. The name must be free in all of Fly.
 
-`--admin` creates the first administrator. When the app has email sign-in, it prints a
-password once, which only a new account uses. An invite-only app lets nobody in until it
+`--admin` creates the first administrator. When the app has email sign-in, the deploy ends
+with a link where you choose that account's password. The link works once, for an hour,
+and until the account has a password the same command gives another. Whoever opens the link
+first gets the account, so make that deploy from your own terminal, not from CI, whose log
+others may read. An app without sign-in needs no administrator.
+
+An invite-only app lets nobody in until it
 has an administrator, and any later deploy can add the first one. In an app with open
 sign-up, run it before you sign up: it can refuse an email that is already registered.
 The first deploy also takes `--org` and `--region`, which is `iad` by default and must be
@@ -155,9 +160,9 @@ Your computer builds the app and sends the result, without the source code. The 
 deploy reserves the name and writes `marcel-cloud.json` in the app's folder. Commit that
 file: after that, `marcel deploy` updates the app.
 
-Your account becomes the app's first administrator. The first deploy shows a password
-once, and says at the end whether the app uses it. The app's machine sleeps when nobody
-uses it, as on your own Fly account.
+Your account becomes the app's first administrator. As on your own Fly account, the deploy
+ends with a link where you choose the password for the app, and an app without sign-in shows
+none. The app's machine also sleeps when nobody uses it.
 
 ### Sign in to Marcel Cloud
 

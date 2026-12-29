@@ -115,7 +115,7 @@ final class MarcelFirstPasswordEmailHandler(settings: PasswordResetSettings)
       ctx: EffectCtx
   ): Either[FrameworkEmailError, FrameworkEmailMessage] =
     settings match
-      case PasswordResetSettings.Unavailable =>
+      case PasswordResetSettings.WithoutEmail(_, _) | PasswordResetSettings.Unavailable =>
         Left(FrameworkEmailError.PasswordResetUnavailable)
       case PasswordResetSettings.Available(key, publicUrl) =>
         val proofExpiresAt = req.expiresAt.truncatedTo(ChronoUnit.SECONDS)

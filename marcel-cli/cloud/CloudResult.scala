@@ -20,11 +20,11 @@ enum CloudResult:
   case TokenRevoked(id: CloudTokenId)
   case AppPrepared(app: CloudAppSlug)
 
-  /** `wasPasswordShown` says that the person saw a password whose use was not yet known. */
   case AppPublished(
       url: String,
+      account: CloudAccount,
       administrator: Option[AdministratorOutcome],
-      wasPasswordShown: Boolean
+      administratorLink: Option[AdministratorLink]
   )
 
   /** The text for standard output. A new token is alone there, so that a script can read it. */
@@ -41,7 +41,7 @@ enum CloudResult:
     case Tokens(tokens, apps) => tokens.map(CloudResult.line(_, apps)).mkString("\n")
     case TokenRevoked(id) => s"Token ${id.value} no longer works."
     case AppPrepared(app) => s"Marcel Cloud is ready for ${app.value}."
-    case AppPublished(url, _, _) => s"Running at $url"
+    case AppPublished(url, _, _, _) => s"Running at $url"
 
   /** Advice for the person, for standard error. */
   def notices: List[String] = this match
@@ -65,20 +65,24 @@ enum CloudResult:
     case SignedOut(Revocation.Confirmed) | Identity(_, _) | Tokens(_, _) | TokenRevoked(_) |
         AppPrepared(_) =>
       Nil
-    case AppPublished(_, Some(AdministratorOutcome.Created), _) =>
-      List("Your account is the app's first administrator, with the password shown above.")
-    case AppPublished(_, Some(AdministratorOutcome.CreatedWithoutPassword), _) =>
+    case AppPublished(_, account, Some(AdministratorOutcome.AwaitingPassword), Some(link)) =>
       List(
-        "Your account is the app's first administrator. The app has no email sign-in, so the " +
-          "password shown above opens nothing."
+        s"""Create your administrator account, ${account.email}, by choosing its password:
+           |
+           |    ${link.value}
+           |
+           |The link works once, for an hour. If it expires, deploy again to get another.""".stripMargin
       )
-    case AppPublished(_, None, wasPasswordShown) =>
-      Option
-        .when(wasPasswordShown)(
-          "This deploy created no administrator, so the password shown above opens nothing. " +
-            "One that an earlier deploy showed may still work."
-        )
-        .toList
+    case AppPublished(_, account, Some(AdministratorOutcome.AwaitingPassword), None) =>
+      List(
+        s"The app's administrator, ${account.email}, has no password yet. Deploy again to get a " +
+          "link to choose one."
+      )
+    case AppPublished(_, account, Some(AdministratorOutcome.CreatedWithoutPassword), _) =>
+      List(
+        s"Your account is the app's first administrator. Sign in to the app as ${account.email}."
+      )
+    case AppPublished(_, _, None, _) => Nil
 
 object CloudResult:
   private val Minute = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm 'UTC'")

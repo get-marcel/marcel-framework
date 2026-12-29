@@ -25,7 +25,15 @@ import java.time.{Duration, Instant}
 
 enum PasswordResetSettings:
   case Available(key: PasswordResetProofKey, publicUrl: AppPublicUrl)
+
+  /** Links work, but only an operator can hand one over. */
+  case WithoutEmail(key: PasswordResetProofKey, publicUrl: AppPublicUrl)
   case Unavailable
+
+  private[auth] def linkKey: Either[ResetLinkError, PasswordResetProofKey] = this match
+    case Available(key, _) => Right(key)
+    case WithoutEmail(key, _) => Right(key)
+    case Unavailable => Left(ResetLinkError.Invalid)
 
   private[auth] def emailDraft(
       userId: RefTo[User],
@@ -44,7 +52,7 @@ enum PasswordResetSettings:
           )
         )
       )
-    case Unavailable => None
+    case WithoutEmail(_, _) | Unavailable => None
 
   private[auth] def firstPasswordEmailDraft(
       userId: RefTo[User],
@@ -57,7 +65,7 @@ enum PasswordResetSettings:
           MarcelFirstPasswordEmailRequested(email, userId, expiresAt)
         )
       )
-    case Unavailable => None
+    case WithoutEmail(_, _) | Unavailable => None
 
 object PasswordResetSettings:
   val LinkLifetime: Duration = Duration.ofHours(1)
@@ -67,8 +75,11 @@ object PasswordResetSettings:
   ): PasswordResetSettings =
     PasswordResetProofKey
       .derive(options.authConfig.secret)
-      .filter(_ => options.frameworkEffects.isPlatformEmailAvailable)
-      .fold(Unavailable)(key => Available(key, options.appPublicUrl))
+      .fold(Unavailable)(key =>
+        if options.frameworkEffects.isPlatformEmailAvailable then
+          Available(key, options.appPublicUrl)
+        else WithoutEmail(key, options.appPublicUrl)
+      )
 
 object PasswordResetLink:
   private val PagePath = "auth/reset-password"
@@ -159,7 +170,7 @@ final class RequestPasswordResetHandler(settings: PasswordResetSettings)
       db: TypedDb[Any]
   ): Either[OperationError, List[EventDraft]] =
     settings match
-      case PasswordResetSettings.Unavailable =>
+      case PasswordResetSettings.WithoutEmail(_, _) | PasswordResetSettings.Unavailable =>
         Left(
           OperationError.Form(
             RequestPasswordResetCommand.UnavailableCode,
@@ -194,23 +205,19 @@ final class ResetPasswordHandler(settings: PasswordResetSettings)
     extends CommandHandler[Any, Any, Any, ResetPasswordCommand, Unit](ResetPasswordCommand),
       SystemHandlerMarker:
 
-  private def linkKey: Either[ResetLinkError, PasswordResetProofKey] = settings match
-    case PasswordResetSettings.Available(key, _) => Right(key)
-    case PasswordResetSettings.Unavailable => Left(ResetLinkError.Invalid)
-
   override def validate(
       args: ResetPasswordCommand,
       db: TypedDb[Any],
       clock: Clock
   ): List[OperationError] =
-    linkKey
+    settings.linkKey
       .flatMap(key => ResettableAccounts.resolveLink(args.token, clock.now_!(), key)(using db))
       .fold(linkError => List(ResetLinkRejection.error(linkError)), _ => Nil)
 
   def handle(args: ResetPasswordCommand, proof: Unit, ports: Any)(using
       db: TypedDb[Any]
   ): Either[OperationError, List[EventDraft]] =
-    linkKey
+    settings.linkKey
       .flatMap(PasswordResetToken.authenticate(args.token, _))
       .left
       .map(ResetLinkRejection.error)

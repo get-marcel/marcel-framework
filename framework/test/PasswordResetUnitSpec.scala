@@ -79,14 +79,14 @@ class PasswordResetUnitSpec extends CatsEffectSuite:
     settingsOf() match
       case PasswordResetSettings.Available(_, settingsUrl) =>
         assertEquals(settingsUrl, publicUrl("https://app.example.com"))
-      case PasswordResetSettings.Unavailable => fail("expected Available")
+      case other => fail(s"expected Available, got $other")
 
-  test("settings are unavailable without a secret or platform email"):
+  test("settings are unavailable without a secret, and only link without platform email"):
     assertEquals(settingsOf(secret = Array.emptyByteArray), PasswordResetSettings.Unavailable)
-    assertEquals(
-      settingsOf(emailPorts = FrameworkEffectPorts.unconfigured),
-      PasswordResetSettings.Unavailable
-    )
+    settingsOf(emailPorts = FrameworkEffectPorts.unconfigured) match
+      case PasswordResetSettings.WithoutEmail(_, settingsUrl) =>
+        assertEquals(settingsUrl, publicUrl("https://app.example.com"))
+      case other => fail(s"expected WithoutEmail, got $other")
 
   test("the reset link carries the token in the fragment, never the query"):
     val link =

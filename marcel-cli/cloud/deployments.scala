@@ -3,31 +3,7 @@ package marcel.cli.cloud
 import io.circe.{Decoder, Encoder}
 import io.circe.derivation.{Configuration, ConfiguredDecoder, ConfiguredEnumDecoder}
 
-import java.security.SecureRandom
-import java.util.Base64
-
-/** The password offered for an app's first administrator; it prints only through `value`. */
-final case class AdministratorPassword(value: String):
-  override def toString: String = "AdministratorPassword(hidden)"
-
-object AdministratorPassword:
-  private val RandomBytes = 18
-
-  def random(): AdministratorPassword =
-    val bytes = new Array[Byte](RandomBytes)
-    SecureRandom().nextBytes(bytes)
-    AdministratorPassword(Base64.getUrlEncoder.withoutPadding.encodeToString(bytes))
-
-  given Encoder[AdministratorPassword] = Encoder[String].contramap(_.value)
-
-final case class NewDeployment(
-    bundle: BundleDescription,
-    administratorPassword: AdministratorPassword
-) derives Encoder
-
-/** `usesAdministratorOffer` says that the password may become the way into the app. */
-final case class RequestedDeployment(deployment: Deployment, usesAdministratorOffer: Boolean)
-    derives Decoder
+final case class NewDeployment(bundle: BundleDescription) derives Encoder
 
 final case class Deployment(id: DeploymentId, url: String, state: DeploymentState) derives Decoder
 
@@ -55,21 +31,31 @@ object DeploymentFailureCode:
     case code => Unknown(code)
   }
 
-/** The administrator that a deploy created: `CreatedWithoutPassword` when the app has no email
-  * sign-in, so that the offered password opens nothing.
-  */
+/** `CreatedWithoutPassword` when the app has no email sign-in, so that nobody chooses one. */
 enum AdministratorOutcome:
-  case Created, CreatedWithoutPassword
+  case AwaitingPassword, CreatedWithoutPassword
 
 object AdministratorOutcome:
   private given Configuration = Configuration.default.withSnakeCaseConstructorNames
   given Decoder[AdministratorOutcome] = ConfiguredEnumDecoder.derived
 
+/** Opens the administrator's account to whoever has it, so it prints only through `value`. */
+final case class AdministratorLink(value: String):
+  override def toString: String = "AdministratorLink(hidden)"
+
+object AdministratorLink:
+  given Decoder[AdministratorLink] = Decoder[String].map(AdministratorLink(_))
+
 enum DeploymentState:
   case AwaitingBundle, Running
 
-  /** `administrator` is absent when this deploy created none. */
-  case Live(administrator: Option[AdministratorOutcome])
+  /** `administrator` is absent when the app needs none, or has one who can enter. Marcel Cloud
+    * keeps `administratorLink` only in memory, so it can be absent for one who awaits a password.
+    */
+  case Live(
+      administrator: Option[AdministratorOutcome],
+      administratorLink: Option[AdministratorLink]
+  )
   case Failed(failure: DeploymentProblem)
 
 object DeploymentState:

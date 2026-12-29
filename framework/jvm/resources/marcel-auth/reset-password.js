@@ -3,6 +3,7 @@
   const submitButton = document.getElementById('submit-button');
   const errorMessage = document.getElementById('error-message');
   const unusableLinkPanel = document.getElementById('unusable-link-panel');
+  const newLinkButton = document.getElementById('new-link-button');
   const unusableLinkMessage = document.getElementById('unusable-link-message');
 
   const showError = (message) => {
@@ -10,10 +11,15 @@
     errorMessage.style.display = 'block';
   };
 
-  const showUnusableLink = (message) => {
+  const showUnusableLink = async (message) => {
     resetPasswordForm.style.display = 'none';
     unusableLinkMessage.textContent = message;
     unusableLinkPanel.style.display = 'block';
+    const canRequestLink = await fetch('../__marcel/auth/config')
+      .then((response) => response.json())
+      .then((config) => config.canResetPassword)
+      .catch(() => true);
+    if (canRequestLink) newLinkButton.style.display = '';
   };
 
   const showFailureByErrorCode = {

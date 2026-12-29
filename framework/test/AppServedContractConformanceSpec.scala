@@ -30,6 +30,7 @@ class AppServedContractConformanceSpec extends FunSuite:
     OpenApiDocument(Path.of("contracts/openapi/framework-app-served.openapi.json"))
 
   private val bootstrapPath = "/__marcel/auth/bootstrap"
+  private val administratorLinkPath = "/__marcel/auth/administrator-link"
   private val bootstrapStatusPath = "/__marcel/auth/bootstrap-status"
   private val schemaPath = "/__marcel/schema"
   private val nextWakePath = "/__marcel/admin/next-wake"
@@ -94,6 +95,13 @@ class AppServedContractConformanceSpec extends FunSuite:
     ),
     "500" -> InternalErrorCode.values.toList.map(InternalErrorResponse(_, "failed").asJson)
   )
+
+  private val administratorLinkExamplesByStatus: Map[String, List[Json]] =
+    bootstrapExamplesByStatus.updated(
+      "200",
+      List(Some("https://app.example.com/auth/reset-password#token=t"), None)
+        .map(AdministratorLinkResponse(_).asJson)
+    )
 
   private val bootstrapStatusExamplesByStatus: Map[String, List[Json]] = Map(
     "200" -> List(
@@ -288,6 +296,7 @@ class AppServedContractConformanceSpec extends FunSuite:
 
   private val examplesByOperation = List(
     (bootstrapPath, "post", bootstrapExamplesByStatus),
+    (administratorLinkPath, "post", administratorLinkExamplesByStatus),
     (bootstrapStatusPath, "get", bootstrapStatusExamplesByStatus),
     (schemaPath, "get", schemaExamplesByStatus),
     (nextWakePath, "get", nextWakeExamplesByStatus),
@@ -413,7 +422,7 @@ class AppServedContractConformanceSpec extends FunSuite:
     )
     assertEquals(
       decodeFailureOutputs.filter(_._2).map(_._1),
-      List(Some("bootstrapFirstAdmin"))
+      List(Some("bootstrapFirstAdmin"), Some("createAdministratorLink"))
     )
     assert(
       AppServedContract.decodeFailureOutput(endpoint.get.in(query[Int]("limit")).input).isDefined

@@ -27,7 +27,7 @@ final class PasswordResets private (
 
   val canResetPassword: Boolean = isEmailLoginEnabled && (settings match
     case PasswordResetSettings.Available(_, _) => true
-    case PasswordResetSettings.Unavailable => false)
+    case PasswordResetSettings.WithoutEmail(_, _) | PasswordResetSettings.Unavailable => false)
 
   def requestLink(email: Email): IO[Unit] =
     runtime.currentDb.flatMap { currentDb =>
@@ -47,6 +47,38 @@ final class PasswordResets private (
         }
     }
 
+  /** A link where this account's owner chooses their first password. `None` when there is no such
+    * account, or it already has a password or a social sign-in.
+    */
+  def firstPasswordLink(email: Email): IO[Option[String]] =
+    settings match
+      case PasswordResetSettings.Available(key, publicUrl) =>
+        firstPasswordLink(email, key, publicUrl)
+      case PasswordResetSettings.WithoutEmail(key, publicUrl) =>
+        firstPasswordLink(email, key, publicUrl)
+      case PasswordResetSettings.Unavailable =>
+        IO.raiseError(new IllegalStateException("a password link needs a non-empty auth secret"))
+
+  private def firstPasswordLink(
+      email: Email,
+      key: PasswordResetProofKey,
+      publicUrl: AppPublicUrl
+  ): IO[Option[String]] =
+    for
+      currentDb <- runtime.currentDb
+      now <- currentInstant
+    yield
+      given TypedDb[Any] = currentDb
+      ResettableAccounts.findByEmail(email).collect {
+        case (user, state @ PasswordResetCredentialState.WithoutPassword)
+            if UserCredentials.externalIdentitiesOf(user.id).isEmpty =>
+          val expiresAt = now.plus(PasswordResetSettings.LinkLifetime)
+          PasswordResetLink.of(
+            publicUrl,
+            PasswordResetToken.sign(user.id, user.email, expiresAt, state, key)
+          )
+      }
+
   def reset(
       token: EmailProofToken,
       newPassword: String
@@ -61,9 +93,9 @@ final class PasswordResets private (
     }
 
   private def resolveLink(token: EmailProofToken): IO[Either[ResetLinkError, RefTo[User]]] =
-    settings match
-      case PasswordResetSettings.Unavailable => IO.pure(Left(ResetLinkError.Invalid))
-      case PasswordResetSettings.Available(key, _) =>
+    settings.linkKey match
+      case Left(linkError) => IO.pure(Left(linkError))
+      case Right(key) =>
         for
           currentDb <- runtime.currentDb
           now <- currentInstant

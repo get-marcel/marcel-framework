@@ -95,24 +95,22 @@ final class CloudCommandRunner(
       app <- store.read().flatMap(_.toRight(CloudFailure.AppNameNeeded))
       bundle <- AppBundle.read(bundleFile)
       access <- session.client.access(session.bearer)
-      password = AdministratorPassword.random()
-      newDeployment = NewDeployment(bundle.description, password)
+      newDeployment = NewDeployment(bundle.description)
       requested <- session.client.requestDeployment(app, newDeployment, session.bearer)
-      _ = if requested.usesAdministratorOffer then
-        terminal.showAdministrator(access.account.email, password)
       _ = terminal.showStep(s"sending ${app.value} to Marcel Cloud")
-      upload = session.client.sendBundle(app, requested.deployment.id, bundle, session.bearer)
+      upload = session.client.sendBundle(app, requested.id, bundle, session.bearer)
       _ = terminal.showStep(
         if upload.isRight then s"publishing ${app.value}, which takes a few minutes"
         else "Marcel Cloud did not confirm the upload; asking how the deploy is"
       )
-      published <- awaitDeployment(session, app, requested, upload)
+      published <- awaitDeployment(session, app, access.account, requested.id, upload)
     yield published
 
   private def awaitDeployment(
       session: Session,
       app: CloudAppSlug,
-      requested: RequestedDeployment,
+      account: CloudAccount,
+      id: DeploymentId,
       upload: Either[CloudFailure, Unit]
   ): Either[CloudFailure, CloudResult] =
     val deadline = terminal.now + DeploymentLimit
@@ -121,9 +119,9 @@ final class CloudCommandRunner(
       if terminal.now >= deadline then Left(CloudFailure.DeploymentUnconfirmed(app))
       else
         terminal.pause(DeploymentPoll)
-        session.client.deployment(app, requested.deployment.id, session.bearer) match
-          case Right(Deployment(_, url, DeploymentState.Live(administrator))) =>
-            Right(CloudResult.AppPublished(url, administrator, requested.usesAdministratorOffer))
+        session.client.deployment(app, id, session.bearer) match
+          case Right(Deployment(_, url, DeploymentState.Live(administrator, link))) =>
+            Right(CloudResult.AppPublished(url, account, administrator, link))
           case Right(Deployment(_, _, DeploymentState.Failed(problem))) =>
             Left(CloudFailure.DeploymentFailed(app, problem))
           // An upload can fail here and still have reached Marcel Cloud.

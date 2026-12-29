@@ -116,6 +116,15 @@ class PasswordResetRoutesSpec extends CatsEffectSuite:
         )
       )
 
+    def administratorLink(
+        email: String,
+        token: String = bootstrapToken
+    ): IO[(Status, Json)] =
+      post(
+        uri"/__marcel/auth/administrator-link",
+        Json.obj("token" -> token.asJson, "email" -> email.asJson)
+      ).flatMap(response => response.as[Json].map(response.status -> _))
+
     def reset(token: String, newPassword: String): IO[Response[IO]] =
       post(
         uri"/__marcel/auth/reset-password",
@@ -153,7 +162,8 @@ class PasswordResetRoutesSpec extends CatsEffectSuite:
       broker: Option[BrokerConfig] = None,
       secret: Array[Byte] = randomSecret(),
       restartState: Option[RestartState] = None,
-      isBootstrapApp: Boolean = false
+      isBootstrapApp: Boolean = false,
+      hasSignIn: Boolean = true
   ): Resource[IO, Stand] =
     val effectiveSecret = restartState.fold(secret)(_.secret)
     val sender = restartState.fold(new FakeEmailSender)(_.sender)
@@ -167,7 +177,7 @@ class PasswordResetRoutesSpec extends CatsEffectSuite:
       entities = marcel.entity.Schema.entitiesOf[EmptySchema],
       commandPorts = CommandPortRegistry(ClockPorts(clock)),
       ports = (),
-      handlers = List(protectedHandler),
+      handlers = if hasSignIn then List(protectedHandler) else Nil,
       frameworkEffects = FrameworkEffects.production(emailPorts, AppAccessFixtures.invitationLinks),
       appPublicUrl = publicUrl,
       readPolicy = ReadPolicy.denyAll,
@@ -303,6 +313,108 @@ class PasswordResetRoutesSpec extends CatsEffectSuite:
       yield
         assertEquals(response.status, Status.Ok)
         assertEquals(stand.sender.sent, Nil)
+    }
+
+  private val noLinkNeeded = Status.Ok -> Json.obj("link" -> Json.Null)
+
+  private def tokenOf(answer: (Status, Json)): String =
+    val (status, body) = answer
+    assertEquals(status, Status.Ok, body.noSpaces)
+    val link = body.hcursor.get[String]("link").fold(throw _, identity)
+    val page = "https://app.example.com/auth/reset-password#token="
+    assert(link.startsWith(page), link)
+    link.drop(page.length)
+
+  test("without email, the administrator link creates the builder, who chooses a password once"):
+    val email = Email.unsafe("builder@x.com")
+    stand(isPlatformEmailConfigured = false, isBootstrapApp = true).use { stand =>
+      for
+        first <- stand.administratorLink(email.value).map(tokenOf)
+        user <- userOf(stand, email)
+        access <- accessOf(stand, email)
+        _ = stand.clock.advanceBy(PasswordResetSettings.LinkLifetime.toSeconds.seconds + 1.second)
+        expired <- stand.reset(first, "first-password")
+        expiredCode <- errorCodeOf(expired)
+        other <- stand.administratorLink("other@x.com")
+        second <- stand.administratorLink(email.value).map(tokenOf)
+        chosen <- stand.reset(second, "first-password")
+        repeated <- stand.reset(second, "another-password")
+        repeatedCode <- errorCodeOf(repeated)
+        login <- stand.login(email.value, "first-password")
+        settled <- stand.administratorLink(email.value)
+        settledForOther <- stand.administratorLink("other@x.com")
+      yield
+        assert(user.scopes.has(builderRole), user.scopes.toString)
+        assertEquals(access.standing, AccessStanding.Active)
+        assertEquals(expiredCode, Some("RESET_LINK_EXPIRED"))
+        assertEquals(other._1, Status.UnprocessableContent)
+        assert(other._2.noSpaces.contains("ALREADY_BOOTSTRAPPED"), other._2.noSpaces)
+        assertEquals(chosen.status, Status.Ok)
+        assert(hasSessionCookie(chosen))
+        assertEquals(repeatedCode, Some("RESET_LINK_USED"))
+        assertEquals(login.status, Status.Ok)
+        assertEquals(settled, noLinkNeeded)
+        assertEquals(settledForOther, noLinkNeeded)
+    }
+
+  test("the administrator link needs the bootstrap token and email sign-in"):
+    for
+      wrongToken <- stand(isBootstrapApp = true).use(_.administratorLink("a@x.com", "wrong"))
+      noEmailSignIn <- stand(
+        enabledLoginMethods = Set(LoginMethod.Google),
+        broker = Some(AuthTestSupport.broker),
+        isBootstrapApp = true
+      ).use(_.administratorLink("a@x.com"))
+      noToken <- stand().use(_.administratorLink("a@x.com"))
+    yield assertEquals(
+      List(wrongToken, noEmailSignIn, noToken),
+      List("INVALID_BOOTSTRAP_TOKEN", "METHOD_NOT_ENABLED", "BOOTSTRAP_NOT_CONFIGURED")
+        .map(code => Status.Forbidden -> Json.obj("error" -> code.asJson))
+    )
+
+  test("an app without sign-in needs no administrator link and gets no account"):
+    stand(isBootstrapApp = true, hasSignIn = false).use { stand =>
+      for
+        answer <- stand.administratorLink("builder@x.com")
+        events <- EventStore.readAll(stand.dbPath)
+      yield
+        assertEquals(answer, noLinkNeeded)
+        assert(!events.toString.contains("builder@x.com"))
+    }
+
+  test("the administrator link never opens an account that a stranger registered"):
+    val email = Email.unsafe("builder@x.com")
+    stand(isBootstrapApp = true).use { stand =>
+      for
+        _ <- stand.runtime.invoke(
+          RegisterUserHandler,
+          RegisterUserCommand(email, Password.hash(List("stranger", "password").mkString("-"))),
+          clientReqId = ClientReqId.fresh()
+        )
+        (status, body) <- stand.administratorLink(email.value)
+        user <- userOf(stand, email)
+      yield
+        assertEquals(status, Status.UnprocessableContent)
+        assertEquals(body.hcursor.get[String]("error"), Right("NO_LOGIN_METHOD"))
+        assertEquals(user.scopes, PermissionScopes.empty)
+    }
+
+  test("an administrator with a social sign-in needs no link"):
+    val email = Email.unsafe("builder@x.com")
+    stand(
+      enabledLoginMethods = Set(LoginMethod.EmailPassword, LoginMethod.Google),
+      broker = Some(AuthTestSupport.broker),
+      isBootstrapApp = true
+    ).use { stand =>
+      for
+        _ <- stand.administratorLink(email.value).map(tokenOf)
+        _ <- stand.runtime.invokeByName(
+          LinkOrCreateOAuthUserCommand.name,
+          LinkOrCreateOAuthUserCommand(email, "google", "g-1").asJson,
+          clientReqId = ClientReqId.fresh()
+        )
+        settled <- stand.administratorLink(email.value)
+      yield assertEquals(settled, noLinkNeeded)
     }
 
   test("a password reset does not let the bootstrap grant a stranger's account"):

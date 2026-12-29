@@ -77,15 +77,17 @@ echo "curl $url" >> "$CALLS"
 case "$url" in
   */bootstrap-status)
     echo "{\"needsFirstAdmin\":${NEEDS_ADMIN:-false},\"emailEnabled\":${EMAIL_ENABLED:-true}}" ;;
-  */bootstrap)
+  */bootstrap | */administrator-link)
     cat > "$BOOTSTRAP_BODY"
-    printf '%s' "${BOOTSTRAP_ANSWER:-ok 200}"
+    printf '%s' "${BOOTSTRAP_ANSWER:-$LINK_ANSWER}"
     [ "${BOOTSTRAP_ANSWER:-}" != " 000" ] || exit 28 ;;
 esac
 EOS
 chmod +x "$fixture_root"/bin/*
 export PATH="$fixture_root/bin:$PATH" CALLS="$fixture_root/calls"
 export FLY="$fixture_root/fly account" AWS_PROFILE=other AWS_SESSION_TOKEN=other
+export ADMIN_LINK="https://shop.fly.dev/auth/reset-password#token=abc-_.def"
+export LINK_ANSWER="{\"link\":\"$ADMIN_LINK\"} 200"
 export BOOTSTRAP_BODY="$fixture_root/bootstrap"
 app="$fixture_root/my app"
 
@@ -164,40 +166,48 @@ expect_no_call "a failed Fly build" "^curl"
 [ "$(last_line)" = "marcel deploy: fly deploy failed" ] || fail "a failed local build: last line"
 
 bootstrap_token() { sed -n 's/^MARCEL_BOOTSTRAP_TOKEN=//p' "$FLY/imported" | tail -n 1; }
-printed_password() { sed -n 's/^Password, .*: \([^ ]*\)$/\1/p' "$fixture_root/output"; }
+expect_link() { grep -qxF "    $ADMIN_LINK" "$fixture_root/output" || fail "$1: no link"; }
+expect_no_link() { ! grep -qF "#token=" "$fixture_root/output" || fail "$1: printed a link"; }
 expect_token_removed() { ! grep -q MARCEL_BOOTSTRAP_TOKEN "$FLY/secrets" || fail "$1: left the token in the app"; }
 
 NEEDS_ADMIN=true deploy --admin ana@example.com || fail "a first administrator"
-expect_output "a first administrator" "Administrator: ana@example.com"
-[ -n "$(bootstrap_token)" ] && [ -n "$(printed_password)" ] || fail "a first administrator: no token or password"
-[ "$(cat "$BOOTSTRAP_BODY")" = "{\"token\":\"$(bootstrap_token)\",\"email\":\"ana@example.com\",\"password\":\"$(printed_password)\"}" ] \
+expect_link "a first administrator"
+expect_output "a first administrator" "get another: marcel deploy --admin ana@example.com"
+[ -n "$(bootstrap_token)" ] || fail "a first administrator: no token"
+[ "$(cat "$BOOTSTRAP_BODY")" = "{\"token\":\"$(bootstrap_token)\",\"email\":\"ana@example.com\"}" ] \
   || fail "a first administrator: sent another body"
 expect_call "a first administrator" "^fly secrets unset MARCEL_BOOTSTRAP_TOKEN --app shop --stage$"
 expect_token_removed "a first administrator"
+deploy --admin ana@example.com || fail "an administrator without a password"
+expect_link "an administrator without a password"
 
 NEEDS_ADMIN=true EMAIL_ENABLED=false deploy --admin ana@example.com || fail "no email sign-in"
 expect_output "no email sign-in" "Administrator: ana@example.com"
-[ -z "$(printed_password)" ] || fail "no email sign-in: printed a password"
+expect_call "no email sign-in" "/bootstrap$"
+expect_no_link "no email sign-in"
 [ "$(cat "$BOOTSTRAP_BODY")" = "{\"token\":\"$(bootstrap_token)\",\"email\":\"ana@example.com\"}" ] \
   || fail "no email sign-in: sent another body"
 
 ! NEEDS_ADMIN=true BOOTSTRAP_ANSWER='{"error":"NO_LOGIN_METHOD"} 422' deploy --admin ana@example.com \
   || fail "a refused administrator: succeeded"
 expect_output "a refused administrator" 'refused the administrator: {"error":"NO_LOGIN_METHOD"}'
-[ -z "$(printed_password)" ] || fail "a refused administrator: printed a password"
 expect_token_removed "a refused administrator"
 
-for answer in " 000" "Bad Gateway 502"; do
+for answer in " 000" "Bad Gateway 502" "{} 200"; do
   ! NEEDS_ADMIN=true BOOTSTRAP_ANSWER="$answer" deploy --admin ana@example.com \
     || fail "a lost answer: succeeded"
   expect_output "a lost answer" "it is unknown whether ana@example.com is its administrator"
-  grep -qF "\"password\":\"$(printed_password)\"" "$BOOTSTRAP_BODY" || fail "a lost answer: lost the password"
   expect_token_removed "a lost answer"
 done
 
-deploy --admin ana@example.com || fail "an unneeded administrator"
-expect_no_call "an unneeded administrator" "/bootstrap$"
-expect_token_removed "an unneeded administrator"
+for email_enabled in true false; do
+  BOOTSTRAP_ANSWER='{"link":null} 200' EMAIL_ENABLED="$email_enabled" deploy --admin ana@example.com \
+    || fail "an unneeded administrator"
+  expect_output "an unneeded administrator" "this run did not add ana@example.com"
+  expect_no_call "an unneeded administrator" "/bootstrap$"
+  expect_no_link "an unneeded administrator"
+  expect_token_removed "an unneeded administrator"
+done
 
 new_app
 touch "$FLY/app"
@@ -243,8 +253,7 @@ old_waker="$(waker_id)"
 expect_output "a waker that Fly refuses" "Its crons may not wake it"
 expect_no_call "a waker that Fly refuses" "fly machine destroy"
 ! WAKER_FAILS=1 NEEDS_ADMIN=true deploy --admin ana@example.com || fail "an administrator without a waker: succeeded"
-expect_output "an administrator without a waker" "Administrator: ana@example.com"
-[ -n "$(printed_password)" ] || fail "an administrator without a waker: no password"
+expect_link "an administrator without a waker"
 expect_output "an administrator without a waker" "Its crons may not wake it"
 for answer in " 000" "NO_LOGIN_METHOD 422"; do
   ! NEEDS_ADMIN=true BOOTSTRAP_ANSWER="$answer" deploy --admin ana@example.com \
