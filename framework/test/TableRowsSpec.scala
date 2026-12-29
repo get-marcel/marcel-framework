@@ -5,6 +5,7 @@ import marcel.core.*
 import marcel.entity.*
 import marcel.policy.DependencyPath
 import marcel.read.*
+import marcel.rules.InvariantSet
 import marcel.runtime.db.*
 import marcel.runtime.store.EventStore
 import marcel.values.DateTimeInterval
@@ -62,8 +63,8 @@ class TableRowsSpec extends CatsEffectSuite:
   private val tables = EntityTables.of(
     marcel.entity.Schema.entitiesOf[Schema],
     Nil,
-    List(emailLengths, emailPeriods, failsOnOneGroup),
-    Right(BuildFingerprint("test"))
+    TestInvariants.grouping(note, emailLengths, emailPeriods, failsOnOneGroup),
+    Right(TestBuild("test"))
   )
 
   private def rowOf(ref: Ref, text: String, email: Option[String], parent: Option[String]) =
@@ -633,7 +634,8 @@ class TableRowsSpec extends CatsEffectSuite:
         Map("row" -> FieldDef.Num(required = true, NumberKind.Decimal)),
         uniqueness = List(UniqueKey(List("row")))
       )
-      val seats = EntityTables.of(List(seat), Nil, Nil, Right(BuildFingerprint("test")))
+      val seats =
+        EntityTables.of(List(seat), Nil, InvariantSet.empty, Right(TestBuild("test")))
       val rows: RawDb = Map(seat.name -> Map(Ref("first") -> Map("row" -> Json.fromInt(1))))
       def created(row: Double) = Event.EntityCreated(
         EventEnvelope(EventId("new"), Instant.EPOCH, TxnId("new"), None),
@@ -663,7 +665,12 @@ class TableRowsSpec extends CatsEffectSuite:
       )
     )
     val projects =
-      EntityTables.of(List(definition), Nil, List(grouping), Right(BuildFingerprint("test")))
+      EntityTables.of(
+        List(definition),
+        Nil,
+        TestInvariants.grouping(definition, grouping),
+        Right(TestBuild("test"))
+      )
     EventStore.open(Files.createTempFile("table-rows-", ".db")).use { store =>
       val state: RawDb = Map(project -> rows)
       for _ <- fillTables(store.entityTables(projects), CommittedState(state, EventId("0"), None))

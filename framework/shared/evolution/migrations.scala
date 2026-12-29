@@ -30,6 +30,18 @@ enum SchemaEvolutionStep:
   case TransformField(name: String, f: Json => Json)
   case Custom(transform: Map[String, Json] => Map[String, Json])
 
+object SchemaEvolutionStep:
+  /** What `AddField` makes of a row, or of the fields of one event. */
+  private[marcel] def addField(
+      fields: Map[String, Json],
+      name: String,
+      default: Json
+  ): Map[String, Json] =
+    if fields.contains(name) then fields else fields.updated(name, default)
+
+  private[marcel] def removeField(fields: Map[String, Json], name: String): Map[String, Json] =
+    fields - name
+
 /** Thrown during projection when a `transformField` adapter is handed a stored value that does not
   * decode as the declared `OldT`. This means the evolution's `OldT` doesn't match what is actually
   * in the log — silently passing the raw value through (the old behavior) let wrong-but-decodable
@@ -72,11 +84,15 @@ object MigrationRegistry:
     * therefore irrelevant — apps cannot accidentally rely on declaration order.
     */
   def fromMigrations(migrations: List[Migration[?]]): MigrationRegistry =
-    val sorted = migrations.sortBy(_.name)
-    val byEntity = sorted
-      .flatMap(_.schemaEvolutions)
-      .groupBy(_.entity)
-    MigrationRegistry(byEntity)
+    MigrationRegistry(inOrder(migrations).map(_._2).groupBy(_.entity))
+
+  /** Each evolution with the migration that declares it, in the order they apply. */
+  private[marcel] def inOrder(
+      migrations: List[Migration[?]]
+  ): List[(Migration[?], SchemaEvolution)] =
+    migrations
+      .sortBy(_.name)
+      .flatMap(migration => migration.schemaEvolutions.map(migration -> _))
 
 //
 // `evolutionFor[E]` is the entry point used in `Migration.schemaEvolutions`. It returns an

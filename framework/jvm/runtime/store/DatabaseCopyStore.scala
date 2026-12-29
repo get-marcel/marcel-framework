@@ -1,6 +1,6 @@
 package marcel.runtime.store
 
-import marcel.runtime.db.EntityTables
+import marcel.runtime.db.TablesStamp
 
 import cats.effect.{IO, Outcome, Resource}
 import cats.syntax.all.*
@@ -26,7 +26,7 @@ private[marcel] final case class DatabaseCopy(
     id: DatabaseCopy.Id,
     storeFormat: Int,
     anchor: LogAnchor,
-    stamp: Option[EntityTables.Stamp],
+    stamp: Option[TablesStamp],
     fileBytes: Long,
     partBytes: Int,
     partDigests: List[String]
@@ -37,7 +37,6 @@ private[marcel] object DatabaseCopy:
   final case class Id(writerEpoch: Long, name: String) derives Codec.AsObject
 
   private given Codec[LogAnchor] = Codec.AsObject.derived
-  private given Codec[EntityTables.Stamp] = Codec.AsObject.derived
 
 /** The one database copy that an app's log has in S3: its parts, and the object `COPY` that names
   * them and is written last. A reader finds a whole copy or none.

@@ -1593,7 +1593,11 @@ object Runtime:
     for
       runtimeT0 <- Resource.eval(IO.monotonic)
       // First, so that no file of a later build is taken for one of this build.
-      build <- Resource.eval(opts.buildFingerprint)
+      build <- Resource.eval(
+        opts.buildFingerprint(
+          EntityTables.codeRoots(mergedEntities, opts.migrations, opts.invariants)
+        )
+      )
       // Sensitive-arg redaction: install the app's durable auth secret as the process-global HMAC
       // key so the effect-rewire macro's generated code (which cannot receive per-runtime state)
       // keys its trace placeholders/fingerprints the same way the command-args site does. Apps run
@@ -1678,7 +1682,7 @@ object Runtime:
         )
       )
       replayT0 <- Resource.eval(IO.monotonic)
-      tables = EntityTables.of(mergedEntities, opts.migrations, opts.invariants.groupings, build)
+      tables = EntityTables.of(mergedEntities, opts.migrations, opts.invariants, build)
       entityTables = store.entityTables(tables)
       storedEntities = StoredEntities(tables, store.tableReads)
       replayed <- Resource.eval(

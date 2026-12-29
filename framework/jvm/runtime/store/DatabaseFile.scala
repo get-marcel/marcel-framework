@@ -1,7 +1,7 @@
 package marcel.runtime.store
 
 import marcel.core.EventId
-import marcel.runtime.db.{EntityTableRepo, EntityTables}
+import marcel.runtime.db.{EntityTableRepo, TablesStamp}
 
 import cats.effect.{IO, Resource}
 
@@ -17,7 +17,7 @@ private[marcel] final case class LogAnchor(seq: Long, eventId: EventId)
 /** The event where a file's entity tables stand, and the code that computed them, if known. */
 private[marcel] final case class TablesPosition(
     anchor: LogAnchor,
-    stamp: Option[EntityTables.Stamp]
+    stamp: Option[TablesStamp]
 )
 
 /** The event store's file as a whole, copied and replaced beside a store that may be open. */

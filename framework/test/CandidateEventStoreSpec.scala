@@ -2,8 +2,9 @@ package marcel.test
 
 import marcel.core.*
 import marcel.read.CommittedState
+import marcel.rules.InvariantSet
 import marcel.runtime.PromotionFailure
-import marcel.runtime.db.{BuildFingerprint, EntityTables, StoredEntities}
+import marcel.runtime.db.{EntityTables, StoredEntities}
 import marcel.runtime.store.{CandidateEventStore, EventStore}
 
 import cats.effect.IO
@@ -15,7 +16,8 @@ import java.nio.file.{Files, Path}
 class CandidateEventStoreSpec extends CatsEffectSuite:
   private val note =
     EntityDef[Map[String, String]](EntityName("note"), Map("text" -> FieldDef.Str(required = true)))
-  private val tables = EntityTables.of(List(note), Nil, Nil, Right(BuildFingerprint("test")))
+  private val tables =
+    EntityTables.of(List(note), Nil, InvariantSet.empty, Right(TestBuild("test")))
 
   private def rowsOf(texts: String*): RawDb =
     Map(note.name -> texts.map(text => Ref(text) -> Map("text" -> text.asJson)).toMap)

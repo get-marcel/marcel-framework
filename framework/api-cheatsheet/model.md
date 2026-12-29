@@ -378,7 +378,8 @@ final class EntityDef[A](
     val ownership: Option[String] = None,
     val unbounded: Boolean = false,
     val ephemeral: Boolean = false,
-    recordPolicy0: Option[EntityRecordPolicy] = None
+    recordPolicy0: Option[EntityRecordPolicy] = None,
+    private[marcel] val definedIn: Option[Class[?]] = None
 )(using val decoder: io.circe.Decoder[A], val encoder: io.circe.Encoder[A]):
   val recordPolicy: EntityRecordPolicy
   def withRecordPolicy(policy: EntityRecordPolicy): EntityDef[A]

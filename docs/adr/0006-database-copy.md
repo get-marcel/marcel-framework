@@ -53,7 +53,65 @@ of 3.
 **A copy is renewed when replaying what came after it starts to cost.** That is
 5,000 events and a 20th of what the copy holds. A smaller app has no copy, since
 reading its log is as fast. The copy also names the code that computed its
-tables, and a writer with other code replaces it.
+tables, and a writer whose code computes other tables replaces it.
+
+**A release goes on from the tables of the release before.** The stamp of the
+tables says, per entity, which schema evolutions its rows went through and which
+code computes its columns from a row. Most releases change neither. A new
+evolution that adds or removes a field is applied to each stored row, and other
+code only computes the columns again. `AppCode` finds what code computes them by
+following references between the app's compiled classes, so an edited page or
+handler leaves the tables alone. It errs on the side of going through rows for
+nothing: a class counts as a whole, and an entity with an invariant on groups
+counts with all that `Invariants.exhaustive` names. A class file also names the
+classes nested in it and beside it, so everything nested in one object counts
+together. With an old `transformField` in an object of migrations, each migration
+added to that object rebuilds the tables, and a top-level one leaves them alone.
+One object can declare several sets, so the stamp also names the declaration and
+has a digest of its entries. The whole app counts where the references do not
+show everything: when an object takes values from around it, when the entries of
+a set use a local value, and when code it reaches can read a resource or load a
+class by name.
+
+**What a stamp does not see.** Code that reads the environment, a system property
+or a file outside the class path can compute other values with an equal stamp.
+That was so when a stamp named the whole class path. Two cases were seen then and
+are not now:
+
+- An object that computes a row holds mutable state, and code that it does not
+  reach sets it. Only an edit of that other code goes unseen.
+- A library of `BuildFingerprint.LibraryPackages` reads a resource of the app on
+  its behalf. None does when it computes a row.
+
+**The log decides whenever a row might not.** A schema evolution runs on each
+event of a replay. Adding or removing a field gives one result on the events and
+on the finished row, and boot checks the cases where it would not. A release that
+brings any other step rebuilds the tables from the log:
+
+- `renameField` fails a replay when an event has both names with two values. The
+  row that shows it may be deleted, so the finished rows cannot rule it out, and
+  the release must fail instead of a rebuild long after it.
+- `transformField` and `custom` run the app's code, which can depend on which
+  fields one event has.
+
+An old `transformField` or `custom` keeps costing. The stored rows went through
+its function, so they stay only while the code that its migration reaches is the
+same, and that includes the entity's own class. A later release that changes this
+entity, as a new evolution of it usually does, rebuilds the tables again.
+
+An edited evolution also rebuilds them, as do one that sorts before an applied
+one, another default for a field, and other versions of the framework or its
+libraries. So does an event of a later version than the stored rows went through.
+A release that lacks an evolution, such as a rollback, leaves such rows, and a
+replay does not apply that evolution to the event again. Boot looks for one in the
+log before it applies a new evolution, which takes 1.2 s for a million events.
+Applying every evolution to finished rows, in a replay too, would avoid that
+rebuild, but change what old migrations of existing apps give.
+
+Measured with 1,042,000 events, 256 MB of heap and the copy in a local folder:
+3.6 s for a release that touches no entity, 12.4 s when the 714,000 rows of an
+entity with an invariant are computed again, 20.1 s when that entity gains a
+field, and 28.9 s for a rebuild.
 
 **A local file is used the same way.** When the disk survived, boot checks the
 anchor of the file it has, and downloads nothing but the events after it. When

@@ -196,6 +196,7 @@ object MarcelEntityMacro:
     // lazy defers evaluation to first real use, by which point the companion is fully built.
     '{
       new MarcelEntity[A]:
+        self =>
         lazy val entityDef: EntityDef[A] = EntityDef[A](
           name = EntityName(${ Expr(entityNameStr) }),
           fields = $mapExpr,
@@ -209,7 +210,7 @@ object MarcelEntityMacro:
           ownership = ${ Expr(ownershipField) },
           unbounded = ${ Expr(unboundedFlag) },
           ephemeral = ${ Expr(ephemeralFlag) }
-        )(using $decoderExpr, $encoderExpr)
+        )(using $decoderExpr, $encoderExpr).derivedIn(self.getClass)
     }
 
   /** Resolve the entity's custom `MarcelValidator[A]`, or fall back to the no-op validator.

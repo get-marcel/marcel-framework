@@ -172,6 +172,12 @@ private[marcel] object CandidateEventStore:
     private[marcel] def entityTables(tables: EntityTables): EntityTableRepo = new EntityTableRepo:
       def position: IO[Either[EntityTableRepo.Unusable, EventId]] =
         withStore(_.entityTables(tables).position)
+      def adoption: IO[Either[EntityTableRepo.Unusable, EntityTableRepo.Adoption]] =
+        withStore(_.entityTables(tables).adoption)
+      def adopt(
+          adoption: EntityTableRepo.Adoption
+      ): IO[Either[EntityTableRepo.Unusable, Unit]] =
+        withStore(_.entityTables(tables).adopt(adoption))
       def clear: IO[Unit] = withStore(_.entityTables(tables).clear)
       def rowsWithoutTable: IO[RawDb] = withStore(_.entityTables(tables).rowsWithoutTable)
       def save(base: EventId, state: CommittedState, changed: Set[RowKey]): IO[Unit] =

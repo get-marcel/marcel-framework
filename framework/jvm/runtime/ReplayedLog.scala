@@ -24,6 +24,9 @@ private[marcel] object ReplayedLog:
 
   enum Start:
     case AtTables(cursor: EventId)
+
+    /** At tables of other code, once the rows of the `changed` entities were gone through. */
+    case AtAdoptedTables(cursor: EventId, changed: List[EntityName])
     case AtLogStart(reason: RebuildReason)
 
   enum RebuildReason:
@@ -63,14 +66,25 @@ private[marcel] object ReplayedLog:
       tables.clear *>
         follow(0L, EventId.logStart).rethrow.map(_ -> Start.AtLogStart(reason))
 
-    def goOnFrom(cursor: EventId): IO[(CommittedState, Start)] =
-      store.positionOf(cursor).flatMap {
-        case None => startOver(RebuildReason.NotInLog(cursor))
-        case Some(seq) =>
-          follow(seq, cursor).flatMap {
-            case Left(error) => startOver(RebuildReason.Refused(error))
-            case Right(state) => IO.pure(state -> Start.AtTables(cursor))
-          }
+    def adopt(adoption: EntityTableRepo.Adoption, seq: Long): IO[(CommittedState, Start)] =
+      val EntityTableRepo.Adoption(cursor, update) = adoption
+      tables.adopt(adoption).flatMap {
+        case Left(reason) => startOver(RebuildReason.Unusable(reason))
+        case Right(()) =>
+          goOn(seq, cursor, Start.AtAdoptedTables(cursor, update.changes.map(_.table.entity)))
+      }
+
+    def whereLogHolds(cursor: EventId)(
+        goOnFrom: Long => IO[(CommittedState, Start)]
+    ): IO[(CommittedState, Start)] =
+      store
+        .positionOf(cursor)
+        .flatMap(_.fold(startOver(RebuildReason.NotInLog(cursor)))(goOnFrom))
+
+    def goOn(seq: Long, cursor: EventId, start: Start): IO[(CommittedState, Start)] =
+      follow(seq, cursor).flatMap {
+        case Left(error) => startOver(RebuildReason.Refused(error))
+        case Right(state) => IO.pure(state -> start)
       }
 
     // Left when the tables fail. A log that cannot be read or projected raises.
@@ -104,10 +118,14 @@ private[marcel] object ReplayedLog:
 
     for
       position <- tables.position
-      (state, start) <- position.fold(
-        reason => startOver(RebuildReason.Unusable(reason)),
-        goOnFrom
-      )
+      (state, start) <- position match
+        case Right(cursor) => whereLogHolds(cursor)(goOn(_, cursor, Start.AtTables(cursor)))
+        case Left(EntityTableRepo.Unusable.FromOtherCode) =>
+          tables.adoption.flatMap {
+            case Left(reason) => startOver(RebuildReason.Unusable(reason))
+            case Right(adoption) => whereLogHolds(adoption.cursor)(adopt(adoption, _))
+          }
+        case Left(reason) => startOver(RebuildReason.Unusable(reason))
       eventCount <- store.eventCount
     yield ReplayedLog(state, eventCount, start)
 

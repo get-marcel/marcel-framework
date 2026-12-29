@@ -9,6 +9,7 @@ import marcel.entity.*
 import marcel.jobs.*
 import marcel.policy.*
 import marcel.read.*
+import marcel.rules.InvariantSet
 import marcel.runtime.db.*
 import marcel.runtime.store.EventStore
 import marcel.values.Email
@@ -34,8 +35,8 @@ class RowLookupSpec extends CatsEffectSuite:
     EntityTables.of(
       List(job, effect, user, credential, membership),
       Nil,
-      Nil,
-      Right(BuildFingerprint("test"))
+      InvariantSet.empty,
+      Right(TestBuild("test"))
     )
 
   private def jobRow(

@@ -1,6 +1,6 @@
 package marcel.runtime.store
 
-import marcel.runtime.db.EntityTables
+import marcel.runtime.db.TablesStamp
 
 import scala.concurrent.duration.*
 
@@ -21,7 +21,7 @@ final case class DatabaseCopySchedule(
     */
   private[marcel] def isDue(
       eventCount: Long,
-      stamp: Option[EntityTables.Stamp],
+      stamp: Option[TablesStamp],
       latest: Option[DatabaseCopy]
   ): Boolean =
     eventCount >= minEvents && latest.forall(copy =>

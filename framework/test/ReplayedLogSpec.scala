@@ -7,8 +7,9 @@ import io.circe.{Decoder, Encoder, Json}
 import marcel.core.*
 import marcel.evolution.MigrationRegistry
 import marcel.read.CommittedState
+import marcel.rules.InvariantSet
 import marcel.runtime.ReplayedLog
-import marcel.runtime.db.{BuildFingerprint, EntityTableRepo, EntityTables, StoredEntities}
+import marcel.runtime.db.{EntityTableRepo, EntityTables, StoredEntities}
 import marcel.runtime.store.EventStore
 import marcel.write.Projection
 import munit.CatsEffectSuite
@@ -49,7 +50,8 @@ class ReplayedLogSpec extends CatsEffectSuite:
       events: List[Event],
       defs: Map[EntityName, EntityDef[?]] = defs
   ): IO[ReplayedLog] =
-    val tables = EntityTables.of(defs.values.toList, Nil, Nil, Right(BuildFingerprint("test")))
+    val tables =
+      EntityTables.of(defs.values.toList, Nil, InvariantSet.empty, Right(TestBuild("test")))
     for
       path <- IO(JFiles.createTempFile("replayed-log-spec-", ".db"))
       _ <- EventStore.appendTo(path)(events)

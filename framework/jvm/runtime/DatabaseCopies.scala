@@ -1,7 +1,7 @@
 package marcel.runtime
 
 import marcel.core.EventId
-import marcel.runtime.db.EntityTables
+import marcel.runtime.db.TablesStamp
 import marcel.runtime.store.*
 import marcel.runtime.store.DatabaseFile.Unusable
 
@@ -53,7 +53,7 @@ private[marcel] final class DatabaseCopies(
     * the next look tries again.
     */
   def keepRecent(
-      stamp: Option[EntityTables.Stamp],
+      stamp: Option[TablesStamp],
       isWriter: IO[Boolean],
       writerEpoch: IO[Long],
       eventCount: IO[Long],

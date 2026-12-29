@@ -27,6 +27,7 @@ import io.circe.Json
 import io.circe.syntax.*
 import marcel.effects.{Clock, ReadEffect}
 import marcel.i18n.{CopyText, FrameworkCopy, Message, Messages, Translated}
+import scala.annotation.publicInBinary
 import scala.concurrent.duration.FiniteDuration
 import scala.concurrent.duration.DurationInt
 
@@ -1050,8 +1051,35 @@ final class EntityDef[A](
       * NOT hold a `RefTo` to an ephemeral one (compile error — the ref would dangle after restart).
       */
     val ephemeral: Boolean = false,
-    recordPolicy0: Option[EntityRecordPolicy] = None
+    recordPolicy0: Option[EntityRecordPolicy] = None,
+    /** The class whose code names these codecs; None for a definition made by hand. */
+    private[marcel] val definedIn: Option[Class[?]] = None
 )(using val decoder: io.circe.Decoder[A], val encoder: io.circe.Encoder[A]):
+
+  @publicInBinary private[marcel] def derivedIn(definer: Class[?]): EntityDef[A] =
+    copy(definedIn = Some(definer))
+
+  private def copy(
+      fields: Map[String, FieldDef] = this.fields,
+      recordPolicy: EntityRecordPolicy = this.recordPolicy,
+      definedIn: Option[Class[?]] = this.definedIn
+  ): EntityDef[A] =
+    new EntityDef[A](
+      name = name,
+      fields = fields,
+      frameworkFields = frameworkFields,
+      uniqueness = uniqueness,
+      fieldConstraints = fieldConstraints,
+      system = system,
+      validator = validator,
+      workflow = workflow,
+      transitionsTyped = transitionsTyped,
+      ownership = ownership,
+      unbounded = unbounded,
+      ephemeral = ephemeral,
+      recordPolicy0 = Some(recordPolicy),
+      definedIn = definedIn
+    )
 
   private[marcel] def isReference(field: String): Boolean = fields.get(field).exists {
     case _: FieldDef.Ref => true
@@ -1079,21 +1107,7 @@ final class EntityDef[A](
         case _ => field
       fieldName -> effective
     }
-    new EntityDef[A](
-      name = name,
-      fields = effectiveFields,
-      frameworkFields = frameworkFields,
-      uniqueness = uniqueness,
-      fieldConstraints = fieldConstraints,
-      system = system,
-      validator = validator,
-      workflow = workflow,
-      transitionsTyped = transitionsTyped,
-      ownership = ownership,
-      unbounded = unbounded,
-      ephemeral = ephemeral,
-      recordPolicy0 = Some(policy)
-    )
+    copy(fields = effectiveFields, recordPolicy = policy)
 
 object EntityDef:
   def apply[A](

@@ -308,7 +308,11 @@ final class InvariantEntry[A] private[marcel] (
   * macro errors at compile time when a schema entity is missing. `Invariant.none[E]` is the
   * explicit "this entity has no invariants" declaration and must be the entity's only entry.
   */
-final class InvariantSet private[marcel] (val entries: List[InvariantEntry[?]]):
+final class InvariantSet private[marcel] (
+    val entries: List[InvariantEntry[?]],
+    /** None when what surrounds the declaration can change the entries. */
+    private[marcel] val definition: Option[InvariantSet.Definition] = None
+):
   locally {
     entries.groupBy(_.entity.name).foreach { (n, es) =>
       require(
@@ -324,6 +328,9 @@ final class InvariantSet private[marcel] (val entries: List[InvariantEntry[?]]):
     entries.flatMap(_.invariants).flatMap(_.grouping)
 
 object InvariantSet:
+  /** The code that alone makes a set: the class `in`, and which of the sets there it is. */
+  private[marcel] final case class Definition(in: Class[?], name: String)
+
   val empty: InvariantSet = new InvariantSet(Nil)
 
   /** Subset evaluable against a partially-synced client working set: drops every invariant that
@@ -689,8 +696,16 @@ object Invariants:
   inline def exhaustive[S](inline entries: InvariantEntry[?]*): InvariantSet =
     ${ InvariantsMacro.exhaustiveImpl[S]('entries) }
 
-  /** Escape hatch for the macro and for tests — no exhaustiveness check. */
+  /** Escape hatch for tests — no exhaustiveness check. */
   def unsafe(entries: InvariantEntry[?]*): InvariantSet = new InvariantSet(entries.toList)
+
+  @publicInBinary private[marcel] def checked(entries: InvariantEntry[?]*): InvariantSet =
+    new InvariantSet(entries.toList)
+
+  @publicInBinary private[marcel] def checkedIn(definedIn: Class[?], name: String)(
+      entries: InvariantEntry[?]*
+  ): InvariantSet =
+    new InvariantSet(entries.toList, Some(InvariantSet.Definition(definedIn, name)))
 
   /** Evaluate the batch against the declared invariants: fold events into the post-batch state,
     * collect touched groups (directly written rows, parent-trigger rows, declared dependencies),

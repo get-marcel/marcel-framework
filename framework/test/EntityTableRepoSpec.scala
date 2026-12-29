@@ -9,11 +9,13 @@ import marcel.evolution.*
 import marcel.jobs.*
 import marcel.policy.*
 import marcel.read.*
+import marcel.rules.InvariantSet
 import marcel.runtime.*
 import marcel.runtime.ReplayedLog.RebuildReason
 import marcel.runtime.store.*
 import marcel.runtime.db.*
 import marcel.runtime.db.EntityTableRepo.{Comparison, Difference, Unusable}
+import marcel.runtime.db.TablesUpdate.Obstacle
 import marcel.server.AppPublicUrl
 import marcel.values.MoneyCents
 import marcel.write.Projection
@@ -41,7 +43,7 @@ class EntityTableRepoSpec extends CatsEffectSuite:
   private val room = MarcelEntity.of[Room].name
 
   private def tablesOf(declared: List[EntityDef[?]], build: String): EntityTables =
-    EntityTables.of(declared, Nil, Nil, Right(BuildFingerprint(build)))
+    EntityTables.of(declared, Nil, InvariantSet.empty, Right(TestBuild(build)))
 
   private val freshPath: IO[Path] = IO(Files.createTempFile("entity-tables-", ".db"))
 
@@ -176,18 +178,20 @@ class EntityTableRepoSpec extends CatsEffectSuite:
         List(List[Any]("r1", "new", 1), List[Any]("r3", null, 0))
       )
 
+  private val renamesLabel = TablesStamp.Step.RenameField("label", "note")
+
   private def rebuiltFor(reason: Unusable): ReplayedLog.Start =
     ReplayedLog.Start.AtLogStart(RebuildReason.Unusable(reason))
 
-  test("another build, schema or migration rebuilds, and a removed entity loses its table"):
+  test("other libraries or an evolution of events rebuild, and a removed entity loses its table"):
     for
       path <- freshPath
       starts <- EventStore.open(path).use { store =>
-        val build = Right(BuildFingerprint("b"))
+        val build = Right(TestBuild("b", "others"))
         val rooms = entities.filter(_.name == room)
-        val newBuild = EntityTables.of(entities, Nil, Nil, build)
-        val roomsOnly = EntityTables.of(rooms, Nil, Nil, build)
-        val migrated = EntityTables.of(rooms, List(LabelsToNotes), Nil, build)
+        val newBuild = EntityTables.of(entities, Nil, InvariantSet.empty, build)
+        val roomsOnly = EntityTables.of(rooms, Nil, InvariantSet.empty, build)
+        val migrated = EntityTables.of(rooms, List(LabelsToNotes), InvariantSet.empty, build)
         store.append(List(createdRoom("e1", "r1"))) *>
           List(tables, tables, newBuild, roomsOnly, migrated, migrated)
             .traverse(replay(store, _))
@@ -202,9 +206,9 @@ class EntityTableRepoSpec extends CatsEffectSuite:
         List(
           rebuiltFor(Unusable.Missing),
           ReplayedLog.Start.AtTables(EventId("e1")),
-          rebuiltFor(Unusable.FromOtherCode),
-          rebuiltFor(Unusable.FromOtherCode),
-          rebuiltFor(Unusable.FromOtherCode),
+          rebuiltFor(Unusable.CannotAdopt(Obstacle.OtherLibraries)),
+          ReplayedLog.Start.AtAdoptedTables(EventId("e1"), Nil),
+          rebuiltFor(Unusable.CannotAdopt(Obstacle.EvolutionOfEvents(room, renamesLabel))),
           ReplayedLog.Start.AtTables(EventId("e1"))
         )
       )
@@ -215,7 +219,7 @@ class EntityTableRepoSpec extends CatsEffectSuite:
 
   test("tables of an unknown build are rebuilt at every boot"):
     val cause = BuildFingerprint.Unavailable.ClassesNotOnClassPath
-    val unknown = EntityTables.of(entities, Nil, Nil, Left(cause))
+    val unknown = EntityTables.of(entities, Nil, InvariantSet.empty, Left(cause))
     for
       path <- freshPath
       starts <- EventStore.open(path).use { store =>
@@ -509,7 +513,7 @@ class EntityTableRepoSpec extends CatsEffectSuite:
     )
 
   private def optionsOf(path: Path, build: String): RuntimeOptions[Unit, Unit, Unit] =
-    options(path).copy(buildFingerprint = IO.pure(Right(BuildFingerprint(build))))
+    options(path).copy(buildFingerprint = _ => IO.pure(Right(TestBuild(build))))
 
   // Clearing the tables drops the index.
   private def markTables(path: Path): IO[Unit] =
