@@ -1,115 +1,44 @@
 package marcel.runtime.db
 
-import java.nio.ByteBuffer
-import java.nio.charset.StandardCharsets.UTF_8
-import scala.annotation.tailrec
+import java.lang.classfile.ClassFile.*
+import java.lang.classfile.attribute.{SourceDebugExtensionAttribute, SourceFileAttribute}
+import java.lang.classfile.constantpool.{ClassEntry, Utf8Entry}
+import java.lang.classfile.{ClassFile, ClassTransform}
+import scala.jdk.CollectionConverters.*
 
 /** A class file without what an edit elsewhere in its source file changes: line numbers and what
-  * only compilers and debuggers read. `code` is the rest of its bytes, `references` the internal
-  * names of the classes it uses, and `texts` its strings and the names of all it uses.
+  * only compilers and debuggers read. `code` is the rest of it, `references` the internal names of
+  * the classes it uses, and `texts` its strings and the names of all it uses.
   */
 private[marcel] final case class CompiledClass(
-    code: List[Array[Byte]],
+    code: Array[Byte],
     references: Set[String],
     texts: Set[String]
 )
 
 private[marcel] object CompiledClass:
-  private val Ignored = Set(
-    "LineNumberTable",
-    "LocalVariableTable",
-    "LocalVariableTypeTable",
-    "Scala",
-    "ScalaInlineInfo",
-    "ScalaSig",
-    "SourceDebugExtension",
-    "SourceFile",
-    "TASTY"
+  // The attributes that the Scala compiler adds are unknown to the JVM.
+  private val files = ClassFile.of(
+    AttributesProcessingOption.DROP_UNKNOWN_ATTRIBUTES,
+    DebugElementsOption.DROP_DEBUG,
+    LineNumbersOption.DROP_LINE_NUMBERS,
+    StackMapsOption.DROP_STACK_MAPS,
+    DeadCodeOption.KEEP_DEAD_CODE,
+    ConstantPoolSharingOption.NEW_POOL
   )
 
-  private final case class Constants(texts: Map[Int, String], classNames: List[Int])
+  // Scala 3.9.0 crashes on a match over ClassElement and on a MethodModel.
+  private val withoutSource = ClassTransform.dropping(element =>
+    element.isInstanceOf[SourceFileAttribute] ||
+      element.isInstanceOf[SourceDebugExtensionAttribute]
+  )
 
-  private final case class Part(start: Int, end: Int)
-
-  /** Reads the format of chapter 4 of the JVM specification, and throws on any other. */
+  /** Throws when `bytes` are no class file. */
   def read(bytes: Array[Byte]): CompiledClass =
-    // Each read of the buffer moves its position on.
-    val in = ByteBuffer.wrap(bytes)
-    skip(in, 8)
-    val constants = readConstants(in, 1, unsignedShort(in), Constants(Map.empty, Nil))
-    skip(in, 6)
-    skip(in, 2 * unsignedShort(in))
-    val fields = readMembers(in, constants.texts)
-    val methods = readMembers(in, constants.texts)
-    val ignored = fields ++ methods ++ readAttributes(in, constants.texts)
-    val starts = 0 :: ignored.map(_.end)
-    val ends = ignored.map(_.start) :+ bytes.length
+    val code = files.transformClass(files.parse(bytes), withoutSource)
+    val constants = files.parse(code).constantPool.asScala.toList
     CompiledClass(
-      starts.zip(ends).map((start, end) => bytes.slice(start, end)),
-      constants.classNames.map(constants.texts).toSet,
-      constants.texts.values.toSet
+      code,
+      constants.collect { case used: ClassEntry => used.asInternalName }.toSet,
+      constants.collect { case text: Utf8Entry => text.stringValue }.toSet
     )
-
-  @tailrec
-  private def readConstants(in: ByteBuffer, index: Int, end: Int, found: Constants): Constants =
-    if index >= end then found
-    else
-      in.get().toInt match
-        case Tag.Utf8 =>
-          val text = new Array[Byte](unsignedShort(in))
-          in.get(text)
-          val texts = found.texts.updated(index, String(text, UTF_8))
-          readConstants(in, index + 1, end, found.copy(texts = texts))
-        case Tag.Class =>
-          val classNames = unsignedShort(in) :: found.classNames
-          readConstants(in, index + 1, end, found.copy(classNames = classNames))
-        case Tag.Long | Tag.Double =>
-          skip(in, 8)
-          readConstants(in, index + 2, end, found)
-        case tag =>
-          skip(in, Tag.sizeOf(tag))
-          readConstants(in, index + 1, end, found)
-
-  private def readMembers(in: ByteBuffer, texts: Map[Int, String]): List[Part] =
-    List
-      .fill(unsignedShort(in)) {
-        skip(in, 6)
-        readAttributes(in, texts)
-      }
-      .flatten
-
-  // Gives the parts to ignore, in order.
-  private def readAttributes(in: ByteBuffer, texts: Map[Int, String]): List[Part] =
-    List
-      .fill(unsignedShort(in)) {
-        val start = in.position()
-        val name = texts(unsignedShort(in))
-        val end = in.getInt() + in.position()
-        val ignored =
-          if Ignored(name) then List(Part(start, end))
-          else if name == "Code" then
-            skip(in, 4)
-            skip(in, in.getInt())
-            skip(in, 8 * unsignedShort(in))
-            readAttributes(in, texts)
-          else Nil
-        in.position(end)
-        ignored
-      }
-      .flatten
-
-  private def unsignedShort(in: ByteBuffer): Int = in.getShort() & 0xffff
-
-  private def skip(in: ByteBuffer, count: Int): Unit = in.position(in.position() + count): Unit
-
-  private object Tag:
-    val Utf8 = 1
-    val Long = 5
-    val Double = 6
-    val Class = 7
-
-    def sizeOf(tag: Int): Int = tag match
-      case 8 | 16 | 19 | 20 => 2
-      case 15 => 3
-      case 3 | 4 | 9 | 10 | 11 | 12 | 17 | 18 => 4
-      case other => throw IllegalStateException(s"a class file has a constant of tag $other")

@@ -1595,7 +1595,7 @@ object Runtime:
       // First, so that no file of a later build is taken for one of this build.
       build <- Resource.eval(
         opts.buildFingerprint(
-          EntityTables.codeRoots(mergedEntities, opts.migrations, opts.invariants.definedIn)
+          EntityTables.codeRoots(mergedEntities, opts.migrations, opts.invariants)
         )
       )
       // Sensitive-arg redaction: install the app's durable auth secret as the process-global HMAC
@@ -1682,13 +1682,7 @@ object Runtime:
         )
       )
       replayT0 <- Resource.eval(IO.monotonic)
-      tables = EntityTables.of(
-        mergedEntities,
-        opts.migrations,
-        opts.invariants.groupings,
-        build,
-        opts.invariants.definedIn
-      )
+      tables = EntityTables.of(mergedEntities, opts.migrations, opts.invariants, build)
       entityTables = store.entityTables(tables)
       storedEntities = StoredEntities(tables, store.tableReads)
       replayed <- Resource.eval(
@@ -1709,8 +1703,6 @@ object Runtime:
       // We surface this loud at boot rather than letting projection silently produce wrong data.
       _ <- Resource.eval(
         assertNoMissingMigrations(replayed.state.rows, opts.migrations)
-          // Its tables lack evolutions that events of a later release already had.
-          .onError(_ => entityTables.clear)
       )
       writer = store
       // A leftover snapshot.json can hold password hashes, so never keep it.

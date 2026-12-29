@@ -2,6 +2,9 @@ package marcel.macros
 
 import marcel.rules.{InvariantEntry, InvariantSet, Invariants}
 
+import java.nio.charset.StandardCharsets.UTF_8
+import java.security.MessageDigest
+import java.util.HexFormat
 import scala.deriving.Mirror
 import scala.quoted.*
 
@@ -48,25 +51,49 @@ object InvariantsMacro:
         s"Invariants.exhaustive must cover every app entity.$missingMsg$extraMsg"
       )
 
-    '{ Invariants.checked(${ definingObject }, ${ entriesExpr }*) }
-
-  // None when an argument or an instance's state can change the entries.
-  private def definingObject(using q: Quotes): Expr[Option[Class[?]]] =
-    import q.reflect.*
     val owners =
       Iterator.iterate(Symbol.spliceOwner)(_.owner).takeWhile(!_.isPackageDef).toList
-    def takesArguments(method: Symbol) = method.paramSymss.exists(_.nonEmpty)
+    def hasArguments(method: Symbol) = method.paramSymss.exists(_.nonEmpty)
     // An argument of a parent's constructor cannot refer to its object.
     def isInConstructor = owners.exists(_.isClassConstructor)
-    val dependsOnCaller = owners.exists(owner =>
-      (owner.isDefDef && takesArguments(owner)) ||
+    def isInCallOrInstance = owners.exists(owner =>
+      (owner.isDefDef && hasArguments(owner)) ||
         (owner.isClassDef && !owner.flags.is(Flags.Module))
     )
-    owners.find(_.isClassDef).filterNot(_ => isInConstructor || dependsOnCaller) match
-      case Some(owner) =>
-        val definer = This(owner).asExprOf[Any]
-        '{ Some($definer.asInstanceOf[AnyRef].getClass) }
-      case None => '{ None }
+    owners
+      .find(_.isClassDef)
+      .filterNot(_ => isInConstructor || isInCallOrInstance || readsLocal(entriesExpr.asTerm)) match
+      case Some(definer) =>
+        val name = s"${owners.reverse.map(_.name).mkString(".")} ${digestOf(entriesExpr.show)}"
+        val instance = This(definer).asExprOf[Any]
+        '{
+          Invariants.checkedIn($instance.asInstanceOf[AnyRef].getClass, ${ Expr(name) })(
+            ${ entriesExpr }*
+          )
+        }
+      case None => '{ Invariants.checked(${ entriesExpr }*) }
+
+  /** Whether `entries` use a value, a method or an object of a block around them. */
+  private def readsLocal(using q: Quotes)(entries: q.reflect.Term): Boolean =
+    import q.reflect.*
+    def isLocal(symbol: Symbol) =
+      symbol.isTerm && !symbol.owner.isClassDef && !symbol.owner.isPackageDef
+    object locals extends TreeAccumulator[(Set[Symbol], Set[Symbol])]:
+      def foldTree(found: (Set[Symbol], Set[Symbol]), tree: Tree)(
+          owner: Symbol
+      ): (Set[Symbol], Set[Symbol]) =
+        val (defined, used) = found
+        val next = tree match
+          case definition: Definition => (defined + definition.symbol, used)
+          case bound: Bind => (defined + bound.symbol, used)
+          case name: Ident if isLocal(name.symbol) => (defined, used + name.symbol)
+          case _ => found
+        foldOverTree(next, tree)(owner)
+    val (defined, used) = locals.foldTree((Set.empty, Set.empty), entries)(Symbol.spliceOwner)
+    !used.subsetOf(defined)
+
+  private def digestOf(text: String): String =
+    HexFormat.of.formatHex(MessageDigest.getInstance("SHA-256").digest(text.getBytes(UTF_8)))
 
   private def entryEntityType(using q: Quotes)(term: q.reflect.Term): q.reflect.TypeRepr =
     import q.reflect.*

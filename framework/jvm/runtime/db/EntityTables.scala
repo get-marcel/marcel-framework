@@ -8,6 +8,7 @@ import marcel.entity.UserKey
 import marcel.evolution.{Migration, MigrationRegistry}
 import marcel.jobs.TrackedJobKey
 import marcel.read.{RowGrouping, RowLookup}
+import marcel.rules.InvariantSet
 import marcel.runtime.db.TablesStamp.{Step, WrittenJson}
 
 import cats.syntax.all.*
@@ -76,16 +77,17 @@ private[marcel] final case class EntityTables private (
     val entity = table.entity
     val (before, after) = (stored.entities(entity), current.entities(entity))
     val (applied, declared) = (stored.evolutionsOf(entity), current.evolutionsOf(entity))
+    val newSteps = declared.drop(applied.size).flatten
     val evolution = RowEvolution(
       entity,
-      declared.drop(applied.size).flatten,
+      newSteps,
       after.defaults,
       legacyFrameworkFields ++
         after.frameworkFields.toList.flatMap(names =>
           List(names.id, names.createdAt, names.updatedAt)
         )
     )
-    val keepsRows = applied == declared && before.defaults == after.defaults
+    val areRowsEqual = applied == declared && before.defaults == after.defaults
     for
       _ <- checkApplied(entity, applied, declared)
       _ <- Either.cond(
@@ -93,13 +95,14 @@ private[marcel] final case class EntityTables private (
         (),
         Obstacle.OtherFrameworkFields(entity)
       )
-      _ <- Either.cond(keepsRows || table.keys.isEmpty, (), Obstacle.RowsWithKeys(entity))
+      _ <- Either.cond(areRowsEqual || table.keys.isEmpty, (), Obstacle.RowsWithKeys(entity))
       _ <- evolution.checkDefaults(before.defaults)
-    yield Option.unless(keepsRows && before == after)(
+    yield Option.unless(areRowsEqual && before == after)(
       Change(
         table,
         isSameShape = before.table.map(_.shape) == after.table.map(_.shape),
-        evolution
+        evolution,
+        Option.when(newSteps.nonEmpty)(Version(1 + applied.size))
       )
     )
 
@@ -122,14 +125,17 @@ private[marcel] object EntityTables:
   def of(
       entities: List[EntityDef[?]],
       migrations: List[Migration[?]],
-      groupings: List[RowGrouping[?]],
-      build: Either[BuildFingerprint.Unavailable, BuildFingerprint],
-      groupingsDefinedIn: Option[Class[?]] = None
+      invariants: InvariantSet,
+      build: Either[BuildFingerprint.Unavailable, BuildFingerprint]
   ): EntityTables =
+    val groupings = invariants.groupings
     def codeOf(entity: EntityDef[?], fingerprint: BuildFingerprint) =
-      val isGrouped = groupings.exists(_.entity == entity.name)
-      val roots = entity.definedIn :: Option.when(isGrouped)(groupingsDefinedIn).toList
-      roots.map(_.fold(fingerprint.build)(fingerprint.codeFrom))
+      def codeFrom(root: Option[Class[?]]) =
+        root.fold(fingerprint.build)(fingerprint.codeFrom).text
+      val groupingCode =
+        if groupings.forall(_.entity != entity.name) then Nil
+        else codeFrom(invariants.definition.map(_.in)) :: invariants.definition.map(_.name).toList
+      codeFrom(entity.definedIn) :: groupingCode
     EntityTables(
       durable(entities).map(tableFor(_, groupings)),
       build.map(fingerprint =>
@@ -154,9 +160,10 @@ private[marcel] object EntityTables:
   def codeRoots(
       entities: List[EntityDef[?]],
       migrations: List[Migration[?]],
-      groupingsDefinedIn: Option[Class[?]]
+      invariants: InvariantSet
   ): Set[Class[?]] =
-    (entities.flatMap(_.definedIn) ++ migrations.map(_.getClass) ++ groupingsDefinedIn).toSet
+    (entities.flatMap(_.definedIn) ++ migrations.map(_.getClass) ++
+      invariants.definition.map(_.in)).toSet
 
   private def entityStamp(entity: EntityDef[?], table: Option[TablesStamp.Table]) =
     TablesStamp.Entity(
@@ -170,12 +177,12 @@ private[marcel] object EntityTables:
   private def tableStamp(
       entity: EntityDef[?],
       table: EntityTable,
-      code: List[Digest[Digest.Code]]
+      codeTexts: List[String]
   ) =
     TablesStamp.Table(
       shape = Digest.of((table.createTable :: table.createIndexes)*),
       code = Digest.of(
-        (code.map(_.text) ::: entity.uniqueness.map(_.toString) :::
+        (codeTexts ::: entity.uniqueness.map(_.toString) :::
           entity.fields.toList.sortBy(_._1).map((field, shape) => s"$field=$shape"))*
       )
     )

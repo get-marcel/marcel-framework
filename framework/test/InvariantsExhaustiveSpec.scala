@@ -42,14 +42,19 @@ class InvariantsExhaustiveSpec extends FunSuite:
     assertEquals(set.entries.size, 3)
 
   test("names the object that declares the set, unless a caller or an instance has a say in it"):
-    assertEquals(InvariantsExhaustiveSpec.set.definedIn, Some(InvariantsExhaustiveSpec.getClass))
-    assertEquals(
-      InvariantsExhaustiveSpec.computed.definedIn,
-      Some(InvariantsExhaustiveSpec.getClass)
-    )
-    assertEquals(InvariantsExhaustiveSpec.limitedTo(3).definedIn, None)
-    assertEquals(DeclaredInInstance().set.definedIn, None)
-    assertEquals(PassedToParent.set.definedIn, None)
+    def definer(set: InvariantSet) = set.definition.map(_.in)
+    val named = Some(InvariantsExhaustiveSpec.getClass)
+    assertEquals(definer(InvariantsExhaustiveSpec.set), named)
+    assertEquals(definer(InvariantsExhaustiveSpec.computed), named)
+    assertEquals(definer(InvariantsExhaustiveSpec.limitedTo(3)), None)
+    assertEquals(definer(DeclaredInInstance().set), None)
+    assertEquals(definer(PassedToParent.set), None)
+
+  test("tells apart the sets of one object, or names none when their text may not show it"):
+    import InvariantsExhaustiveSpec.*
+    val sets = set :: computed :: inOneList
+    assertEquals(sets.flatMap(_.definition).distinct.size, 4)
+    assertEquals((fromLocal :: throughInline).map(_.definition), List(None, None, None))
 
   test("accepts an empty schema with no entries"):
     case class Empty()
@@ -129,6 +134,25 @@ private object InvariantsExhaustiveSpec:
   def computed: InvariantSet = Invariants.exhaustive[Empty]()
   def limitedTo(limit: Int): InvariantSet =
     if limit > 0 then Invariants.exhaustive[Empty]() else set
+
+  final case class Item(id: RefTo[Item], createdAt: Instant, updatedAt: Instant, name: String)
+      extends Entity[Item] derives MarcelCodec, MarcelEntity
+  final case class Items(items: Item)
+
+  val inOneList: List[InvariantSet] = List(
+    Invariants.exhaustive[Items](Invariant.count[Item](_.name).atMost(1)),
+    Invariants.exhaustive[Items](Invariant.count[Item](_.name.length).atMost(1))
+  )
+
+  val fromLocal: InvariantSet =
+    val nameOf = (item: Item) => item.name
+    Invariants.exhaustive[Items](Invariant.count[Item](nameOf).atMost(1))
+
+  private inline def groupedBy(nameOf: Item => String): InvariantSet =
+    Invariants.exhaustive[Items](Invariant.count[Item](nameOf).atMost(1))
+
+  val throughInline: List[InvariantSet] =
+    List(groupedBy(item => item.name), groupedBy(item => item.name.reverse))
 
 private final class DeclaredInInstance:
   val set: InvariantSet = Invariants.exhaustive[InvariantsExhaustiveSpec.Empty]()

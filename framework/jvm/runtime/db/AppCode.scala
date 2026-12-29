@@ -11,7 +11,7 @@ private[marcel] object AppCode:
   private final case class AppClass(
       digest: Digest[Digest.Code],
       references: Set[String],
-      findsByName: Boolean
+      canFindByName: Boolean
   )
 
   /** One digest for each root whose code shows all that an instance of it does. It differs when the
@@ -25,12 +25,12 @@ private[marcel] object AppCode:
       roots: Set[Class[?]],
       loader: ClassLoader
   ): Map[Class[?], Digest[Digest.Code]] =
-    val named = roots.toList.filterNot(takesValues).map(root => root -> nameOf(root))
+    val named = roots.toList.filterNot(needsValues).map(root => root -> nameOf(root))
     val classes = readAll(named.map(_._2).filterNot(BuildFingerprint.isLibrary), loader)
     named.flatMap((root, name) => digestFrom(name, classes).map(root -> _)).toMap
 
   // An object inside a class or a method takes what it uses of them.
-  private def takesValues(root: Class[?]): Boolean =
+  private def needsValues(root: Class[?]): Boolean =
     root.getDeclaredConstructors.exists(_.getParameterCount > 0)
 
   private def nameOf(root: Class[?]): String = root.getName.replace('.', '/')
@@ -43,7 +43,7 @@ private[marcel] object AppCode:
     else
       val reached = reachable(List(root), classes, Set.empty).toList.sorted
         .map(name => name -> classes(name))
-      Option.unless(classes(root).isEmpty || reached.exists(_._2.exists(_.findsByName)))(
+      Option.unless(classes(root).isEmpty || reached.exists(_._2.exists(_.canFindByName)))(
         Digest.of(
           reached.flatMap((name, found) => List(name, found.fold("")(_.digest.text)))*
         )
@@ -60,7 +60,6 @@ private[marcel] object AppCode:
     case name :: rest =>
       reachable(classes(name).toList.flatMap(_.references) ++ rest, classes, found + name)
 
-  // A class of the JVM, or without a class file, is found as None.
   @tailrec
   private def readAll(
       pending: List[String],
@@ -77,7 +76,7 @@ private[marcel] object AppCode:
   private def classIn(file: URL): AppClass =
     val compiled = CompiledClass.read(Using.resource(file.openStream())(_.readAllBytes()))
     AppClass(
-      Digest.fedBy(digest => compiled.code.foreach(digest.update)),
+      Digest.fedBy(_.update(compiled.code)),
       compiled.references.map(elementOf).filterNot(BuildFingerprint.isLibrary),
       compiled.references.exists(ClassesThatFindByName) ||
         compiled.texts.exists(MethodsThatFindByName)

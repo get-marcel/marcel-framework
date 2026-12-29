@@ -9,6 +9,7 @@ import marcel.evolution.*
 import marcel.jobs.*
 import marcel.policy.*
 import marcel.read.*
+import marcel.rules.InvariantSet
 import marcel.runtime.*
 import marcel.runtime.ReplayedLog.RebuildReason
 import marcel.runtime.store.*
@@ -42,7 +43,7 @@ class EntityTableRepoSpec extends CatsEffectSuite:
   private val room = MarcelEntity.of[Room].name
 
   private def tablesOf(declared: List[EntityDef[?]], build: String): EntityTables =
-    EntityTables.of(declared, Nil, Nil, Right(TestBuild(build)))
+    EntityTables.of(declared, Nil, InvariantSet.empty, Right(TestBuild(build)))
 
   private val freshPath: IO[Path] = IO(Files.createTempFile("entity-tables-", ".db"))
 
@@ -188,9 +189,9 @@ class EntityTableRepoSpec extends CatsEffectSuite:
       starts <- EventStore.open(path).use { store =>
         val build = Right(TestBuild("b", "others"))
         val rooms = entities.filter(_.name == room)
-        val newBuild = EntityTables.of(entities, Nil, Nil, build)
-        val roomsOnly = EntityTables.of(rooms, Nil, Nil, build)
-        val migrated = EntityTables.of(rooms, List(LabelsToNotes), Nil, build)
+        val newBuild = EntityTables.of(entities, Nil, InvariantSet.empty, build)
+        val roomsOnly = EntityTables.of(rooms, Nil, InvariantSet.empty, build)
+        val migrated = EntityTables.of(rooms, List(LabelsToNotes), InvariantSet.empty, build)
         store.append(List(createdRoom("e1", "r1"))) *>
           List(tables, tables, newBuild, roomsOnly, migrated, migrated)
             .traverse(replay(store, _))
@@ -218,7 +219,7 @@ class EntityTableRepoSpec extends CatsEffectSuite:
 
   test("tables of an unknown build are rebuilt at every boot"):
     val cause = BuildFingerprint.Unavailable.ClassesNotOnClassPath
-    val unknown = EntityTables.of(entities, Nil, Nil, Left(cause))
+    val unknown = EntityTables.of(entities, Nil, InvariantSet.empty, Left(cause))
     for
       path <- freshPath
       starts <- EventStore.open(path).use { store =>

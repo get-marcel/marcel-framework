@@ -63,15 +63,21 @@ code only computes the columns again. `AppCode` finds what code computes them by
 following references between the app's compiled classes, so an edited page or
 handler leaves the tables alone. It errs on the side of going through rows for
 nothing: a class counts as a whole, and an entity with an invariant on groups
-counts with all that `Invariants.exhaustive` names. The whole app counts where
-the references do not show everything: when an object takes values from around it,
-and when code it reaches can read a resource or load a class by name.
+counts with all that `Invariants.exhaustive` names. One object can declare several
+sets, so the stamp also names the declaration and has a digest of its entries. The
+whole app counts where the references do not show everything: when an object takes
+values from around it, when the entries of a set use a local value, and when code
+it reaches can read a resource or load a class by name.
 
 **What a stamp does not see.** Code that reads the environment, a system property
 or a file outside the class path can compute other values with an equal stamp.
-That was so when a stamp named the whole class path. A library of
-`BuildFingerprint.LibraryPackages` that reads a resource of the app on its behalf
-is not seen either; none does when it computes a row.
+That was so when a stamp named the whole class path. Two cases were seen then and
+are not now:
+
+- An object that computes a row holds mutable state, and code that it does not
+  reach sets it. Only an edit of that other code goes unseen.
+- A library of `BuildFingerprint.LibraryPackages` reads a resource of the app on
+  its behalf. None does when it computes a row.
 
 **The log decides whenever a row might not.** A schema evolution runs on each
 event of a replay. Adding or removing a field gives one result on the events and
@@ -91,11 +97,12 @@ entity, as a new evolution of it usually does, rebuilds the tables again.
 
 An edited evolution also rebuilds them, as do one that sorts before an applied
 one, another default for a field, and other versions of the framework or its
-libraries. So does an older release that refuses to boot because the log names a
-migration it lacks: it empties the tables it left, since they lack evolutions
-that some events already had. Applying every evolution to finished rows, in a
-replay too, would avoid that rebuild, but change what old migrations of existing
-apps give.
+libraries. So does an event of a later version than the stored rows went through.
+A release that lacks an evolution, such as a rollback, leaves such rows, and a
+replay does not apply that evolution to the event again. Boot looks for one in the
+log before it applies a new evolution, which takes 1.2 s for a million events.
+Applying every evolution to finished rows, in a replay too, would avoid that
+rebuild, but change what old migrations of existing apps give.
 
 Measured with 1,042,000 events, 256 MB of heap and the copy in a local folder:
 3.6 s for a release that touches no entity, 12.4 s when the 714,000 rows of an

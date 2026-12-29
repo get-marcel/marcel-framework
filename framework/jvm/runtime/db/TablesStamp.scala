@@ -4,12 +4,13 @@ import marcel.core.{EntityName, FrameworkFieldNames}
 import marcel.evolution.SchemaEvolutionStep
 
 import cats.syntax.all.*
-import io.circe.parser.parse
+import io.circe.parser.{decode, parse}
 import io.circe.{Codec, Decoder, Encoder, Json}
 
-/** What the entity tables depend on besides the log. Two stamps are equal only when their code
-  * computes the same tables from one log. `evolutions` has the steps of each schema evolution, in
-  * the order they apply, and `entities` every entity that the schema declares.
+/** What the entity tables depend on besides the log. Code with an equal stamp computes the same
+  * tables from one log, unless it reads what `docs/adr/0006-database-copy.md` says a stamp does not
+  * see. `evolutions` has the steps of each schema evolution, in the order they apply, and
+  * `entities` every entity that the schema declares.
   */
 private[marcel] final case class TablesStamp(
     libraries: Digest[Digest.Libraries],
@@ -74,3 +75,9 @@ private[marcel] object TablesStamp:
   private given Codec[Step] = Codec.AsObject.derived
   private given Codec[Table] = Codec.AsObject.derived
   private given Codec[Entity] = Codec.AsObject.derived
+
+  /** None also for a stamp in the form that another version of the framework writes. */
+  given Decoder[Option[TablesStamp]] =
+    Decoder.decodeOption[TablesStamp].handleErrorWith(_ => Decoder.const(None))
+
+  def read(text: String): Option[TablesStamp] = decode[Option[TablesStamp]](text).toOption.flatten

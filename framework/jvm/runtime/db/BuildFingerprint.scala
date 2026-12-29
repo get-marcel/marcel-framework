@@ -12,7 +12,6 @@ import java.security.{DigestInputStream, MessageDigest}
 import java.time.Instant
 import java.util.jar.JarFile
 import java.util.zip.ZipException
-import scala.collection.concurrent.TrieMap
 import scala.jdk.CollectionConverters.*
 import scala.util.Using
 
@@ -40,9 +39,8 @@ private[marcel] object BuildFingerprint:
     case ChangedSinceStart(path: Path)
     case Unreadable(error: Throwable)
 
-  /** With the code that `roots` reach. */
   def ofRunningApp(roots: Set[Class[?]]): IO[Either[Unavailable, BuildFingerprint]] =
-    IO.blocking(ofThisProcess.getOrElseUpdate(roots, thisClassPath.flatMap(withCode(_, roots))))
+    IO.blocking(thisClassPath.flatMap(withCode(_, roots)))
 
   // Hashing the class path reads every file, so all runtimes share one result.
   private lazy val thisClassPath: Either[Unavailable, (ClassPath, BuildFingerprint)] =
@@ -50,10 +48,6 @@ private[marcel] object BuildFingerprint:
     val startedAt = Instant.ofEpochMilli(ManagementFactory.getRuntimeMXBean.getStartTime)
     val source = Option(getClass.getProtectionDomain.getCodeSource)
     fingerprinted(entries, startedAt, source.flatMap(code => Option(code.getLocation)))
-
-  // Mutable because the roots are known only once a runtime starts.
-  private val ofThisProcess =
-    TrieMap.empty[Set[Class[?]], Either[Unavailable, BuildFingerprint]]
 
   /** Left unless `source` is on the class path and nothing on it changed after `startedAt`. */
   private[marcel] def ofClassPath(
@@ -65,7 +59,7 @@ private[marcel] object BuildFingerprint:
     fingerprinted(entries, startedAt, source).flatMap(withCode(_, roots))
 
   private final case class ClassPath(entries: List[Path], startedAt: Instant):
-    // Left when `read` could have seen a file of a later build.
+    // Checks after `read`, since a file can change during it.
     def readUnchanged[A](read: => A): Either[Unavailable, A] =
       val result = read
       entries

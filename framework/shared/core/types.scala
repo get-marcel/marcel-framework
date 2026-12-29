@@ -27,6 +27,7 @@ import io.circe.Json
 import io.circe.syntax.*
 import marcel.effects.{Clock, ReadEffect}
 import marcel.i18n.{CopyText, FrameworkCopy, Message, Messages, Translated}
+import scala.annotation.publicInBinary
 import scala.concurrent.duration.FiniteDuration
 import scala.concurrent.duration.DurationInt
 
@@ -1005,7 +1006,7 @@ final case class FrameworkFieldNames(id: String, createdAt: String, updatedAt: S
   */
 final case class UniqueKey(fields: List[String], normalized: Boolean = false)
 
-final class EntityDef[A](
+sealed class EntityDef[A](
     val name: EntityName,
     val fields: Map[String, FieldDef],
     val frameworkFields: Option[FrameworkFieldNames] = None,
@@ -1050,10 +1051,14 @@ final class EntityDef[A](
       * NOT hold a `RefTo` to an ephemeral one (compile error — the ref would dangle after restart).
       */
     val ephemeral: Boolean = false,
-    recordPolicy0: Option[EntityRecordPolicy] = None,
-    /** The class whose code names this definition's codecs; None for a definition made by hand. */
-    val definedIn: Option[Class[?]] = None
+    recordPolicy0: Option[EntityRecordPolicy] = None
 )(using val decoder: io.circe.Decoder[A], val encoder: io.circe.Encoder[A]):
+
+  /** The class whose code names these codecs; None for a definition made by hand. */
+  private[marcel] def definedIn: Option[Class[?]] = None
+
+  @publicInBinary private[marcel] def derivedIn(definer: Class[?]): EntityDef[A] =
+    EntityDef.Derived(this, definer)
 
   private[marcel] def isReference(field: String): Boolean = fields.get(field).exists {
     case _: FieldDef.Ref => true
@@ -1081,7 +1086,7 @@ final class EntityDef[A](
         case _ => field
       fieldName -> effective
     }
-    new EntityDef[A](
+    val updated = new EntityDef[A](
       name = name,
       fields = effectiveFields,
       frameworkFields = frameworkFields,
@@ -1094,11 +1099,29 @@ final class EntityDef[A](
       ownership = ownership,
       unbounded = unbounded,
       ephemeral = ephemeral,
-      recordPolicy0 = Some(policy),
-      definedIn = definedIn
+      recordPolicy0 = Some(policy)
     )
+    definedIn.fold(updated)(updated.derivedIn)
 
 object EntityDef:
+  private final class Derived[A](definition: EntityDef[A], definer: Class[?])
+      extends EntityDef[A](
+        definition.name,
+        definition.fields,
+        definition.frameworkFields,
+        definition.uniqueness,
+        definition.fieldConstraints,
+        definition.system,
+        definition.validator,
+        definition.workflow,
+        definition.transitionsTyped,
+        definition.ownership,
+        definition.unbounded,
+        definition.ephemeral,
+        Some(definition.recordPolicy)
+      )(using definition.decoder, definition.encoder):
+    private[marcel] override def definedIn: Option[Class[?]] = Some(definer)
+
   def apply[A](
       name: EntityName,
       fields: Map[String, FieldDef],
@@ -1112,8 +1135,7 @@ object EntityDef:
       ownership: Option[String] = None,
       unbounded: Boolean = false,
       ephemeral: Boolean = false,
-      recordPolicy: Option[EntityRecordPolicy] = None,
-      definedIn: Option[Class[?]] = None
+      recordPolicy: Option[EntityRecordPolicy] = None
   )(using io.circe.Decoder[A], io.circe.Encoder[A]): EntityDef[A] =
     new EntityDef[A](
       name,
@@ -1128,8 +1150,7 @@ object EntityDef:
       ownership,
       unbounded,
       ephemeral,
-      recordPolicy,
-      definedIn
+      recordPolicy
     )
 
   /** Apps with `derives MarcelEntity` automatically get `given EntityDef[A]` in scope via this

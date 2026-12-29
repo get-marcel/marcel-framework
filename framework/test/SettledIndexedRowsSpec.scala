@@ -4,6 +4,7 @@ import marcel.core.*
 import marcel.entity.*
 import marcel.policy.*
 import marcel.read.*
+import marcel.rules.InvariantSet
 import marcel.runtime.db.{EntityTables, StoredEntities, TableReads}
 import marcel.runtime.store.EventStore
 import marcel.test.TableRowsSpec.{Note, Schema}
@@ -19,7 +20,7 @@ import java.util.concurrent.atomic.AtomicInteger
 class SettledIndexedRowsSpec extends CatsEffectSuite:
   private val note = MarcelEntity.of[Note]
   private val tables =
-    EntityTables.of(List(note), Nil, Nil, Right(TestBuild("settled")))
+    EntityTables.of(List(note), Nil, InvariantSet.empty, Right(TestBuild("settled")))
 
   private final class NotesWithoutSecrets extends ReadPolicy[Schema]:
     type AuthContext = Unit

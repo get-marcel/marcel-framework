@@ -4,7 +4,7 @@ import marcel.core.*
 import marcel.evolution.MigrationRegistry
 import marcel.policy.RowKey
 import marcel.read.CommittedState
-import marcel.runtime.db.{EntityTableRepo, StoredEntities, UnreadableTable}
+import marcel.runtime.db.{EntityTableRepo, StoredEntities, TablesUpdate, UnreadableTable}
 import marcel.runtime.store.EventStore
 import marcel.write.Projection
 
@@ -66,21 +66,31 @@ private[marcel] object ReplayedLog:
       tables.clear *>
         follow(0L, EventId.logStart).rethrow.map(_ -> Start.AtLogStart(reason))
 
-    def adopt: IO[(CommittedState, Start)] =
-      tables.adopt.flatMap {
-        case Left(reason) => startOver(RebuildReason.Unusable(reason))
-        case Right(adopted) =>
-          goOnFrom(adopted.cursor, Start.AtAdoptedTables(adopted.cursor, adopted.changed))
+    def adopt(adoption: EntityTableRepo.Adoption, seq: Long): IO[(CommittedState, Start)] =
+      val EntityTableRepo.Adoption(cursor, update) = adoption
+      store.entityPast(update.newestVersions, seq).flatMap {
+        case Some(entity) =>
+          val obstacle = TablesUpdate.Obstacle.LaterEvents(entity)
+          startOver(RebuildReason.Unusable(EntityTableRepo.Unusable.CannotAdopt(obstacle)))
+        case None =>
+          tables.adopt(adoption).flatMap {
+            case Left(reason) => startOver(RebuildReason.Unusable(reason))
+            case Right(()) =>
+              goOn(seq, cursor, Start.AtAdoptedTables(cursor, update.changed.map(_.table.entity)))
+          }
       }
 
-    def goOnFrom(cursor: EventId, start: Start): IO[(CommittedState, Start)] =
-      store.positionOf(cursor).flatMap {
-        case None => startOver(RebuildReason.NotInLog(cursor))
-        case Some(seq) =>
-          follow(seq, cursor).flatMap {
-            case Left(error) => startOver(RebuildReason.Refused(error))
-            case Right(state) => IO.pure(state -> start)
-          }
+    def whereLogHolds(cursor: EventId)(
+        goOnFrom: Long => IO[(CommittedState, Start)]
+    ): IO[(CommittedState, Start)] =
+      store
+        .positionOf(cursor)
+        .flatMap(_.fold(startOver(RebuildReason.NotInLog(cursor)))(goOnFrom))
+
+    def goOn(seq: Long, cursor: EventId, start: Start): IO[(CommittedState, Start)] =
+      follow(seq, cursor).flatMap {
+        case Left(error) => startOver(RebuildReason.Refused(error))
+        case Right(state) => IO.pure(state -> start)
       }
 
     // Left when the tables fail. A log that cannot be read or projected raises.
@@ -115,8 +125,12 @@ private[marcel] object ReplayedLog:
     for
       position <- tables.position
       (state, start) <- position match
-        case Right(cursor) => goOnFrom(cursor, Start.AtTables(cursor))
-        case Left(EntityTableRepo.Unusable.FromOtherCode) => adopt
+        case Right(cursor) => whereLogHolds(cursor)(goOn(_, cursor, Start.AtTables(cursor)))
+        case Left(EntityTableRepo.Unusable.FromOtherCode) =>
+          tables.adoption.flatMap {
+            case Left(reason) => startOver(RebuildReason.Unusable(reason))
+            case Right(adoption) => whereLogHolds(adoption.cursor)(adopt(adoption, _))
+          }
         case Left(reason) => startOver(RebuildReason.Unusable(reason))
       eventCount <- store.eventCount
     yield ReplayedLog(state, eventCount, start)

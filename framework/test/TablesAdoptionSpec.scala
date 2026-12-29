@@ -5,6 +5,7 @@ import marcel.core.*
 import marcel.entity.*
 import marcel.evolution.*
 import marcel.read.*
+import marcel.rules.InvariantSet
 import marcel.runtime.*
 import marcel.runtime.ReplayedLog.{RebuildReason, Start}
 import marcel.runtime.db.*
@@ -15,6 +16,7 @@ import marcel.write.Projection
 
 import cats.effect.IO
 import cats.syntax.all.*
+import fs2.Stream
 import io.circe.Json
 import io.circe.syntax.*
 import munit.CatsEffectSuite
@@ -33,14 +35,13 @@ class TablesAdoptionSpec extends CatsEffectSuite:
   private final case class Release(
       entities: List[EntityDef[?]],
       migrations: List[Migration[?]] = Nil,
-      groupings: List[RowGrouping[?]] = Nil,
-      groupingsDefinedIn: Option[Class[?]] = None,
+      invariants: InvariantSet = InvariantSet.empty,
       build: String = "first",
       libraries: String = "libraries",
       editedClasses: Set[Class[?]] = Set.empty
   ):
     private val classes = AppCode.reachedFrom(
-      EntityTables.codeRoots(entities, migrations, groupingsDefinedIn),
+      EntityTables.codeRoots(entities, migrations, invariants),
       getClass.getClassLoader
     )
     val registry: MigrationRegistry = MigrationRegistry.fromMigrations(migrations)
@@ -48,12 +49,11 @@ class TablesAdoptionSpec extends CatsEffectSuite:
     val tables: EntityTables = EntityTables.of(
       entities,
       migrations,
-      groupings,
+      invariants,
       Right(
         TestBuild(build, libraries)
           .copy(code = classes ++ editedClasses.map(_ -> Digest.of[Digest.Code](build)))
-      ),
-      groupingsDefinedIn
+      )
     )
 
   private val before = MarcelEntity.of[Before.Note]
@@ -80,8 +80,7 @@ class TablesAdoptionSpec extends CatsEffectSuite:
 
   private val freshPath: IO[Path] = IO(Files.createTempFile("tables-adoption-", ".db"))
 
-  // The tables must equal a replay of the whole log.
-  private def boot(path: Path, release: Release): IO[Start] =
+  private def bootLikeReplay(path: Path, release: Release): IO[Start] =
     EventStore.open(path).use { store =>
       val repo = store.entityTables(release.tables)
       for
@@ -109,10 +108,10 @@ class TablesAdoptionSpec extends CatsEffectSuite:
     for
       path <- freshPath
       _ <- EventStore.appendTo(path)(events)
-      _ <- boot(path, previous)
+      _ <- bootLikeReplay(path, previous)
       _ <- EventStore.appendTo(path)(later)
-      start <- boot(path, next)
-      again <- boot(path, next)
+      start <- bootLikeReplay(path, next)
+      again <- bootLikeReplay(path, next)
     yield
       assertEquals(again, Start.AtTables((events ++ later).last.envelope.id))
       start
@@ -153,9 +152,9 @@ class TablesAdoptionSpec extends CatsEffectSuite:
     for
       path <- freshPath
       _ <- EventStore.appendTo(path)(notes)
-      _ <- boot(path, first)
+      _ <- bootLikeReplay(path, first)
       _ <- EventStore.appendTo(path)(later)
-      start <- boot(path, next)
+      start <- bootLikeReplay(path, next)
     yield
       assertEquals(start, adopted(note))
       assertEquals(
@@ -191,34 +190,49 @@ class TablesAdoptionSpec extends CatsEffectSuite:
       .map(assertEquals(_, Start.AtAdoptedTables(EventId("m10000"), List(note))))
 
   test("a grouping of another build is computed again, for its entity alone"):
-    def byLength(offset: Int) = RowGrouping.Measured(
-      note,
-      row =>
-        row
-          .get("title")
-          .flatMap(_.asString)
-          .map(title => RowMembership((title.length + offset).asJson, Some(1L)))
+    def byLength(offset: Int) = TestInvariants.grouping(
+      before,
+      RowGrouping.Measured(
+        note,
+        row =>
+          row
+            .get("title")
+            .flatMap(_.asString)
+            .map(title => RowMembership((title.length + offset).asJson, Some(1L)))
+      )
     )
-    val both = Release(List(before, tag), groupings = List(byLength(0)))
-    val edited = both.copy(groupings = List(byLength(10)), build = "second")
-    val ungrouped = both.copy(groupings = Nil, build = "second")
+    val both = Release(List(before, tag), invariants = byLength(0))
+    val edited = both.copy(invariants = byLength(10), build = "second")
+    val ungrouped = both.copy(invariants = InvariantSet.empty, build = "second")
     val events = created("t1", tag.name, "label" -> "home".asJson) :: notes
     List(edited, ungrouped)
       .traverse(startAfter(both, _, events))
       .map(assertEquals(_, List.fill(2)(adopted(note))))
 
   test("a build that leaves the code of the groupings alone uses the tables as they are"):
-    val byTitle = RowGrouping.Measured(
-      note,
-      row => row.get("title").map(title => RowMembership(title, Some(1L)))
+    startAfter(shelved, shelved.copy(build = "second"), loaves)
+      .map(assertEquals(_, Start.AtTables(EventId("l2"))))
+
+  test("another set of invariants that one object declares has its own groups"):
+    startAfter(shelved, shelved.copy(invariants = bakery.ShelfLimits.byName), loaves)
+      .map(assertEquals(_, Start.AtAdoptedTables(EventId("l2"), List(loaf.name))))
+
+  private val loaf = MarcelEntity.of[bakery.Loaf]
+  private val shelved = Release(List(loaf), invariants = bakery.ShelfLimits.byShelf)
+  private val loaves = List("l1" -> "rye", "l2" -> "oat").map((id, name) =>
+    created(
+      id,
+      loaf.name,
+      "id" -> id.asJson,
+      "createdAt" -> 1_000L.asJson,
+      "updatedAt" -> 1_000L.asJson,
+      "name" -> name.asJson,
+      "price" -> 100.asJson,
+      "email" -> Json.Null,
+      "bakedOn" -> "2026-12-01".asJson,
+      "shelf" -> "Counter".asJson
     )
-    val grouped = Release(
-      List(before),
-      groupings = List(byTitle),
-      groupingsDefinedIn = Some(classOf[TablesAdoptionSpec])
-    )
-    startAfter(grouped, grouped.copy(build = "second"))
-      .map(assertEquals(_, Start.AtTables(EventId("n5"))))
+  )
 
   test("an entity comes and goes without the log while it has no rows"):
     val both = Release(List(before, tag), build = "second")
@@ -389,7 +403,7 @@ class TablesAdoptionSpec extends CatsEffectSuite:
         List(if random.nextBoolean() then previous.entities.head else definition),
         shipped ++ migrations(10 until 10 + random.nextInt(3))
       )
-      def version = Version(oneOf(1, 1 + shipped.size))
+      def version = Version(1 + random.nextInt(4))
       def life = Event.EntityCreated(envelope("n1"), note, Ref("n1"), values, version) ::
         List.fill(random.nextInt(4))(
           Event.FieldUpdated(envelope("n1"), note, Ref("n1"), values, version, None)
@@ -402,6 +416,7 @@ class TablesAdoptionSpec extends CatsEffectSuite:
         stored <- rowOf(previous).toOption
         update <- next.tables.updateFrom(stampOf(previous)).toOption
         change <- update.changed.headOption
+        if !change.newestVersion.exists(newest => events.exists(versionOf(_) > newest.value))
         adopted <- change.evolution(stored).toOption
       yield assertEquals(
         Success(EntityTable.instanceText(adopted)),
@@ -411,11 +426,76 @@ class TablesAdoptionSpec extends CatsEffectSuite:
     }
     assert(outcomes.flatten.sizeIs > 1_000, outcomes.flatten.size)
 
+  private def versionOf(event: Event): Int = event match
+    case Event.EntityCreated(_, _, _, _, version) => version.value
+    case Event.FieldUpdated(_, _, _, _, version, _) => version.value
+    case Event.EntityDeleted(_, _, _, version) => version.value
+    case other => fail(s"no entity event: $other")
+
+  test("an event of a later version than the stored rows rebuilds the tables"):
+    val next = first.copy(migrations = List(notesMigration(1)(addsWeight)))
+    def ofVersion(id: String, entity: EntityName, version: Int) =
+      Event.EntityCreated(
+        envelope(id),
+        entity,
+        Ref(id),
+        Map("title" -> id.asJson),
+        Version(version)
+      )
+    val stored = List(ofVersion("n1", note, 1))
+    val both = first.copy(entities = List(before, tag))
+    val bothNext = next.copy(entities = both.entities)
+    List(
+      startAfter(first, next, stored),
+      startAfter(first, next, stored, later = List(ofVersion("n2", note, 2))),
+      startAfter(both, bothNext, stored :+ ofVersion("t1", tag.name, 2)),
+      startAfter(first, next, stored :+ ofVersion("n2", note, 2)),
+      startAfter(
+        first,
+        next,
+        List(
+          ofVersion("n1", note, 2),
+          Event.EntityDeleted(envelope("n2"), note, Ref("n1"), Version(1))
+        )
+      ),
+      startAfter(
+        next,
+        next.copy(migrations = next.migrations :+ notesMigration(2)(addsPlace)),
+        stored :+ ofVersion("n2", note, 2)
+      )
+    ).sequence.map(
+      assertEquals(
+        _,
+        List(
+          Start.AtAdoptedTables(EventId("n1"), List(note)),
+          Start.AtAdoptedTables(EventId("n1"), List(note)),
+          Start.AtAdoptedTables(EventId("t1"), List(note)),
+          rebuilt(Obstacle.LaterEvents(note)),
+          rebuilt(Obstacle.LaterEvents(note)),
+          Start.AtAdoptedTables(EventId("n2"), List(note))
+        )
+      )
+    )
+
+  test("tables at an event that the log lacks are not gone through"):
+    val next = first.copy(migrations = List(notesMigration(1)(addsWeight)))
+    for
+      path <- freshPath
+      _ <- EventStore.appendTo(path)(notes)
+      _ <- bootLikeReplay(path, first)
+      _ <- EventStore.open(path).use(_.replaceAfter(0L, Stream.emits(notes.init)))
+      _ <- IO.blocking(execute(path, refuse))
+      start <- bootLikeReplay(path, next)
+    yield assertEquals(start, Start.AtLogStart(RebuildReason.NotInLog(EventId("n5"))))
+
+  private val refuse = "CREATE TRIGGER refuse BEFORE INSERT ON entity_note WHEN NEW.id = 'n5' " +
+    "BEGIN SELECT RAISE(ABORT, 'refused'); END"
+
   private def stampOf(release: Release): TablesStamp =
     release.tables.stamp.fold(cause => fail(s"no stamp: $cause"), identity)
 
   test("rows are all kept when a field has the name of SQLite's own row number"):
-    val byRowNumber = RowGrouping.Measured(
+    val byTitle = RowGrouping.Measured(
       note,
       row => row.get("title").map(title => RowMembership(title, Some(1L)))
     )
@@ -431,7 +511,9 @@ class TablesAdoptionSpec extends CatsEffectSuite:
         List(EntityDef[Json](note, Map("title" -> FieldDef.Str(true), field -> kind)))
       )
       sameShape = previous.copy(migrations = List(notesMigration(1)(addsWeight)))
-      otherShape = previous.copy(groupings = List(byRowNumber))
+      otherShape = previous.copy(
+        invariants = TestInvariants.grouping(previous.entities.head, byTitle)
+      )
       next <- List(sameShape, otherShape)
     yield
       val events = values.zipWithIndex.map((value, index) =>
@@ -446,17 +528,20 @@ class TablesAdoptionSpec extends CatsEffectSuite:
     starts.sequence_
 
   test("a boot that stopped while it adopted the tables is followed by a rebuild"):
-    val refuse = "CREATE TRIGGER refuse BEFORE INSERT ON entity_note WHEN NEW.id = 'n5' " +
-      "BEGIN SELECT RAISE(ABORT, 'refused'); END"
     val next = first.copy(migrations = List(notesMigration(1)(addsWeight)))
     for
       path <- freshPath
       _ <- EventStore.appendTo(path)(notes)
-      _ <- boot(path, first)
+      _ <- bootLikeReplay(path, first)
       _ <- IO.blocking(execute(path, refuse))
-      stopped <- EventStore.open(path).use(_.entityTables(next.tables).adopt)
+      stopped <- EventStore
+        .open(path)
+        .use { store =>
+          val repo = store.entityTables(next.tables)
+          repo.adoption.flatMap(_.flatTraverse(repo.adopt))
+        }
       position <- IO.blocking(query(path, "SELECT * FROM published_position"))
-      start <- boot(path, next)
+      start <- bootLikeReplay(path, next)
     yield
       assert(stopped.left.exists(_.toString.contains("refused")), stopped)
       assertEquals(position, Nil)

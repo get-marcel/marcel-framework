@@ -9,7 +9,7 @@ import java.net.{URI, URL}
 import java.nio.file.attribute.FileTime
 import java.nio.file.{Files, Path, StandardCopyOption}
 import java.time.Instant
-import java.util.jar.{Attributes, JarOutputStream, Manifest}
+import java.util.jar.{Attributes, JarEntry, JarOutputStream, Manifest}
 import scala.util.Using
 
 class BuildFingerprintSpec extends FunSuite:
@@ -48,7 +48,7 @@ class BuildFingerprintSpec extends FunSuite:
       val file = directory().resolve("app.jar")
       Using.resource(JarOutputStream(Files.newOutputStream(file))) { out =>
         files.foreach { (name, content) =>
-          out.putNextEntry(java.util.jar.JarEntry(name))
+          out.putNextEntry(JarEntry(name))
           out.write(content.getBytes("UTF-8"))
         }
       }

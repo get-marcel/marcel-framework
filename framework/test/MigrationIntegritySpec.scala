@@ -103,21 +103,33 @@ class MigrationIntegritySpec extends CatsEffectSuite:
       case Right(_) =>
         fail("boot should have crashed because the recorded migration is no longer declared")
 
-  test("tables that an earlier release left when it refused to boot are not gone on from"):
-    val widget = MarcelEntity.of[Widget].name
-    val build = Right(TestBuild("one"))
-    def release(path: Path, migrations: List[Migration[?]]) =
-      Runtime.create(opts(path, migrations).copy(buildFingerprint = _ => IO.pure(build)))
-    // Its row has no color, which the migration gives only to older events.
-    val written = EventDraft.EntityCreated(widget, Map("name" -> "one".asJson))
+  private object EmptiedColor extends Migration[Schema]:
+    val date = AddsColor.date
+    val slug = AddsColor.slug
+
+  // Its row has no color, which the migration gives only to older events.
+  private val withoutColor =
+    EventDraft.EntityCreated(MarcelEntity.of[Widget].name, Map("name" -> "one".asJson))
+
+  private def colorsOnceReturnedAfter(between: Path => IO[Unit]): IO[Iterable[Option[Json]]] =
     for
       logPath <- freshLog
-      _ <- release(logPath, List(AddsColor)).use(_.append(written))
-      refused <- release(logPath, Nil).use_.attempt
-      row <- release(logPath, List(AddsColor)).use(_.state.map(rowsInMemory(_)(widget).head._2))
-    yield
-      assert(refused.isLeft, refused)
-      assertEquals(row.get("color"), None)
+      _ <- release(logPath, List(AddsColor)).use(_.append(withoutColor))
+      _ <- between(logPath)
+      rows <- release(logPath, List(AddsColor)).use(_.state.map(rowsInMemory))
+    yield rows(MarcelEntity.of[Widget].name).values.map(_.get("color"))
+
+  private def release(path: Path, migrations: List[Migration[?]]) =
+    val build = Right(TestBuild("one"))
+    Runtime.create(opts(path, migrations).copy(buildFingerprint = _ => IO.pure(build)))
+
+  test("tables that an earlier release left when it refused to boot are not gone on from"):
+    colorsOnceReturnedAfter(path =>
+      release(path, Nil).use_.attempt.map(refused => assert(refused.isLeft, refused))
+    ).map(assertEquals(_, List(None)))
+
+  test("tables of a release that emptied a migration are not gone on from once it is back"):
+    colorsOnceReturnedAfter(release(_, List(EmptiedColor)).use_).map(assertEquals(_, List(None)))
 
   // Boot succeeds when every recorded marker is still in the declared list
 

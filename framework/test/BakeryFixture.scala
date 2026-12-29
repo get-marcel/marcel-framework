@@ -31,6 +31,12 @@ val BakeryInvariants: InvariantSet = Invariants.exhaustive[Schema](
   Invariant.count[Loaf](_.shelf).where(_.name.value.length > 3).atMost(20)
 )
 
+object ShelfLimits:
+  val byShelf: InvariantSet =
+    Invariants.exhaustive[Schema](Invariant.count[Loaf](_.shelf).atMost(20))
+  val byName: InvariantSet =
+    Invariants.exhaustive[Schema](Invariant.count[Loaf](_.name).atMost(20))
+
 object NamesInCapitals extends Migration[Schema]:
   val date = LocalDate.of(2026, 12, 1)
   val slug = "names_in_capitals"

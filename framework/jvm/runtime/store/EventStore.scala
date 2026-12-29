@@ -85,6 +85,12 @@ trait EventStore:
     */
   private[marcel] def positionOf(cursor: EventId): IO[Option[Long]]
 
+  /** An entity of `versions` that has an event up to `seq` of a version above the one given. */
+  private[marcel] def entityPast(
+      versions: Map[EntityName, Version],
+      seq: Long
+  ): IO[Option[EntityName]]
+
   private[marcel] def eventCount: IO[Long]
 
   /** The first `limit` events after `afterSeq`, in log order; empty past the end of the log. */
@@ -161,6 +167,23 @@ object EventStore:
       private[marcel] def positionOf(cursor: EventId): IO[Option[Long]] =
         if cursor == EventId.logStart then IO.pure(Some(0L))
         else readMutex.lock.surround(IO.blocking(seqOf(reader, cursor)))
+
+      private[marcel] def entityPast(
+          versions: Map[EntityName, Version],
+          seq: Long
+      ): IO[Option[EntityName]] =
+        if versions.isEmpty then IO.pure(None)
+        else
+          readMutex.lock.surround(
+            IO.blocking {
+              Using.resource(reader.prepareStatement(EntityPastSql)) { statement =>
+                statement.setLong(1, seq)
+                statement.setString(2, versions.asJson.noSpaces)
+                val found = statement.executeQuery()
+                Option.when(found.next())(EntityName(found.getString(1)))
+              }
+            }
+          )
 
       private[marcel] def eventCount: IO[Long] =
         readMutex.lock.surround(
@@ -411,6 +434,13 @@ object EventStore:
       |SELECT seq, payload FROM events INDEXED BY idx_events_migration_txn
       |WHERE seq <= ?1 AND $MigrationRecordRow
       |  AND json_extract(payload, '$$.txn') IN (SELECT value FROM json_each(?3))""".stripMargin
+
+  // One pass over the log is faster than finding each entity's events by index.
+  private val EntityPastSql =
+    """SELECT json_extract(payload, '$.entity') FROM events
+      |WHERE seq <= ?1 AND json_extract(payload, '$.version') > (
+      |  SELECT value FROM json_each(?2) WHERE key = json_extract(payload, '$.entity')
+      |) LIMIT 1""".stripMargin
 
   private[marcel] val CommandRowsSql =
     """SELECT seq, payload FROM events WHERE json_extract(payload, '$.txn') = (

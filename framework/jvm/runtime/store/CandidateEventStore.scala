@@ -156,6 +156,11 @@ private[marcel] object CandidateEventStore:
     private[marcel] def positionOf(cursor: EventId): IO[Option[Long]] =
       withStore(_.positionOf(cursor))
 
+    private[marcel] def entityPast(
+        versions: Map[EntityName, Version],
+        seq: Long
+    ): IO[Option[EntityName]] = withStore(_.entityPast(versions, seq))
+
     private[marcel] def eventCount: IO[Long] = withStore(_.eventCount)
 
     private[marcel] def readPage(afterSeq: Long, limit: Int): IO[List[(Long, Event)]] =
@@ -172,8 +177,12 @@ private[marcel] object CandidateEventStore:
     private[marcel] def entityTables(tables: EntityTables): EntityTableRepo = new EntityTableRepo:
       def position: IO[Either[EntityTableRepo.Unusable, EventId]] =
         withStore(_.entityTables(tables).position)
-      def adopt: IO[Either[EntityTableRepo.Unusable, EntityTableRepo.Adopted]] =
-        withStore(_.entityTables(tables).adopt)
+      def adoption: IO[Either[EntityTableRepo.Unusable, EntityTableRepo.Adoption]] =
+        withStore(_.entityTables(tables).adoption)
+      def adopt(
+          adoption: EntityTableRepo.Adoption
+      ): IO[Either[EntityTableRepo.Unusable, Unit]] =
+        withStore(_.entityTables(tables).adopt(adoption))
       def clear: IO[Unit] = withStore(_.entityTables(tables).clear)
       def rowsWithoutTable: IO[RawDb] = withStore(_.entityTables(tables).rowsWithoutTable)
       def save(base: EventId, state: CommittedState, changed: Set[RowKey]): IO[Unit] =

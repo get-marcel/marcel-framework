@@ -9,7 +9,6 @@ import cats.data.EitherT
 import cats.effect.std.Mutex
 import cats.effect.{IO, Outcome}
 import cats.syntax.all.*
-import io.circe.parser.decode
 import io.circe.syntax.*
 
 import java.sql.{Connection, ResultSet}
@@ -22,11 +21,16 @@ private[marcel] trait EntityTableRepo:
   /** The last event of the state that the tables hold, whether or not the log holds it. */
   def position: IO[Either[EntityTableRepo.Unusable, EventId]]
 
-  /** Turns tables that other code computed into those of this code, at the same event of the log,
-    * and gives the entities whose stored rows it went through. On a Left, and after a crash, the
-    * tables stand nowhere and need [[clear]].
+  /** How tables that other code computed can become those of this code. It changes nothing. */
+  def adoption: IO[Either[EntityTableRepo.Unusable, EntityTableRepo.Adoption]]
+
+  /** Turns the tables into those of this code. The log must hold the event of `adoption`, and up to
+    * it none above the versions of [[TablesUpdate.newestVersions]]. On a Left, and after a crash,
+    * the tables stand nowhere and need [[clear]].
     */
-  def adopt: IO[Either[EntityTableRepo.Unusable, EntityTableRepo.Adopted]]
+  def adopt(
+      adoption: EntityTableRepo.Adoption
+  ): IO[Either[EntityTableRepo.Unusable, Unit]]
 
   /** Leaves the tables with no rows, at the start of the log. */
   def clear: IO[Unit]
@@ -58,7 +62,8 @@ private[marcel] object EntityTableRepo:
     case CannotAdopt(obstacle: TablesUpdate.Obstacle)
     case Unreadable(error: Throwable)
 
-  final case class Adopted(cursor: EventId, changed: List[EntityName])
+  /** An `update` of the tables that stand at `cursor`. */
+  final case class Adoption(cursor: EventId, update: TablesUpdate)
 
   enum Comparison:
     case Equal
@@ -102,9 +107,7 @@ private[marcel] object EntityTableRepo:
     if isWritten then
       select(connection, s"SELECT stamp, cursor FROM $PositionTable")(
         _.map(row =>
-          // Another version of the framework may have written another form.
-          val stamp = Option(row.getString(1)).flatMap(decode[TablesStamp](_).toOption)
-          Position(stamp, EventId(row.getString(2)))
+          Position(Option(row.getString(1)).flatMap(TablesStamp.read), EventId(row.getString(2)))
         ).nextOption()
       )
     else None
@@ -144,18 +147,7 @@ private[marcel] object EntityTableRepo:
       (WithoutTable :: tables.tables.map(_.name) ++ keyTables.map(_.name)).toSet
         .subsetOf(tableNames().toSet)
 
-    def adopt: IO[Either[Unusable, Adopted]] =
-      EitherT(startAdoption)
-        .flatMap((cursor, update) =>
-          update.changed
-            .traverse_(change => EitherT(adoptRows(change, after = None)))
-            .semiflatMap(_ => transaction(writePosition(cursor)))
-            .as(Adopted(cursor, update.changed.map(_.table.entity)))
-        )
-        .value
-        .handleError(error => Left(Unusable.Unreadable(error)))
-
-    private def startAdoption: IO[Either[Unusable, (EventId, TablesUpdate)]] =
+    def adoption: IO[Either[Unusable, Adoption]] =
       transaction {
         for
           position <- storedPosition(connection).toRight(Unusable.Missing)
@@ -167,17 +159,28 @@ private[marcel] object EntityTableRepo:
           )
           update <- tables.updateFrom(before)
           _ <- obstacleInRows(update).map(Unusable.CannotAdopt(_)).toLeft(())
-        yield
-          execute(s"DELETE FROM $PositionTable")
-          update.removed.foreach(entity => dropTable(EntityTable.nameOf(entity)))
-          update.added.foreach(createTables)
-          update.changed.filterNot(_.isSameShape).foreach { change =>
-            val name = EntityTable.quoted(change.table.name)
-            val replaced = EntityTable.quoted(replacedName(change.table))
-            execute(s"ALTER TABLE $name RENAME TO $replaced")
-            execute(change.table.createTable)
-          }
-          position.cursor -> update
+        yield Adoption(position.cursor, update)
+      }.handleError(error => Left(Unusable.Unreadable(error)))
+
+    def adopt(adoption: Adoption): IO[Either[Unusable, Unit]] =
+      EitherT
+        .liftF(transaction(startAdoption(adoption.update)))
+        .flatMap(_ =>
+          adoption.update.changed.traverse_(change => EitherT(adoptRows(change, after = None)))
+        )
+        .semiflatMap(_ => transaction(writePosition(adoption.cursor)))
+        .value
+        .handleError(error => Left(Unusable.Unreadable(error)))
+
+    private def startAdoption(update: TablesUpdate): Unit =
+      execute(s"DELETE FROM $PositionTable")
+      update.removed.foreach(entity => dropTable(EntityTable.nameOf(entity)))
+      update.added.foreach(createTables)
+      update.changed.filterNot(_.isSameShape).foreach { change =>
+        val name = EntityTable.quoted(change.table.name)
+        val replaced = EntityTable.quoted(replacedName(change.table))
+        execute(s"ALTER TABLE $name RENAME TO $replaced")
+        execute(change.table.createTable)
       }
 
     private def arePresent(entities: Iterable[EntityName]): Boolean =
@@ -216,7 +219,7 @@ private[marcel] object EntityTableRepo:
     ): IO[Either[Unusable, Unit]] =
       transaction(adoptBatch(change, after)).flatMap {
         case Left(obstacle) => IO.pure(Left(Unusable.CannotAdopt(obstacle)))
-        case Right(Some(last)) => adoptRows(change, Some(last))
+        case Right(Some(lastRef)) => adoptRows(change, Some(lastRef))
         case Right(None) =>
           IO.unlessA(change.isSameShape)(transaction(dropReplaced(change.table))).as(Right(()))
       }
@@ -232,7 +235,6 @@ private[marcel] object EntityTableRepo:
         _.map(_.getLong(1)).next()
       )
 
-    // Gives the last row it went through, or None after the last one.
     private def adoptBatch(
         change: TablesUpdate.Change,
         after: Option[Ref]

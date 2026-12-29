@@ -310,8 +310,8 @@ final class InvariantEntry[A] private[marcel] (
   */
 final class InvariantSet private[marcel] (
     val entries: List[InvariantEntry[?]],
-    /** The object whose code alone makes these entries; None when a caller can change them. */
-    private[marcel] val definedIn: Option[Class[?]] = None
+    /** None when what surrounds the declaration can change the entries. */
+    private[marcel] val definition: Option[InvariantSet.Definition] = None
 ):
   locally {
     entries.groupBy(_.entity.name).foreach { (n, es) =>
@@ -328,6 +328,9 @@ final class InvariantSet private[marcel] (
     entries.flatMap(_.invariants).flatMap(_.grouping)
 
 object InvariantSet:
+  /** The code that alone makes a set: the class `in`, and which of the sets there it is. */
+  private[marcel] final case class Definition(in: Class[?], name: String)
+
   val empty: InvariantSet = new InvariantSet(Nil)
 
   /** Subset evaluable against a partially-synced client working set: drops every invariant that
@@ -696,12 +699,13 @@ object Invariants:
   /** Escape hatch for tests — no exhaustiveness check. */
   def unsafe(entries: InvariantEntry[?]*): InvariantSet = new InvariantSet(entries.toList)
 
-  /** What `exhaustive` expands to. */
-  @publicInBinary private[marcel] def checked(
-      definedIn: Option[Class[?]],
+  @publicInBinary private[marcel] def checked(entries: InvariantEntry[?]*): InvariantSet =
+    new InvariantSet(entries.toList)
+
+  @publicInBinary private[marcel] def checkedIn(definedIn: Class[?], name: String)(
       entries: InvariantEntry[?]*
   ): InvariantSet =
-    new InvariantSet(entries.toList, definedIn)
+    new InvariantSet(entries.toList, Some(InvariantSet.Definition(definedIn, name)))
 
   /** Evaluate the batch against the declared invariants: fold events into the post-batch state,
     * collect touched groups (directly written rows, parent-trigger rows, declared dependencies),

@@ -209,9 +209,8 @@ object MarcelEntityMacro:
           transitionsTyped = $transitionsTypedExpr,
           ownership = ${ Expr(ownershipField) },
           unbounded = ${ Expr(unboundedFlag) },
-          ephemeral = ${ Expr(ephemeralFlag) },
-          definedIn = Some(self.getClass)
-        )(using $decoderExpr, $encoderExpr)
+          ephemeral = ${ Expr(ephemeralFlag) }
+        )(using $decoderExpr, $encoderExpr).derivedIn(self.getClass)
     }
 
   /** Resolve the entity's custom `MarcelValidator[A]`, or fall back to the no-op validator.

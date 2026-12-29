@@ -3,6 +3,8 @@ package marcel.test
 import cats.effect.{Deferred, IO, Ref, Resource}
 import cats.syntax.all.*
 import fs2.Stream
+import io.circe.parser.parse
+import io.circe.syntax.*
 import io.circe.{Encoder, Json}
 import marcel.boot.*
 import marcel.core.*
@@ -200,6 +202,23 @@ class DatabaseCopySpec extends CatsEffectSuite:
       assertEquals(found, Some(Left(Unusable.OtherFormat(99))))
       assertEquals(names, firstNames)
 
+  test("a copy whose stamp another framework wrote still brings its events"):
+    for
+      (log, s3, copied) <- copiedApp
+      pointer <- s3.stored(pointerKey)
+      otherForm = parse(String(pointer.get._1, "UTF-8"))
+        .map(_.mapObject(_.add("stamp", Json.obj("text" -> "build=a;".asJson))))
+        .fold(throw _, _.noSpaces)
+      _ <- s3.put(pointerKey, otherForm.getBytes("UTF-8"), Precondition.Always)
+      found <- latestCopy(log)
+      (counted, reads) <- readsOf(s3)
+      names <- freshPath.flatMap(booted(_, counted, neverCopied)).use(namesIn)
+      keys <- reads
+    yield
+      assertEquals(found, Some(copied.copy(stamp = None)))
+      assertEquals(names, firstNames)
+      assert(segmentStarts(keys).forall(_ >= copied.anchor.seq), keys.toString)
+
   test("a build with other tables replaces the copy of the build before it"):
     for
       (log, _, earlier) <- copiedApp
@@ -380,7 +399,7 @@ class DatabaseCopySpec extends CatsEffectSuite:
         opts = options(path, log, neverCopied)
         fingerprint <- opts.buildFingerprint(Set.empty)
         entities = Runtime.mergedRuntimeEntities(opts.entities)
-        tables = EntityTables.of(entities, opts.migrations, opts.invariants.groupings, fingerprint)
+        tables = EntityTables.of(entities, opts.migrations, opts.invariants, fingerprint)
         copied <- Runtime.create(opts).use { runtime =>
           val writes = Stream
             .iterate(0)(_ + 1)
