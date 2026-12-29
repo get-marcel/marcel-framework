@@ -4,8 +4,8 @@ import marcel.core.{EntityName, Event, FieldDef}
 import marcel.evolution.SchemaEvolutionStep
 import marcel.forms.FieldConstraint
 import marcel.read.StoredScalar
-import marcel.runtime.db.{Digest, FrameworkRows}
-import marcel.runtime.db.FrameworkRows.SampleDigests
+import marcel.runtime.db.{Digest, StoredSamples}
+import marcel.runtime.db.StoredSamples.SampleDigests
 
 import cats.syntax.all.*
 import munit.CatsEffectSuite
@@ -24,7 +24,7 @@ class RowSamplesSpec extends CatsEffectSuite:
   test("the framework stores what samples.json says"):
     (RowSamples.contents, RowSamples.contents).mapN { (contents, again) =>
       assertEquals(again, contents)
-      val shipped = FrameworkRows.ofThisJvm.digests
+      val shipped = StoredSamples.ofThisJvm.digests
       val stored = RowSamples.digests(contents)
       val changed =
         shipped.keySet.filter(entity => stored.get(entity) != shipped.get(entity).map(_.current))

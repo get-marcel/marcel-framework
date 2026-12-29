@@ -8,7 +8,7 @@ import marcel.runtime.{ReplayedLog, Runtime}
 import marcel.runtime.ReplayedLog.{RebuildReason, Start}
 import marcel.runtime.db.*
 import marcel.runtime.db.EntityTableRepo.Unusable
-import marcel.runtime.db.FrameworkRows.SampleDigests
+import marcel.runtime.db.StoredSamples.SampleDigests
 import marcel.runtime.store.{DatabaseFile, EventStore}
 
 import cats.effect.{IO, Resource}

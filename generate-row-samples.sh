@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Regenerates the committed digests of what the framework stores for its samples.
+# Regenerates the digests of what the framework stores for its samples.
 set -euo pipefail
 cd "$(dirname "$0")"
 exec scripts/sbt.sh \

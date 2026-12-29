@@ -15,12 +15,12 @@ import scala.jdk.CollectionConverters.*
 import scala.util.Using
 
 /** `build` differs between two builds of an app when the directories and jars on their class path,
-  * in order, hold different files. `frameworkRows` tells what the framework in it stores, and
-  * `code` holds what [[AppCode.reachedFrom]] tells of some classes.
+  * in order, hold different files. `storedSamples` tells how its framework stores rows, and `code`
+  * holds what [[AppCode.reachedFrom]] tells of some classes.
   */
 private[marcel] final case class BuildFingerprint(
     build: Digest[Digest.Code],
-    frameworkRows: FrameworkRows,
+    storedSamples: StoredSamples,
     code: Map[Class[?], Digest[Digest.Code]] = Map.empty
 ):
   /** Differs when an instance of `root` can do something else. Where its code does not tell, any
@@ -39,14 +39,14 @@ private[marcel] object BuildFingerprint:
     case Unreadable(error: Throwable)
 
   def ofRunningApp(roots: Set[Class[?]]): IO[Either[Unavailable, BuildFingerprint]] =
-    IO.blocking(thisClassPath.flatMap(withCode(_, roots)))
+    IO.blocking(thisBuild.flatMap(withCode(_, roots)))
 
   // Listing the class path takes a while, so all runtimes share one result.
-  private lazy val thisClassPath: Either[Unavailable, (ClassPath, BuildFingerprint)] =
+  private lazy val thisBuild: Either[Unavailable, (ClassPath, Digest[Digest.Code])] =
     val entries = System.getProperty("java.class.path").split(File.pathSeparator).toList
     val startedAt = Instant.ofEpochMilli(ManagementFactory.getRuntimeMXBean.getStartTime)
     val source = Option(getClass.getProtectionDomain.getCodeSource)
-    fingerprinted(entries, startedAt, source.flatMap(code => Option(code.getLocation)))
+    digested(entries, startedAt, source.flatMap(code => Option(code.getLocation)))
 
   /** Left unless `source` is on the class path and nothing on it changed after `startedAt`. */
   private[marcel] def ofClassPath(
@@ -55,7 +55,7 @@ private[marcel] object BuildFingerprint:
       source: Option[URL],
       roots: Set[Class[?]] = Set.empty
   ): Either[Unavailable, BuildFingerprint] =
-    fingerprinted(entries, startedAt, source).flatMap(withCode(_, roots))
+    digested(entries, startedAt, source).flatMap(withCode(_, roots))
 
   private final case class ClassPath(entries: List[Path], startedAt: Instant):
     // Checks after `read`, since a file can change during it.
@@ -67,29 +67,27 @@ private[marcel] object BuildFingerprint:
         .map(Unavailable.ChangedSinceStart(_))
         .toLeft(result)
 
-  private def fingerprinted(
+  private def digested(
       entries: List[String],
       startedAt: Instant,
       source: Option[URL]
-  ): Either[Unavailable, (ClassPath, BuildFingerprint)] =
+  ): Either[Unavailable, (ClassPath, Digest[Digest.Code])] =
     orUnreadable {
       val classPath = ClassPath(withManifestEntries(entries.map(Path.of(_))), startedAt)
       val sourceFile = source.map(url => Path.of(url.toURI).toRealPath())
       if !sourceFile.exists(file => classPath.entries.exists(isSameFile(_, file))) then
         Left(Unavailable.ClassesNotOnClassPath)
-      else classPath.readUnchanged(of(classPath.entries)).map(classPath -> _)
+      else classPath.readUnchanged(buildOf(classPath.entries)).map(classPath -> _)
     }
 
   private def withCode(
-      read: (ClassPath, BuildFingerprint),
+      read: (ClassPath, Digest[Digest.Code]),
       roots: Set[Class[?]]
   ): Either[Unavailable, BuildFingerprint] =
-    val (classPath, fingerprint) = read
+    val (classPath, build) = read
     orUnreadable(
-      classPath
-        .readUnchanged(AppCode.reachedFrom(roots, getClass.getClassLoader))
-        .map(code => fingerprint.copy(code = code))
-    )
+      classPath.readUnchanged(AppCode.reachedFrom(roots, getClass.getClassLoader))
+    ).map(BuildFingerprint(build, StoredSamples.ofThisJvm, _))
 
   private def orUnreadable[A](read: => Either[Unavailable, A]): Either[Unavailable, A] =
     Either.catchNonFatal(read).leftMap(Unavailable.Unreadable(_)).flatten
@@ -97,20 +95,15 @@ private[marcel] object BuildFingerprint:
   /** Equal when the entries, in order, hold equal files, wherever they are and whenever they were
     * written. A file in a jar counts by its name, size and CRC-32.
     */
-  def of(entries: List[Path]): BuildFingerprint =
-    val files = entries.map(checksumsIn)
-    BuildFingerprint(
-      digestOf(files.flatMap(ofEntry => ofEntry.size.toString :: partsOf(ofEntry))),
-      FrameworkRows.ofThisJvm
-    )
+  def buildOf(entries: List[Path]): Digest[Digest.Code] =
+    val parts = entries
+      .map(checksumsIn)
+      .flatMap(files =>
+        files.size.toString :: files.flatMap(file => List(file.name, file.checksum))
+      )
+    Digest.of((Runtime.version.toString :: parts)*)
 
   private final case class FileChecksum(name: String, checksum: String)
-
-  private def partsOf(files: List[FileChecksum]): List[String] =
-    files.flatMap(file => List(file.name, file.checksum))
-
-  private def digestOf[Subject](parts: List[String]): Digest[Subject] =
-    Digest.of((Runtime.version.toString :: parts)*)
 
   private def checksumsIn(entry: Path): List[FileChecksum] =
     if Files.isDirectory(entry) then

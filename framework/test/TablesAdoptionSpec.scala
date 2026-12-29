@@ -141,7 +141,7 @@ class TablesAdoptionSpec extends CatsEffectSuite:
 
   test("a framework that stores other rows rebuilds the tables"):
     startAfter(first, first.copy(rows = "others"))
-      .map(assertEquals(_, rebuilt(Obstacle.OtherFrameworkRows)))
+      .map(assertEquals(_, rebuilt(Obstacle.OtherStoredSamples)))
 
   test("a new schema evolution reshapes the stored rows, and then the events since"):
     val next = Release(List(after), List(NotesToAfter), build = "second")

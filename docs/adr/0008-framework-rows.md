@@ -21,14 +21,15 @@ that the new code does not compute.
 **The result decides, not the code.** `framework/test/resources/row-samples.ndjson` is a
 log with rows of every entity of the framework and of a small app
 (`SampleSchema`): every kind of field, default, event and evolution step, an
-invariant of each kind, and records that do not decode. `RowSamples` takes the
-tables through it with the code that every app runs, one event at a time, so
-that each update and delete meets a stored row.
+invariant of each kind, effect events as older versions wrote them, and records
+that do not decode. `RowSamples` takes the tables through it with the code that
+every app runs, one event at a time, so that each update and delete meets a
+stored row.
 `framework/jvm/resources/marcel-rows/samples.json` has the digests of each
 entity, over its tables, indexes and stored values, and ships in the framework's
 jar.
 The stamp of the tables holds those digests with the Java version
-(`FrameworkRows`). A test fails when the file is not what the code stores, so a
+(`StoredSamples`). A test fails when the file is not what the code stores, so a
 change to it shows in a pull request that the next release rebuilds the tables
 of every app.
 
@@ -49,6 +50,12 @@ would let the older tables through. When no sample has such a value, add one and
 run `./generate-row-samples.sh` before the change, and run it again after. An
 entity that leaves `samples.json` and comes back starts with a new first digest
 too, so do not remove one that the framework can still store.
+
+**A sample that no release has yet can start over.** When it is edited after a
+run of the script, its first digest is that of the draft, and the check above
+would refuse the tables of every app. Remove its entry from `samples.json` before
+the next run. The script cannot do this, since it sees no difference between an
+edited sample and a change that the sample shows on purpose.
 
 **Another major version of Java rebuilds the tables once.** The samples are
 computed on one version, and the text of a decimal number, for one, changed in

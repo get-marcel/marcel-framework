@@ -1,6 +1,6 @@
 package marcel.test
 
-import marcel.runtime.db.FrameworkRows
+import marcel.runtime.db.StoredSamples
 
 import cats.effect.{ExitCode, IO, IOApp}
 import io.circe.syntax.*
@@ -14,7 +14,7 @@ object GenerateRowSamples extends IOApp:
       val path = Path.of(file)
       for
         text <- IO.blocking(Files.readString(path))
-        before <- IO.fromEither(FrameworkRows.digestsIn(text))
+        before <- IO.fromEither(StoredSamples.digestsIn(text))
         contents <- RowSamples.contents
         samples = RowSamples.updated(before, RowSamples.digests(contents))
         _ <- IO.blocking(Files.writeString(path, samples.asJson.spaces2SortKeys + "\n"))

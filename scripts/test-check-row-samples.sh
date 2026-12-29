@@ -34,6 +34,7 @@ fail() {
 warning_after() {
   git checkout -q -B change base
   echo changed > "$1"
+  mkdir -p "$(dirname "$samples")"
   [ "$#" -eq 1 ] || echo "$2" > "$samples"
   git add -A
   git commit -qm change
@@ -57,6 +58,22 @@ git rm -q "$row_code"
 git commit -qm removed
 if ./check-row-samples.sh base > /dev/null 2>&1; then
   fail "a listed file that is gone passed"
+fi
+
+git branch with-samples base
+git checkout -q -B without-samples base
+git rm -q "$samples"
+git commit -qm "no samples"
+git branch -f base
+[[ "$(warning_after "$row_code" '{"text":{"first":"1","current":"1"}}')" == "::warning "* ]] ||
+  fail "row code with the first samples gave no warning"
+
+git branch -f base with-samples
+samples_object="$(git rev-parse "base:$samples")"
+warning_after "$row_code" '{"text":{"first":"1","current":"3"}}' > /dev/null
+rm -f ".git/objects/${samples_object:0:2}/${samples_object:2}"
+if ./check-row-samples.sh base > /dev/null 2>&1; then
+  fail "samples of the base that cannot be read passed"
 fi
 
 echo "check-row-samples: ok"

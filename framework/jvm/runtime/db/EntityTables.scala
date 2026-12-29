@@ -42,9 +42,9 @@ private[marcel] final case class EntityTables private (
     val withoutRows = onlyWithoutRows(stored, current)
     for
       _ <- Either.cond(
-        current.frameworkRows.canGoOnFrom(stored.frameworkRows),
+        current.storedSamples.canGoOnFrom(stored.storedSamples),
         (),
-        Obstacle.OtherFrameworkRows
+        Obstacle.OtherStoredSamples
       )
       _ <- withoutRows.keys.toList.traverse_(checkEventsAlone(_, stored, current))
       changes <- kept.flatTraverse((table, before) =>
@@ -180,7 +180,7 @@ private[marcel] object EntityTables:
       durable(entities).map(tableFor(_, groupings)),
       build.map(fingerprint =>
         TablesStamp(
-          fingerprint.frameworkRows,
+          fingerprint.storedSamples,
           evolutionStamps(migrations, fingerprint),
           entities
             .map(entity =>
