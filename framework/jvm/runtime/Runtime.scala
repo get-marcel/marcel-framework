@@ -609,6 +609,7 @@ object Runtime:
     * a graceful stop releases it early). `>>` (by-name) keeps the spin stack-safe.
     */
   private def acquireLeaseLoop(
+      appName: Option[String],
       s3log: S3EventLog,
       appId: String,
       holder: String,
@@ -618,12 +619,15 @@ object Runtime:
       acquireLeaseOrRaise(s3log, appId, holder, now, cfg).flatMap {
         case AcquireOutcome.Acquired(l) => IO.pure(l)
         case AcquireOutcome.Held(untilMs) =>
-          IO.realTime
+          MarcelLog.line(
+            appName,
+            "standby: another process holds the lease; waiting without preparing"
+          ) *> IO.realTime
             .map(_.toMillis)
             .flatMap(t => IO.sleep((math.max(untilMs - t, 0L) + 50L).millis)) >>
-            acquireLeaseLoop(s3log, appId, holder, cfg)
+            acquireLeaseLoop(appName, s3log, appId, holder, cfg)
         case AcquireOutcome.Contended =>
-          IO.sleep(50.millis) >> acquireLeaseLoop(s3log, appId, holder, cfg)
+          IO.sleep(50.millis) >> acquireLeaseLoop(appName, s3log, appId, holder, cfg)
       }
     }
 
@@ -713,76 +717,79 @@ object Runtime:
     )
     (IO.sleep(cfg.renewMs.millis) >> tickSafely).foreverM
 
+  /** The app's log in S3, and the settings of the lease to write it. */
+  private final case class CanonicalLog(
+      s3log: S3EventLog,
+      appId: String,
+      cfg: S3EventLogConfig
+  )
+
+  private def canonicalLogOf(opts: RuntimeOptions[?, ?, ?]): IO[Option[CanonicalLog]] =
+    opts.s3EventLog.traverse(s3log =>
+      IO.fromOption(opts.appId.map(_.trim).filter(_.nonEmpty))(
+        new IllegalStateException(
+          "MARCEL_S3_EVENT_LOG_BUCKET is set but no MARCEL_APP_ID — the per-app S3 event " +
+            "log cannot be namespaced without an app id"
+        )
+      ).map(CanonicalLog(s3log, _, opts.s3LeaseConfig.getOrElse(S3EventLogConfig())))
+    )
+
   private def acquireS3Lease(
       appName: Option[String],
-      appIdOpt: Option[String],
-      s3logOpt: Option[S3EventLog],
+      canonicalLog: Option[CanonicalLog],
       currentLease: AtomicCell[IO, Option[Lease]],
       shouldRenewLease: IO[Boolean],
-      promoted: Deferred[IO, Unit],
-      leaseConfig: Option[S3EventLogConfig]
+      promoted: Deferred[IO, Unit]
   ): Resource[IO, Option[S3LeaseState]] =
-    s3logOpt match
+    canonicalLog match
       case None => Resource.pure(None)
-      case Some(s3log) =>
-        appIdOpt.map(_.trim).filter(_.nonEmpty) match
-          case None =>
-            Resource.eval(
-              IO.raiseError[Option[S3LeaseState]](
-                new IllegalStateException(
-                  "MARCEL_S3_EVENT_LOG_BUCKET is set but no MARCEL_APP_ID — the per-app S3 event " +
-                    "log cannot be namespaced without an app id"
-                )
-              )
+      case Some(CanonicalLog(s3log, appId, cfg)) =>
+        val holder = s3HolderId(appId)
+        for
+          // Renewal or reacquisition can rotate the lease ETag.
+          lease <- Resource.make(acquireLeaseLoop(appName, s3log, appId, holder, cfg))(l =>
+            currentLease.get.flatMap(cur => s3log.releaseLease(appId, cur.getOrElse(l)))
+          )
+          head0 <- Resource.eval(
+            s3log
+              .claimHead(appId, lease.epoch, durableTailSeq = 0L)
+              .flatMap(S3Failure.orRaise(s"claimHead of $appId under epoch ${lease.epoch}"))
+          )
+          headRef <- Resource.eval(CatsRef.of[IO, Head](head0))
+          _ <- Resource.eval(currentLease.set(Some(lease)))
+          _ <- Resource.eval(
+            MarcelLog.line(
+              appName,
+              s"boot: S3 event log ON — acquired epoch ${lease.epoch} for $appId " +
+                s"(TTL ${cfg.ttlMs}ms, renew ${cfg.renewMs}ms)"
             )
-          case Some(appId) =>
-            val holder = s3HolderId(appId)
-            val cfg = leaseConfig.getOrElse(S3EventLogConfig())
-            for
-              // Renewal or reacquisition can rotate the lease ETag.
-              lease <- Resource.make(acquireLeaseLoop(s3log, appId, holder, cfg))(l =>
-                currentLease.get.flatMap(cur => s3log.releaseLease(appId, cur.getOrElse(l)))
-              )
-              head0 <- Resource.eval(
-                s3log
-                  .claimHead(appId, lease.epoch, durableTailSeq = 0L)
-                  .flatMap(S3Failure.orRaise(s"claimHead of $appId under epoch ${lease.epoch}"))
-              )
-              headRef <- Resource.eval(CatsRef.of[IO, Head](head0))
-              _ <- Resource.eval(currentLease.set(Some(lease)))
-              _ <- Resource.eval(
-                MarcelLog.line(
-                  appName,
-                  s"boot: S3 event log ON — acquired epoch ${lease.epoch} for $appId " +
-                    s"(TTL ${cfg.ttlMs}ms, renew ${cfg.renewMs}ms)"
-                )
-              )
-              _ <- renewLeaseLoop(
-                appName,
-                s3log,
-                appId,
-                cfg,
-                shouldRenewLease,
-                currentLease
-              ).background
-            yield Some(
-              S3LeaseState(
-                s3log,
-                appId,
-                lease.epoch,
-                headRef,
-                new S3EventLogShipper(
-                  appId,
-                  headRef,
-                  promoted.tryGet.map(
-                    _.fold(cfg.shipRetry.cappedAt(PromotionShipBudget))(_ => cfg.shipRetry)
-                  ),
-                  s3log
-                ),
-                holder,
-                cfg
-              )
-            )
+          )
+          _ <- renewLeaseLoop(
+            appName,
+            s3log,
+            appId,
+            cfg,
+            shouldRenewLease,
+            currentLease
+          ).background
+        yield Some(
+          S3LeaseState(
+            s3log,
+            appId,
+            lease.epoch,
+            headRef,
+            new S3EventLogShipper(
+              appId,
+              headRef,
+              promoted.tryGet.map(
+                _.fold(cfg.shipRetry.cappedAt(PromotionShipBudget))(_ => cfg.shipRetry)
+              ),
+              s3log
+            ),
+            holder,
+            cfg
+          )
+        )
 
   // A compaction failure must not stop the app.
   private def maybeCompactInBackground(
@@ -1342,40 +1349,19 @@ object Runtime:
       logEffectiveVisibility(opts, entities) *>
       validateScopeCatalog(opts)
 
-  // Without its own file, the store cannot be copied or replaced whole.
-  private def databaseCopiesOf(
-      opts: RuntimeOptions[?, ?, ?],
-      dbPath: Path
-  ): Option[DatabaseCopies] =
-    (opts.appId.map(_.trim).filter(_.nonEmpty), opts.s3EventLog)
-      .mapN((appId, s3log) =>
-        DatabaseCopies(
-          opts.name,
-          appId,
-          dbPath,
-          opts.s3LeaseConfig.getOrElse(S3EventLogConfig()).copySchedule,
-          DatabaseFile.usableBytesBeside(dbPath),
-          s3log
-        )
-      )
-      .filter(_ => opts.eventStoreOverride.isEmpty)
-
-  private def standbyDatabaseOf(
-      opts: RuntimeOptions[?, ?, ?],
-      replay: EventStore => IO[ReplayedLog]
-  ): Option[StandbyDatabase] =
-    (opts.appId.map(_.trim).filter(_.nonEmpty), opts.s3EventLog)
-      .mapN((appId, s3log) =>
-        StandbyDatabase(
-          opts.name,
-          appId,
-          opts.dbPath,
-          s3log,
-          file => databaseCopiesOf(opts, file).flatTraverse(_.prepareFile),
-          replay
-        )
-      )
-      .filter(_ => opts.eventStoreOverride.isEmpty)
+  private def databaseCopiesAt(
+      dbPath: Path,
+      appName: Option[String],
+      canonical: CanonicalLog
+  ): DatabaseCopies =
+    DatabaseCopies(
+      appName,
+      canonical.appId,
+      dbPath,
+      canonical.cfg.copySchedule,
+      DatabaseFile.usableBytesBeside(dbPath),
+      canonical.s3log
+    )
 
   private def materializeCanonicalTail(
       s3State: Option[S3LeaseState],
@@ -1658,19 +1644,37 @@ object Runtime:
           store.entityTables(tables),
           StoredEntities(tables, store.tableReads)
         )
-      _ <- Resource.eval(standbyDatabaseOf(opts, replayInto).traverse_(_.awaitFreeLease))
+      canonicalLog <- Resource.eval(canonicalLogOf(opts))
+      // Without its own file, the store cannot be copied or replaced whole.
+      copiedLog = canonicalLog.filter(_ => opts.eventStoreOverride.isEmpty)
+      standby = copiedLog.map(log =>
+        StandbyDatabase(
+          opts.name,
+          log.appId,
+          opts.dbPath,
+          log.s3log,
+          databaseCopiesAt(_, opts.name, log).prepareFile,
+          replayInto
+        )
+      )
+      standbyT0 <- Resource.eval(IO.monotonic)
+      _ <- Resource.eval(standby.traverse_(_.prepareWhileLeaseHeld))
       // Acquire the S3 lease/epoch + start the renew fiber BEFORE replay, so the
       // lease stays alive across a long cold-boot replay. `None` when the durability flip is OFF.
       // Time lease acquisition, S3 materialization, and replay separately so slow wakes remain attributable.
       leaseT0 <- Resource.eval(IO.monotonic)
+      _ <- Resource.eval(
+        MarcelLog.line(
+          opts.name,
+          s"boot-timing: phase=standby duration_ms=${(leaseT0 - standbyT0).toMillis}"
+        )
+      )
       s3State <- acquireS3Lease(
         opts.name,
-        opts.appId,
-        opts.s3EventLog,
+        canonicalLog,
         currentLease,
         (writerState.get, isQuiesceDraining.get).mapN(_.shouldRenewLease(_)),
-        promoted,
-        opts.s3LeaseConfig
+        promoted
       )
       leaseT1 <- Resource.eval(IO.monotonic)
       _ <- Resource.eval(
@@ -1679,7 +1683,8 @@ object Runtime:
           s"boot-timing: S3 lease acquisition ${(leaseT1 - leaseT0).toMillis}ms"
         )
       )
-      databaseCopies = databaseCopiesOf(opts, opts.dbPath)
+      _ <- Resource.eval(standby.traverse_(_.deleteLeftovers))
+      databaseCopies = copiedLog.map(databaseCopiesAt(opts.dbPath, opts.name, _))
       confirmedAnchor <- Resource.eval(databaseCopies.flatTraverse(_.prepareFile))
       fileT1 <- Resource.eval(IO.monotonic)
       _ <- Resource.eval(
@@ -1711,9 +1716,7 @@ object Runtime:
       replayT0 <- Resource.eval(IO.monotonic)
       entityTables = store.entityTables(tables)
       storedEntities = StoredEntities(tables, store.tableReads)
-      replayed <- Resource.eval(
-        ReplayedLog.intoTables(defs, registry, store, entityTables, storedEntities)
-      )
+      replayed <- Resource.eval(replayInto(store))
       replayT1 <- Resource.eval(IO.monotonic)
       _ <- Resource.eval(
         MarcelLog.line(

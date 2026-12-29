@@ -121,7 +121,7 @@ class DatabaseCopySpec extends CatsEffectSuite:
   private def segmentStarts(keys: List[String]): List[Long] =
     keys.flatMap(S3EventLog.parseSegKey).map(_.firstSeq)
 
-  private def readsOf(s3: InMemoryS3Ops): IO[(S3EventLog, IO[List[String]])] =
+  private def readsOf(s3: S3Ops): IO[(S3EventLog, IO[List[String]])] =
     Ref.of[IO, List[String]](Nil).map { keys =>
       val recording = FaultyS3Ops(
         s3,
@@ -288,33 +288,113 @@ class DatabaseCopySpec extends CatsEffectSuite:
         assertEquals(segmentStarts(keys), List(2L))
     }
 
+  /** Also keeps the keys that are written or deleted through it. */
+  private final class WritesOf(s3: S3Ops, keys: Ref[IO, List[String]]) extends S3Ops:
+    export s3.{get, list}
+    def put(key: String, bytes: Array[Byte], pre: Precondition): IO[Either[S3Failure, String]] =
+      keys.update(key :: _) *> s3.put(key, bytes, pre)
+    def deleteAll(deleted: List[String]): IO[Unit] =
+      keys.update(deleted ++ _) *> s3.deleteAll(deleted)
+    def until(deadline: RetryDeadline): S3Ops = WritesOf(s3.until(deadline), keys)
+
   private def standbyOf(path: Path): Path = path.resolveSibling("app.db.standby")
 
   private def lastSeqIn(path: Path): IO[Option[Long]] =
     DatabaseFile.anchorOf(path).map(_.toOption.map(_.seq))
 
-  test("a machine that waits for the writer takes over with the end of the log on its disk"):
-    (freshPath, freshPath).tupled.use { (oldPath, newPath) =>
+  test("a machine that waits for the writer prepares its own tables and writes nothing to S3"):
+    (freshPath, freshPath, freshPath).tupled.use { (oldPath, newPath, inspected) =>
       for
-        (log, s3) <- InMemoryS3Ops.fresh
+        (log, s3, copy) <- copiedApp
         (old, stop) <- booted(oldPath, log, neverCopied).allocated
-        _ <- firstNames.toList.traverse_(name => old.append(added(name)))
-        (recorded, readKeys) <- readsOf(s3)
-        next <- booted(newPath, recorded, neverCopied).use(namesIn).start
+        written <- Ref.of[IO, List[String]](Nil)
+        (recorded, readKeys) <- readsOf(WritesOf(s3, written))
+        next <- Runtime
+          .create(options(newPath, recorded, neverCopied).copy(buildFingerprint = build("b")))
+          .use(namesIn)
+          .start
         _ <- eventually(lastSeqIn(standbyOf(newPath)).map(_.filter(_ == 5L)))
         _ <- old.append(added("later"))
         _ <- eventually(lastSeqIn(standbyOf(newPath)).map(_.filter(_ == 6L)))
+        position <- DatabaseFile.copy(standbyOf(newPath), inspected, unpaced)
         keysBefore <- readKeys
+        writtenBefore <- written.get
         exists <- IO.blocking(JFiles.exists(newPath))
         _ <- stop
         names <- next.joinWithNever
         keys <- readKeys
+        writtenAfter <- written.get
         standbyExists <- IO.blocking(JFiles.exists(standbyOf(newPath)))
       yield
         assert(!exists)
+        assert(keysBefore.exists(_.contains(s"/${copy.id.name}/")), keysBefore)
+        assert(segmentStarts(keysBefore).forall(_ >= copy.anchor.seq), keysBefore)
+        assertEquals(position.flatMap(_.stamp).map(_.libraries), Some(Digest.of("b")))
+        assertEquals(writtenBefore, Nil)
+        assert(writtenAfter.nonEmpty)
         assertEquals(names, firstNames + "later")
         assertEquals(segmentStarts(keys.dropRight(keysBefore.size)), List(6L))
         assert(!standbyExists)
+    }
+
+  test("a machine that waits for the writer keeps what it prepared when S3 fails"):
+    (freshPath, freshPath).tupled.use { (oldPath, newPath) =>
+      for
+        (log, s3) <- InMemoryS3Ops.fresh
+        (old, stop) <- booted(oldPath, log, neverCopied).allocated
+        _ <- old.append(added("a"))
+        segments <- Ref.of[IO, List[Long]](Nil)
+        failuresLeft <- Ref.of[IO, Int](0)
+        // Each segment fails once, and so does whatever comes while failures are left.
+        failing = FaultyS3Ops.over(s3) { call =>
+          val firstSeqs = segmentStarts(List(call.key))
+          (
+            failuresLeft.getAndUpdate(left => (left - 1).max(0)).map(_ > 0),
+            segments.getAndUpdate(firstSeqs ++ _).map(seen => firstSeqs.exists(!seen.contains(_)))
+          ).mapN((isDown, isNewSegment) =>
+            if isDown || isNewSegment then FaultyS3Ops.Fault.Fail(FaultyS3Ops.down)
+            else FaultyS3Ops.Fault.Pass
+          )
+        }
+        next <- booted(newPath, failing, neverCopied).use(namesIn).start
+        _ <- eventually(lastSeqIn(standbyOf(newPath)).map(_.filter(_ == 1L)))
+        _ <- failuresLeft.set(10)
+        _ <- old.append(added("b"))
+        _ <- eventually(lastSeqIn(standbyOf(newPath)).map(_.filter(_ == 2L)))
+        readWhilePreparing <- segments.get
+        _ <- stop
+        names <- next.joinWithNever
+      yield
+        assertEquals(readWhilePreparing, List(2L, 2L, 1L, 1L))
+        assertEquals(names, Set("a", "b"))
+    }
+
+  test("a boot deletes what a process killed while it prepared left"):
+    freshPath.use { path =>
+      for
+        (log, _) <- InMemoryS3Ops.fresh
+        leftovers = List("standby", "standby-wal", "standby.restore")
+          .map(suffix => path.resolveSibling(s"app.db.$suffix"))
+        _ <- IO.blocking(leftovers.foreach(JFiles.write(_, Array[Byte](1))))
+        left <- booted(path, log, neverCopied)
+          .surround(IO.blocking(leftovers.filter(JFiles.exists(_))))
+      yield assertEquals(left, Nil)
+    }
+
+  test("a replacement brings what still stands beside its main file"):
+    (freshPath, freshPath, freshPath).tupled.use { (source, replacement, path) =>
+      for
+        (log, _) <- InMemoryS3Ops.fresh
+        _ <- booted(source, log, neverCopied).use(
+          _.append(added("a")) *> IO.blocking(
+            List("app.db", "app.db-wal").foreach(name =>
+              JFiles.copy(source.resolveSibling(name), replacement.resolveSibling(name))
+            )
+          )
+        )
+        _ <- DatabaseFile.replace(path, replacement)
+        stored <- EventStore.readAll(path)
+      yield assertEquals(stored.size, 1)
     }
 
   test("only a machine without a database file prepares one, and a failure leaves none"):
@@ -333,10 +413,10 @@ class DatabaseCopySpec extends CatsEffectSuite:
                 IO.raiseError(RuntimeException("no database today")),
             replay = _ => IO.raiseError(IllegalStateException("nothing to replay"))
           )
-        _ <- standbyAt(newPath).awaitFreeLease
+        _ <- standbyAt(newPath).prepareWhileLeaseHeld
         askedWhileFree <- asked.getAndSet(Nil)
         _ <- booted(oldPath, log, neverCopied).surround(
-          standbyAt(oldPath).awaitFreeLease *> standbyAt(newPath).awaitFreeLease
+          standbyAt(oldPath).prepareWhileLeaseHeld *> standbyAt(newPath).prepareWhileLeaseHeld
         )
         askedWhileHeld <- asked.get
         left <- IO.blocking(List(newPath, standbyOf(newPath)).filter(JFiles.exists(_)))

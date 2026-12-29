@@ -25,7 +25,8 @@ private[marcel] final class DatabaseCopies(
 
   /** Leaves the file at `dbPath`, whose store is closed, ready to follow the canonical log from the
     * returned anchor, or from its start when there is none. The local file wins over a copy unless
-    * it is far behind. The caller holds the app's lease.
+    * it is far behind. It only reads S3, and `dbPath` belongs to this process alone. A caller
+    * without the app's lease calls it again for the same file once it holds the lease.
     */
   def prepareFile: IO[Option[LogAnchor]] =
     (DatabaseFile.anchorOf(dbPath), latestCopy).flatMapN { (local, copy) =>

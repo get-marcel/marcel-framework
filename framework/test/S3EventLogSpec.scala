@@ -179,6 +179,10 @@ class S3EventLogSpec extends CatsEffectSuite:
     assert(!lease.isSameTenure(lease.copy(epoch = 4L)))
     assert(!lease.isSameTenure(lease.copy(holder = "B")))
 
+  test("a lease is held up to and at its expiry"):
+    val lease = LeaseBody(epoch = 1L, holder = "A", expEpochMs = 100L)
+    assertEquals(List(99L, 100L, 101L).map(lease.isHeldAt), List(true, true, false))
+
   private def segment(epoch: Long, firstSeq: Long, lastSeq: Long): S3EventLog.SegMeta =
     S3EventLog.SegMeta(epoch, firstSeq, lastSeq, s"a/$epoch/seg-$firstSeq-$lastSeq.ndjson")
 

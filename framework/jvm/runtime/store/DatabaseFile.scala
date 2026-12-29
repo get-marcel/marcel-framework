@@ -57,15 +57,16 @@ private[marcel] object DatabaseFile:
     connect(source).use(vacuumInto(_, target, bytesPerSecond)) *>
       connect(target).use(connection => IO.blocking(endAtTables(connection)))
 
-  /** Puts the closed file `replacement` in the place of the store at `path`. */
+  /** Puts the closed store at `replacement` in the place of the store at `path`. */
   def replace(path: Path, replacement: Path): IO[Unit] = IO.blocking {
+    checkpoint(replacement)
     Using.resource(FileChannel.open(replacement, StandardOpenOption.WRITE))(_.force(true))
     moveOver(path, replacement)
     syncDirectoryOf(path)
   }
 
   /** Moves what the closed store at `path` has beside its main file into that file. */
-  private[marcel] def checkpoint(path: Path): Unit =
+  private[store] def checkpoint(path: Path): Unit =
     val config = SQLiteConfig()
     config.resetOpenMode(SQLiteOpenMode.CREATE)
     val connection = config.createConnection(s"jdbc:sqlite:$path")
@@ -89,9 +90,15 @@ private[marcel] object DatabaseFile:
     * the directory of `path`.
     */
   def scratch(path: Path, suffix: String): Resource[IO, Path] =
-    val file = path.resolveSibling(s"${path.getFileName}.$suffix")
+    val file = scratchPath(path, suffix)
     val directory = IO.blocking(Files.createDirectories(path.toAbsolutePath.getParent))
     Resource.make(directory *> delete(file).as(file))(_ => delete(file))
+
+  /** Deletes the [[scratch]] file that a killed process left, if any. */
+  def deleteScratch(path: Path, suffix: String): IO[Unit] = delete(scratchPath(path, suffix))
+
+  private def scratchPath(path: Path, suffix: String): Path =
+    path.resolveSibling(s"${path.getFileName}.$suffix")
 
   def usableBytesBeside(path: Path): IO[Long] =
     IO.blocking(Files.getFileStore(path.toAbsolutePath.getParent).getUsableSpace)
