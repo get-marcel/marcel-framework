@@ -4,6 +4,7 @@ import marcel.async.*
 import marcel.codec.*
 import marcel.core.*
 import marcel.entity.*
+import marcel.forms.MarcelPrimitive
 import marcel.jobs.*
 import marcel.read.*
 
@@ -199,6 +200,9 @@ enum EffectDeliveryMode derives MarcelCodec:
     * otherwise parks in `NeedsManualReconciliation`; definitely-not-sent failures may still retry.
     */
   case AtMostOnce
+
+object EffectDeliveryMode:
+  given MarcelPrimitive[EffectDeliveryMode] = MarcelPrimitive.taggedEnum
 
 /** Lifecycle state of a [[TrackedEffect]]. Automatic dispatch stops at `Sent`, `Failed`, `Skipped`,
   * or `NeedsManualReconciliation`; `AutoReconciling` ends as `Sent`, `Failed` or

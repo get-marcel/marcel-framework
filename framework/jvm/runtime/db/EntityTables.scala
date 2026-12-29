@@ -101,6 +101,7 @@ private[marcel] final case class EntityTables private (
     val evolution = RowEvolution(
       entity,
       newSteps,
+      before.defaults,
       after.defaults,
       legacyFrameworkFields ++
         after.frameworkFields.toList.flatMap(names =>
@@ -116,15 +117,29 @@ private[marcel] final case class EntityTables private (
         Obstacle.OtherFrameworkFields(entity)
       )
       _ <- Either.cond(areRowsEqual || table.keys.isEmpty, (), Obstacle.RowsWithKeys(entity))
-      _ <- evolution.checkDefaults(before.defaults)
+      _ <- evolution.checkDefaults
+      stored = RecordColumns(before.table.fold(Map.empty)(_.forms), before.frameworkFields)
+      addedFields = table.record.names.filterNot(stored.forms.contains)
+      _ <- Either.cond(
+        addedFields.isEmpty || !applied.flatten.exists(mayWrite(_, addedFields)),
+        (),
+        Obstacle.EarlierValues(entity)
+      )
     yield Option.unless(areRowsEqual && before == after)(
       Change(
         table,
-        isSameShape = before.table.map(_.shape) == after.table.map(_.shape),
+        stored,
+        addedFields,
         evolution,
         Option.when(newSteps.nonEmpty)(Version(1 + applied.size))
       )
     )
+
+  private def mayWrite(step: Step, fields: List[String]): Boolean = step match
+    case Step.AddField(name, _) => fields.contains(name)
+    case Step.RenameField(_, to) => fields.contains(to)
+    case Step.Custom(_) => true
+    case Step.RemoveField(_) | Step.TransformField(_, _) => false
 
   private def checkApplied(
       entity: EntityName,
@@ -204,7 +219,8 @@ private[marcel] object EntityTables:
       code = Digest.of(
         (codeTexts ::: entity.uniqueness.map(_.toString) :::
           entity.fields.toList.sortBy(_._1).map((field, shape) => s"$field=$shape"))*
-      )
+      ),
+      forms = table.record.forms
     )
 
   private def evolutionStamps(

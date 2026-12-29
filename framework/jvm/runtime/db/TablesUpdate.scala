@@ -2,6 +2,7 @@ package marcel.runtime.db
 
 import marcel.core.{EntityInstance, EntityName, EntityRecord, Version}
 import marcel.evolution.SchemaEvolutionStep
+import marcel.read.{StoredField, StoredScalar}
 import marcel.runtime.db.TablesStamp.{Step, WrittenJson}
 
 import cats.syntax.all.*
@@ -22,6 +23,12 @@ private[marcel] final case class TablesUpdate(
   def newestVersions: Map[EntityName, Version] =
     changes.flatMap(change => change.newestVersion.map(change.table.entity -> _)).toMap
 
+  /** The fields that the stored rows have no column for. An event may hold a value for one, which a
+    * replay takes and no row can show.
+    */
+  def addedFields: List[(EntityName, String)] =
+    changes.flatMap(change => change.addedFields.map(change.table.entity -> _))
+
 private[marcel] object TablesUpdate:
   /** Why only the log can tell the rows of the new code. */
   enum Obstacle:
@@ -40,6 +47,14 @@ private[marcel] object TablesUpdate:
 
     /** A release with more evolutions than the stored rows went through wrote events of theirs. */
     case LaterEvents(entity: EntityName)
+
+    /** The log can have values of a field that the stored rows had no column for. */
+    case EarlierValues(entity: EntityName)
+
+    /** The log writes a field of some rows otherwise than their columns, and other code could read
+      * the two differently.
+      */
+    case RestatedRows(entity: EntityName)
     case OtherDefaults(entity: EntityName)
     case OtherFrameworkFields(entity: EntityName)
 
@@ -52,33 +67,55 @@ private[marcel] object TablesUpdate:
     /** The rows are stored without a table, and a replay now makes others. */
     case RowsWithoutTable(entity: EntityName)
 
-  /** `isSameShape` when the table can stay, and only values in it change. `newestVersion` is that
-    * of the stored rows, or None when `evolution` has no steps.
+  /** `stored` are the columns to read the records from. `newestVersion` is that of the stored rows,
+    * or None when `evolution` has no steps.
     */
   final case class Change(
       table: EntityTable,
-      isSameShape: Boolean,
+      stored: RecordColumns,
+      addedFields: List[String],
       evolution: RowEvolution,
       newestVersion: Option[Version]
-  )
+  ):
+    /** What most rows get in the column of an added `field`, for the table to start from. */
+    def expectedValue(field: String): Option[StoredScalar] =
+      for
+        form <- table.record.forms.get(field)
+        added <- evolution(Map.empty).toOption
+        value <- StoredField.presentIn(added, field)
+        scalar <- form.write(value)
+      yield scalar
 
-  /** Brings a whole row to the current shape. It gives the row that a replay of its events with
+  /** Brings a whole record to the current shape. It gives the row that a replay of its events with
     * these `steps` gives, or an [[Obstacle]] where that is not certain.
     */
   final class RowEvolution(
       entity: EntityName,
       steps: List[Step],
+      previousDefaults: Map[String, WrittenJson],
       defaults: Map[String, WrittenJson],
       frameworkFields: Set[String]
   ):
     private val addedDefaults = defaults.view.mapValues(_.json).toMap
 
     def apply(row: EntityInstance): Either[Obstacle, EntityInstance] =
-      evolved(row).map(addedDefaults ++ _)
+      evolved(row).flatMap(reached =>
+        Either.cond(
+          !isAbsenceUnclear(reached),
+          addedDefaults ++ reached,
+          Obstacle.OtherDefaults(entity)
+        )
+      )
 
-    /** Fails unless rows that took `previous` from their old defaults keep what replay gives. */
-    def checkDefaults(previous: Map[String, WrittenJson]): Either[Obstacle, Unit] =
-      (evolved(previous.view.mapValues(_.json).toMap), evolved(Map.empty)).tupled.flatMap {
+    // A column tells no absent field, which now takes the default, from a null one.
+    private def isAbsenceUnclear(row: EntityInstance): Boolean =
+      defaults.keysIterator.exists(field =>
+        !previousDefaults.contains(field) && row.get(field).exists(_.isNull)
+      )
+
+    /** Fails unless rows that took their values from old defaults keep what a replay gives. */
+    def checkDefaults: Either[Obstacle, Unit] =
+      (evolved(previousDefaults.view.mapValues(_.json).toMap), evolved(Map.empty)).tupled.flatMap {
         (carried, added) =>
           Either.cond(
             carried

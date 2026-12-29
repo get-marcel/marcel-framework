@@ -273,7 +273,7 @@ class EntityTableRepoSpec extends CatsEffectSuite:
       (replayed, compared) <- EventStore.open(path).use { store =>
         fillTables(store.entityTables(tables), start) *>
           appendAndRecord(store, start, createdRoom("e1", "r1")) *>
-          IO.blocking(execute(path, "UPDATE entity_room SET _row = 'broken'")) *>
+          IO.blocking(execute(path, "UPDATE entity_room SET layout = 'broken'")) *>
           store.append(List(changedRoom("e2", "r1", "note" -> "new".asJson))) *>
           replay(store, tables)
       }
@@ -335,7 +335,7 @@ class EntityTableRepoSpec extends CatsEffectSuite:
       differences,
       List(
         Comparison.Equal,
-        Comparison.Different(Difference.Column(legacy, Ref("l1"), "_row")),
+        Comparison.Different(Difference.Column(legacy, Ref("l1"), "instance")),
         Comparison.Different(Difference.UnexpectedRow(legacy, Ref("l2"))),
         Comparison.Different(Difference.RowCount(legacy, stored = 2, expected = 3))
       )
@@ -380,7 +380,9 @@ class EntityTableRepoSpec extends CatsEffectSuite:
         """CREATE INDEX IF NOT EXISTS "entity_visit.createdAt" ON "entity_visit" ("createdAt")""",
         """CREATE INDEX IF NOT EXISTS "entity_visit.startsOn" ON "entity_visit" ("startsOn")""",
         """CREATE INDEX IF NOT EXISTS "entity_visit._undecoded" ON "entity_visit" (_undecoded) """ +
-          "WHERE _undecoded = 1"
+          "WHERE _undecoded = 1",
+        """CREATE INDEX IF NOT EXISTS "entity_visit._restated" ON "entity_visit" (_restated) """ +
+          "WHERE _restated = 1"
       )
     )
 
@@ -413,31 +415,73 @@ class EntityTableRepoSpec extends CatsEffectSuite:
     val raw = EntityDef[Json](EntityName("events"), Map("name" -> FieldDef.Str(required = true)))
     val table = EntityTable(raw, Nil, None)
     assertEquals(table.name, "entity_events")
-    assertEquals(table.columns, List("_ref", "name", "_undecoded", "_row"))
     assertEquals(
-      table.row(Ref("x"), Map("name" -> "a".asJson)),
-      List(
-        Some(StoredScalar.Text("x")),
-        Some(StoredScalar.Text("a")),
-        None,
-        Some(StoredScalar.Text("""{"name":"a"}"""))
+      table.columns,
+      List("_ref", "_createdAt", "_updatedAt", "name", "_undecoded", "_restated")
+    )
+    val stored = Map("name" -> "a".asJson, "_createdAt" -> 1.asJson, "_updatedAt" -> 2.asJson)
+    assertEquals(
+      table.row(Ref("x"), stored),
+      EntityTable.Row(
+        List(
+          Some(StoredScalar.Text("x")),
+          Some(StoredScalar.Integer(1)),
+          Some(StoredScalar.Integer(2)),
+          Some(StoredScalar.Text("a")),
+          None,
+          None
+        ),
+        undecoded = None
       )
     )
 
-  test("a row that does not decode keeps its ref, references, unique keys and stored JSON"):
+  test("a row that does not decode keeps its ref, references and unique keys, and its record"):
     val table = EntityTable(MarcelEntity.of[Visit], Nil, None)
     val stored = Map("roomId" -> "r1".asJson, "startsOn" -> "2026-12-27".asJson)
-    val values = table.columns.zip(table.row(Ref("v1"), stored)).toMap
+    val row = table.row(Ref("v1"), stored)
+    val values = table.columns.zip(row.values).toMap
+    assertEquals(row.undecoded, Some(stored))
     assertEquals(
       values.collect { case (column, Some(value)) => column -> value },
       Map(
         "id" -> StoredScalar.Text("v1"),
         "roomId" -> StoredScalar.Text("r1"),
         "_unique_0" -> StoredScalar.Text("""["r1","2026-12-27"]"""),
-        "_undecoded" -> StoredScalar.Integer(1),
-        "_row" -> StoredScalar.Text("""{"roomId":"r1","startsOn":"2026-12-27"}""")
+        "_undecoded" -> StoredScalar.Integer(1)
       )
     )
+
+  test("a record that does not decode is kept whole until it is repaired or deleted"):
+    val undecoded = "SELECT ref, json_extract(instance, '$.opensAt') FROM undecoded_rows"
+    def broken(eventId: String, ref: String) =
+      createdRoom(eventId, ref, "opensAt" -> "soon".asJson)
+    for
+      path <- freshPath
+      kept <- EventStore.open(path).use { store =>
+        val repo = store.entityTables(tables)
+        for
+          _ <- fillTables(repo, start)
+          both <- appendAndRecord(store, start, broken("e1", "r1"), broken("e2", "r2"))
+          kept <- IO.blocking(query(path, s"$undecoded ORDER BY ref"))
+          held = StoredEntities(tables, store.tableReads).reopen(both.rows)(room)
+          _ = assertEquals(held.iterator.toMap, both.rows(room))
+          after <- appendAndRecord(
+            store,
+            both,
+            changedRoom("e3", "r1", "opensAt" -> "10:00".asJson),
+            Event.EntityDeleted(envelope("e4"), room, Ref("r2"), Version(1))
+          )
+          compared <- repo.compare(after)
+          _ = assertEquals(compared, Comparison.Equal)
+        yield kept
+      }
+    yield
+      assertEquals(kept, List(List[Any]("r1", "soon"), List[Any]("r2", "soon")))
+      assertEquals(query(path, undecoded), Nil)
+      assertEquals(
+        query(path, "SELECT id, opensAt, _undecoded FROM entity_room"),
+        List(List[Any]("r1", "10:00:00", null))
+      )
 
   test("a unique value has one text for equal JSON, and others for the rest"):
     def text(json: String) = EntityTable.uniqueValue(List(parse(json).fold(throw _, identity)))
@@ -474,13 +518,13 @@ class EntityTableRepoSpec extends CatsEffectSuite:
     assertEquals(EntityTables.nameClashes(defs.values.toList, Nil), Nil)
     val taken = EntityDef[Json](
       EntityName("seat"),
-      List("_ROW", "_unique_0", "row").map(_ -> FieldDef.Str(required = false)).toMap,
+      List("_UNDECODED", "_unique_0", "row").map(_ -> FieldDef.Str(required = false)).toMap,
       uniqueness = List(UniqueKey(List("row")))
     )
     assertEquals(
       EntityTables.nameClashes(List(taken), Nil),
       List(
-        "seat: field _ROW has the name of a column the framework adds",
+        "seat: field _UNDECODED has the name of a column the framework adds",
         "seat: field _unique_0 has the name of a column the framework adds"
       )
     )
@@ -819,7 +863,7 @@ class EntityTableRepoSpec extends CatsEffectSuite:
         .attempt
       _ <- Runtime.create(optionsOf(path, "a")).use_
     yield
-      assert(closed.left.exists(_.getMessage.contains("entity_room holds a")), closed)
+      assert(closed.left.exists(_.getMessage.contains("entity_room.note holds a")), closed)
       assertEquals(query(path, "SELECT note FROM entity_room"), List(List[Any]("written")))
 
   test("tables that differ and cannot be cleared either are reported as both"):

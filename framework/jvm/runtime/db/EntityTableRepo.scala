@@ -88,11 +88,16 @@ private[marcel] object EntityTableRepo:
   // Removed entities, and @ephemeral ones the log holds events of.
   private val WithoutTable = "rows_without_table"
 
+  // The JSON of a whole record in a table that is not of its entity.
+  private val InstanceColumn = "instance"
+
   private val EventCountAtAnalysisTable = "event_count_at_analysis"
 
   private val ReplacedTablePrefix = "replaced_"
 
   private val RowsPerAdoptedBatch = 5_000
+
+  private val FieldsPerPass = 200
 
   // One pass over the log is faster than finding each entity's events by index.
   private val EntityPastSql =
@@ -102,13 +107,12 @@ private[marcel] object EntityTableRepo:
       |    SELECT value FROM json_each(?2) WHERE key = json_extract(payload, '$.entity')
       |  ) LIMIT 1""".stripMargin
 
+  /** `values` are those of all columns, unless the row moves to another table. */
   private final case class StoredRow(
-      columns: List[String],
-      values: List[Option[StoredScalar]]
-  ):
-    def text(column: String): String = values(columns.indexOf(column)) match
-      case Some(StoredScalar.Text(text)) => text
-      case other => throw IllegalStateException(s"an entity table holds $other in $column")
+      ref: Ref,
+      instance: EntityInstance,
+      values: Option[List[Option[StoredScalar]]]
+  )
 
   private[runtime] final case class Position(stamp: Option[TablesStamp], cursor: EventId)
 
@@ -162,7 +166,9 @@ private[marcel] object EntityTableRepo:
     private val keyTables = tables.tables.flatMap(_.keys)
 
     private def areAllPresent(): Boolean =
-      (WithoutTable :: tables.tables.map(_.name) ++ keyTables.map(_.name)).toSet
+      (WithoutTable :: UndecodedRows.Name :: tables.tables.map(_.name) ++ keyTables.map(
+        _.name
+      )).toSet
         .subsetOf(tableNames().toSet)
 
     def adoption: IO[Either[Unusable, Adoption]] =
@@ -186,35 +192,118 @@ private[marcel] object EntityTableRepo:
     def adopt(adoption: Adoption): IO[Either[Unusable, Unit]] =
       EitherT
         .liftF(transaction(startAdoption(adoption.update)))
-        .flatMap(_ =>
-          adoption.update.changes.traverse_(change => EitherT(adoptRows(change, after = None)))
+        .flatMap(replaced =>
+          adoption.update.changes.traverse_(change =>
+            EitherT(adoptRows(change, replaced(change.table.entity), after = None))
+          )
         )
         .semiflatMap(_ => transaction(writePosition(adoption.cursor)))
         .value
         .handleError(error => Left(Unusable.Unreadable(error)))
 
-    private def startAdoption(update: TablesUpdate): Unit =
+    /** The entities whose rows have to move to a new table. */
+    private def startAdoption(update: TablesUpdate): Set[EntityName] =
       execute(s"DELETE FROM $PositionTable")
       update.removedEntities.foreach(entity => dropTable(EntityTable.nameOf(entity)))
       update.addedTables.foreach(createTables)
-      update.changes.filterNot(_.isSameShape).foreach { change =>
-        val name = EntityTable.quoted(change.table.name)
-        val replaced = EntityTable.quoted(replacedName(change.table))
-        execute(s"ALTER TABLE $name RENAME TO $replaced")
-        execute(change.table.createTable)
+      val (extensible, replaced) = update.changes.partition(change => isExtensible(change.table))
+      extensible.foreach(extendTable)
+      replaced.map(_.table).foreach { table =>
+        val (name, replacedTable) = (table.name, replacedName(table))
+        execute(
+          s"ALTER TABLE ${EntityTable.quoted(name)} RENAME TO ${EntityTable.quoted(replacedTable)}"
+        )
+        execute(table.createTable)
       }
+      replaced.map(_.table.entity).toSet
+
+    /** Whether the stored table needs nothing but more columns. */
+    private def isExtensible(table: EntityTable): Boolean =
+      storedColumnTypes(table).forall((column, kind) =>
+        table.columnTypes.get(column).contains(kind)
+      )
+
+    private def extendTable(change: TablesUpdate.Change): Unit =
+      val table = change.table
+      val stored = storedColumnTypes(table)
+      dropOtherIndexes(table)
+      table.columns
+        .filterNot(stored.contains)
+        .foreach(column => execute(table.addColumn(column, change.expectedValue(column))))
+
+    private def storedColumnTypes(table: EntityTable): Map[String, String] =
+      select(connection, s"SELECT name, type FROM pragma_table_info('${table.name}')")(
+        _.map(row => row.getString(1) -> row.getString(2)).toMap
+      )
+
+    private def dropOtherIndexes(table: EntityTable): Unit =
+      // SQLite keeps the statement without this clause.
+      val declared = table.createIndexes.map(_.replaceFirst("IF NOT EXISTS ", "")).toSet
+      select(
+        connection,
+        s"SELECT name, sql FROM sqlite_schema WHERE type = 'index' AND sql NOTNULL " +
+          s"AND tbl_name = '${table.name}'"
+      )(_.map(row => row.getString(1) -> row.getString(2)).toList)
+        .collect { case (name, sql) if !declared(sql) => name }
+        .foreach(name => execute(s"DROP INDEX ${EntityTable.quoted(name)}"))
 
     private def arePresent(entities: Iterable[EntityName]): Boolean =
-      (WithoutTable :: entities.map(EntityTable.nameOf).toList).toSet.subsetOf(tableNames().toSet)
+      (WithoutTable :: UndecodedRows.Name :: entities.map(EntityTable.nameOf).toList).toSet
+        .subsetOf(tableNames().toSet)
 
     private def obstacleInRows(update: TablesUpdate): Option[TablesUpdate.Obstacle] =
       val stored = update.removedEntities.filter(entity => hasRows(EntityTable.nameOf(entity))) ++
         select(connection, s"SELECT DISTINCT entity FROM $WithoutTable")(
           _.map(row => EntityName(row.getString(1))).toList
         )
-      stored.collectFirst(update.onlyWithoutRows)
+      stored
+        .collectFirst(update.onlyWithoutRows)
+        .orElse(update.changes.collectFirst {
+          case change if hasRestatedRows(change.table) =>
+            TablesUpdate.Obstacle.RestatedRows(change.table.entity)
+        })
+
+    private def hasRestatedRows(table: EntityTable): Boolean =
+      select(
+        connection,
+        s"SELECT 1 FROM ${EntityTable.quoted(table.name)} " +
+          s"WHERE ${EntityTable.RestatedColumn} = 1 LIMIT 1"
+      )(_.hasNext)
 
     private def obstacleInEvents(
+        update: TablesUpdate,
+        cursor: EventId
+    ): Option[TablesUpdate.Obstacle] =
+      laterEvents(update, cursor).orElse(earlierValues(update.addedFields, cursor))
+
+    // In parts, since SQLite limits how deep an expression is.
+    private def earlierValues(
+        fields: List[(EntityName, String)],
+        cursor: EventId
+    ): Option[TablesUpdate.Obstacle] =
+      fields.grouped(FieldsPerPass).flatMap(earlierValue(_, cursor)).nextOption()
+
+    private def earlierValue(
+        fields: List[(EntityName, String)],
+        cursor: EventId
+    ): Option[TablesUpdate.Obstacle] =
+      val isWritten = "(json_extract(payload, '$.entity') = ? AND json_type(payload, ?) NOTNULL)"
+      val sql = "SELECT json_extract(payload, '$.entity') FROM events " +
+        "WHERE seq <= (SELECT seq FROM events WHERE id = ?) " +
+        s"AND (${fields.map(_ => isWritten).mkString(" OR ")}) LIMIT 1"
+      val parameters = cursor.value :: fields.flatMap((entity, field) =>
+        List(entity.value, s"$$.data.${EntityTable.quoted(field)}")
+      )
+      Using.resource(connection.prepareStatement(sql)) { statement =>
+        parameters.zipWithIndex.foreach((value, index) => statement.setString(index + 1, value))
+        Using.resource(statement.executeQuery())(found =>
+          Option.when(found.next())(
+            TablesUpdate.Obstacle.EarlierValues(EntityName(found.getString(1)))
+          )
+        )
+      }
+
+    private def laterEvents(
         update: TablesUpdate,
         cursor: EventId
     ): Option[TablesUpdate.Obstacle] =
@@ -253,13 +342,14 @@ private[marcel] object EntityTableRepo:
     // In batches, since one transaction would write all rows to the WAL first.
     private def adoptRows(
         change: TablesUpdate.Change,
+        isReplaced: Boolean,
         after: Option[Ref]
     ): IO[Either[Unusable, Unit]] =
-      transaction(adoptBatch(change, after)).flatMap {
+      transaction(adoptBatch(change, isReplaced, after)).flatMap {
         case Left(obstacle) => IO.pure(Left(Unusable.CannotAdopt(obstacle)))
-        case Right(Some(lastRef)) => adoptRows(change, Some(lastRef))
+        case Right(Some(lastRef)) => adoptRows(change, isReplaced, Some(lastRef))
         case Right(None) =>
-          IO.unlessA(change.isSameShape)(transaction(dropReplaced(change.table))).as(Right(()))
+          IO.whenA(isReplaced)(transaction(dropReplaced(change.table))).as(Right(()))
       }
 
     private def dropReplaced(table: EntityTable): Unit =
@@ -275,44 +365,59 @@ private[marcel] object EntityTableRepo:
 
     private def adoptBatch(
         change: TablesUpdate.Change,
+        isReplaced: Boolean,
         after: Option[Ref]
     ): Either[TablesUpdate.Obstacle, Option[Ref]] =
       val table = change.table
-      val (source, columns) =
-        if change.isSameShape then (table.name, table.columns)
-        else (replacedName(table), List(table.refColumn, EntityTable.InstanceColumn))
-      val stored = storedRows(source, table.refColumn, columns, after)
-        .map(row => Ref(row.text(table.refColumn)) -> row)
+      val stored = storedRows(change, isReplaced, after)
       stored
-        .traverse((ref, row) =>
-          change.evolution(EntityTable.instanceOf(row.text(EntityTable.InstanceColumn))).map {
-            instance =>
-              val values = table.row(ref, instance)
-              Option.unless(change.isSameShape && values == row.values)(values)
+        .traverse { row =>
+          change.evolution(row.instance).map { instance =>
+            val adopted = table.row(row.ref, instance)
+            val isInPlace = adopted.undecoded.isEmpty && row.values.contains(adopted.values)
+            Option.unless(isInPlace)(row.ref -> adopted)
           }
-        )
+        }
         .map { rows =>
-          upsertValues(table, rows.flatten)
-          stored.lastOption.map(_._1)
+          upsert(table, rows.flatten)
+          stored.lastOption.map(_.ref)
         }
 
     private def storedRows(
-        source: String,
-        refColumn: String,
-        columns: List[String],
+        change: TablesUpdate.Change,
+        isReplaced: Boolean,
         after: Option[Ref]
     ): List[StoredRow] =
-      val key = EntityTable.quoted(refColumn)
-      val sql = s"SELECT ${columns.map(EntityTable.quoted).mkString(", ")} " +
-        s"FROM ${EntityTable.quoted(source)} ${after.fold("")(_ => s"WHERE $key > ? ")}" +
-        s"ORDER BY $key LIMIT $RowsPerAdoptedBatch"
+      val table = change.table
+      val source = if isReplaced then replacedName(table) else table.name
+      val quotedSource = EntityTable.quoted(source)
+      val key = EntityTable.quoted(table.refColumn)
+      val record = change.stored
+      val columns = if isReplaced then record.names else table.columns
+      val recordIndexes = record.names.map(columns.indexOf)
+      val selected = (table.refColumn :: columns).map(EntityTable.quoted)
+      val sql =
+        s"SELECT ${UndecodedRows.recordOf(table.entity, s"$quotedSource.$key")} AS undecoded, " +
+          s"${selected.mkString(", ")} " +
+          s"FROM $quotedSource ${after.fold("")(_ => s"WHERE $key > ? ")}" +
+          s"ORDER BY $key LIMIT $RowsPerAdoptedBatch"
       Using.resource(connection.prepareStatement(sql)) { statement =>
         after.foreach(ref => statement.setString(1, ref.value))
         Using.resource(statement.executeQuery())(rows =>
           Iterator
             .continually(rows)
             .takeWhile(_.next())
-            .map(row => StoredRow(columns, readValues(source, columns.size, row)))
+            .map { row =>
+              val ref = Ref(row.getString(2))
+              val values = RowQuery.values(row, 3, columns.size)
+              StoredRow(
+                ref,
+                Option(row.getString(1))
+                  .map(EntityTable.instanceOf)
+                  .getOrElse(record.instanceOf(ref, recordIndexes.map(values.toIndexedSeq))),
+                Option.unless(isReplaced)(values)
+              )
+            }
             .toList
         )
       }
@@ -320,7 +425,7 @@ private[marcel] object EntityTableRepo:
     def clear: IO[Unit] =
       transaction {
         execute(s"DROP TABLE IF EXISTS $PositionTable")
-        execute(s"DROP TABLE IF EXISTS $WithoutTable")
+        List(WithoutTable, UndecodedRows.Name).foreach(dropTable)
         tableNames()
           .filter(name =>
             List(EntityTable.NamePrefix, KeyTable.NamePrefix, ReplacedTablePrefix)
@@ -328,6 +433,7 @@ private[marcel] object EntityTableRepo:
           )
           .foreach(dropTable)
         tables.tables.foreach(createTables)
+        execute(UndecodedRows.createTable)
         execute(
           s"CREATE TABLE $WithoutTable (entity TEXT NOT NULL, ref TEXT NOT NULL, " +
             "instance TEXT NOT NULL, PRIMARY KEY (entity, ref))"
@@ -423,7 +529,8 @@ private[marcel] object EntityTableRepo:
       keys.groupBy(_.entity).foreach { (entity, changed) =>
         tables.tableOf(entity).foreach { table =>
           val rows = rowsOf(state, table)
-          writeChanges(table, changed.map(key => key.ref -> rows.get(key.ref)))
+          // A set of the rows would hash each one whole.
+          writeChanges(table, changed.toList.map(key => key.ref -> rows.get(key.ref)))
         }
       }
 
@@ -463,7 +570,7 @@ private[marcel] object EntityTableRepo:
         table: EntityTable,
         changes: Iterable[(Ref, Option[EntityInstance])]
     ): Unit =
-      upsertValues(table, changes.view.collect { case (ref, Some(row)) => table.row(ref, row) })
+      upsert(table, changes.toList.collect { case (ref, Some(row)) => ref -> table.row(ref, row) })
       delete(table, changes.collect { case (ref, None) => ref })
       table.keys.foreach(writeKeys(_, changes))
 
@@ -493,22 +600,42 @@ private[marcel] object EntityTableRepo:
       if movedCount != 1 then
         throw IllegalStateException(s"the entity tables are not at event '${from.value}'")
 
-    private def upsertValues(
-        table: EntityTable,
-        rows: Iterable[List[Option[StoredScalar]]]
-    ): Unit =
+    private def upsert(table: EntityTable, rows: List[(Ref, EntityTable.Row)]): Unit =
       if rows.nonEmpty then
         Using.resource(connection.prepareStatement(table.upsert)) { statement =>
-          rows.foreach { values =>
-            values.zipWithIndex.foreach { (value, index) =>
+          rows.foreach { (_, row) =>
+            row.values.zipWithIndex.foreach { (value, index) =>
               RowQuery.bind(statement, index + 1, value)
             }
             statement.executeUpdate(): Unit
           }
         }
 
+        deleteUndecoded(table, rows.collect { case (ref, row) if row.undecoded.isEmpty => ref })
+        rows.foreach((ref, row) =>
+          row.undecoded.foreach(instance =>
+            update(
+              s"INSERT OR REPLACE INTO ${UndecodedRows.Name} VALUES (?, ?, ?)",
+              table.entity.value,
+              ref.value,
+              EntityTable.instanceText(instance)
+            )
+          )
+        )
+
+    private def deleteUndecoded(table: EntityTable, refs: Iterable[Ref]): Unit =
+      if hasRows(UndecodedRows.Name) then
+        refs.foreach(ref =>
+          update(
+            s"DELETE FROM ${UndecodedRows.Name} WHERE entity = ? AND ref = ?",
+            table.entity.value,
+            ref.value
+          )
+        )
+
     private def delete(table: EntityTable, refs: Iterable[Ref]): Unit =
       if refs.nonEmpty then
+        deleteUndecoded(table, refs)
         Using.resource(connection.prepareStatement(table.delete)) { statement =>
           refs.foreach { ref =>
             statement.setString(1, ref.value)
@@ -555,14 +682,37 @@ private[marcel] object EntityTableRepo:
       select(connection, table.selectAll) { rows =>
         val (rowCount, firstDifference) =
           rows.foldLeft((0, Option.empty[Difference])) { case ((count, found), row) =>
-            (count + 1, found.orElse(rowDifference(table, expected, refIndex, readRow(table, row))))
+            (
+              count + 1,
+              found.orElse(
+                rowDifference(
+                  table,
+                  expected,
+                  refIndex,
+                  RowQuery.values(row, 1, table.columns.size)
+                )
+              )
+            )
           }
-        firstDifference.orElse(
-          Option.when(rowCount != expected.size)(
-            Difference.RowCount(table.entity, rowCount, expected.size)
+        firstDifference
+          .orElse(undecodedDifference(table, expected))
+          .orElse(
+            Option.when(rowCount != expected.size)(
+              Difference.RowCount(table.entity, rowCount, expected.size)
+            )
           )
-        )
       }
+
+    private def undecodedDifference(
+        table: EntityTable,
+        expected: Map[Ref, EntityInstance]
+    ): Option[Difference] =
+      val stored = select(connection, s"SELECT entity, ref, instance FROM ${UndecodedRows.Name}")(
+        _.filter(_.getString(1) == table.entity.value)
+          .map(row => Ref(row.getString(2)) -> EntityTable.instanceOf(row.getString(3)))
+          .toMap
+      )
+      rowsDifference(table.entity, stored, expected.filterNot((_, row) => table.decodes(row)))
 
   private def rowsOf(state: CommittedState, table: EntityTable): Map[Ref, EntityInstance] =
     state.rows.getOrElse(table.entity, Map.empty)
@@ -576,7 +726,7 @@ private[marcel] object EntityTableRepo:
       .collectFirst {
         case (ref, _) if !expected.contains(ref) => Difference.UnexpectedRow(entity, ref)
         case (ref, row) if !expected.get(ref).contains(row) =>
-          Difference.Column(entity, ref, EntityTable.InstanceColumn)
+          Difference.Column(entity, ref, InstanceColumn)
       }
       .orElse(
         Option.when(stored.size != expected.size)(
@@ -596,24 +746,15 @@ private[marcel] object EntityTableRepo:
     expected.get(ref) match
       case None => Some(Difference.UnexpectedRow(table.entity, ref))
       case Some(instance) =>
-        table.columns.lazyZip(stored).lazyZip(table.row(ref, instance)).collectFirst {
-          case (column, found, wanted) if found != wanted =>
+        table.columns.lazyZip(stored).lazyZip(table.row(ref, instance).values).collectFirst {
+          case (column, found, wanted) if !isAlike(column, found, wanted) =>
             Difference.Column(table.entity, ref, column)
         }
 
-  private def readRow(table: EntityTable, row: ResultSet): List[Option[StoredScalar]] =
-    readValues(table.name, table.columns.size, row)
-
-  private def readValues(
-      table: String,
-      columnCount: Int,
-      row: ResultSet
-  ): List[Option[StoredScalar]] =
-    (1 to columnCount).toList.map(index =>
-      row.getObject(index) match
-        case null => None
-        case text: String => Some(StoredScalar.Text(text))
-        case real: java.lang.Double => Some(StoredScalar.Real(real))
-        case integer: Number => Some(StoredScalar.Integer(integer.longValue))
-        case other => sys.error(s"$table holds a ${other.getClass.getName}")
-    )
+  // The mark stays after the log writes the field again in the form of its column.
+  private def isAlike(
+      column: String,
+      found: Option[StoredScalar],
+      wanted: Option[StoredScalar]
+  ): Boolean =
+    found == wanted || (column == EntityTable.RestatedColumn && wanted.isEmpty)

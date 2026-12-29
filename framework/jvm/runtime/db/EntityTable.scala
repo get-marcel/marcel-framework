@@ -2,21 +2,25 @@ package marcel.runtime.db
 
 import marcel.core.*
 import marcel.entity.Uniqueness
-import marcel.read.{RowGrouping, RowLookup, StoredScalar, encodedInstance}
+import marcel.read.{ColumnForm, RowGrouping, RowLookup, StoredField, StoredScalar}
 import marcel.write.EntityTimestamps
 
 import io.circe.numbers.BiggerDecimal
 import io.circe.parser.decode
 import io.circe.{Json, JsonNumber}
 
+import java.sql.ResultSet
 import java.time.Instant
 import java.util.Locale
 
-/** The table of one entity: a column per field, one per unique key, and one with the whole row. A
-  * field's column holds the encoded form of the decoded value: a stored `"09:00"` that reads as a
-  * `LocalTime` is `"09:00:00"`, an absent field is NULL and a Boolean is 1 or 0. A `FieldDef.Json`
-  * field holds its JSON as the log has it. A row that does not decode is marked, and only its
-  * references and unique keys can be looked up.
+/** The table of one entity: a column per field, and one per unique key. A row is the record: the
+  * columns of its fields give back what the app reads. They hold the encoded form of the decoded
+  * value: a stored `"09:00"` that reads as a `LocalTime` is `"09:00:00"`, an absent field is NULL
+  * and a Boolean is 1 or 0. A `FieldDef.Json` field holds its JSON as the log has it.
+  *
+  * A record that these columns cannot hold, because it does not decode, is in an [[UndecodedRows]].
+  * Its row here is marked, and gives only its references and unique keys. Boot refuses a state with
+  * one, but a migration can repair it first.
   */
 private[marcel] final class EntityTable(
     definition: EntityDef[?],
@@ -35,6 +39,18 @@ private[marcel] final class EntityTable(
 
   private val declaresRef = definition.fields.contains(refColumn)
 
+  private val undeclaredTimestamps: List[String] =
+    RecordColumns.timestampsOf(definition.frameworkFields).filterNot(definition.fields.contains)
+
+  /** The columns that a record is read back from. */
+  val record: RecordColumns = RecordColumns(
+    definition.fields.view.mapValues(ColumnForm.of).toMap - refColumn ++
+      undeclaredTimestamps.map(_ -> ColumnForm.Integer),
+    definition.frameworkFields
+  )
+
+  private val emptyRecord: EntityInstance = record.names.map(_ -> Json.Null).toMap
+
   private val uniqueColumns: List[(UniqueKey, String)] =
     definition.uniqueness.zipWithIndex.map((key, index) => key -> s"$UniqueColumnPrefix$index")
 
@@ -44,11 +60,9 @@ private[marcel] final class EntityTable(
   val recencyColumn: Option[String] = Option.when(definition.unbounded)("_recency")
 
   val columns: List[String] =
-    (if declaresRef then Nil else List(refColumn)) ++ fields.map(_._1) ++
-      uniqueColumns.map(_._2) ++ groupColumns.flatMap(_.columns) ++ recencyColumn ++ List(
-        UndecodedColumn,
-        InstanceColumn
-      )
+    (if declaresRef then Nil else List(refColumn)) ++ undeclaredTimestamps ++ fields.map(_._1) ++
+      uniqueColumns.map(_._2) ++ groupColumns.flatMap(_.columns) ++ recencyColumn ++
+      List(UndecodedColumn, RestatedColumn)
 
   /** Fields that SQLite would take for a column added beside them. */
   val reservedFields: List[String] =
@@ -66,58 +80,90 @@ private[marcel] final class EntityTable(
     // The grouping in the columns fixes the type of their contribution.
     groupColumns.find(_.grouping eq grouping).map(_.asInstanceOf[GroupColumns[A]])
 
-  def decodes(instance: EntityInstance): Boolean = encodedInstance(definition, instance).isRight
+  def decodes(instance: EntityInstance): Boolean = StoredField.allOf(definition, instance).isRight
 
-  /** One value per column, in the order of `columns`. */
-  def row(ref: Ref, instance: EntityInstance): List[Option[StoredScalar]] =
-    val encoded = encodedInstance(definition, instance).toOption
-    val values = encoded.fold(undecodedValues(ref, instance))(decodedValues(instance, _))
+  def row(ref: Ref, instance: EntityInstance): Row =
+    StoredField.allOf(definition, instance) match
+      case Right(stored) =>
+        val isRestated = fields.exists((field, _) =>
+          stored.get(field).map(_.json) != StoredField.presentIn(instance, field)
+        )
+        // Not from `instance`: the columns alone must give the same row again.
+        rowOf(ref, heldRecord(ref, instance, stored), stored.get(_).map(_.scalar))(
+          undecoded = None,
+          isRestated
+        )
+      case Left(_) =>
+        rowOf(ref, instance, referencesIn(instance).get)(Some(instance), isRestated = false)
+
+  private def heldRecord(
+      ref: Ref,
+      instance: EntityInstance,
+      stored: Map[String, StoredField]
+  ): EntityInstance =
+    val held = stored.foldLeft(emptyRecord) { case (fields, (name, field)) =>
+      fields.updated(name, field.json)
+    }
+    record.withFramework(ref, held ++ timestampsIn(instance))
+
+  private def timestampsIn(instance: EntityInstance): Map[String, Json] =
+    undeclaredTimestamps
+      .flatMap(name => StoredField.presentIn(instance, name).map(name -> _))
+      .toMap
+
+  private def referencesIn(instance: EntityInstance): Map[String, StoredScalar] =
+    fields
+      .collect { case (field, _: FieldDef.Ref) =>
+        instance.get(field).flatMap(_.asString).map(id => field -> StoredScalar.Text(id))
+      }
+      .flatten
+      .toMap
+
+  private def rowOf(
+      ref: Ref,
+      instance: EntityInstance,
+      scalarOf: String => Option[StoredScalar]
+  )(
+      undecoded: Option[EntityInstance],
+      isRestated: Boolean
+  ): Row =
+    val refValue = Some(StoredScalar.Text(ref.value))
+    val timestamps = timestampsIn(instance)
     val uniqueValues = uniqueColumns.map((key, _) =>
       Uniqueness
         .keyValues(definition, key, instance)
         .map(values => StoredScalar.Text(uniqueValue(values)))
     )
-    val undecoded = Option.when(encoded.isEmpty)(StoredScalar.Integer(1))
-    (if declaresRef then Nil else List(Some(StoredScalar.Text(ref.value)))) ++ values ++
-      uniqueValues ++ groupColumns.flatMap(_.valuesOf(instance)) ++
-      recencyColumn.map(_ => Some(StoredScalar.Integer(recencyOf(instance)))) ++ List(
-        undecoded,
-        Some(StoredScalar.Text(instanceText(instance)))
-      )
+    Row(
+      (if declaresRef then Nil else List(refValue)) ++
+        undeclaredTimestamps.map(timestamps.get(_).flatMap(ColumnForm.Integer.write)) ++
+        fields.map((field, _) => if field == refColumn then refValue else scalarOf(field)) ++
+        uniqueValues ++ groupColumns.flatMap(_.valuesOf(instance)) ++
+        recencyColumn.map(_ => Some(StoredScalar.Integer(recencyOf(instance)))) ++
+        List(undecoded.map(_ => Mark), Option.when(isRestated)(Mark)),
+      undecoded
+    )
 
-  private def undecodedValues(ref: Ref, instance: EntityInstance): List[Option[StoredScalar]] =
-    fields.map {
-      case (field, _) if field == refColumn => Some(StoredScalar.Text(ref.value))
-      case (field, _: FieldDef.Ref) =>
-        instance.get(field).flatMap(_.asString).map(StoredScalar.Text(_))
-      case _ => None
-    }
-
-  private def decodedValues(
-      instance: EntityInstance,
-      encodedRow: Json
-  ): List[Option[StoredScalar]] =
-    val encoded = encodedRow.asObject.fold(Map.empty[String, Json])(_.toMap)
-    fields.map {
-      case (field, FieldDef.Json(_)) =>
-        instance.get(field).filterNot(_.isNull).map(json => StoredScalar.Text(json.noSpaces))
-      case (field, FieldDef.Num(_, NumberKind.Decimal, _)) =>
-        encoded.get(field).flatMap(_.asNumber).map(number => StoredScalar.Real(number.toDouble))
-      case (field, _) => encoded.get(field).flatMap(scalarOf)
-    }
+  /** The SQL type of each of [[columns]]. */
+  val columnTypes: Map[String, String] =
+    val declared = record.forms.view.mapValues(columnType).toMap ++
+      (List(UndecodedColumn, RestatedColumn) ::: recencyColumn.toList ::: groupColumns.flatMap(
+        columns => columns.contribution :+ columns.failedMark
+      )).map(_ -> "INTEGER")
+    columns.map(column => column -> declared.getOrElse(column, "TEXT")).toMap
 
   val createTable: String =
-    val columnTypes = fields.toMap.view.mapValues(columnType).toMap ++
-      (UndecodedColumn :: recencyColumn.toList ::: groupColumns.flatMap(columns =>
-        columns.contribution :+ columns.failedMark
-      ))
-        .map(_ -> "INTEGER")
     columns
       .map { column =>
-        val declared = s"${quoted(column)} ${columnTypes.getOrElse(column, "TEXT")}"
+        val declared = s"${quoted(column)} ${columnTypes(column)}"
         if column == refColumn then s"$declared PRIMARY KEY NOT NULL" else declared
       }
       .mkString(s"CREATE TABLE ${quoted(name)} (", ", ", ")")
+
+  /** Adds a column that holds `value` in every row the table has. It writes to none of them. */
+  def addColumn(column: String, value: Option[StoredScalar]): String =
+    s"ALTER TABLE ${quoted(name)} ADD COLUMN ${quoted(column)} ${columnTypes(column)}" +
+      value.flatMap(literalOf).fold("")(literal => s" DEFAULT $literal")
 
   val createIndexes: List[String] =
     val uniqueKeys = definition.uniqueness.map(_.fields)
@@ -137,18 +183,36 @@ private[marcel] final class EntityTable(
       } ++ (groupColumns.map(_.indexedColumns) ++ recencyColumn.map(List(_))).map(key =>
       s"CREATE INDEX IF NOT EXISTS ${quoted(s"$name.${key.head}")} ON ${quoted(name)} " +
         s"(${(key :+ refColumn).map(quoted).mkString(", ")})"
-    ) ++ (UndecodedColumn :: groupColumns.map(_.failedMark)).map(mark =>
+    ) ++ (UndecodedColumn :: RestatedColumn :: groupColumns.map(_.failedMark)).map(mark =>
       s"CREATE INDEX IF NOT EXISTS ${quoted(s"$name.$mark")} ON ${quoted(name)} " +
         s"($mark) WHERE $mark = 1"
     )
 
   val upsert: String =
-    val updates = columns.map(column => s"${quoted(column)} = excluded.${quoted(column)}")
+    val updates = columns.map {
+      // A record read back from the columns no longer shows how the log wrote it.
+      case RestatedColumn =>
+        s"$RestatedColumn = coalesce(excluded.$RestatedColumn, ${quoted(name)}.$RestatedColumn)"
+      case column => s"${quoted(column)} = excluded.${quoted(column)}"
+    }
     s"INSERT INTO ${quoted(name)} (${columns.map(quoted).mkString(", ")}) " +
       s"VALUES (${columns.map(_ => "?").mkString(", ")}) " +
       s"ON CONFLICT (${quoted(refColumn)}) DO UPDATE SET ${updates.mkString(", ")}"
 
   val delete: String = s"DELETE FROM ${quoted(name)} WHERE ${quoted(refColumn)} = ?"
+
+  /** What [[recordIn]] reads, for a query of this table alone. */
+  val selection: String =
+    (refColumn :: record.names).map(quoted).mkString(", ") +
+      s", ${UndecodedRows.recordOf(entity, s"${quoted(name)}.${quoted(refColumn)}")} AS $UndecodedColumn"
+
+  /** The record in a row of a query that begins with [[selection]]. */
+  def recordIn(row: ResultSet): (Ref, EntityInstance) =
+    val ref = Ref(row.getString(1))
+    val instance = Option(row.getString(record.names.size + 2))
+      .map(instanceOf)
+      .getOrElse(record.instanceOf(ref, RowQuery.values(row, 2, record.names.size)))
+    ref -> instance
 
   val selectAll: String =
     s"SELECT ${columns.map(quoted).mkString(", ")} FROM ${quoted(name)}"
@@ -162,10 +226,20 @@ private[marcel] object EntityTable:
   private val UndeclaredRef = "_ref"
   private val UniqueColumnPrefix = "_unique_"
 
-  val InstanceColumn = "_row"
-
-  // 1 for a row that does not decode, and NULL for the others.
+  /** 1 for a row whose record is in [[UndecodedRows]], and NULL for the others. */
   val UndecodedColumn = "_undecoded"
+
+  /** 1 when the log may write a field of the record otherwise than its column does, else NULL.
+    * Other code could read the two differently, so it cannot take such a row over.
+    */
+  val RestatedColumn = "_restated"
+
+  private val Mark = StoredScalar.Integer(1)
+
+  /** `values` has one per column, in the order of `columns`, and `undecoded` a record that they do
+    * not hold.
+    */
+  final case class Row(values: List[Option[StoredScalar]], undecoded: Option[EntityInstance])
 
   /** Lower for a row created later, over all 64 bits of milliseconds. */
   def recencyOf(instance: EntityInstance): Long =
@@ -208,20 +282,16 @@ private[marcel] object EntityTable:
 
   def nameOf(entity: EntityName): String = s"$NamePrefix${entity.value}"
 
+  // SQL text ends at a NUL character.
+  private def literalOf(value: StoredScalar): Option[String] = value match
+    case StoredScalar.Text(text) =>
+      Option.unless(text.contains('\u0000'))(s"'${text.replace("'", "''")}'")
+    case StoredScalar.Integer(integer) => Some(integer.toString)
+    case StoredScalar.Real(real) => Some(real.toString)
+
   def quoted(identifier: String): String = s"\"${identifier.replace("\"", "\"\"")}\""
 
-  private def columnType(field: FieldDef): String = field match
-    case FieldDef.Num(_, NumberKind.Decimal, _) => "REAL"
-    case _: (FieldDef.Num | FieldDef.Bool | FieldDef.DateTime | FieldDef.Money |
-          FieldDef.Duration) =>
-      "INTEGER"
-    case _ => "TEXT"
-
-  private def scalarOf(value: Json): Option[StoredScalar] = value.fold(
-    None,
-    isTrue => Some(StoredScalar.Integer(if isTrue then 1 else 0)),
-    number => Some(number.toLong.fold(StoredScalar.Real(number.toDouble))(StoredScalar.Integer(_))),
-    text => Some(StoredScalar.Text(text)),
-    _ => Some(StoredScalar.Text(value.noSpaces)),
-    _ => Some(StoredScalar.Text(value.noSpaces))
-  )
+  private def columnType(form: ColumnForm): String = form match
+    case ColumnForm.Real => "REAL"
+    case ColumnForm.Integer | ColumnForm.Flag => "INTEGER"
+    case ColumnForm.Text | ColumnForm.Document => "TEXT"

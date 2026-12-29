@@ -3,6 +3,7 @@ package marcel.async
 import marcel.codec.*
 import marcel.core.*
 import marcel.entity.*
+import marcel.forms.MarcelPrimitive
 
 /** Durable, least-authority budget for asynchronous work without an end-user principal.
   *
@@ -57,3 +58,6 @@ object JobPrincipal:
 
 enum JobPrincipalKind derives MarcelCodec:
   case Actor, System
+
+object JobPrincipalKind:
+  given MarcelPrimitive[JobPrincipalKind] = MarcelPrimitive.taggedEnum

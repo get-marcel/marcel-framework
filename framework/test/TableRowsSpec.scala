@@ -68,15 +68,19 @@ class TableRowsSpec extends CatsEffectSuite:
   )
 
   private def rowOf(ref: Ref, text: String, email: Option[String], parent: Option[String]) =
-    ref -> Map(
-      "id" -> ref.value.asJson,
-      "createdAt" -> text.length.asJson,
-      "updatedAt" -> 0.asJson,
-      "text" -> text.asJson,
-      "email" -> email.asJson,
-      "parentId" -> parent.asJson,
-      "kept" -> Json.obj("unknown" -> 1.5.asJson)
+    ref -> createdAt(text.length.asJson)(
+      Map(
+        "id" -> ref.value.asJson,
+        "updatedAt" -> 0.asJson,
+        EntityRecord.UpdatedAtField -> 0.asJson,
+        "text" -> text.asJson,
+        "email" -> email.asJson,
+        "parentId" -> parent.asJson
+      )
     )
+
+  private def createdAt(time: Json)(row: EntityInstance): EntityInstance =
+    row ++ List("createdAt", EntityRecord.CreatedAtField).map(_ -> time)
 
   private def randomRow(random: Random): (Ref, EntityInstance) =
     rowOf(
@@ -86,9 +90,8 @@ class TableRowsSpec extends CatsEffectSuite:
       Option.when(random.nextBoolean())(s"note-${random.nextInt(3)}é")
     ) match
       case (ref, row) =>
-        // Before the epoch, at it, after it, and absent.
-        val createdAt = Option.when(random.nextInt(4) > 0)(random.nextInt(3) - 1)
-        ref -> (row ++ createdAt.map(EntityRecord.CreatedAtField -> _.asJson))
+        // Before the epoch, at it and after it.
+        ref -> createdAt((random.nextInt(3) - 1).asJson)(row)
 
   private def sliceOf(db: RawDb, ref: String, field: String = "parentId"): Slice[Note] =
     new PartialEntityView(TypedDb.detached[Any](db), note).referencingByField(field, Ref(ref))
@@ -596,16 +599,16 @@ class TableRowsSpec extends CatsEffectSuite:
 
   test("the newest rows come from the start of their index, across pages and uncommitted changes"):
     EventStore.open(Files.createTempFile("table-rows-", ".db")).use { store =>
-      def rowAt(number: Int, createdAt: Json) =
+      def rowAt(number: Int, time: Json) =
         val (ref, row) = rowOf(Ref(f"note-$number%04d"), "text", None, None)
-        ref -> row.updated(EntityRecord.CreatedAtField, createdAt)
+        ref -> createdAt(time)(row)
       val (surrogatePair, privateUse) = (Ref("note-\uD83D\uDE00"), Ref("note-\uE000"))
       // Many rows share each time, and the extremes keep their place.
       val rows = (0 until 1_200).map(i => rowAt(i, (i / 400).asJson)).toMap ++
         List(rowAt(2_000, Long.MaxValue.asJson), rowAt(2_001, Long.MinValue.asJson)) ++
         List(surrogatePair, privateUse).map(
           rowOf(_, "text", None, None) match
-            case (ref, row) => ref -> row.updated(EntityRecord.CreatedAtField, 9.asJson)
+            case (ref, row) => ref -> createdAt(9.asJson)(row)
         )
       val first: RawDb = Map(note.name -> rows)
       val readCount = AtomicInteger()
@@ -660,7 +663,7 @@ class TableRowsSpec extends CatsEffectSuite:
     val definition = EntityDef[Json](
       project,
       Map(
-        "group" -> FieldDef.Num(required = true, NumberKind.Decimal),
+        "group" -> FieldDef.Json(required = true),
         "size" -> FieldDef.Num(required = true, NumberKind.Integer)
       )
     )

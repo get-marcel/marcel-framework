@@ -36,7 +36,9 @@ private[marcel] trait IndexedRows extends Map[Ref, EntityInstance]:
     */
   def newestFirst: Option[Iterator[(Ref, EntityInstance)]]
 
-  /** The rows that do not decode, as [[encodedInstance]] tells. Boot refuses a state with any. */
+  /** The rows that do not decode, or whose fields do not fit their columns, as [[StoredField]]
+    * tells. Boot refuses a state with any.
+    */
   def undecoded: List[(Ref, EntityInstance)]
 
   def decodedCount: Int

@@ -589,6 +589,26 @@ class DomainValidationSpec extends FunSuite:
         )
       case other => fail(s"expected UndecodableCandidate, got $other")
 
+  test("writer rejects a value that its codec writes in a form the field's column cannot hold"):
+    val entity = EntityName("seat")
+    val seat = EntityDef[Json](
+      entity,
+      Map("size" -> FieldDef.Num(required = true, NumberKind.Integer))
+    )(using
+      Decoder.decodeJson.map(_.deepMerge(Json.obj("size" -> Json.fromString("1")))),
+      Encoder.encodeJson
+    )
+    val event = Event.EntityCreated(
+      EventEnvelope(EventId("e1"), Instant.EPOCH, TxnId("t1"), None),
+      entity,
+      Ref("s1"),
+      Map("size" -> Json.fromInt(1)),
+      Version(1)
+    )
+    Writer.validateBatch(Map(entity -> seat), TypedDb.detached(Map.empty), List(event)) match
+      case Left(WriterError.UndecodableCandidate(rejected, _)) => assertEquals(rejected, entity)
+      case other => fail(s"expected UndecodableCandidate, got $other")
+
   test("command handler rejects primitive arg decode failures before handle runs"):
     val result = AddGuestHandler.handleFromJson(
       db = TypedDb.detached(Map.empty),

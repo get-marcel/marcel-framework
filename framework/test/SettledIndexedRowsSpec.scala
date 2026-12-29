@@ -46,6 +46,7 @@ class SettledIndexedRowsSpec extends CatsEffectSuite:
       "createdAt" -> i.asJson,
       "updatedAt" -> i.asJson,
       EntityRecord.CreatedAtField -> i.asJson,
+      EntityRecord.UpdatedAtField -> i.asJson,
       "text" -> (if i % 2 == 0 then "secret" else "open").asJson,
       "email" -> s"$i@example.com".asJson,
       "parentId" -> refOf(i % 4).value.asJson

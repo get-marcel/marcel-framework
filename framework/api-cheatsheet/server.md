@@ -434,6 +434,8 @@ object JobPrincipal:
   val unprivilegedSystem: JobPrincipal
 enum JobPrincipalKind derives MarcelCodec:
   case Actor, System
+object JobPrincipalKind:
+  given MarcelPrimitive[JobPrincipalKind]
 ```
 
 ## `framework/shared/read/queries.scala`

@@ -151,7 +151,7 @@ private[marcel] object EntityRows:
       case indexed: IndexedRows => indexed.undecoded
       case inMemory => inMemory
     suspects.iterator.flatMap { (ref, row) =>
-      encodedInstance(definition, row).left.toOption.map(ref -> _)
+      StoredField.allOf(definition, row).left.toOption.map(ref -> _)
     }.toList
 
   /** Two rows that hold the same values, as `valuesOf` gives them, in the fields of `key`. */

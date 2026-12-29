@@ -70,7 +70,9 @@ tables, and a writer whose code computes other tables replaces it.
 tables says, per entity, which schema evolutions its rows went through and which
 code computes its columns from a row. Most releases change neither. A new
 evolution that adds or removes a field is applied to each stored row, and other
-code only computes the columns again. `AppCode` finds what code computes them by
+code only computes the columns again. The rows are read back from their columns
+(see `0007-columns-hold-the-record.md`), and one that comes out the same is not
+written. `AppCode` finds what code computes them by
 following references between the app's compiled classes, so an edited page or
 handler leaves the tables alone. It errs on the side of going through rows for
 nothing: a class counts as a whole, and an entity with an invariant on groups
@@ -106,6 +108,10 @@ brings any other step rebuilds the tables from the log:
   the release must fail instead of a rebuild long after it.
 - `transformField` and `custom` run the app's code, which can depend on which
   fields one event has.
+
+A row shows only what it has a column for, so three more cases read the log: an
+event names a field that is new to the entity, a row's column restates what the
+log wrote, or a field without a value gains a default.
 
 An old `transformField` or `custom` keeps costing. The stored rows went through
 its function, so they stay only while the code that its migration reaches is the

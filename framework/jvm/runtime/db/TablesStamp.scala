@@ -2,6 +2,7 @@ package marcel.runtime.db
 
 import marcel.core.{EntityName, FrameworkFieldNames}
 import marcel.evolution.SchemaEvolutionStep
+import marcel.read.ColumnForm
 
 import cats.syntax.all.*
 import io.circe.parser.{decode, parse}
@@ -30,8 +31,14 @@ private[marcel] object TablesStamp:
       table: Option[Table]
   )
 
-  /** `code` is what computes the columns of the table from a row's JSON. */
-  final case class Table(shape: Digest[Digest.Shape], code: Digest[Digest.Code])
+  /** `code` is what computes the columns of the table from a record, and `forms` tells how to read
+    * the record back from them.
+    */
+  final case class Table(
+      shape: Digest[Digest.Shape],
+      code: Digest[Digest.Code],
+      forms: Map[String, ColumnForm]
+  )
 
   /** A [[SchemaEvolutionStep]], with a digest in place of its function. */
   enum Step:

@@ -51,7 +51,7 @@ private[marcel] object EntityTableReader:
   final class Snapshot private[EntityTableReader] (table: EntityTable, connection: Connection):
     private val ref = EntityTable.quoted(table.refColumn)
     private val from = s"FROM ${EntityTable.quoted(table.name)}"
-    private val selectRows = s"SELECT $ref, ${EntityTable.quoted(EntityTable.InstanceColumn)} $from"
+    private val selectRows = s"SELECT ${table.selection} $from"
 
     def find(id: Ref): Option[EntityInstance] =
       rows(RowQuery(s"$selectRows WHERE $ref = ?", List(StoredScalar.Text(id.value)))).headOption
@@ -78,13 +78,14 @@ private[marcel] object EntityTableReader:
       )
       select(
         RowQuery(
-          s"SELECT $ref, $recency, ${EntityTable.InstanceColumn} $from$start " +
+          s"SELECT ${table.selection}, $recency AS $NewestRecency $from$start " +
             s"ORDER BY $recency, $ref LIMIT ?",
           bounds :+ StoredScalar.Integer(limit)
         )
-      )(row =>
-        Ref(row.getString(1)) -> (row.getLong(2) -> EntityTable.instanceOf(row.getString(3)))
-      )
+      ) { row =>
+        val (id, instance) = table.recordIn(row)
+        id -> (row.getLong(NewestRecency) -> instance)
+      }
 
     private def paged(selection: String, after: Option[Ref], limit: Int): RowQuery =
       RowQuery(
@@ -93,7 +94,10 @@ private[marcel] object EntityTableReader:
       )
 
     def meeting(condition: RowCondition[?]): List[(Ref, EntityInstance)] =
-      rows(RowQuery.select(table, condition))
+      // No column tells whether a record they do not hold meets it.
+      select(RowQuery.select(table, condition))(row =>
+        Option.when(row.getObject(EntityTable.UndecodedColumn) == null)(table.recordIn(row))
+      ).flatten
 
     def referencing(field: String, target: Ref): List[(Ref, EntityInstance)] =
       rows(
@@ -198,7 +202,7 @@ private[marcel] object EntityTableReader:
       DateTimeInterval(Instant.ofEpochMilli(start), Instant.ofEpochMilli(end))()
 
     private def rows(query: RowQuery): List[(Ref, EntityInstance)] =
-      select(query)(row => Ref(row.getString(1)) -> EntityTable.instanceOf(row.getString(2)))
+      select(query)(table.recordIn)
 
     private def select[A](query: RowQuery)(read: ResultSet => A): List[A] =
       Using.resource(connection.prepareStatement(query.sql))(run(_, query.parameters, read))
@@ -219,6 +223,8 @@ private[marcel] object EntityTableReader:
       Using.resource(statement.executeQuery())(found =>
         Iterator.continually(found).takeWhile(_.next()).map(read).toList
       )
+
+  private val NewestRecency = "_recency_read"
 
   // Above it, one pass over all groups is cheaper than a lookup of each.
   private val MaxLookups = 200

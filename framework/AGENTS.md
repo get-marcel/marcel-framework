@@ -255,7 +255,10 @@ Application state has one canonical logical source: the append-only event histor
   reads the writer's state as a command does. Outside the writer, only the stored-file sweep reads
   those pending commits: it keeps a file that either state names.
 - **Entity tables:** the SQLite file also holds one table per durable entity (`EntityTables`), a
-  disposable copy of the state the runtime publishes. That state includes the events boot itself
+  disposable copy of the state the runtime publishes. The columns alone hold each record, in the
+  exact `ColumnForm` of each field, with no JSON of the whole beside them: a filter and a read must
+  never see two values. Only `undecoded_rows`, which a running app has empty, holds whole records
+  (`docs/adr/0007-columns-hold-the-record.md`). That state includes the events boot itself
   wrote, which S3 holds only after promotion; every later commit reaches its tables after S3 holds
   it. Boot goes on from the tables' position in the log. When their `TablesStamp` shows that
   other code computed them, boot adopts them: it goes through the rows of the entities whose code
@@ -266,7 +269,8 @@ Application state has one canonical logical source: the append-only event histor
   that cannot be projected stops boot and leaves them. Logged rows of an entity without a table (one
   removed from the schema, or an `@ephemeral` one that a migration wrote) are kept beside the
   tables, so that a boot from the tables equals a full replay.
-  An adopted row must equal the replayed one. So extend `RowEvolution` only with steps that give one
+  An adopted row must equal the replayed one, though it shows only what has a column. What only the
+  log can tell is an `Obstacle`. So extend `RowEvolution` only with steps that give one
   result for a row and for each of its events, and that fail on neither: a `renameField` can fail on
   an event whose row is gone.
   A failed write stops the writer. A runtime without S3 and with a short log compares its tables
