@@ -22,7 +22,7 @@ ROW_CODE=(
   framework/jvm/runtime/db/StoredEntities.scala
   framework/jvm/runtime/db/TableRows.scala
   framework/jvm/runtime/db/TablesUpdate.scala
-  framework/jvm/runtime/db/UndecodedRows.scala
+  framework/jvm/runtime/db/WholeRecords.scala
   framework/shared/appaccess/BuilderBootstrap.scala
   framework/shared/appaccess/MembershipKey.scala
   framework/shared/appaccess/membership.scala

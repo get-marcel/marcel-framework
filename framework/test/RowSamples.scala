@@ -81,7 +81,7 @@ object RowSamples:
       .flatMap(directory => DatabaseFile.scratch(directory.resolve("samples"), "db"))
 
   private val otherTables = Set("events", "published_position", "event_count_at_analysis")
-  private val sharedTables = List("rows_without_table", UndecodedRows.Name)
+  private val sharedTables = WholeRecords.all.map(_.name)
 
   private final case class SampledTable(name: String, rowOrder: String)
 
