@@ -11,16 +11,16 @@ import cats.syntax.all.*
   * a stored row.
   */
 private[marcel] final case class TablesUpdate(
-    added: List[EntityTable],
-    removed: List[EntityName],
-    changed: List[TablesUpdate.Change],
+    addedTables: List[EntityTable],
+    removedEntities: List[EntityName],
+    changes: List[TablesUpdate.Change],
     onlyWithoutRows: Map[EntityName, TablesUpdate.Obstacle]
 ):
   /** The version of the stored rows of each entity with new steps. A replay does not take an event
     * above it through all of those steps, and no row can show that.
     */
   def newestVersions: Map[EntityName, Version] =
-    changed.flatMap(change => change.newestVersion.map(change.table.entity -> _)).toMap
+    changes.flatMap(change => change.newestVersion.map(change.table.entity -> _)).toMap
 
 private[marcel] object TablesUpdate:
   /** Why only the log can tell the rows of the new code. */
@@ -90,16 +90,25 @@ private[marcel] object TablesUpdate:
       }
 
     private def evolved(row: EntityInstance): Either[Obstacle, EntityInstance] =
-      steps.foldM(row)(applied)
+      stepFunctions.foldM(row)((reached, run) => run(reached))
+
+    private val stepFunctions = steps.map(functionOf)
 
     // Applied to a row or to each of its events, these steps give one result.
-    private def applied(row: EntityInstance, step: Step): Either[Obstacle, EntityInstance] =
+    private def functionOf(step: Step): EntityInstance => Either[Obstacle, EntityInstance] =
+      val obstacle = Obstacle.EvolutionOfEvents(entity, step)
       step match
-        case Step.AddField(name, default) if !frameworkFields(name) && !row.contains(name) =>
-          Right(SchemaEvolutionStep.addField(row, name, default.json))
+        case Step.AddField(name, written) if !frameworkFields(name) =>
+          val default = written.json
+          row =>
+            Either.cond(
+              !row.contains(name),
+              SchemaEvolutionStep.addField(row, name, default),
+              obstacle
+            )
         case Step.RemoveField(name) if !frameworkFields(name) =>
-          Right(SchemaEvolutionStep.removeField(row, name))
-        case _ => Left(Obstacle.EvolutionOfEvents(entity, step))
+          row => Right(SchemaEvolutionStep.removeField(row, name))
+        case _ => _ => Left(obstacle)
 
   val legacyFrameworkFields: Set[String] =
     Set(EntityRecord.CreatedAtField, EntityRecord.UpdatedAtField)

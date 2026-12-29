@@ -1006,7 +1006,7 @@ final case class FrameworkFieldNames(id: String, createdAt: String, updatedAt: S
   */
 final case class UniqueKey(fields: List[String], normalized: Boolean = false)
 
-sealed class EntityDef[A](
+final class EntityDef[A](
     val name: EntityName,
     val fields: Map[String, FieldDef],
     val frameworkFields: Option[FrameworkFieldNames] = None,
@@ -1051,14 +1051,35 @@ sealed class EntityDef[A](
       * NOT hold a `RefTo` to an ephemeral one (compile error — the ref would dangle after restart).
       */
     val ephemeral: Boolean = false,
-    recordPolicy0: Option[EntityRecordPolicy] = None
+    recordPolicy0: Option[EntityRecordPolicy] = None,
+    /** The class whose code names these codecs; None for a definition made by hand. */
+    private[marcel] val definedIn: Option[Class[?]] = None
 )(using val decoder: io.circe.Decoder[A], val encoder: io.circe.Encoder[A]):
 
-  /** The class whose code names these codecs; None for a definition made by hand. */
-  private[marcel] def definedIn: Option[Class[?]] = None
-
   @publicInBinary private[marcel] def derivedIn(definer: Class[?]): EntityDef[A] =
-    EntityDef.Derived(this, definer)
+    copy(definedIn = Some(definer))
+
+  private def copy(
+      fields: Map[String, FieldDef] = this.fields,
+      recordPolicy: EntityRecordPolicy = this.recordPolicy,
+      definedIn: Option[Class[?]] = this.definedIn
+  ): EntityDef[A] =
+    new EntityDef[A](
+      name = name,
+      fields = fields,
+      frameworkFields = frameworkFields,
+      uniqueness = uniqueness,
+      fieldConstraints = fieldConstraints,
+      system = system,
+      validator = validator,
+      workflow = workflow,
+      transitionsTyped = transitionsTyped,
+      ownership = ownership,
+      unbounded = unbounded,
+      ephemeral = ephemeral,
+      recordPolicy0 = Some(recordPolicy),
+      definedIn = definedIn
+    )
 
   private[marcel] def isReference(field: String): Boolean = fields.get(field).exists {
     case _: FieldDef.Ref => true
@@ -1086,42 +1107,9 @@ sealed class EntityDef[A](
         case _ => field
       fieldName -> effective
     }
-    val updated = new EntityDef[A](
-      name = name,
-      fields = effectiveFields,
-      frameworkFields = frameworkFields,
-      uniqueness = uniqueness,
-      fieldConstraints = fieldConstraints,
-      system = system,
-      validator = validator,
-      workflow = workflow,
-      transitionsTyped = transitionsTyped,
-      ownership = ownership,
-      unbounded = unbounded,
-      ephemeral = ephemeral,
-      recordPolicy0 = Some(policy)
-    )
-    definedIn.fold(updated)(updated.derivedIn)
+    copy(fields = effectiveFields, recordPolicy = policy)
 
 object EntityDef:
-  private final class Derived[A](definition: EntityDef[A], definer: Class[?])
-      extends EntityDef[A](
-        definition.name,
-        definition.fields,
-        definition.frameworkFields,
-        definition.uniqueness,
-        definition.fieldConstraints,
-        definition.system,
-        definition.validator,
-        definition.workflow,
-        definition.transitionsTyped,
-        definition.ownership,
-        definition.unbounded,
-        definition.ephemeral,
-        Some(definition.recordPolicy)
-      )(using definition.decoder, definition.encoder):
-    private[marcel] override def definedIn: Option[Class[?]] = Some(definer)
-
   def apply[A](
       name: EntityName,
       fields: Map[String, FieldDef],

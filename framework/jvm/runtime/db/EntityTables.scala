@@ -38,17 +38,37 @@ private[marcel] final case class EntityTables private (
       current: TablesStamp
   ): Either[Obstacle, TablesUpdate] =
     val (kept, added) = tables.partition(table => stored.hasTable(table.entity))
+    val withoutRows = onlyWithoutRows(stored, current)
     for
       _ <- Either.cond(stored.libraries == current.libraries, (), Obstacle.OtherLibraries)
-      changed <- kept.flatTraverse(table => changeOf(table, stored, current).map(_.toList))
+      _ <- withoutRows.keys.toList.traverse_(checkEventsAlone(_, stored, current))
+      changes <- kept.flatTraverse(table => changeOf(table, stored, current).map(_.toList))
     yield TablesUpdate(
       added,
       stored.entities.keysIterator
         .filter(entity => stored.hasTable(entity) && !current.hasTable(entity))
         .toList,
-      changed,
-      onlyWithoutRows(stored, current)
+      changes,
+      withoutRows
     )
+
+  // Events of deleted rows also go through each step, and may fail in it.
+  private def checkEventsAlone(
+      entity: EntityName,
+      stored: TablesStamp,
+      current: TablesStamp
+  ): Either[Obstacle, Unit] =
+    val (applied, declared) = (stored.evolutionsOf(entity), current.evolutionsOf(entity))
+    val unchangedCount = applied.zip(declared).takeWhile(_ == _).size
+    declared
+      .drop(unchangedCount)
+      .flatten
+      .find {
+        case _: Step.AddField | _: Step.RemoveField => false
+        case _ => true
+      }
+      .map(Obstacle.EvolutionOfEvents(entity, _))
+      .toLeft(())
 
   private def onlyWithoutRows(
       stored: TablesStamp,

@@ -665,7 +665,7 @@ class SimulatorStorageIsolationSpec extends SalonScenarioSuite:
   }
   import marcel.effects.FileStorageBackend.{WriteError, WriteMode}
   import marcel.boot.Secrets
-  import marcel.core.{EntityName, Event, EventId, Version}
+  import marcel.core.{Event, EventId}
   import marcel.entity.StoredFileRef
   import marcel.runtime.db.{EntityTableRepo, EntityTables, TableReads}
   import marcel.runtime.store.{
@@ -711,10 +711,6 @@ class SimulatorStorageIsolationSpec extends SalonScenarioSuite:
       reached("an injected event store")
     private[marcel] def positionOf(cursor: EventId): IO[Option[Long]] =
       reached("an injected event store")
-    private[marcel] def entityPast(
-        versions: Map[EntityName, Version],
-        seq: Long
-    ): IO[Option[EntityName]] = reached("an injected event store")
     private[marcel] def eventCount: IO[Long] = reached("an injected event store")
     private[marcel] def readPage(afterSeq: Long, limit: Int): IO[List[(Long, Event)]] =
       reached("an injected event store")

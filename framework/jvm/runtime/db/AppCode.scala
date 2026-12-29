@@ -45,7 +45,7 @@ private[marcel] object AppCode:
         .map(name => name -> classes(name))
       Option.unless(classes(root).isEmpty || reached.exists(_._2.exists(_.canFindByName)))(
         Digest.of(
-          reached.flatMap((name, found) => List(name, found.fold("")(_.digest.text)))*
+          root :: reached.flatMap((name, found) => List(name, found.fold("")(_.digest.text)))*
         )
       )
 
@@ -91,7 +91,7 @@ private[marcel] object AppCode:
     "scala/io/Source$"
   )
 
-  // Of classes that most code uses for something else, such as Class.
+  // Listing their classes, such as Class, would match almost all code.
   private val MethodsThatFindByName = Set(
     "findClass",
     "forName",

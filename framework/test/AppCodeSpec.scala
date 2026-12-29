@@ -102,6 +102,12 @@ class AppCodeSpec extends FunSuite:
     assertEquals(reached.keySet, roots)
     assertEquals((Digest.of[Digest.Code]() :: reached.values.toList).distinct.size, 4)
 
+  test("two objects that reach each other have their own fingerprints"):
+    val roots = Set[Class[?]](bakery.Ovens.Gas.getClass, bakery.Ovens.Electric.getClass)
+    val reached = AppCode.reachedFrom(roots, getClass.getClassLoader)
+    assertEquals(reached.keySet, roots)
+    assertEquals(reached.values.toSet.size, 2)
+
   test("a library's class counts with the library"):
     assertEquals(reachedFrom(classOf[AppCodeSpec]), Some(Digest.of()))
 

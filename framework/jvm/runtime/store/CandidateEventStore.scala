@@ -156,11 +156,6 @@ private[marcel] object CandidateEventStore:
     private[marcel] def positionOf(cursor: EventId): IO[Option[Long]] =
       withStore(_.positionOf(cursor))
 
-    private[marcel] def entityPast(
-        versions: Map[EntityName, Version],
-        seq: Long
-    ): IO[Option[EntityName]] = withStore(_.entityPast(versions, seq))
-
     private[marcel] def eventCount: IO[Long] = withStore(_.eventCount)
 
     private[marcel] def readPage(afterSeq: Long, limit: Int): IO[List[(Long, Event)]] =

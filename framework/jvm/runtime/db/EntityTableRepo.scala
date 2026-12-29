@@ -21,12 +21,13 @@ private[marcel] trait EntityTableRepo:
   /** The last event of the state that the tables hold, whether or not the log holds it. */
   def position: IO[Either[EntityTableRepo.Unusable, EventId]]
 
-  /** How tables that other code computed can become those of this code. It changes nothing. */
+  /** How tables that other code computed can become those of this code. It changes nothing. A Left
+    * when a stored row or an event up to their position shows that a replay may give other rows.
+    */
   def adoption: IO[Either[EntityTableRepo.Unusable, EntityTableRepo.Adoption]]
 
-  /** Turns the tables into those of this code. The log must hold the event of `adoption`, and up to
-    * it none above the versions of [[TablesUpdate.newestVersions]]. On a Left, and after a crash,
-    * the tables stand nowhere and need [[clear]].
+  /** Turns the tables into those of this code. On a Left, and after a crash, they stand nowhere and
+    * need [[clear]].
     */
   def adopt(
       adoption: EntityTableRepo.Adoption
@@ -62,8 +63,8 @@ private[marcel] object EntityTableRepo:
     case CannotAdopt(obstacle: TablesUpdate.Obstacle)
     case Unreadable(error: Throwable)
 
-  /** An `update` of the tables that stand at `cursor`. */
-  final case class Adoption(cursor: EventId, update: TablesUpdate)
+  /** An `update` that was checked against the rows and the events of the tables at `cursor`. */
+  final case class Adoption private[EntityTableRepo] (cursor: EventId, update: TablesUpdate)
 
   enum Comparison:
     case Equal
@@ -87,6 +88,14 @@ private[marcel] object EntityTableRepo:
   private val ReplacedTablePrefix = "replaced_"
 
   private val RowsPerAdoptedBatch = 5_000
+
+  // One pass over the log is faster than finding each entity's events by index.
+  private val EntityPastSql =
+    """SELECT json_extract(payload, '$.entity') FROM events
+      |WHERE seq <= (SELECT seq FROM events WHERE id = ?1)
+      |  AND json_extract(payload, '$.version') > (
+      |    SELECT value FROM json_each(?2) WHERE key = json_extract(payload, '$.entity')
+      |  ) LIMIT 1""".stripMargin
 
   private final case class StoredRow(
       columns: List[String],
@@ -158,7 +167,10 @@ private[marcel] object EntityTableRepo:
             Unusable.Missing
           )
           update <- tables.updateFrom(before)
-          _ <- obstacleInRows(update).map(Unusable.CannotAdopt(_)).toLeft(())
+          _ <- obstacleInRows(update)
+            .orElse(obstacleInEvents(update, position.cursor))
+            .map(Unusable.CannotAdopt(_))
+            .toLeft(())
         yield Adoption(position.cursor, update)
       }.handleError(error => Left(Unusable.Unreadable(error)))
 
@@ -166,7 +178,7 @@ private[marcel] object EntityTableRepo:
       EitherT
         .liftF(transaction(startAdoption(adoption.update)))
         .flatMap(_ =>
-          adoption.update.changed.traverse_(change => EitherT(adoptRows(change, after = None)))
+          adoption.update.changes.traverse_(change => EitherT(adoptRows(change, after = None)))
         )
         .semiflatMap(_ => transaction(writePosition(adoption.cursor)))
         .value
@@ -174,9 +186,9 @@ private[marcel] object EntityTableRepo:
 
     private def startAdoption(update: TablesUpdate): Unit =
       execute(s"DELETE FROM $PositionTable")
-      update.removed.foreach(entity => dropTable(EntityTable.nameOf(entity)))
-      update.added.foreach(createTables)
-      update.changed.filterNot(_.isSameShape).foreach { change =>
+      update.removedEntities.foreach(entity => dropTable(EntityTable.nameOf(entity)))
+      update.addedTables.foreach(createTables)
+      update.changes.filterNot(_.isSameShape).foreach { change =>
         val name = EntityTable.quoted(change.table.name)
         val replaced = EntityTable.quoted(replacedName(change.table))
         execute(s"ALTER TABLE $name RENAME TO $replaced")
@@ -187,11 +199,28 @@ private[marcel] object EntityTableRepo:
       (WithoutTable :: entities.map(EntityTable.nameOf).toList).toSet.subsetOf(tableNames().toSet)
 
     private def obstacleInRows(update: TablesUpdate): Option[TablesUpdate.Obstacle] =
-      val stored = update.removed.filter(entity => hasRows(EntityTable.nameOf(entity))) ++
+      val stored = update.removedEntities.filter(entity => hasRows(EntityTable.nameOf(entity))) ++
         select(connection, s"SELECT DISTINCT entity FROM $WithoutTable")(
           _.map(row => EntityName(row.getString(1))).toList
         )
       stored.collectFirst(update.onlyWithoutRows)
+
+    private def obstacleInEvents(
+        update: TablesUpdate,
+        cursor: EventId
+    ): Option[TablesUpdate.Obstacle] =
+      val versions = update.newestVersions
+      if versions.isEmpty then None
+      else
+        Using.resource(connection.prepareStatement(EntityPastSql)) { statement =>
+          statement.setString(1, cursor.value)
+          statement.setString(2, versions.asJson.noSpaces)
+          Using.resource(statement.executeQuery())(found =>
+            Option.when(found.next())(
+              TablesUpdate.Obstacle.LaterEvents(EntityName(found.getString(1)))
+            )
+          )
+        }
 
     private def hasRows(table: String): Boolean =
       select(connection, s"SELECT 1 FROM ${EntityTable.quoted(table)} LIMIT 1")(_.hasNext)

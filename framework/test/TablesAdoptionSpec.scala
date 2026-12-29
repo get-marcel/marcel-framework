@@ -26,7 +26,7 @@ import java.sql.DriverManager
 import java.time.{Instant, LocalDate}
 import scala.util.{Success, Try, Using}
 
-/** Tables that one version of an app's code left, opened by the next version. */
+/** Tables that one version of an app left, opened by the next version. */
 class TablesAdoptionSpec extends CatsEffectSuite:
   import TablesAdoptionSpec.*
 
@@ -254,6 +254,27 @@ class TablesAdoptionSpec extends CatsEffectSuite:
       )
     )
 
+  test("events of deleted rows still decide which evolutions an entity without a table can gain"):
+    def withTagSteps(release: Release, steps: SchemaEvolutionStep*) =
+      release.copy(migrations = List(HandWritten(1, SchemaEvolution(tag.name, steps.toList))))
+    val both = Release(List(before, tag), build = "second")
+    val renames = SchemaEvolutionStep.RenameField("label", "text")
+    val removes = SchemaEvolutionStep.RemoveField("label")
+    val deletedTag = List(
+      created("t1", tag.name, "label" -> "home".asJson),
+      Event.EntityDeleted(envelope("t2"), tag.name, Ref("t1"), Version(1))
+    ) ++ notes
+    val needsEvents =
+      rebuilt(Obstacle.EvolutionOfEvents(tag.name, TablesStamp.Step.RenameField("label", "text")))
+    List(
+      startAfter(first, withTagSteps(both, renames), deletedTag),
+      startAfter(first, withTagSteps(first, renames), deletedTag),
+      startAfter(withTagSteps(both, removes, renames), withTagSteps(first, renames), deletedTag),
+      startAfter(withTagSteps(both, renames), first, deletedTag),
+      startAfter(first, withTagSteps(both, addsWeight, removes), deletedTag)
+    ).sequence
+      .map(assertEquals(_, List.fill(3)(needsEvents) ++ List.fill(2)(adopted())))
+
   test("rows without a table stay only while a replay makes the same ones"):
     val ephemeral = Release(
       List(
@@ -415,7 +436,7 @@ class TablesAdoptionSpec extends CatsEffectSuite:
       for
         stored <- rowOf(previous).toOption
         update <- next.tables.updateFrom(stampOf(previous)).toOption
-        change <- update.changed.headOption
+        change <- update.changes.headOption
         if !change.newestVersion.exists(newest => events.exists(versionOf(_) > newest.value))
         adopted <- change.evolution(stored).toOption
       yield assertEquals(

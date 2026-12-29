@@ -63,11 +63,15 @@ code only computes the columns again. `AppCode` finds what code computes them by
 following references between the app's compiled classes, so an edited page or
 handler leaves the tables alone. It errs on the side of going through rows for
 nothing: a class counts as a whole, and an entity with an invariant on groups
-counts with all that `Invariants.exhaustive` names. One object can declare several
-sets, so the stamp also names the declaration and has a digest of its entries. The
-whole app counts where the references do not show everything: when an object takes
-values from around it, when the entries of a set use a local value, and when code
-it reaches can read a resource or load a class by name.
+counts with all that `Invariants.exhaustive` names. A class file also names the
+classes nested in it and beside it, so everything nested in one object counts
+together. With an old `transformField` in an object of migrations, each migration
+added to that object rebuilds the tables, and a top-level one leaves them alone.
+One object can declare several sets, so the stamp also names the declaration and
+has a digest of its entries. The whole app counts where the references do not
+show everything: when an object takes values from around it, when the entries of
+a set use a local value, and when code it reaches can read a resource or load a
+class by name.
 
 **What a stamp does not see.** Code that reads the environment, a system property
 or a file outside the class path can compute other values with an equal stamp.

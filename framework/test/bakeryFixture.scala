@@ -45,3 +45,12 @@ object NamesInCapitals extends Migration[Schema]:
       .transformField[String]("name", name => NonEmptyString.unsafe(name.toUpperCase))
       .build
   )
+
+object Ovens:
+  object Gas:
+    def replacement: Any = Electric
+  object Electric:
+    def replacement: Any = Gas
+
+object Greeting:
+  def text: Some[String] = Some("fresh today")

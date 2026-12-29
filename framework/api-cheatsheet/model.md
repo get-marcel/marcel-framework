@@ -365,7 +365,7 @@ enum FieldDef:
   case Json(required: Boolean)
 final case class FrameworkFieldNames(id: String, createdAt: String, updatedAt: String)
 final case class UniqueKey(fields: List[String], normalized: Boolean = false)
-sealed class EntityDef[A](
+final class EntityDef[A](
     val name: EntityName,
     val fields: Map[String, FieldDef],
     val frameworkFields: Option[FrameworkFieldNames] = None,
@@ -378,7 +378,8 @@ sealed class EntityDef[A](
     val ownership: Option[String] = None,
     val unbounded: Boolean = false,
     val ephemeral: Boolean = false,
-    recordPolicy0: Option[EntityRecordPolicy] = None
+    recordPolicy0: Option[EntityRecordPolicy] = None,
+    private[marcel] val definedIn: Option[Class[?]] = None
 )(using val decoder: io.circe.Decoder[A], val encoder: io.circe.Encoder[A]):
   val recordPolicy: EntityRecordPolicy
   def withRecordPolicy(policy: EntityRecordPolicy): EntityDef[A]

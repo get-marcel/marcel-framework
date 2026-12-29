@@ -4,7 +4,7 @@ import marcel.core.*
 import marcel.evolution.MigrationRegistry
 import marcel.policy.RowKey
 import marcel.read.CommittedState
-import marcel.runtime.db.{EntityTableRepo, StoredEntities, TablesUpdate, UnreadableTable}
+import marcel.runtime.db.{EntityTableRepo, StoredEntities, UnreadableTable}
 import marcel.runtime.store.EventStore
 import marcel.write.Projection
 
@@ -68,16 +68,10 @@ private[marcel] object ReplayedLog:
 
     def adopt(adoption: EntityTableRepo.Adoption, seq: Long): IO[(CommittedState, Start)] =
       val EntityTableRepo.Adoption(cursor, update) = adoption
-      store.entityPast(update.newestVersions, seq).flatMap {
-        case Some(entity) =>
-          val obstacle = TablesUpdate.Obstacle.LaterEvents(entity)
-          startOver(RebuildReason.Unusable(EntityTableRepo.Unusable.CannotAdopt(obstacle)))
-        case None =>
-          tables.adopt(adoption).flatMap {
-            case Left(reason) => startOver(RebuildReason.Unusable(reason))
-            case Right(()) =>
-              goOn(seq, cursor, Start.AtAdoptedTables(cursor, update.changed.map(_.table.entity)))
-          }
+      tables.adopt(adoption).flatMap {
+        case Left(reason) => startOver(RebuildReason.Unusable(reason))
+        case Right(()) =>
+          goOn(seq, cursor, Start.AtAdoptedTables(cursor, update.changes.map(_.table.entity)))
       }
 
     def whereLogHolds(cursor: EventId)(

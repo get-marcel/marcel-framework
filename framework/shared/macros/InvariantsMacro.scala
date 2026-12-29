@@ -73,7 +73,6 @@ object InvariantsMacro:
         }
       case None => '{ Invariants.checked(${ entriesExpr }*) }
 
-  /** Whether `entries` use a value, a method or an object of a block around them. */
   private def readsLocal(using q: Quotes)(entries: q.reflect.Term): Boolean =
     import q.reflect.*
     def isLocal(symbol: Symbol) =
