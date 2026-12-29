@@ -12,8 +12,7 @@ import cats.effect.{IO, Ref, Resource}
 import fs2.Stream
 import org.sqlite.{SQLiteConfig, SQLiteOpenMode}
 
-import java.nio.channels.FileChannel
-import java.nio.file.{Files, Path, StandardCopyOption, StandardOpenOption}
+import java.nio.file.{Files, Path}
 
 // Nothing else may write the canonical file while a candidate waits.
 private[marcel] final class CandidateEventStore private (
@@ -57,14 +56,17 @@ private[marcel] object CandidateEventStore:
           opened.close.guarantee(stage.set(Stage.CandidateClosed)) *>
             advance(Stage.CandidateClosed)
         case Stage.CandidateClosed =>
-          IO.blocking(moveOver(candidate, canonical)) *> stage.set(Stage.Moved) *>
+          IO.blocking {
+            checkpointIntoMainFile(candidate)
+            DatabaseFile.moveOver(canonical, candidate)
+          } *> stage.set(Stage.Moved) *>
             advance(Stage.Moved)
         case Stage.Moved =>
           openAt(canonical).flatMap { opened =>
             stage.set(Stage.Unsynced(opened)) *> advance(Stage.Unsynced(opened))
           }
         case Stage.Unsynced(opened) =>
-          IO.blocking(syncDirectoryOf(canonical)) *> stage.set(Stage.Canonical(opened))
+          IO.blocking(DatabaseFile.syncDirectoryOf(canonical)) *> stage.set(Stage.Canonical(opened))
         case Stage.Canonical(_) => IO.unit
       // Reads need an open file after a promotion that failed.
       val reopenCandidate = stage.get.flatMap {
@@ -97,25 +99,10 @@ private[marcel] object CandidateEventStore:
 
   // Checkpoint first: the main file alone lacks commits still in the WAL.
   private def copyFile(from: Path, to: Path): Unit =
-    sqliteFiles(to).foreach(Files.deleteIfExists(_): Unit)
+    DatabaseFile.deleteFiles(to)
     if Files.exists(from) then
       checkpointIntoMainFile(from)
       Files.copy(from, to): Unit
-
-  private def moveOver(candidate: Path, canonical: Path): Unit =
-    checkpointIntoMainFile(candidate)
-    sqliteFiles(canonical).drop(1).foreach(Files.deleteIfExists(_): Unit)
-    Files.move(
-      candidate,
-      canonical,
-      StandardCopyOption.ATOMIC_MOVE,
-      StandardCopyOption.REPLACE_EXISTING
-    ): Unit
-
-  private[store] def syncDirectoryOf(path: Path): Unit =
-    val directory = FileChannel.open(path.toAbsolutePath.getParent, StandardOpenOption.READ)
-    try directory.force(true)
-    finally directory.close()
 
   private def checkpointIntoMainFile(path: Path): Unit =
     val config = SQLiteConfig()
@@ -134,9 +121,6 @@ private[marcel] object CandidateEventStore:
           )
       finally statement.close()
     finally connection.close()
-
-  private[store] def sqliteFiles(path: Path): List[Path] =
-    List("", "-wal", "-shm").map(suffix => path.resolveSibling(s"${path.getFileName}$suffix"))
 
   private def currentStore(stage: Ref[IO, Stage]): IO[EventStore] = stage.get.flatMap {
     case Stage.Candidate(opened) => IO.pure(opened.store)

@@ -61,12 +61,35 @@ private[marcel] object EntityTableRepo:
     case Keys(entity: EntityName, ref: Ref)
     case RowCount(entity: EntityName, stored: Int, expected: Int)
 
-  private[runtime] val PositionTable = "published_position"
+  private val PositionTable = "published_position"
 
   // Removed entities, and @ephemeral ones the log holds events of.
   private val WithoutTable = "rows_without_table"
 
-  private final case class Position(stamp: Option[EntityTables.Stamp], cursor: EventId)
+  private[runtime] final case class Position(stamp: Option[EntityTables.Stamp], cursor: EventId)
+
+  /** Where the tables in this file stand, whether or not they are whole. */
+  private[runtime] def storedPosition(connection: Connection): Option[Position] =
+    val isWritten = select(
+      connection,
+      s"SELECT 1 FROM sqlite_schema WHERE name = '$PositionTable'"
+    )(_.hasNext)
+    if isWritten then
+      select(connection, s"SELECT stamp, cursor FROM $PositionTable")(
+        _.map(row =>
+          Position(Option(row.getString(1)).map(EntityTables.Stamp(_)), EventId(row.getString(2)))
+        ).nextOption()
+      )
+    else None
+
+  private def select[A](connection: Connection, sql: String)(
+      read: Iterator[ResultSet] => A
+  ): A =
+    Using.resource(connection.prepareStatement(sql)) { statement =>
+      Using.resource(statement.executeQuery())(found =>
+        read(Iterator.continually(found).takeWhile(_.next()))
+      )
+    }
 
   /** `connection` has autocommit off, and `writes` guards the store's writers. */
   def over(
@@ -82,7 +105,7 @@ private[marcel] object EntityTableRepo:
       case Left(cause) => IO.pure(Left(Unusable.UnknownBuild(cause)))
       case Right(_) =>
         transaction {
-          storedPosition() match
+          storedPosition(connection) match
             case Some(stored) if stored.stamp != stamp => Left(Unusable.FromOtherCode)
             case Some(stored) if areAllPresent() => Right(stored.cursor)
             case Some(_) | None => Left(Unusable.Missing)
@@ -152,7 +175,7 @@ private[marcel] object EntityTableRepo:
 
     def compare(state: CommittedState): IO[Comparison] =
       transaction {
-        storedPosition().filter(_.stamp == stamp).map(_.cursor) match
+        storedPosition(connection).filter(_.stamp == stamp).map(_.cursor) match
           case Some(state.cursor) =>
             firstDifference(state).fold(Comparison.Equal)(Comparison.Different(_))
           case other => Comparison.AtAnotherPosition(other)
@@ -180,17 +203,6 @@ private[marcel] object EntityTableRepo:
           case Outcome.Errored(_) | Outcome.Canceled() => IO.blocking(connection.rollback())
         }
       )
-
-    private def storedPosition(): Option[Position] =
-      val isWritten =
-        select(s"SELECT 1 FROM sqlite_schema WHERE name = '$PositionTable'")(_.hasNext)
-      if isWritten then
-        select(s"SELECT stamp, cursor FROM $PositionTable")(
-          _.map(row =>
-            Position(Option(row.getString(1)).map(EntityTables.Stamp(_)), EventId(row.getString(2)))
-          ).nextOption()
-        )
-      else None
 
     private def execute(sql: String): Unit =
       Using.resource(connection.createStatement())(_.execute(sql): Unit)
@@ -229,7 +241,7 @@ private[marcel] object EntityTableRepo:
       }
 
     private def storedRowsWithoutTable(): RawDb =
-      select(s"SELECT entity, ref, instance FROM $WithoutTable")(
+      select(connection, s"SELECT entity, ref, instance FROM $WithoutTable")(
         _.map(row =>
           EntityName(row.getString(1)) ->
             (Ref(row.getString(2)) -> EntityTable.instanceOf(row.getString(3)))
@@ -291,7 +303,9 @@ private[marcel] object EntityTableRepo:
         }
 
     private def tableNames(): List[String] =
-      select("SELECT name FROM sqlite_schema WHERE type = 'table'")(_.map(_.getString(1)).toList)
+      select(connection, "SELECT name FROM sqlite_schema WHERE type = 'table'")(
+        _.map(_.getString(1)).toList
+      )
 
     private def differenceWithoutTable(state: CommittedState): Option[Difference] =
       val stored = storedRowsWithoutTable()
@@ -310,7 +324,7 @@ private[marcel] object EntityTableRepo:
         keys: KeyTable,
         rows: Map[Ref, EntityInstance]
     ): Option[Difference] =
-      val stored = select(keys.selectAll)(
+      val stored = select(connection, keys.selectAll)(
         _.map(row => Ref(row.getString(1)) -> row.getString(2)).toList
       ).groupMap(_._1)(_._2)
       (stored.keysIterator.filterNot(rows.contains) ++ rows.iterator.collect {
@@ -320,7 +334,7 @@ private[marcel] object EntityTableRepo:
     private def tableDifference(table: EntityTable, state: CommittedState): Option[Difference] =
       val expected = rowsOf(state, table)
       val refIndex = table.columns.indexOf(table.refColumn)
-      select(table.selectAll) { rows =>
+      select(connection, table.selectAll) { rows =>
         val (rowCount, firstDifference) =
           rows.foldLeft((0, Option.empty[Difference])) { case ((count, found), row) =>
             (count + 1, found.orElse(rowDifference(table, expected, refIndex, readRow(table, row))))
@@ -329,13 +343,6 @@ private[marcel] object EntityTableRepo:
           Option.when(rowCount != expected.size)(
             Difference.RowCount(table.entity, rowCount, expected.size)
           )
-        )
-      }
-
-    private def select[A](sql: String)(read: Iterator[ResultSet] => A): A =
-      Using.resource(connection.prepareStatement(sql)) { statement =>
-        Using.resource(statement.executeQuery())(found =>
-          read(Iterator.continually(found).takeWhile(_.next()))
         )
       }
 

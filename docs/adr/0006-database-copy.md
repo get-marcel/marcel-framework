@@ -23,6 +23,8 @@ event, its anchor. Before using it, boot checks that the canonical log has that
 event at that seq. Two logs that share an event share everything before it, so
 this also refuses a copy left from a log that was wiped. A copy that is missing,
 altered, or written by another store format is ignored, and boot reads the log.
+The store format covers the encoding of events too, since boot no longer encodes
+them again.
 
 **The copy holds the whole file, with the events.** Record history, the check for
 a repeated command and the numbering of new events all read the local log.
@@ -32,16 +34,22 @@ Without it, a command sent again could run twice.
 then S3, and only then the tables, which move together with their position. SQLite
 copies the file in one read transaction while writes go on, and the events after
 that position are deleted from the copy. What is left agrees with itself and was
-confirmed by S3.
+confirmed by S3. This holds only after promotion: boot moves the tables over the
+events it wrote itself, and S3 gets those at promotion. So no copy is made
+before it.
 
 **The object that names the copy is written last**, on the condition that nobody
 replaced it meanwhile. Until then readers find the previous copy. The file
 travels in parts of 4 MB, each with its digest, so neither side holds it in
-memory.
+memory. A writer that is stopping can still replace the copy that a new one is
+downloading, so a download that fails looks once for a newer copy.
 
 **A copy is renewed when replaying what came after it starts to cost.** That is
 5,000 events and a 20th of what the copy holds. A smaller app has no copy, since
-reading its log is as fast.
+reading its log is as fast. The copy also names the code that computed its
+tables, and a writer with other code replaces it.
 
 **A local file is used the same way.** When the disk survived, boot checks the
-anchor of the file it has, and downloads nothing but the events after it.
+anchor of the file it has, and downloads nothing but the events after it. When
+the copy is ahead of that file by as much as would renew a copy, boot takes the
+copy instead.

@@ -1,27 +1,38 @@
 package marcel.runtime.store
 
+import marcel.runtime.db.EntityTables
+
 import scala.concurrent.duration.*
 
 /** When a writer copies its database file to S3. The first look comes `firstCheck` after promotion,
-  * and the next ones `checkEvery` after the last ended.
+  * and the next ones `checkEvery` after the last ended. An app with fewer than `minEvents` events
+  * has no copy.
   */
 final case class DatabaseCopySchedule(
     minEvents: Long = 5_000L,
     firstCheck: FiniteDuration = 1.minute,
     checkEvery: FiniteDuration = 10.minutes
 ):
-  /** Whether the events after the last copy, which the next boot replays, are worth a new one. They
-    * are when they reach `minEvents` and a 20th of what the copy holds. A copy that is ahead of the
-    * log is of a log that was wiped.
+  /** Whether a log of `eventCount` events, with tables of the code `stamp`, is worth a copy in the
+    * place of `latest`, a copy of the same log. Without a stamp, nothing says that other code
+    * computed the tables of `latest`.
     */
-  def isDue(eventCount: Long, copiedSeq: Option[Long]): Boolean =
-    val copied = copiedSeq.filter(_ <= eventCount).getOrElse(0L)
-    eventCount - copied >= math.max(minEvents, copied / DatabaseCopySchedule.CopiedPerNewEvent)
+  private[marcel] def isDue(
+      eventCount: Long,
+      stamp: Option[EntityTables.Stamp],
+      latest: Option[DatabaseCopy]
+  ): Boolean =
+    eventCount >= minEvents && latest.forall(copy =>
+      (stamp.isDefined && copy.stamp != stamp) || isFarBehind(copy.anchor.seq, eventCount)
+    )
 
-  /** Whether a log is long enough for its app to have a copy at all. */
-  def isLongEnough(eventCount: Long): Boolean = eventCount >= minEvents
+  /** Whether the events from `seq` to `laterSeq` cost a boot more than a newer file: they reach
+    * `minEvents` and a 20th of what comes before them.
+    */
+  def isFarBehind(seq: Long, laterSeq: Long): Boolean =
+    laterSeq - seq >= math.max(minEvents, seq / DatabaseCopySchedule.HeldPerNewEvent)
 
 object DatabaseCopySchedule:
-  private val CopiedPerNewEvent = 20L
+  private val HeldPerNewEvent = 20L
 
   val Default: DatabaseCopySchedule = DatabaseCopySchedule()

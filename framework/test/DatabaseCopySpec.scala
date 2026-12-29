@@ -1,19 +1,27 @@
 package marcel.test
 
-import cats.effect.{IO, Ref, Resource}
+import cats.effect.{Deferred, IO, Ref, Resource}
 import cats.syntax.all.*
+import fs2.Stream
 import io.circe.{Encoder, Json}
 import marcel.boot.*
 import marcel.core.*
-import marcel.effects.CommandPortRegistry
+import marcel.effects.{Clock, CommandPortRegistry, Random, ReadEffect}
+import marcel.evolution.*
 import marcel.policy.*
+import marcel.read.*
 import marcel.runtime.*
+import marcel.runtime.db.{BuildFingerprint, EntityTableRepo, EntityTables}
 import marcel.runtime.store.*
+import marcel.runtime.store.DatabaseFile.Unusable
 import marcel.server.*
 import munit.CatsEffectSuite
 
 import java.nio.file.{Files as JFiles, Path}
+import java.sql.DriverManager
+import java.time.LocalDate
 import scala.concurrent.duration.*
+import scala.util.Using
 
 class DatabaseCopySpec extends CatsEffectSuite:
 
@@ -26,7 +34,7 @@ class DatabaseCopySpec extends CatsEffectSuite:
     EntityDef[Json](name = member, fields = Map("name" -> FieldDef.Str(required = true)))
 
   private val oftenCopied = DatabaseCopySchedule(4L, 10.millis, 10.millis)
-  private val neverCopied = DatabaseCopySchedule(firstCheck = 1.hour)
+  private val neverCopied = DatabaseCopySchedule(minEvents = 4L, firstCheck = 1.hour)
 
   private val freshPath: Resource[IO, Path] =
     Resource
@@ -36,21 +44,40 @@ class DatabaseCopySpec extends CatsEffectSuite:
       )
       .map(_.resolve("app.db"))
 
-  private def booted(path: Path, log: S3EventLog, schedule: DatabaseCopySchedule) =
-    Runtime.create(
-      RuntimeOptions[Unit, Unit, Unit](
-        appPublicUrl = AppPublicUrl.forScenarios,
-        commandPorts = CommandPortRegistry(()),
-        readPolicy = ReadPolicy.denyAll,
-        authContextEncoder = Encoder.encodeUnit,
-        dbPath = path,
-        entities = List(memberDef),
-        ports = (),
-        appId = Some(uuid),
-        s3EventLog = Some(log),
-        s3LeaseConfig = Some(S3EventLogConfig(copySchedule = schedule))
-      )
+  private def options(
+      path: Path,
+      log: S3EventLog,
+      schedule: DatabaseCopySchedule
+  ): RuntimeOptions[Unit, Unit, Unit] =
+    RuntimeOptions[Unit, Unit, Unit](
+      appPublicUrl = AppPublicUrl.forScenarios,
+      commandPorts = CommandPortRegistry(()),
+      readPolicy = ReadPolicy.denyAll,
+      authContextEncoder = Encoder.encodeUnit,
+      dbPath = path,
+      entities = List(memberDef),
+      ports = (),
+      appId = Some(uuid),
+      s3EventLog = Some(log),
+      s3LeaseConfig = Some(S3EventLogConfig(copySchedule = schedule)),
+      buildFingerprint = build("a")
     )
+
+  private def build(name: String): IO[Either[BuildFingerprint.Unavailable, BuildFingerprint]] =
+    IO.pure(Right(BuildFingerprint(name)))
+
+  private def booted(path: Path, log: S3EventLog, schedule: DatabaseCopySchedule) =
+    Runtime.create(options(path, log, schedule))
+
+  private object AddMigratedMember extends Migration[Any]:
+    override val slug: String = "add_migrated_member"
+    def date: LocalDate = LocalDate.of(2026, 12, 29)
+    override def run(using
+        db: TypedDb[Any],
+        clock: Clock,
+        random: Random,
+        cap: ReadEffect
+    ): List[EventDraft] = List(added("migrated"))
 
   private def added(name: String): EventDraft =
     EventDraft.EntityCreated(member, Map("name" -> Json.fromString(name)))
@@ -69,15 +96,25 @@ class DatabaseCopySpec extends CatsEffectSuite:
   private def eventually[A](read: IO[Option[A]]): IO[A] =
     read.flatMap(_.fold(IO.sleep(10.millis) >> eventually(read))(IO.pure))
 
-  /** An app of five members, `a` to `e`, whose copy holds them all. */
+  private val firstNames = Set("a", "b", "c", "d", "e")
+
+  private def latestCopy(log: S3EventLog): IO[Option[DatabaseCopy]] =
+    log.databaseCopies(uuid).latest.map(_.flatMap(_.copy.toOption))
+
+  private def writeAndCopy(path: Path, log: S3EventLog): IO[DatabaseCopy] =
+    booted(path, log, oftenCopied).use(runtime =>
+      firstNames.toList.sorted.traverse_(name => runtime.append(added(name))) *>
+        eventually(latestCopy(log))
+    )
+
   private def copiedApp: IO[(S3EventLog, InMemoryS3Ops, DatabaseCopy)] =
     for
       (log, s3) <- InMemoryS3Ops.fresh
-      copy <- freshPath.flatMap(booted(_, log, oftenCopied)).use { runtime =>
-        List("a", "b", "c", "d", "e").traverse_(name => runtime.append(added(name))) *>
-          eventually(log.databaseCopies(uuid).latest.map(_.flatMap(_.copy)))
-      }
+      copy <- freshPath.use(writeAndCopy(_, log))
     yield (log, s3, copy)
+
+  private def segmentStarts(keys: List[String]): List[Long] =
+    keys.flatMap(S3EventLog.parseSegKey).map(_.firstSeq)
 
   private def readsOf(s3: InMemoryS3Ops): IO[(S3EventLog, IO[List[String]])] =
     Ref.of[IO, List[String]](Nil).map { keys =>
@@ -90,8 +127,6 @@ class DatabaseCopySpec extends CatsEffectSuite:
       )
       (S3EventLog.over(recording), keys.get)
     }
-
-  private val firstNames = Set("a", "b", "c", "d", "e")
 
   test("a machine with an empty disk starts from the copy and reads only the end of the log"):
     for
@@ -112,7 +147,7 @@ class DatabaseCopySpec extends CatsEffectSuite:
       assertEquals(names, firstNames + "later")
       assertEquals(all, firstNames + "later" + "last")
       assertEquals(count, 7)
-      val firstSeqs = keys.flatMap(S3EventLog.parseSegKey).map(_.firstSeq)
+      val firstSeqs = segmentStarts(keys)
       assert(firstSeqs.nonEmpty && firstSeqs.forall(_ >= copy.anchor.seq), firstSeqs.toString)
 
   test("a copy with an altered part is not used"):
@@ -131,9 +166,7 @@ class DatabaseCopySpec extends CatsEffectSuite:
       _ <- s3.put(pointerKey, pointer.get._1, Precondition.Always)
       names <- freshPath.flatMap(booted(_, log, oftenCopied)).use { runtime =>
         List("v", "w", "x", "y", "z").traverse_(name => runtime.append(added(name))) *>
-          eventually(
-            log.databaseCopies(uuid).latest.map(_.flatMap(_.copy).filter(_.id != stale.id))
-          ) *> namesIn(runtime)
+          eventually(latestCopy(log).map(_.filter(_.id != stale.id))) *> namesIn(runtime)
       }
     yield assertEquals(names, Set("v", "w", "x", "y", "z"))
 
@@ -141,12 +174,55 @@ class DatabaseCopySpec extends CatsEffectSuite:
     for
       (log, s3, _) <- copiedApp
       _ <- s3.put(pointerKey, "{\"storeFormat\":99}".getBytes("UTF-8"), Precondition.Always)
+      found <- log.databaseCopies(uuid).latest.map(_.map(_.copy))
       names <- freshPath
         .flatMap(booted(_, log, oftenCopied))
-        .use(runtime =>
-          eventually(log.databaseCopies(uuid).latest.map(_.flatMap(_.copy))) *> namesIn(runtime)
+        .use(runtime => eventually(latestCopy(log)) *> namesIn(runtime))
+    yield
+      assertEquals(found, Some(Left(Unusable.OtherFormat(99))))
+      assertEquals(names, firstNames)
+
+  test("a build with other tables replaces the copy of the build before it"):
+    for
+      (log, _, earlier) <- copiedApp
+      later <- freshPath
+        .flatMap(path =>
+          Runtime.create(options(path, log, oftenCopied).copy(buildFingerprint = build("b")))
         )
-    yield assertEquals(names, firstNames)
+        .use(_ => eventually(latestCopy(log).map(_.filter(_.id != earlier.id))))
+    yield
+      assertEquals(later.anchor, earlier.anchor)
+      assert(earlier.stamp.exists(_.text.startsWith("build=a;")), earlier.stamp)
+      assert(later.stamp.exists(_.text.startsWith("build=b;")), later.stamp)
+
+  test("a copy that is replaced during its download gives way to the newer one"):
+    (freshPath, freshPath, freshPath).tupled.use { (source, file, restored) =>
+      for
+        (log, s3) <- InMemoryS3Ops.fresh
+        first <- writeAndCopy(source, log)
+        copies = log.databaseCopies(uuid)
+        replaceCopy = (DatabaseFile.copy(source, file), copies.latest).flatMapN(
+          (position, latest) =>
+            copies.publish(file, position.get, writerEpoch = 1L, latest, isWriter = IO.pure(true))
+        )
+        isReplaced <- Ref.of[IO, Boolean](false)
+        keys <- Ref.of[IO, List[String]](Nil)
+        racing = FaultyS3Ops.over(s3) { call =>
+          val isPart = call.key.contains(s"/copies/1/${first.id.name}/")
+          keys.update(call.key :: _) *>
+            isReplaced
+              .getAndUpdate(_ || isPart)
+              .flatMap(wasReplaced => IO.whenA(isPart && !wasReplaced)(replaceCopy.void))
+              .as(FaultyS3Ops.Fault.Pass)
+        }
+        names <- booted(restored, racing, neverCopied).use(namesIn)
+        read <- keys.get
+        parts <- s3.list(s"$uuid/copies/")
+      yield
+        assertEquals(names, firstNames)
+        assert(!parts.exists(_.contains(first.id.name)), parts)
+        assertEquals(segmentStarts(read).filter(_ < first.anchor.seq), Nil)
+    }
 
   test("a local file is followed from its tables, without the events S3 never confirmed"):
     freshPath.use { path =>
@@ -165,7 +241,85 @@ class DatabaseCopySpec extends CatsEffectSuite:
       yield
         assertEquals(names, Set("a", "b"))
         assertEquals(after.map(_.envelope.id), stored.map(_.envelope.id))
-        assertEquals(keys.flatMap(S3EventLog.parseSegKey).map(_.firstSeq), List(2L))
+        assertEquals(segmentStarts(keys), List(2L))
+    }
+
+  private val refreshedOften = neverCopied.copy(minEvents = 2L)
+
+  test("a local file that is far behind the copy is replaced by it"):
+    freshPath.use { path =>
+      for
+        (log, s3) <- InMemoryS3Ops.fresh
+        _ <- booted(path, log, neverCopied).use(_.append(added("first")).void)
+        copy <- freshPath.use(writeAndCopy(_, log))
+        (recorded, readKeys) <- readsOf(s3)
+        names <- booted(path, recorded, refreshedOften).use(namesIn)
+        keys <- readKeys
+      yield
+        assertEquals(names, firstNames + "first")
+        val firstSeqs = segmentStarts(keys)
+        assert(firstSeqs.nonEmpty && firstSeqs.forall(_ >= copy.anchor.seq), firstSeqs.toString)
+    }
+
+  test("a far-behind local file is used when the copy cannot be"):
+    freshPath.use { path =>
+      for
+        (log, s3) <- InMemoryS3Ops.fresh
+        _ <- booted(path, log, neverCopied).use(runtime =>
+          List("first", "second").traverse_(name => runtime.append(added(name)))
+        )
+        _ <- freshPath.use(writeAndCopy(_, log))
+        parts <- s3.list(s"$uuid/copies/")
+        _ <- s3.deleteAll(parts)
+        (recorded, readKeys) <- readsOf(s3)
+        names <- booted(path, recorded, refreshedOften).use(namesIn)
+        keys <- readKeys
+      yield
+        assertEquals(names, firstNames ++ Set("first", "second"))
+        assert(keys.contains(pointerKey) && keys.exists(_.contains("/part-")), keys)
+        assert(!segmentStarts(keys).contains(1L), keys)
+    }
+
+  private def execute(path: Path, sql: String): IO[Unit] = IO.blocking {
+    Using.resource(DriverManager.getConnection(s"jdbc:sqlite:$path"))(connection =>
+      Using.resource(connection.createStatement())(_.execute(sql): Unit)
+    )
+  }
+
+  test("boot reads the whole log when the local file is of another format or damaged"):
+    val spoilers = List[(Path => IO[Unit], Unusable => Boolean)](
+      (execute(_, "PRAGMA user_version=99"), _ == Unusable.OtherFormat(99)),
+      (
+        path => IO.blocking(JFiles.write(path, Array.fill[Byte](8_192)(7))).void,
+        {
+          case Unusable.Unreadable(_) => true
+          case _ => false
+        }
+      )
+    )
+    spoilers.traverse_ { (spoil, isExpected) =>
+      freshPath.use { path =>
+        for
+          (log, _) <- InMemoryS3Ops.fresh
+          _ <- booted(path, log, neverCopied).use(_.append(added("a")).void)
+          _ <- spoil(path)
+          found <- DatabaseFile.anchorOf(path)
+          names <- booted(path, log, neverCopied).use(namesIn)
+        yield
+          assert(found.left.exists(isExpected), found)
+          assertEquals(names, Set("a"))
+      }
+    }
+
+  test("a file without a store or without tables has no anchor"):
+    freshPath.use { path =>
+      for
+        missing <- DatabaseFile.anchorOf(path)
+        _ <- EventStore.appendTo(path)(Nil)
+        withoutTables <- DatabaseFile.anchorOf(path)
+      yield
+        assertEquals(missing, Left(Unusable.Missing))
+        assertEquals(withoutTables, Left(Unusable.WithoutPosition))
     }
 
   test("a copy ends where the tables stand"):
@@ -176,34 +330,164 @@ class DatabaseCopySpec extends CatsEffectSuite:
         stored <- EventStore.readAll(path)
         ahead = neverShipped(stored.last)
         _ <- EventStore.appendTo(path)(List(ahead))
-        anchor <- DatabaseFile.copy(path, target)
+        position <- DatabaseFile.copy(path, target)
         copied <- EventStore.readAll(target)
         source <- EventStore.readAll(path)
       yield
-        assertEquals(anchor, Some(LogAnchor(stored.size.toLong, stored.last.envelope.id)))
+        assertEquals(
+          position.map(_.anchor),
+          Some(LogAnchor(stored.size.toLong, stored.last.envelope.id))
+        )
         assertEquals(copied, stored)
         assertEquals(source.size, stored.size + 1)
+    }
+
+  test("a copy made while writes go on has the tables of exactly its events"):
+    freshPath.use { path =>
+      for
+        (_, s3) <- InMemoryS3Ops.fresh
+        // Keeps the local log ahead of the tables for most of the time.
+        log = FaultyS3Ops.over(s3)(call =>
+          IO.pure(
+            if call.isHead then FaultyS3Ops.Fault.Slow(5.millis) else FaultyS3Ops.Fault.Pass
+          )
+        )
+        opts = options(path, log, neverCopied)
+        fingerprint <- opts.buildFingerprint
+        entities = Runtime.mergedRuntimeEntities(opts.entities)
+        tables = EntityTables.of(entities, opts.migrations, opts.invariants.groupings, fingerprint)
+        copied <- Runtime.create(opts).use { runtime =>
+          val writes = Stream
+            .iterate(0)(_ + 1)
+            .covary[IO]
+            .parEvalMapUnordered(4)(index => runtime.append(added(s"member $index")))
+            .compile
+            .drain
+          writes.background.surround(
+            List.range(0, 8).traverse { index =>
+              val file = path.resolveSibling(s"copy-$index.db")
+              IO.sleep(25.millis) *> DatabaseFile.copy(path, file).map(file -> _)
+            }
+          )
+        }
+        checked <- copied.traverse((file, position) =>
+          EventStore.open(file).use { store =>
+            for
+              events <- store.readAll
+              state <- ReplayedLog.inMemoryAt(
+                events.last.envelope.id,
+                Runtime.entityDefsByName(opts.entities),
+                MigrationRegistry.fromMigrations(opts.migrations),
+                store
+              )
+              compared <- store.entityTables(tables).compare(state)
+            yield
+              assertEquals(
+                position.map(_.anchor),
+                Some(LogAnchor(events.size.toLong, events.last.envelope.id))
+              )
+              assertEquals(compared, EntityTableRepo.Comparison.Equal)
+              events.size
+          }
+        )
+      yield assertEquals(checked.distinct.size, checked.size, "the log grew between two copies")
+    }
+
+  test("boot events are copied only after promotion"):
+    freshPath.use { path =>
+      for
+        (log, s3) <- InMemoryS3Ops.fresh
+        _ <- booted(path, log, neverCopied).use(runtime =>
+          firstNames.toList.traverse_(name => runtime.append(added(name)))
+        )
+        migrating = options(path, log, oftenCopied).copy(migrations = List(AddMigratedMember))
+        (before, copy, shipped) <- Runtime
+          .create(migrating, Promotion.BySupervisor)
+          .use(candidate =>
+            for
+              before <- IO.sleep(200.millis) *> s3.list(s"$uuid/COPY")
+              promoted <- candidate.promote
+              _ = assertEquals(promoted, Right(()))
+              copy <- eventually(latestCopy(log))
+              shipped <- log.readContiguousTail(uuid)
+            yield (before, copy, shipped)
+          )
+      yield
+        assertEquals(before, Nil)
+        assert(shipped.size > firstNames.size, shipped.size)
+        assertEquals(copy.anchor, LogAnchor(shipped.size.toLong, shipped.last.envelope.id))
+    }
+
+  private def bytesIn(directory: Path): IO[Long] = IO.blocking(
+    Using.resource(JFiles.list(directory))(_.mapToLong(JFiles.size(_)).sum)
+  )
+
+  test("a copy file that a crash left does not take the room of the next copy"):
+    freshPath.use { path =>
+      for
+        (log, _) <- InMemoryS3Ops.fresh
+        _ <- booted(path, log, neverCopied).use(_.append(added("a")).void)
+        fileBytes <- IO.blocking(JFiles.size(path))
+        diskBytes <- bytesIn(path.getParent).map(_ + 3 * fileBytes)
+        leftover = path.resolveSibling("app.db.copy")
+        _ <- IO.blocking(JFiles.write(leftover, new Array[Byte](2 * fileBytes.toInt)))
+        copies = DatabaseCopies(
+          None,
+          uuid,
+          path,
+          oftenCopied,
+          usableBytes = bytesIn(path.getParent).map(diskBytes - _),
+          log
+        )
+        copy <- copies
+          .keepRecent(
+            stamp = None,
+            isWriter = IO.pure(true),
+            writerEpoch = IO.pure(1L),
+            eventCount = IO.pure(4L),
+            seqOf = _ => IO.pure(None)
+          )
+          .background
+          .surround(eventually(latestCopy(log)))
+        isLeft <- IO.blocking(JFiles.exists(leftover))
+      yield
+        assertEquals(copy.anchor.seq, 1L)
+        assertEquals(isLeft, false)
     }
 
   private def smallFile: Resource[IO, Path] =
     freshPath.evalTap(path => IO.blocking(JFiles.write(path, Array.fill[Byte](100)(7))))
 
-  private val anchor = LogAnchor(1L, EventId("an-event"))
+  private val position = TablesPosition(LogAnchor(1L, EventId("an-event")), stamp = None)
 
-  test("a writer that is behind another one leaves its copy in place"):
+  private def published(
+      log: S3EventLog,
+      file: Path,
+      writerEpoch: Long = 1L,
+      previous: Option[DatabaseCopyStore.Published] = None,
+      isWriter: IO[Boolean] = IO.pure(true)
+  ): IO[DatabaseCopy] =
+    log.databaseCopies(uuid).publish(file, position, writerEpoch, previous, isWriter)
+
+  private def partOf(copy: DatabaseCopy): String =
+    s"$uuid/copies/${copy.id.writerEpoch}/${copy.id.name}/part-000000.gz"
+
+  test("a writer that is behind another one leaves its copy in place, and no parts"):
     smallFile.use { file =>
       for
-        (log, _) <- InMemoryS3Ops.fresh
-        copies = log.databaseCopies(uuid)
-        newer <- copies.publish(file, anchor, writerEpoch = 2L, previous = None)
-        refused <- copies.publish(file, anchor, writerEpoch = 1L, previous = None).attempt
-        latest <- copies.latest
+        (log, s3) <- InMemoryS3Ops.fresh
+        newer <- published(log, file, writerEpoch = 2L)
+        refused <- published(log, file, writerEpoch = 1L).attempt
+        latest <- latestCopy(log)
+        parts <- s3.list(s"$uuid/copies/")
         restored <- freshPath.use(target =>
-          copies.download(newer.copy.get, target) *> IO.blocking(JFiles.readAllBytes(target).toList)
+          log.databaseCopies(uuid).download(newer, target) *>
+            IO.blocking(JFiles.readAllBytes(target).toList)
         )
       yield
         assert(refused.isLeft)
         assertEquals(latest, Some(newer))
+        assertEquals(parts, List(partOf(newer)))
         assertEquals(restored, List.fill(100)(7.toByte))
     }
 
@@ -211,16 +495,117 @@ class DatabaseCopySpec extends CatsEffectSuite:
     smallFile.use { file =>
       for
         (log, s3) <- InMemoryS3Ops.fresh
-        copies = log.databaseCopies(uuid)
         later = s"$uuid/copies/3/uploading/part-000000.gz"
         _ <- s3.put(later, Array[Byte](1), Precondition.Always)
-        first <- copies.publish(file, anchor, writerEpoch = 1L, previous = None)
-        second <- copies.publish(file, anchor, writerEpoch = 2L, previous = Some(first))
+        _ <- published(log, file, writerEpoch = 1L)
+        first <- log.databaseCopies(uuid).latest
+        second <- published(log, file, writerEpoch = 2L, previous = first)
         parts <- s3.list(s"$uuid/copies/")
-      yield assertEquals(
-        parts,
-        List(s"$uuid/copies/2/${second.copy.get.id.name}/part-000000.gz", later)
-      )
+      yield assertEquals(parts, List(partOf(second), later))
+    }
+
+  test("a copy is published when the answer to its last write is lost"):
+    smallFile.use { file =>
+      for
+        (log, s3) <- InMemoryS3Ops.fresh
+        answers = List(S3Failure.PreconditionFailed, FaultyS3Ops.down)
+        copies <- answers.traverse(answer =>
+          val losing = FaultyS3Ops.over(s3) {
+            case FaultyS3Ops.Call.Put(`pointerKey`) =>
+              IO.pure(FaultyS3Ops.Fault.ApplyThenFail(answer))
+            case _ => IO.pure(FaultyS3Ops.Fault.Pass)
+          }
+          (
+            log
+              .databaseCopies(uuid)
+              .latest
+              .flatMap(previous => published(losing, file, previous = previous)),
+            latestCopy(log),
+            s3.list(s"$uuid/copies/")
+          ).tupled
+        )
+      yield copies.foreach { (copy, latest, parts) =>
+        assertEquals(latest, Some(copy))
+        assertEquals(parts, List(partOf(copy)))
+      }
+    }
+
+  test("an attempt that fails keeps its parts only if its last write can still land"):
+    smallFile.use { file =>
+      val refused = S3Failure.Rejected(403, "AccessDenied")
+      List(refused -> 0, FaultyS3Ops.down -> 1).traverse_ { (failure, keptParts) =>
+        for
+          (log, s3) <- InMemoryS3Ops.fresh
+          failing = FaultyS3Ops.over(s3) {
+            case FaultyS3Ops.Call.Put(`pointerKey`) => IO.pure(FaultyS3Ops.Fault.Fail(failure))
+            case _ => IO.pure(FaultyS3Ops.Fault.Pass)
+          }
+          outcome <- published(failing, file).attempt
+          latest <- latestCopy(log)
+          parts <- s3.list(s"$uuid/copies/")
+        yield
+          assert(outcome.isLeft, failure)
+          assertEquals(latest, None)
+          assertEquals(parts.size, keptParts, failure)
+      }
+    }
+
+  test("an attempt that is canceled, or whose runtime stops writing, leaves nothing"):
+    smallFile.use { file =>
+      for
+        (log, s3) <- InMemoryS3Ops.fresh
+        stopped <- published(log, file, isWriter = IO.pure(false)).attempt
+        afterStop <- s3.list("")
+        partsAtCheck <- Deferred[IO, List[String]]
+        waiting = s3.list("").flatMap(partsAtCheck.complete) *> IO.never[Boolean]
+        attempt <- published(log, file, isWriter = waiting).start
+        uploaded <- partsAtCheck.get
+        _ <- attempt.cancel
+        afterCancel <- s3.list("")
+      yield
+        assert(stopped.left.exists(_.getMessage.contains("stopped writing")), stopped)
+        assertEquals(afterStop, Nil)
+        assertEquals(uploaded.size, 1)
+        assertEquals(afterCancel, Nil)
+    }
+
+  test("a part is sent again when S3 did not answer"):
+    smallFile.use { file =>
+      for
+        (log, s3) <- InMemoryS3Ops.fresh
+        hasFailed <- Ref.of[IO, Boolean](false)
+        flaky = FaultyS3Ops.over(s3) {
+          case FaultyS3Ops.Call.Put(key) if key != pointerKey =>
+            hasFailed
+              .getAndSet(true)
+              .map(
+                if _ then FaultyS3Ops.Fault.Pass
+                else FaultyS3Ops.Fault.Fail(FaultyS3Ops.down)
+              )
+          case _ => IO.pure(FaultyS3Ops.Fault.Pass)
+        }
+        copy <- published(flaky, file)
+        latest <- latestCopy(log)
+      yield assertEquals(latest, Some(copy))
+    }
+
+  test("a copy is published even when old parts cannot be deleted"):
+    smallFile.use { file =>
+      for
+        (_, s3) <- InMemoryS3Ops.fresh
+        keeping = new S3Ops:
+          export s3.{get, list, put, until}
+          def deleteAll(keys: List[String]): IO[Unit] =
+            IO.raiseError(RuntimeException("S3 is down"))
+        log = InMemoryS3Ops.logOver(keeping)
+        first <- published(log, file)
+        previous <- log.databaseCopies(uuid).latest
+        second <- published(log, file, previous = previous)
+        latest <- latestCopy(log)
+        parts <- s3.list(s"$uuid/copies/")
+      yield
+        assertEquals(latest, Some(second))
+        assertEquals(parts.toSet, Set(partOf(first), partOf(second)))
     }
 
   test("a file of several parts comes back whole"):
@@ -229,21 +614,46 @@ class DatabaseCopySpec extends CatsEffectSuite:
       for
         _ <- IO.blocking(JFiles.write(source, bytes))
         (log, _) <- InMemoryS3Ops.fresh
-        copies = log.databaseCopies(uuid)
-        published <- copies.publish(source, anchor, writerEpoch = 1L, previous = None)
-        _ <- copies.download(published.copy.get, target)
+        copy <- published(log, source)
+        _ <- log.databaseCopies(uuid).download(copy, target)
         restored <- IO.blocking(JFiles.readAllBytes(target))
       yield
-        assertEquals(published.copy.get.partDigests.size, 3)
+        assertEquals(copy.partDigests.size, 3)
         assert(java.util.Arrays.equals(restored, bytes))
     }
 
-  test("a copy is due once the events after it are many and a 20th of what it holds"):
+  test("a copy is due for a long log without one, for other code, and for many new events"):
     val schedule = DatabaseCopySchedule(minEvents = 100L)
-    assert(!schedule.isDue(99L, None))
-    assert(schedule.isDue(100L, None))
-    assert(!schedule.isDue(1_099L, Some(1_000L)))
-    assert(schedule.isDue(1_100L, Some(1_000L)))
-    assert(!schedule.isDue(10_499L, Some(10_000L)))
-    assert(schedule.isDue(10_500L, Some(10_000L)))
-    assert(schedule.isDue(100L, Some(10_000L)), "the copy is of a wiped log")
+    val current = Some(EntityTables.Stamp("build=b"))
+    def isDue(
+        eventCount: Long,
+        copiedSeq: Option[Long],
+        stamp: Option[EntityTables.Stamp] = current,
+        copiedStamp: Option[EntityTables.Stamp] = current
+    ): Boolean =
+      schedule.isDue(
+        eventCount,
+        stamp,
+        copiedSeq.map(seq =>
+          DatabaseCopy(
+            DatabaseCopy.Id(1L, "copy"),
+            EventStore.FormatVersion,
+            LogAnchor(seq, EventId("an-event")),
+            copiedStamp,
+            fileBytes = 0L,
+            partBytes = 1,
+            partDigests = Nil
+          )
+        )
+      )
+    assert(!isDue(99L, None))
+    assert(isDue(100L, None))
+    assert(!isDue(1_099L, Some(1_000L)))
+    assert(isDue(1_100L, Some(1_000L)))
+    assert(!isDue(10_499L, Some(10_000L)))
+    assert(isDue(10_500L, Some(10_000L)))
+    val other = Some(EntityTables.Stamp("build=a"))
+    assert(isDue(1_000L, Some(1_000L), copiedStamp = other))
+    assert(isDue(1_000L, Some(1_000L), copiedStamp = None))
+    assert(!isDue(99L, Some(50L), copiedStamp = other), "the log is too short for a copy")
+    assert(!isDue(1_000L, Some(1_000L), stamp = None, copiedStamp = other), "code without a stamp")

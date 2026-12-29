@@ -98,9 +98,6 @@ trait EventStore:
       query: Runtime.OperatorEventLogQuery
   ): IO[List[(Long, Event)]]
 
-  /** [[replaceAfter]] the start of the log. */
-  final def replaceAllWith(events: Stream[IO, Event]): IO[Unit] = replaceAfter(0L, events)
-
   /** Replaces what the store holds after `seq` with `events`, the canonical log from there on, in
     * one transaction that stays open while the stream runs. If the stream fails or is canceled, the
     * store keeps its old events. `seq` has no gaps, so the next append continues the global seq.
@@ -132,7 +129,8 @@ private[marcel] final class EventStoreLog(
 object EventStore:
 
   /** Store-format version stamped into the SQLite header (`PRAGMA user_version`). Bump when the
-    * layout changes (snapshot table, traces, generated columns) and migrate in [[open]].
+    * layout changes (snapshot table, traces, generated columns) or when an event is encoded another
+    * way, since queries find rows by JSON path, and migrate in [[open]].
     */
   private[marcel] val FormatVersion = 1
 
@@ -494,15 +492,18 @@ object EventStore:
     finally statement.close()
     connection.setAutoCommit(false)
 
+  /** The [[FormatVersion]] that wrote this store, 0 for a new file. */
+  private[store] def formatOf(connection: Connection): Int =
+    Using.resource(connection.createStatement())(
+      _.executeQuery("PRAGMA user_version").getInt(1)
+    )
+
   private def initSchema(connection: Connection): Unit =
     val statement = connection.createStatement()
     try
       // Read the format stamp BEFORE touching anything, so we never silently overwrite a store
       // written by a different build. Fresh databases report 0.
-      val currentVersion =
-        val rows = statement.executeQuery("PRAGMA user_version")
-        try if rows.next() then rows.getInt(1) else 0
-        finally rows.close()
+      val currentVersion = formatOf(connection)
       if currentVersion > FormatVersion then
         throw new IllegalStateException(
           s"event store is at format version $currentVersion but this build only supports up to " +

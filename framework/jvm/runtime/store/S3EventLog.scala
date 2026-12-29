@@ -216,7 +216,6 @@ object S3EventLog:
 
   /** `segment` as the chain reads it: from `readFrom` to its end. */
   private[marcel] final case class ChainLink(segment: SegMeta, readFrom: Long):
-    /** What this link holds after `seq`. */
     def after(seq: Long): Option[ChainLink] =
       Option.when(segment.lastSeq > seq)(copy(readFrom = math.max(readFrom, seq + 1)))
     def skippedEvents: Long = readFrom - segment.firstSeq
@@ -290,12 +289,16 @@ object S3EventLog:
     val compactible = chain.dropRight(math.max(keepTail, 0))
     if compactible.size < minSegments then Nil else collectGroups(compactible, Nil)
 
-  private val SegmentReadAttemptTimeout = 2.minutes
+  private val BulkReadAttemptTimeout = 2.minutes
+
+  // A shutdown waits for the attempt in progress.
+  private val BulkWriteAttemptTimeout = 20.seconds
 
   private final case class Calls(
       control: S3Ops,
       shipPath: S3Ops,
-      segmentReads: S3Ops
+      bulkReads: S3Ops,
+      bulkWrites: S3Ops
   )
 
   def from(env: S3EventLogEnv, keyPrefix: String = ""): S3EventLog =
@@ -336,6 +339,10 @@ object S3EventLog:
       // The SDK's abort cannot cut a GET body read that is in progress.
       UrlConnectionHttpClient.builder().socketTimeout(AwsS3Ops.BaseAttemptTimeout.toJava)
     )
+    val singleBulkWrite = client(
+      noRetries,
+      UrlConnectionHttpClient.builder().socketTimeout(BulkWriteAttemptTimeout.toJava)
+    )
     val log = new S3EventLog(
       Calls(
         control = new AwsS3Ops(standard, env.bucket),
@@ -345,17 +352,18 @@ object S3EventLog:
           env.bucket,
           AwsS3Ops.BaseAttemptTimeout
         ),
-        segmentReads = new AwsS3Ops(standard, env.bucket, SegmentReadAttemptTimeout)
+        bulkReads = new AwsS3Ops(standard, env.bucket, BulkReadAttemptTimeout),
+        bulkWrites = new AwsS3Ops(singleBulkWrite, env.bucket, BulkWriteAttemptTimeout)
       ),
       keyPrefix,
       env.segmentReadConcurrency
     )
-    (log, List(standard, singleAttempt, singleAttemptReads))
+    (log, List(standard, singleAttempt, singleAttemptReads, singleBulkWrite))
 
   /** A log that makes every call through `ops`, bounded and retried only as `ops` is. */
   def over(ops: S3Ops, keyPrefix: String = ""): S3EventLog =
     new S3EventLog(
-      Calls(ops, ops, ops),
+      Calls(ops, ops, ops, ops),
       keyPrefix,
       S3EventLogEnv.DefaultSegmentReadConcurrency
     )
@@ -575,9 +583,8 @@ final class S3EventLog private (
       })
       .map(_.exists(_.envelope.id == anchor.eventId))
 
-  /** The copies of the app's database file, kept beside its log. */
   private[marcel] def databaseCopies(uuid: String): DatabaseCopyStore =
-    DatabaseCopyStore(calls.segmentReads, k(uuid))
+    DatabaseCopyStore(k(uuid), calls.bulkReads, calls.bulkWrites)
 
   private def readCanonicalHead(uuid: String): IO[Option[Head]] =
     readHead(uuid).flatMap(orRaise("GET", headKey(uuid)))
@@ -620,7 +627,7 @@ final class S3EventLog private (
     segments.toList.parTraverseN(segmentReadConcurrency)(getSegmentBody)
 
   private def getSegmentBody(segment: SegMeta): IO[Array[Byte]] =
-    calls.segmentReads.get(segment.key).flatMap(orRaise("GET", segment.key)).flatMap {
+    calls.bulkReads.get(segment.key).flatMap(orRaise("GET", segment.key)).flatMap {
       case None =>
         IO.raiseError(new IllegalStateException(s"[s3-event-log] vanished segment ${segment.key}"))
       case Some((bytes, _)) => IO.pure(bytes)

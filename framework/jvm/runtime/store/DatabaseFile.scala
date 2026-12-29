@@ -1,7 +1,7 @@
 package marcel.runtime.store
 
 import marcel.core.EventId
-import marcel.runtime.db.EntityTableRepo
+import marcel.runtime.db.{EntityTableRepo, EntityTables}
 
 import cats.effect.{IO, Resource}
 
@@ -10,45 +10,89 @@ import java.nio.file.{Files, Path, StandardCopyOption, StandardOpenOption}
 import java.sql.{Connection, DriverManager}
 import scala.util.Using
 
-/** An event and its place in the log. */
 private[marcel] final case class LogAnchor(seq: Long, eventId: EventId)
+
+/** The event where a file's entity tables stand, and the code that computed them, if known. */
+private[marcel] final case class TablesPosition(
+    anchor: LogAnchor,
+    stamp: Option[EntityTables.Stamp]
+)
 
 /** The event store's file as a whole, copied and replaced beside a store that may be open. */
 private[marcel] object DatabaseFile:
-  /** Where the entity tables of the closed store at `path` stand in its log, if it has both. */
-  def anchorOf(path: Path): IO[Option[LogAnchor]] =
+  /** Why boot does not go on from a database file, the local one or a copy of it in S3. */
+  enum Unusable:
+    case Missing
+
+    /** The tables stand at no event of the file's own log. */
+    case WithoutPosition
+    case NotInCanonicalLog(anchor: LogAnchor)
+    case OtherFormat(version: Int)
+    case Unreadable(error: Throwable)
+    case S3Failed(error: Throwable)
+
+    /** Whether the event store can still open the file. */
+    def canBeOpened: Boolean = this match
+      case OtherFormat(_) | Unreadable(_) => false
+      case Missing | WithoutPosition | NotInCanonicalLog(_) | S3Failed(_) => true
+
+  /** Where the entity tables of the closed store at `path` stand in its own log. */
+  def anchorOf(path: Path): IO[Either[Unusable, LogAnchor]] =
     IO.blocking(Files.exists(path)).flatMap {
-      case false => IO.pure(None)
-      case true => connection(path).use(open => IO.blocking(anchorIn(open)))
+      case false => IO.pure(Left(Unusable.Missing))
+      case true =>
+        connect(path)
+          .use(connection => IO.blocking(anchorIn(connection)))
+          .handleError(error => Left(Unusable.Unreadable(error)))
     }
 
   /** Copies the store at `source`, whose writers go on, to the new file `target`. The copy ends
-    * where the tables stand, so it holds only events that S3 confirmed. None when the tables stand
-    * nowhere in the log.
+    * where the tables stand. Once the runtime is promoted, S3 confirmed all of that; before, the
+    * tables also hold boot events that S3 lacks. None when the tables stand nowhere in the log.
     */
-  def copy(source: Path, target: Path): IO[Option[LogAnchor]] =
-    connection(source).use(vacuumInto(_, target)) *>
-      connection(target).use(open => IO.blocking(endAtTables(open)))
+  def copy(source: Path, target: Path): IO[Option[TablesPosition]] =
+    connect(source).use(vacuumInto(_, target)) *>
+      connect(target).use(connection => IO.blocking(endAtTables(connection)))
 
   /** Puts the closed file `replacement` in the place of the store at `path`. */
   def replace(path: Path, replacement: Path): IO[Unit] = IO.blocking {
     Using.resource(FileChannel.open(replacement, StandardOpenOption.WRITE))(_.force(true))
-    CandidateEventStore.sqliteFiles(path).drop(1).foreach(Files.deleteIfExists(_): Unit)
+    moveOver(path, replacement)
+    syncDirectoryOf(path)
+  }
+
+  def delete(path: Path): IO[Unit] = IO.blocking(deleteFiles(path))
+
+  /** A file beside `path` that exists only while in use, even if an earlier process left it. */
+  def scratch(path: Path, suffix: String): Resource[IO, Path] =
+    val file = path.resolveSibling(s"${path.getFileName}.$suffix")
+    Resource.make(delete(file).as(file))(_ => delete(file))
+
+  def usableBytesBeside(path: Path): IO[Long] =
+    IO.blocking(Files.getFileStore(path.toAbsolutePath.getParent).getUsableSpace)
+
+  private[store] def deleteFiles(path: Path): Unit =
+    filesOf(path).foreach(Files.deleteIfExists(_): Unit)
+
+  /** Moves a checkpointed file over the closed store at `path`. A crash can undo the move until
+    * [[syncDirectoryOf]].
+    */
+  private[store] def moveOver(path: Path, replacement: Path): Unit =
+    filesOf(path).drop(1).foreach(Files.deleteIfExists(_): Unit)
     Files.move(
       replacement,
       path,
       StandardCopyOption.ATOMIC_MOVE,
       StandardCopyOption.REPLACE_EXISTING
     ): Unit
-    CandidateEventStore.syncDirectoryOf(path)
-  }
 
-  /** A file beside `path` that exists only while in use, even if an earlier process left it. */
-  def scratch(path: Path, suffix: String): Resource[IO, Path] =
-    val file = path.resolveSibling(s"${path.getFileName}.$suffix")
-    val delete =
-      IO.blocking(CandidateEventStore.sqliteFiles(file).foreach(Files.deleteIfExists(_): Unit))
-    Resource.make(delete.as(file))(_ => delete)
+  private[store] def syncDirectoryOf(path: Path): Unit =
+    Using.resource(FileChannel.open(path.toAbsolutePath.getParent, StandardOpenOption.READ))(
+      _.force(true)
+    )
+
+  private def filesOf(path: Path): List[Path] =
+    List("", "-wal", "-shm").map(suffix => path.resolveSibling(s"${path.getFileName}$suffix"))
 
   // A shutdown must not wait minutes for a large copy.
   private def vacuumInto(source: Connection, target: Path): IO[Unit] =
@@ -61,35 +105,31 @@ private[marcel] object DatabaseFile:
         }.cancelable(IO.blocking(statement.cancel()))
       }
 
-  private def endAtTables(copy: Connection): Option[LogAnchor] =
-    val anchor = anchorIn(copy)
-    anchor.foreach { found =>
+  private def endAtTables(copy: Connection): Option[TablesPosition] =
+    val position = positionIn(copy)
+    position.foreach { found =>
       Using.resource(copy.createStatement()) { statement =>
-        statement.executeUpdate(s"DELETE FROM events WHERE seq > ${found.seq}"): Unit
+        statement.executeUpdate(s"DELETE FROM events WHERE seq > ${found.anchor.seq}"): Unit
       }
     }
-    anchor
+    position
 
-  private def anchorIn(open: Connection): Option[LogAnchor] =
-    Using.resource(open.createStatement()) { statement =>
-      def firstText(sql: String): Option[String] =
-        Using.resource(statement.executeQuery(sql))(rows =>
-          Option.when(rows.next())(rows.getString(1))
-        )
-      val tables = List("events", EntityTableRepo.PositionTable)
-      val hasBoth = tables.forall(name =>
-        firstText(s"SELECT name FROM sqlite_schema WHERE name = '$name'").isDefined
-      )
-      Option
-        .when(hasBoth)(firstText(s"SELECT cursor FROM ${EntityTableRepo.PositionTable}"))
-        .flatten
-        .map(EventId(_))
-        .flatMap(id => EventStore.seqOf(open, id).map(LogAnchor(_, id)))
+  private def anchorIn(connection: Connection): Either[Unusable, LogAnchor] =
+    EventStore.formatOf(connection) match
+      case EventStore.FormatVersion =>
+        positionIn(connection).map(_.anchor).toRight(Unusable.WithoutPosition)
+      case other => Left(Unusable.OtherFormat(other))
+
+  private def positionIn(connection: Connection): Option[TablesPosition] =
+    EntityTableRepo.storedPosition(connection).flatMap { stored =>
+      EventStore
+        .seqOf(connection, stored.cursor)
+        .map(seq => TablesPosition(LogAnchor(seq, stored.cursor), stored.stamp))
     }
 
-  private def connection(path: Path): Resource[IO, Connection] =
+  private def connect(path: Path): Resource[IO, Connection] =
     Resource.fromAutoCloseable(IO.blocking {
-      val opened = DriverManager.getConnection(s"jdbc:sqlite:$path")
-      Using.resource(opened.createStatement())(_.execute("PRAGMA busy_timeout=5000"): Unit)
-      opened
+      val connection = DriverManager.getConnection(s"jdbc:sqlite:$path")
+      Using.resource(connection.createStatement())(_.execute("PRAGMA busy_timeout=5000"): Unit)
+      connection
     })
