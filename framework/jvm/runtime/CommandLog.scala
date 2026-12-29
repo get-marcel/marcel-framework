@@ -21,14 +21,16 @@ private[marcel] final class CommandLog private (
 ):
   import CommandLog.*
 
+  private val ephemeral: Set[EntityName] = defs.values.filter(_.ephemeral).map(_.name).toSet
+
   /** The events of the transaction that accepted `id`, in log order, even if not yet published. */
   def find(id: ClientReqId): IO[Option[List[Event]]] = store.readCommand(id)
 
   /** Each command's commit, with the whole state before and after it, in no particular order.
     * `current` is a published state that includes them all.
     *
-    * Reads the log once and the part after the earliest command twice. In memory it holds only the
-    * rows that changed since that command, next to `current`. Rebuilds run one at a time.
+    * Time grows with the log. Memory grows with the rows changed since the earliest command and the
+    * jobs of the effects among them. Rebuilds run one at a time.
     */
   def rebuild(commands: List[List[Event]], current: CommittedState): IO[List[Commit]] =
     val byFirstEvent = commands.flatMap(events => events.headOption.map(_.envelope.id -> events))
@@ -37,13 +39,13 @@ private[marcel] final class CommandLog private (
         for
           positions <- wanted.traverse((id, _) => positionOf(id))
           beforeFirst = positions.minimum - 1
-          changed <- foldAfter(beforeFirst, Set.empty[RowKey])(_ => false)((keys, event) =>
-            keys ++ Projection.changedRows(event)
+          logEnd <- store.eventCount
+          changed <- store.foldRange(beforeFirst, logEnd, Set.empty[RowKey])((rows, event) =>
+            rows ++ Projection.changedRows(event)
           )
           start <- stateAt(beforeFirst, changed, current)
-          replayed <- foldAfter(beforeFirst, Replay(start, byFirstEvent.toMap, Nil))(
-            _.missing.isEmpty
-          )(step)
+          replay = Replay(start, byFirstEvent.toMap, Nil)
+          replayed <- store.foldRange(beforeFirst, positions.maximum, replay)(step)
         yield replayed.rebuilt
       )
     }
@@ -57,48 +59,41 @@ private[marcel] final class CommandLog private (
         )
       )
 
-  /** The state after the event at `seq`. `current` must agree with it on every row but `changed`
-    * and those of `@ephemeral` entities.
-    */
+  // `current` may differ only in `changed` rows and those of ephemeral entities.
   private def stateAt(
       seq: Long,
       changed: Set[RowKey],
       current: CommittedState
   ): IO[CommittedState] =
-    val ephemeral = defs.values.filter(_.ephemeral).map(_.name).toSet
-    foldAfter(0L, Rewind(0L, CommittedState.start(current.log), changed))(_.seq == seq) {
-      (rewind, event) => rewind.after(event, ephemeral, advance)
-    }.flatMap(rewind =>
-      IO.blocking {
-        val past = rewind.state.rows
-        val rows = changed.foldLeft(current.rows -- ephemeral ++ past.view.filterKeys(ephemeral)) {
-          (rows, key) =>
-            if ephemeral(key.entity) then rows
-            else
-              val before = rows.getOrElse(key.entity, Map.empty)
-              val rewound = past
-                .get(key.entity)
-                .flatMap(_.get(key.ref))
-                .fold(before.removed(key.ref))(before.updated(key.ref, _))
-              rows.updated(key.entity, rewound)
+    store
+      .foldRange(0L, seq, PartialReplay(Map.empty, changed, EventId.logStart))(partialStep)
+      .flatMap(past =>
+        IO.blocking {
+          val seed = current.rows -- ephemeral ++ past.rows.view.filterKeys(ephemeral)
+          val rows = changed.foldLeft(seed) { (rows, key) =>
+            val entityRows = rows.getOrElse(key.entity, Map.empty)
+            val rewound = past.rows
+              .get(key.entity)
+              .flatMap(_.get(key.ref))
+              .fold(entityRows.removed(key.ref))(entityRows.updated(key.ref, _))
+            rows.updated(key.entity, rewound)
+          }
+          CommittedState(rows, past.cursor, current.log)
         }
-        rewind.state.copy(rows = rows)
-      }
-    )
+      )
 
-  private def foldAfter[S](afterSeq: Long, state: S)(isDone: S => Boolean)(
-      step: (S, Event) => S
-  ): IO[S] =
-    if isDone(state) then IO.pure(state)
-    else
-      store.readPage(afterSeq, PageSize).flatMap { page =>
-        page.lastOption match
-          case None => IO.pure(state)
-          case Some((lastSeq, _)) =>
-            IO.blocking(page.foldLeft(state) { case (current, (_, event)) =>
-              if isDone(current) then current else step(current, event)
-            }).flatMap(foldAfter(lastSeq, _)(isDone)(step))
-      }
+  private def partialStep(progress: PartialReplay, event: Event): PartialReplay =
+    val cursor = event.envelope.id
+    val isKept = Projection
+      .changedRows(event)
+      .exists(row => progress.kept(row) || ephemeral(row.entity))
+    if isKept then
+      PartialReplay(
+        Projection.applyEvent(progress.rows, event, defs, migrations),
+        progress.kept ++ Projection.rowsReadByOthers(event),
+        cursor
+      )
+    else progress.copy(cursor = cursor)
 
   private def step(progress: Replay, event: Event): Replay =
     val id = event.envelope.id
@@ -115,8 +110,6 @@ private[marcel] final class CommandLog private (
     state.advance(Projection.projectFrom(state.rows, events, defs, migrations), events)
 
 private[marcel] object CommandLog:
-  private val PageSize = 1_000
-
   /** `missing` commands by the id of their first event. */
   private final case class Replay(
       state: CommittedState,
@@ -124,19 +117,8 @@ private[marcel] object CommandLog:
       rebuilt: List[Commit]
   )
 
-  /** The log up to `seq`, projected only for the `kept` rows and the entities kept whole. */
-  private final case class Rewind(seq: Long, state: CommittedState, kept: Set[RowKey]):
-    def after(
-        event: Event,
-        keptWhole: Set[EntityName],
-        advance: (CommittedState, List[Event]) => CommittedState
-    ): Rewind =
-      val touched = Projection.changedRows(event)
-      if touched.exists(key => kept.contains(key) || keptWhole.contains(key.entity)) then
-        // A refire computes its effect's row from the jobs requested for it.
-        val jobs = touched.filter(_.entity == Projection.TrackedJobEntity)
-        Rewind(seq + 1, advance(state, List(event)), kept ++ jobs)
-      else Rewind(seq + 1, state.advance(state.rows, List(event)), kept)
+  // Only the rows of `kept` and of ephemeral entities are right.
+  private final case class PartialReplay(rows: RawDb, kept: Set[RowKey], cursor: EventId)
 
   def create(
       store: EventStore,
