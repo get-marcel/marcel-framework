@@ -1,0 +1,19 @@
+Create, list and revoke Marcel Cloud tokens, for places where no browser opens.
+
+Usage:
+  marcel token create (--app NAME | --account) [--name TEXT] [--expires DAYSd]
+  marcel token list
+  marcel token revoke ID
+
+  --app NAME        The token can read and publish only this app
+  --account         The token works for every app of your account
+  --name TEXT       What to call the token in the list
+  --expires DAYSd   How long it lasts, from 1d to 365d (default: 90d)
+
+Example:
+  marcel token create --account --name github-actions --expires 30d
+
+The token is printed once. Set it as MARCEL_TOKEN where you need it. Making and
+managing tokens needs 'marcel login'.
+
+These commands exit with 8 when they need a new sign-in or token.

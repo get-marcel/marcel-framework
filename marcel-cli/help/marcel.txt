@@ -1,0 +1,22 @@
+Build apps with the Marcel framework and put them online.
+
+Usage: marcel COMMAND [OPTIONS]
+
+Make an app
+  new         Create an app in a new folder
+  dev         Run the app on this machine and update it on every save
+  build       Check, test and package the app
+  scala-cli   Run the app's tests, or anything else in scala-cli
+
+Put it online
+  deploy      Publish the app on Fly.io or on Marcel Cloud
+
+Marcel Cloud account
+  login       Sign in
+  logout      Sign out
+  whoami      Show who is signed in
+  token       Create and revoke tokens, for CI and other places with no browser
+
+Coding agents also use: contract, app, i18n
+
+Run 'marcel help COMMAND' to see how a command works.

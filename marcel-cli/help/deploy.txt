@@ -1,0 +1,23 @@
+Build the app and publish it on Fly.io or on Marcel Cloud.
+
+Usage: marcel deploy [--to fly | --to cloud] [--name NAME] [OPTIONS]
+
+  --to fly           Your own Fly.io account (default the first time)
+  --to cloud         Marcel Cloud, after marcel login
+  --name NAME        The app's name in its address. Needed only the first time
+  --workspace PATH   The app's folder (default: the current one)
+
+Only on Fly.io:
+  --admin EMAIL           Make this person the app's first administrator
+  --region REGION         Where the app runs (default: iad). First deploy only
+  --org ORG               The Fly organization to use. First deploy only
+  --accept-tigris-terms   Agree to the terms of Tigris, which stores the data
+  --local-only            Build the image with your own Docker
+
+Examples:
+  marcel deploy --name my-app --admin you@example.com
+  marcel deploy --to cloud --name my-app
+  marcel deploy
+
+The first deploy writes fly.toml or marcel-cloud.json in the app's folder.
+Commit that file: after that, 'marcel deploy' alone updates the app.
