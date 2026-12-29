@@ -35,7 +35,6 @@ private[marcel] final class StandbyDatabase(
       .ifM(isFileFreeWhileHeld.ifM(prepareUntilFree, IO.unit), IO.unit)
       .handleErrorWith(error => line(s"standby: gave up, the boot starts over: $error"))
 
-  // False once the lease is free.
   private def isFileFreeWhileHeld: IO[Boolean] =
     val isOpen = DatabaseFile.isOpen(lock.path)
     def isClosedWhileHeld: IO[Boolean] =

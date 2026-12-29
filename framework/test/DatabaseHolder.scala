@@ -6,7 +6,6 @@ import marcel.runtime.store.{DatabaseLock, EventStore}
 
 import java.nio.file.Path
 
-// Has the lock and the store of the database at its argument until killed.
 object DatabaseHolder extends IOApp:
   val Ready = "ready"
 

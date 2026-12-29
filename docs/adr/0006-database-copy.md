@@ -80,12 +80,14 @@ database open`. After a line with `another process of this machine`, `ready` doe
 not come while that process goes on. If it is the app's old process, stop it
 without waiting for `ready`.
 
-**A framework from before the lock is only partly covered.** On the same disk, it
-is seen only while its store is open. It is not seen while it waits for the
-lease, nor while it holds the lease and has not opened its store yet. Then both
-processes can use one file at the same time: either can fail, and the file can no
-longer be trusted. S3 still has every write that was acknowledged, so delete the
-file and start again. A new machine with its own disk never meets this case.
+**A framework from before the lock, such as release 0.0.1, is only partly
+covered.** On the same disk, it is seen only while its store is open. It is not
+seen while it waits for the lease, nor while it holds the lease and has not
+opened its store yet. Then both processes can use one file at the same time:
+either can fail, and the file can no longer be trusted. S3 still has every write
+that was acknowledged, so stop both processes, delete `app.db` with its `-wal`
+and `-shm`, and then start one. A new machine with its own disk never meets this
+case.
 
 **A copy is renewed when replaying what came after it starts to cost.** That is
 5,000 events and a 20th of what the copy holds. A smaller app has no copy, since

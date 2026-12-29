@@ -49,7 +49,8 @@ private[marcel] object DatabaseFile:
     }
 
   /** Whether any process of this machine has the store at `path` open. False when no store is
-    * there: the file is missing, damaged or something else.
+    * there: the file is missing, damaged or something else. Hold its [[DatabaseLock]] to ask, or
+    * another process can open it right after the answer. Asking keeps others out for a moment.
     */
   def isOpen(path: Path): IO[Boolean] =
     IO.blocking(Files.exists(path)).ifM(isExclusiveUseRefused(path), IO.pure(false))
