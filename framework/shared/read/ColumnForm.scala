@@ -13,7 +13,7 @@ private[marcel] enum ColumnForm derives EnumCodec, CanEqual:
   case Text, Integer, Real
   case Flag, Document
 
-  /** None when the column cannot hold `value` exactly, though a `-0.0` loses its sign. */
+  /** None when the column cannot hold `value`. */
   def write(value: Json): Option[StoredScalar] = this match
     case Text => value.asString.map(StoredScalar.Text(_))
     case Integer => value.asNumber.flatMap(_.toLong).map(StoredScalar.Integer(_))

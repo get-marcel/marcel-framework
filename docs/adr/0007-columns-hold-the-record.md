@@ -21,9 +21,10 @@ also smaller: with 1,000,000 events on December 29, 2026, the file went from
 64-bit integer, a real, a flag, or a JSON document for a field of more than one
 value. SQLite filters and sorts the first four by value. Only a `-0.0` changes, to
 `0.0`. What a column would change otherwise is refused, and so is a value that the
-codec leaves out: a write with one is rejected, and boot fails on a stored one, as
-it does on a record that does not decode. A field without a value is NULL, whether
-the log says null or nothing.
+codec leaves out, or writes as null, as it does with `1e400` in a `Double`: a write
+with one is rejected, and boot fails on a stored one, as it does on a record that
+does not decode. An optional field may still read a value that is no number as
+none. A field without a value is NULL, whether the log says null or nothing.
 
 **A codec reads and writes each declared field under its own key, and nothing
 else.** Once a row is in its table, only the declared fields are left. Later events
@@ -53,12 +54,13 @@ log decides when it could have a value for the field that no column kept.
 
 - A field that the case class no longer declares is in the log, and not in
   `db.rawDb`. A migration that needs one reads it in a `custom` step, which gets
-  each event.
+  each event. `Migrations.runAllPure` gives a spec the same rows as boot.
 - A row that comes from its table has a null for each declared field without a
   value, also where the log has nothing. So do the rows that clients get.
 - Boot refuses two rows whose spellings in the log read as one value of a unique
   key, and the writer refuses the second one. Before, both compared the spellings,
-  except for local times, months and weeks. A `String` compares as it did.
+  except for local times, months and weeks. A `String` compares as it did. The
+  message names the two rows, and a migration repairs one of them.
 - The writer refuses a second row that takes its unique key from the default of
   the field. Before, only the next boot did.
 - Reading one row by ref takes 0.027 ms instead of 0.017 ms, as it has more

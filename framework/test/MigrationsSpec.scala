@@ -1,7 +1,8 @@
 package marcel.test
 
 import cats.effect.IO
-import io.circe.Codec
+import io.circe.syntax.*
+import io.circe.{Codec, Json}
 import marcel.boot.*
 import marcel.codec.*
 import marcel.core.*
@@ -16,6 +17,7 @@ import marcel.runtime.*
 import marcel.runtime.store.EventStore
 import marcel.server.*
 import marcel.values.*
+import marcel.write.Projection
 import marcel.appaccess.{
   BuilderBootstrap,
   AccessApplication,
@@ -489,6 +491,55 @@ class MigrationsSpec extends CatsEffectSuite:
           }
       }
       .flatten
+
+  object LabelsFromRemovedColor extends Migration[Schema]:
+    val date = LocalDate.of(2026, 5, 10)
+    val slug = "labels_from_removed_color"
+    override def run(using
+        db: TypedDb[Schema],
+        clock: marcel.effects.Clock,
+        random: marcel.effects.Random,
+        cap: marcel.effects.ReadEffect
+    ): List[EventDraft] =
+      for
+        (ref, row) <- db.rawDb.getOrElse(noteEntity, Map.empty).toList
+        color <- row.get("color")
+      yield EventDraft.FieldUpdated(noteEntity, ref, Map("tagLabel" -> color))
+
+  test("Migrations.runAllPure gives a migration the rows that boot gives it"):
+    val written = Map("title" -> "first".asJson, "color" -> "red".asJson)
+    val created = Event.EntityCreated(
+      EventEnvelope(EventId("e1"), Instant.EPOCH, TxnId("t1"), causation = None),
+      noteEntity,
+      Ref("n1"),
+      written,
+      Version(1)
+    )
+    val defs = Runtime.entityDefsByName(marcel.entity.Schema.entitiesOf[Schema])
+    val migrations = List(LabelsFromRemovedColor)
+    def noteIn(db: RawDb) = db(noteEntity)(Ref("n1"))
+    for
+      logPath <- freshLog
+      _ <- EventStore.appendTo(logPath)(List(created))
+      booted <- Runtime.create(opts(logPath, migrations)).use(_.state.map(rowsInMemory))
+      (pure, _) <- Migrations.runAllPure(
+        Projection.projectAll(List(created), defs),
+        defs,
+        migrations
+      )
+    yield
+      assertEquals(noteIn(pure), noteIn(booted))
+      assertEquals(
+        noteIn(pure).removedAll(EntityRecord.frameworkFieldNames),
+        Map(
+          "id" -> "n1".asJson,
+          "createdAt" -> 0.asJson,
+          "updatedAt" -> 0.asJson,
+          "title" -> "first".asJson,
+          "tagLabel" -> Json.Null,
+          "tagId" -> Json.Null
+        )
+      )
 
   test("run reads the injected Clock — FrozenClock yields a deterministic seed"):
     val defs: Map[EntityName, EntityDef[?]] =

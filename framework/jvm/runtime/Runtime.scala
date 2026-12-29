@@ -2042,7 +2042,8 @@ object Runtime:
         .left
         .map(err =>
           "uniqueness constraint violated by existing data — " +
-            OperationError.diagnosticLine(err)
+            OperationError.diagnosticLine(err) +
+            " — in a migration, give one of these rows another value or delete it"
         )
       _ <- Workflow.validateState(defs, rows)
       _ <- Invariants

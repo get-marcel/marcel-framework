@@ -1,6 +1,8 @@
 package marcel.codec
 
-import io.circe.{Codec, Decoder, Encoder, HCursor, JsonObject}
+import cats.syntax.all.*
+import io.circe.derivation.ConfiguredCodec
+import io.circe.{Codec, Decoder, Encoder, HCursor, Json, JsonObject}
 
 import java.time.Instant
 import scala.concurrent.duration.FiniteDuration
@@ -28,9 +30,30 @@ object MarcelCodec:
     */
   final class Impl[A](underlying: Codec.AsObject[A]) extends MarcelCodec[A]:
     def apply(c: HCursor): Decoder.Result[A] = underlying(c)
-    override def decodeAccumulating(c: HCursor): Decoder.AccumulatingResult[A] =
-      underlying.decodeAccumulating(c)
     def encodeObject(a: A): JsonObject = underlying.encodeObject(a)
+
+    /** Decodes only `fields` of a record, each to its encoded form. */
+    private[marcel] def partial(fields: List[String]): Option[Decoder[JsonObject]] =
+      underlying match
+        case whole: ConfiguredCodec[A] =>
+          val parts = whole.elemLabels
+            .zip(whole.elemDecoders.zip(whole.elemEncoders))
+            .collect {
+              case (name, (decoder, encoder)) if fields.contains(name) =>
+                name -> restating(decoder, encoder)
+            }
+          Some(
+            Decoder.instance(record =>
+              parts
+                .traverse((name, part) => part.tryDecode(record.downField(name)).map(name -> _))
+                .map(JsonObject.fromIterable)
+            )
+          )
+        case _ => None
+
+    private def restating[B](decoder: Decoder[B], encoder: Encoder[?]): Decoder[Json] =
+      // A derived codec lists the encoder and the decoder of one field at one index.
+      decoder.map(encoder.asInstanceOf[Encoder[B]](_))
 
   /** Derives a circe object codec that encodes `Instant` as epoch milliseconds. */
   inline def derived[A](using m: scala.deriving.Mirror.Of[A]): MarcelCodec[A] =

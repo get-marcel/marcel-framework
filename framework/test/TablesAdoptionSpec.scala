@@ -574,9 +574,10 @@ class TablesAdoptionSpec extends CatsEffectSuite:
         change <- update.changes.headOption
         if !change.newestVersion.exists(newest => events.exists(versionOf(_) > newest.value))
         if !change.addedFields.exists(events.flatMap(fieldsOf).contains)
-        adopted <- change.evolution(recordIn(previous.tables.tableOf(note).get, stored)).toOption
+        record = recordIn(previous.tables.tableOf(note).get, stored)
+        adopted <- change.adopted(Ref("n1"), record, isWhole = false).toOption
       yield assertEquals(
-        Success(change.table.row(Ref("n1"), adopted)),
+        Success(adopted),
         rowOf(next).map(change.table.row(Ref("n1"), _)),
         (events, previous.migrations, next.migrations)
       )

@@ -15,7 +15,7 @@ import marcel.forms.{FieldConstraint, FileContent, MarcelValidator, ValidationCo
 import marcel.jobs.{CarrierClose, TrackedJob}
 import marcel.macros.EventDraftMacro
 import marcel.policy.{AccessCtx, AccessRule, PermissionScope}
-import marcel.read.{CommittedLog, CommittedState, QueryDecodeFailure, SpecName, TypedDb}
+import marcel.read.{CommittedLog, CommittedState, SpecName, TypedDb, UnstorableRecord}
 import marcel.rules.{Transitions, WorkflowDef}
 import marcel.sync.PublicationSpan
 import marcel.values.{DateInterval, DateTimeInterval, IntervalEnd, MonthInterval, TimeOfDayInterval}
@@ -1437,8 +1437,8 @@ object WriterError:
   final case class ValidationFailed(error: ValidationError)
       extends WriterError(error.code.value, error.message)
 
-  /** The projected record does not decode as its entity type. */
-  final case class UndecodableCandidate(entity: EntityName, failure: QueryDecodeFailure)
+  /** The projected record does not decode as its entity type, or its table cannot hold it. */
+  final case class UndecodableCandidate(entity: EntityName, failure: UnstorableRecord)
       extends WriterError(
         ValidationCode.InvalidForm.value,
         ValidationCode.InvalidForm.message

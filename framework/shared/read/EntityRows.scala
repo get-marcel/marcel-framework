@@ -146,7 +146,7 @@ private[marcel] object EntityRows:
   def undecodable[A](
       definition: EntityDef[A],
       rows: Map[Ref, EntityInstance]
-  ): List[(Ref, QueryDecodeFailure)] =
+  ): List[(Ref, UnstorableRecord)] =
     val suspects = current(rows) match
       case indexed: IndexedRows => indexed.undecoded
       case inMemory => inMemory
