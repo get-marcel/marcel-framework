@@ -203,7 +203,7 @@ class AwsS3OpsTimeoutSpec extends CatsEffectSuite:
     withLog(internalError) { (endpoint, log) =>
       def requestsFor[A](call: IO[A]): IO[(A, Int)] =
         IO(endpoint.requests.set(0)) *> call.flatMap(result => IO((result, endpoint.requests.get)))
-      val lease = Lease(epoch = 1L, holder = "A", expEpochMs = 0L, etag = "etag")
+      val lease = Lease(LeaseBody(epoch = 1L, holder = "A", expEpochMs = 0L), etag = "etag")
       for
         (retriedHead, retried) <- requestsFor(log.claimHead("app", 1L, durableTailSeq = 0L))
         (shipPathHead, shipPath) <- requestsFor(shipPathOf(log).flatMap(_.readHead("app")))

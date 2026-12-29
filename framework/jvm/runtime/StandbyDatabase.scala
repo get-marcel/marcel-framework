@@ -10,8 +10,7 @@ import scala.concurrent.duration.*
 /** Uses the wait for another process that still writes the app: once no other process has the
   * locked database open, brings its file, or a new one, to the end of the canonical log and keeps
   * it there. `prepareFile` leaves that file ready to follow the log from the returned anchor, and
-  * `replay` brings the tables of a store to the end of its own log. Once ready, it asks the holder
-  * for the lease with `leaseRequest`.
+  * `replay` brings the tables of a store to the end of its own log.
   */
 private[marcel] final class StandbyDatabase(
     appName: Option[String],
@@ -27,15 +26,15 @@ private[marcel] final class StandbyDatabase(
   private val MaxLooksBetweenTries = 128
   private val MaxCatchUpRounds = 5
 
-  /** While another process holds the app's lease, prepares the file and closes it once the lease is
-    * free. Until then it waits for a process of this machine that has the file open, and tries a
-    * failure to follow the log again. Returns at once when the lease is free already, or when the
-    * preparation fails, which is logged. `lock` must still be held.
+  /** While another process holds the app's lease, prepares the file and closes it once this machine
+    * may take the lease. Until then it waits for a process of this machine that has the file open,
+    * and tries a failure again. Returns at once when the lease is free already, or when it cannot
+    * be read. `lock` must still be held.
     */
   def prepareWhileLeaseHeld: IO[Unit] =
     isLeaseHeld
-      .ifM(isFileFreeWhileHeld.ifM(prepareUntilFree, IO.unit), IO.unit)
-      .handleErrorWith(error => line(s"standby: gave up, the boot starts over: $error"))
+      .handleErrorWith(error => line(s"standby: could not read the lease: $error").as(false))
+      .ifM(isDoneWhileHeld(isFileFreeWhileHeld.ifM(prepareUntilFree, IO.unit)).void, IO.unit)
 
   private def isFileFreeWhileHeld: IO[Boolean] =
     val isOpen = DatabaseFile.isOpen(lock.path)
@@ -85,7 +84,7 @@ private[marcel] final class StandbyDatabase(
   // Tries again after longer and longer waits. False once the lease is free.
   private def isDoneWhileHeld(work: IO[Unit], looks: Int = LooksPerCatchUp): IO[Boolean] =
     work.as(true).handleErrorWith { error =>
-      line(s"standby: could not follow the log, trying again: $error") *>
+      line(s"standby: could not prepare the database, trying again: $error") *>
         isHeldThrough(looks).ifM(
           isDoneWhileHeld(work, (looks * 2).min(MaxLooksBetweenTries)),
           IO.pure(false)
@@ -118,7 +117,24 @@ private[marcel] final class StandbyDatabase(
       )
     yield ()
 
+  // The machine before this one goes first, or restarts could keep the app here.
   private def isLeaseHeld: IO[Boolean] =
-    IO.realTime.flatMap(now => s3log.isLeaseHeld(appId, now.toMillis))
+    (IO.realTime, s3log.lastLease(appId)).flatMapN {
+      case (now, Some(lease)) if !lease.isHeldAt(now.toMillis) =>
+        leaseRequest
+          .existsM(_.isPreviousMachineUp(lease))
+          .ifM(isTakenByPrevious(lease), IO.pure(false))
+      case (_, lease) => IO.pure(lease.isDefined)
+    }
+
+  private def isTakenByPrevious(free: LeaseBody): IO[Boolean] =
+    def isTakenWithin(looks: Long): IO[Boolean] =
+      (IO.sleep(LookEvery) *> (IO.realTime, s3log.lastLease(appId)).tupled).attempt.flatMap {
+        case Right((now, Some(lease))) if lease != free => IO.pure(lease.isHeldAt(now.toMillis))
+        case _ if looks > 1 => isTakenWithin(looks - 1)
+        case _ => IO.pure(false)
+      }
+    line("standby: this machine had the app and stopped; the one before it may take it back") *>
+      isTakenWithin((LeaseRequest.LeaveToPreviousFor / LookEvery).toLong)
 
   private def line(text: String): IO[Unit] = MarcelLog.line(appName, text)

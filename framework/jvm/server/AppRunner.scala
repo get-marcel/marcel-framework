@@ -52,6 +52,7 @@ object AppRunner extends IOApp:
       )
       fileStorage = FileStorageBackend.from(appEnv.fileStorage)
       _ <- warnOnEphemeralFileStorage(appEnv.fileStorage)
+      _ <- warnOnNoHandoff(appEnv.handoff)
       // AppMain reads AppSecrets during initialization.
       _ <- IO.delay(Secrets.init(appEnv.secrets))
       reflectT0 <- IO.monotonic
@@ -100,7 +101,7 @@ object AppRunner extends IOApp:
         appId = appEnv.appId,
         s3EventLog = appEnv.s3EventLog.map(S3EventLog.from(_)),
         s3LeaseConfig = appEnv.s3EventLog.map(_.lease),
-        machine = appEnv.machine,
+        machine = appEnv.handoff.machine,
         frameworkEffects = FrameworkEffects.production(
           FrameworkEffectPorts(
             PlatformEmailSender.of(
@@ -156,6 +157,15 @@ object AppRunner extends IOApp:
           )
         )
       case _ => IO.unit
+
+  private def warnOnNoHandoff(handoff: HandoffSetup): IO[Unit] =
+    handoff match
+      case HandoffSetup.Unreachable(host) =>
+        IO.println(
+          s"[app-runner] WARNING: ${AppEnv.EnvHost}=$host cannot be reached over IPv6, so this " +
+            "machine and the next one cannot hand the app over"
+        )
+      case _: HandoffSetup.On | HandoffSetup.Off => IO.unit
 
   // Background fiber failure does not fail Resource.useForever.
   private[marcel] def useUntilFatal[A](

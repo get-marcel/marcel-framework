@@ -1,7 +1,7 @@
 package marcel.runtime
 
 import marcel.auth.{AuthMiddleware, JwtCodec}
-import marcel.contracts.{PromotionResponse, PromotionStatus, SupervisorControlContract}
+import marcel.contracts.{HandoffStatus, SupervisorControlContract}
 import marcel.core.RefTo
 import marcel.entity.User
 import marcel.runtime.store.{LeaseBody, MachineAddress}
@@ -16,17 +16,13 @@ import java.time.Instant
 import scala.concurrent.duration.*
 import scala.util.Using
 
-/** Another machine of this app, at `address` on their private network. Both hold the app's auth
-  * secret, which signs each call.
-  */
+/** Another machine of this app. The app's auth `secret` signs each call. */
 private[marcel] final class OtherMachine(address: MachineAddress, secret: Array[Byte]):
   import OtherMachine.*
 
-  /** Asks the machine to hand the app over to the one that takes its lease next. It answers before
-    * it gives the lease up. Asking again changes nothing.
-    */
+  /** Asks the machine for the app. It answers before it gives the lease up. */
   def requestHandoff: IO[Unit] =
-    call(HandoffPath) { connection =>
+    call { connection =>
       connection.setRequestMethod("POST")
       connection.getResponseCode
     }.flatMap(status =>
@@ -35,18 +31,23 @@ private[marcel] final class OtherMachine(address: MachineAddress, secret: Array[
       )
     )
 
-  /** False also when the machine does not answer. */
-  def isWriter: IO[Boolean] =
-    call(PromotionPath)(connection =>
+  /** `None` when the machine does not say. */
+  def handoffStatus: IO[Option[HandoffStatus]] =
+    call(connection =>
       Using.resource(connection.getInputStream)(body => String(body.readAllBytes, UTF_8))
-    ).attempt.map(
-      _.toOption
-        .flatMap(decode[PromotionResponse](_).toOption)
-        .exists(_.status == PromotionStatus.Promoted)
-    )
+    ).attempt.map(_.toOption.flatMap(decode[HandoffStatus](_).toOption))
+
+  /** Whether the machine answers a short call at all. */
+  def isUp: IO[Boolean] =
+    call(_.getResponseCode, connectTimeout = 1.second, readTimeout = 2.seconds).attempt
+      .map(_.isRight)
 
   // An idle connection would delay the stop of the server at its other end.
-  private def call[A](path: String)(exchange: HttpURLConnection => A): IO[A] =
+  private def call[A](
+      exchange: HttpURLConnection => A,
+      connectTimeout: FiniteDuration = 3.seconds,
+      readTimeout: FiniteDuration = 5.seconds
+  ): IO[A] =
     IO.blocking {
       val token = JwtCodec.sign(
         secret,
@@ -55,10 +56,10 @@ private[marcel] final class OtherMachine(address: MachineAddress, secret: Array[
         TokenLifetime,
         withIssuedAt = false
       )
-      URI.create(address.url + path).toURL.openConnection() match
+      URI.create(address.url + HandoffPath).toURL.openConnection() match
         case connection: HttpURLConnection =>
-          connection.setConnectTimeout(ConnectTimeout.toMillis.toInt)
-          connection.setReadTimeout(ReadTimeout.toMillis.toInt)
+          connection.setConnectTimeout(connectTimeout.toMillis.toInt)
+          connection.setReadTimeout(readTimeout.toMillis.toInt)
           connection.setRequestProperty("Authorization", s"Bearer $token")
           connection.setRequestProperty("Connection", "close")
           try exchange(connection)
@@ -68,13 +69,10 @@ private[marcel] final class OtherMachine(address: MachineAddress, secret: Array[
 
 private[marcel] object OtherMachine:
   private val HandoffPath = SupervisorControlContract.handoff.showPathTemplate()
-  private val PromotionPath = SupervisorControlContract.promotionStatus.showPathTemplate()
 
   private val TokenLifetime = 1.minute
-  private val ConnectTimeout = 3.seconds
-  private val ReadTimeout = 5.seconds
 
-/** How `machine`, which waits for the app's lease, asks the lease's holder to hand the app over. */
+/** How `machine`, which waits for the app's lease, asks for the app. */
 private[marcel] final class LeaseRequest(
     appName: Option[String],
     machine: MachineAddress,
@@ -83,23 +81,35 @@ private[marcel] final class LeaseRequest(
   /** Asks the holder of `lease`, if it can be asked. A failure is logged. */
   def ask(lease: LeaseBody): IO[Unit] =
     LeaseRequest.holderToAsk(lease, machine).traverse_ { holder =>
-      line(s"standby: asking machine ${holder.flyMachineId} to hand the app over") *>
+      line(s"standby: asking machine ${holder.flyMachineId.value} to hand the app over") *>
         OtherMachine(holder, secret).requestHandoff.handleErrorWith(error =>
-          line(s"standby: could not ask machine ${holder.flyMachineId} for the app: $error")
+          line(s"standby: could not ask machine ${holder.flyMachineId.value} for the app: $error")
         )
     }
+
+  /** Whether `machine` had this `lease` last, and the one before it is up. */
+  def isPreviousMachineUp(lease: LeaseBody): IO[Boolean] =
+    LeaseRequest.previousMachineOf(lease, machine).existsM(OtherMachine(_, secret).isUp)
 
   private def line(text: String): IO[Unit] = MarcelLog.line(appName, text)
 
 private[marcel] object LeaseRequest:
-  /** The pause between two requests, since a holder can refuse one or take the app back. */
+  /** A holder can refuse a request, or take the app back later. */
   val AskEvery: FiniteDuration = 2.seconds
 
-  /** The machine with the `lease`, if it has an address. The machine that had the app just before
-    * does not ask for it back.
-    */
+  /** Must outlast `WriterHandoff`'s take-back and a restart of its process. */
+  val LeaveToPreviousFor: FiniteDuration = 20.seconds
+
+  /** None for the machine that had the app just before, or two would exchange it. */
   def holderToAsk(lease: LeaseBody, machine: MachineAddress): Option[MachineAddress] =
     lease.machine.filter(holder =>
       holder.flyMachineId != machine.flyMachineId &&
-        !lease.previousMachine.contains(machine.flyMachineId)
+        !lease.previousMachine.exists(_.flyMachineId == machine.flyMachineId)
+    )
+
+  /** The machine that had the app before `machine`, if `machine` had `lease` last. */
+  def previousMachineOf(lease: LeaseBody, machine: MachineAddress): Option[MachineAddress] =
+    lease.previousMachine.filter(previous =>
+      previous.flyMachineId != machine.flyMachineId &&
+        lease.machine.exists(_.flyMachineId == machine.flyMachineId)
     )

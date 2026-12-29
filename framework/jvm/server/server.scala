@@ -49,7 +49,7 @@ import io.circe.parser.decode
 import io.circe.syntax.*
 import marcel.appaccess.{AppAccessOverview, DeclaredAccess, ManagedPeople, SignedInAccess}
 import marcel.auth.{AuthMiddleware, InvitationAcceptance, PasswordResets, SupervisorProof}
-import marcel.contracts.{AppServedContract, WireNames}
+import marcel.contracts.{AppServedContract, PromotionStatus, WireNames}
 import marcel.contracts.AppServedContract.RequestActor
 import marcel.effects.{
   EffectTraceTailLimit,
@@ -2915,6 +2915,11 @@ object MarcelServer:
       viewsJar: Option[JPath]
   ): Resource[IO, org.http4s.server.Server] =
     for
+      _ <- Resource.eval(
+        IO.raiseWhen(
+          opts.machine.isDefined && (opts.s3EventLog.isEmpty || promotion != Promotion.AtBoot)
+        )(IllegalStateException("machine needs an s3EventLog and Promotion.AtBoot"))
+      )
       bootT0 <- Resource.eval(IO.monotonic)
       // Load catalogs before Runtime.create supplies them to effect handlers.
       i18nCatalogs <- Resource.eval(
@@ -3055,11 +3060,12 @@ object MarcelServer:
           opts.name,
           machine,
           WriterHandoff.Writer(
+            isWriter = runtime.promotionStatus.map(_ == PromotionStatus.Promoted),
             pauseJobs = runtime.pauseJobs,
             quiesce = runtime.quiesce,
             takeBack = runtime.takeBack,
             liveLease = runtime.liveLease,
-            isServedBy = OtherMachine(_, opts.authConfig.secret).isWriter,
+            statusOf = OtherMachine(_, opts.authConfig.secret).handoffStatus,
             endProcess = cause => opts.fatalWriteSignal.traverse_(_.complete(cause))
           ),
           opts.authConfig.secret

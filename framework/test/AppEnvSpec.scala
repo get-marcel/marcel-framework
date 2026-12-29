@@ -2,7 +2,7 @@ package marcel.test
 
 import marcel.runtime.Promotion
 import marcel.runtime.publication.IndexRequirement
-import marcel.runtime.store.{MachineAddress, S3EventLogConfig}
+import marcel.runtime.store.{FlyMachineId, MachineAddress, S3EventLogConfig}
 import marcel.server.{
   AppEnv,
   AppPublicUrl,
@@ -12,6 +12,7 @@ import marcel.server.{
   BrokerEnv,
   EnabledLoginMethodsEnv,
   FileStorageEnv,
+  HandoffSetup,
   HttpSecurityEnv,
   MigrationVerifierEnv,
   AppPublicUrlEnv,
@@ -58,15 +59,29 @@ class AppEnvSpec extends FunSuite:
   private val atBoot = List("MARCEL_PROMOTION" -> "at-boot", "MARCEL_AUTH_SECRET" -> "c2VjcmV0")
 
   test("an app on Fly knows its machine only where the machines hand the app over"):
-    def machine(env: (String, String)*): Either[String, Option[MachineAddress]] =
-      AppEnv.parse(serveEnv ++ env).map(_.machine)
-    assertEquals(machine(withS3 :: atBoot*), Right(None))
-    assertEquals(machine(atBoot ++ onFly*), Right(None))
-    assertEquals(machine(withS3 :: onFly*), Right(None))
+    def handoff(env: (String, String)*): Either[String, HandoffSetup] =
+      AppEnv.parse(serveEnv ++ env).map(_.handoff)
+    assertEquals(handoff(withS3 :: atBoot*), Right(HandoffSetup.Off))
+    assertEquals(handoff(atBoot ++ onFly*), Right(HandoffSetup.Off))
+    assertEquals(handoff(withS3 :: onFly*), Right(HandoffSetup.Off))
     assertEquals(
-      machine(withS3 :: atBoot ++ onFly*),
-      Right(Some(MachineAddress("148e21f", "http://[fdaa:0:1::3]:9001")))
+      handoff(withS3 :: atBoot ++ onFly*),
+      Right(
+        HandoffSetup.On(MachineAddress(FlyMachineId("148e21f"), "http://[fdaa:0:1::3]:9001"))
+      )
     )
+    assertEquals(
+      handoff(withS3 :: onFly.head :: atBoot*),
+      Left("FLY_MACHINE_ID and FLY_PRIVATE_IP must be set together, as Fly does")
+    )
+
+  test("a machine that others cannot reach over IPv6 boots without the handoff"):
+    def isOnWith(host: String): Boolean =
+      AppEnv
+        .parse(serveEnv ++ (("MARCEL_HOST" -> host) :: withS3 :: atBoot ++ onFly))
+        .fold(fail(_), _.handoff.machine.isDefined)
+    val hosts = List("::", "fdaa:0:1::3", "fly-local-6pn", "0.0.0.0", "::1", "localhost")
+    assertEquals(hosts.filter(isOnWith), List("::", "fdaa:0:1::3", "fly-local-6pn"))
 
   test("the server listens everywhere unless MARCEL_HOST narrows it"):
     def host(env: (String, String)*): Either[String, String] =

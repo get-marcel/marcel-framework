@@ -670,6 +670,7 @@ class SimulatorStorageIsolationSpec extends SalonScenarioSuite:
   import marcel.runtime.db.{EntityTableRepo, EntityTables, TableReads}
   import marcel.runtime.store.{
     EventStore,
+    FlyMachineId,
     MachineAddress,
     Precondition,
     RetryDeadline,
@@ -757,7 +758,7 @@ class SimulatorStorageIsolationSpec extends SalonScenarioSuite:
         appId = Some(liveAppId),
         s3EventLog = Some(S3EventLog.over(ForbiddenS3Ops)),
         s3LeaseConfig = Some(S3EventLogConfig()),
-        machine = Some(MachineAddress("live", "http://live")),
+        machine = Some(MachineAddress(FlyMachineId("live"), "http://live")),
         shipperOverride = Some(ForbiddenShipper),
         eventStoreOverride = Some(ForbiddenEventStore),
         fileStorage = Some(ForbiddenFileStorage),

@@ -3,7 +3,7 @@ package marcel.server
 import cats.data.NonEmptySet
 import cats.effect.IO
 import cats.syntax.all.*
-import com.comcast.ip4s.{Host, Port, host, ipv6}
+import com.comcast.ip4s.{Host, Ipv4Address, Ipv6Address, Port, host, ipv6}
 import io.circe.Json
 import io.circe.parser.decode
 import marcel.auth.{BrokerConfig, BrokerKeys, LoginMethod}
@@ -18,7 +18,7 @@ import marcel.effects.{
 import marcel.i18n.Locale
 import marcel.runtime.Promotion
 import marcel.runtime.publication.IndexRequirement
-import marcel.runtime.store.{MachineAddress, S3EventLogConfig}
+import marcel.runtime.store.{FlyMachineId, MachineAddress, S3EventLogConfig}
 
 import java.net.URI
 import java.nio.file.{Path, Paths}
@@ -27,13 +27,25 @@ import java.time.Instant
 import scala.util.Try
 import scala.util.control.NonFatal
 
-/** The app runtime env boundary: variables are parsed here, once, at boot. `machine` is set where
-  * the app's machines hand it over among themselves: on Fly, with a log in S3 and no supervisor.
-  */
+/** Whether the app's machines hand it over among themselves. */
+enum HandoffSetup:
+  case On(address: MachineAddress)
+
+  /** Not on Fly, without a log in S3, or with a supervisor. */
+  case Off
+
+  /** `MARCEL_HOST` is `host`, which the other machines cannot reach. */
+  case Unreachable(host: Host)
+
+  def machine: Option[MachineAddress] = this match
+    case On(address) => Some(address)
+    case Off | Unreachable(_) => None
+
+/** The app runtime env boundary: variables are parsed here, once, at boot. */
 final case class AppEnv(
     host: Host,
     port: Port,
-    machine: Option[MachineAddress],
+    handoff: HandoffSetup,
     dbPath: Path,
     appName: String,
     webDir: fs2.io.file.Path,
@@ -88,14 +100,16 @@ object AppEnv:
       auth <- AuthEnv.parse(env)
       promotion <- parsePromotion(env, auth.secretSource)
       s3EventLog = S3EventLogEnv.parse(env)
-      machine = s3EventLog
-        .filter(_ => promotion == Promotion.AtBoot)
-        .flatMap(_ => parseMachine(env, port))
-      host <- parseHost(env, machine)
+      configuredHost <- parseHost(env)
+      handoff <-
+        if s3EventLog.isEmpty || promotion != Promotion.AtBoot then Right(HandoffSetup.Off)
+        else parseHandoff(env, port, configuredHost)
+      // Fly's private network needs the IPv6 of "::".
+      host = configuredHost.getOrElse(handoff.machine.fold(host"0.0.0.0")(_ => ipv6"::"))
     yield AppEnv(
       host = host,
       port = port,
-      machine = machine,
+      handoff = handoff,
       dbPath = dbPath,
       appName = appName,
       webDir = fs2.io.file.Path(webDir),
@@ -113,20 +127,32 @@ object AppEnv:
       auth = auth
     )
 
-  // Unset listens everywhere; Fly's private network needs the IPv6 of "::".
-  private def parseHost(
-      env: Map[String, String],
-      machine: Option[MachineAddress]
-  ): Either[String, Host] =
-    EnvParsing.trimmed(env, EnvHost) match
-      case None => Right(if machine.isDefined then ipv6"::" else host"0.0.0.0")
-      case Some(raw) =>
+  // Unset listens everywhere.
+  private def parseHost(env: Map[String, String]): Either[String, Option[Host]] =
+    EnvParsing
+      .trimmed(env, EnvHost)
+      .traverse(raw =>
         Host.fromString(raw).toRight(s"$EnvHost is not a host or IP address: '$raw'")
+      )
 
-  // Fly sets both on every Machine.
-  private def parseMachine(env: Map[String, String], port: Port): Option[MachineAddress] =
-    (EnvParsing.trimmed(env, EnvFlyMachineId), EnvParsing.trimmed(env, EnvFlyPrivateIp))
-      .mapN((id, ip) => MachineAddress(id, s"http://[$ip]:$port"))
+  private def parseHandoff(
+      env: Map[String, String],
+      port: Port,
+      host: Option[Host]
+  ): Either[String, HandoffSetup] =
+    (EnvParsing.trimmed(env, EnvFlyMachineId), EnvParsing.trimmed(env, EnvFlyPrivateIp)) match
+      case (None, None) => Right(HandoffSetup.Off)
+      case (Some(id), Some(ip)) =>
+        Right(host.filterNot(isReachableOverIpv6) match
+          case Some(unreachable) => HandoffSetup.Unreachable(unreachable)
+          case None =>
+            HandoffSetup.On(MachineAddress(FlyMachineId(id), s"http://[$ip]:$port")))
+      case _ => Left(s"$EnvFlyMachineId and $EnvFlyPrivateIp must be set together, as Fly does")
+
+  private def isReachableOverIpv6(host: Host): Boolean = host match
+    case ip: Ipv6Address => !ip.isLoopback
+    case _: Ipv4Address => false
+    case name => name.toString != "localhost"
 
   private def parsePort(env: Map[String, String]): Either[String, Port] =
     EnvParsing

@@ -57,22 +57,31 @@ costs time before the switch, not during it. That work needs no lease, since it
 only reads S3. It happens in the app's own file, so a machine whose disk already
 has one only reads the end of the log. Whatever stops the old process, or asks it
 to release its lease, should do so after the boot log says `standby: ready`. A
-machine whose preparation failed logs `standby: another process holds the lease;
-waiting without preparing` instead, and `ready` never comes.
+machine whose preparation failed logs `standby: could not prepare the database` and
+tries again after a pause, for as long as the lease is held.
 
 **On Fly, the prepared machine asks for the app itself.** The lease names the
 address of the machine that holds it, on the app's private network. A machine
-that is ready, or that could not prepare, asks the holder to hand the app over,
-in a call signed with the app's auth secret. The holder first starts no more jobs
-and lets the running ones finish, for at most a minute, while it still writes. If
-one takes longer, the app stays where it is, and the next machine asks again. Then
-the holder stops writing and gives its lease up, but goes on answering reads. It
-holds each new write until the machine that has the lease serves the app, and then
-answers every request with `fly-replay`, so the Fly proxy sends it to that
-machine. Open screens are disconnected and connect again there. Nobody gets a
-refusal, except for a write that waits longer than 45 seconds, and for a request
-body over 1 MB that arrives after the old machine stopped writing, which the proxy
-cannot send again.
+that is ready asks the holder to hand the app over, in a call signed with the app's
+auth secret. One that cannot prepare never asks, so a broken release leaves the old
+machine serving. The holder first starts no more jobs and lets the running ones
+finish, for at most 20 seconds, while it still writes. If one takes longer, the app
+stays where it is, and the next machine asks again. The wait is that short because a
+command can wait for the effect of a job. Then the holder stops writing and gives
+its lease up, but goes on answering reads. It holds each new write until the machine
+that has the lease serves the app, and then answers it with `fly-replay`, so the Fly
+proxy sends it to that machine. The status is 503, so that a caller that does not
+pass the proxy does not take it for a done write. Nobody else gets a refusal, except
+for a write that waits longer than 25 seconds, and for a request body over 1 MB that
+arrives after the old machine stopped writing, which the proxy cannot send again. A
+browser gives a write up after 30 seconds, so the refusal still reaches it.
+
+**Reads move last.** The proxy sends nothing to the new machine before its health
+check passes, so a read sent there earlier would wait. The old machine answers reads
+until the new one has received a request through the proxy, which it knows from the
+`Fly-Forwarded-Port` header, or for a minute at most. Then open screens are
+disconnected and connect again there. Until the old machine notices, at most a
+moment later, a read can lack the first write that ran on the new one.
 
 A replayed request reached the new machine only after its Fly health check had
 passed. On December 29, 2026, with `shared-cpu-1x` machines of 1 GB, a small app
@@ -80,21 +89,29 @@ and `fly deploy --strategy bluegreen`, three releases answered every write and
 read sent during them, 6,286 in all, with no error. The slowest write took 22.8 s
 with a check every 15 seconds, and 7.3 and 9.3 s with one every 2 seconds.
 
-The machine that gave the app away watches the lease for as long as it lives. If
-the other machine dies, its lease expires within 30 seconds. When the lease stays
-free for 5 seconds, the old machine takes it back and runs the writes that wait.
-It cannot do that once the other machine wrote to the log, because its own state
-lacks those events. It then ends with a failure, so that the host starts it again
-and it boots from the log. As with any return to an older release, that boot fails
-if the log holds a migration that the release does not know.
+The machine that gave the app away watches the lease and the other machine for as
+long as it lives. When the other one stops answering, the old one answers reads and
+holds writes again. If the other machine died, its lease expires within 30 seconds.
+When the lease stays free for 5 seconds, the old machine takes it back and runs the
+writes that wait. It cannot do that once the other machine wrote to the log, because
+its own state lacks those events, so it reads HEAD before it claims anything. It then
+ends with a failure, so that the host starts it again and it boots from the log. As
+with any return to an older release, that boot fails if the log holds a migration
+that the release does not know.
 
 The machine that had the app just before does not ask for it back, or two machines
-would exchange it forever. That includes one that died before it served and then
-restarted: it waits until the lease is free. The lease remembers one machine only,
-so with three, the oldest can ask again.
+would exchange it forever. The lease remembers one machine only, so with three, the
+oldest can ask again.
 
-All this needs Fly, S3 and `MARCEL_PROMOTION=at-boot`. Elsewhere no machine has an
-address, and whoever runs the release stops the old process.
+A new machine that dies and restarts must not win the race for its own lease each
+time, or a broken release would keep the app. When a machine finds a free lease that
+names itself, it asks whether the machine before it still answers. If so, it leaves
+the lease free for 20 seconds, which is enough for the other to take it back, or to
+restart first. If not, it takes the lease at once.
+
+All this needs Fly, S3 and `MARCEL_PROMOTION=at-boot`, and a `MARCEL_HOST`, if set,
+that listens on IPv6. Elsewhere no machine has an address, and whoever runs the
+release stops the old process.
 
 **The disk can be a copy of the old machine's.** The copy must be a snapshot of
 the whole volume at one instant. `cp` or `rsync` on the files of a running app is

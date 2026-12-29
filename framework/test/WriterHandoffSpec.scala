@@ -3,10 +3,11 @@ package marcel.test
 import cats.effect.testkit.TestControl
 import cats.effect.{Deferred, IO, Ref, Resource}
 import cats.syntax.all.*
-import com.comcast.ip4s.{Port, host}
+import com.comcast.ip4s.{Port, host, port}
 import io.circe.syntax.*
 import io.circe.{Codec, Json}
 import marcel.auth.{AuthConfig, AuthMiddleware, JwtCodec}
+import marcel.contracts.HandoffStatus
 import marcel.boot.*
 import marcel.codec.*
 import marcel.core.*
@@ -72,6 +73,9 @@ class WriterHandoffSpec extends CatsEffectSuite:
     finally socket.close()
   }
 
+  private def machineAt(id: String, port: Port): MachineAddress =
+    MachineAddress(FlyMachineId(id), s"http://127.0.0.1:$port")
+
   private def serve(
       machine: MachineAddress,
       port: Port,
@@ -107,11 +111,13 @@ class WriterHandoffSpec extends CatsEffectSuite:
   private def send(
       client: HttpClient,
       url: String,
-      command: Option[String]
+      command: Option[String],
+      headers: (String, String)*
   ): IO[HttpResponse[String]] =
     IO.interruptible {
       val request =
         HttpRequest.newBuilder(URI.create(url)).header("Content-Type", "application/json")
+      headers.foreach((name, value) => request.header(name, value))
       command.foreach(body => request.POST(HttpRequest.BodyPublishers.ofString(body)))
       client.send(request.build(), HttpResponse.BodyHandlers.ofString())
     }
@@ -122,7 +128,8 @@ class WriterHandoffSpec extends CatsEffectSuite:
       clientReqId = ClientReqId.fresh().value
     ).asJson.noSpaces
 
-  // Follows fly-replay as the Fly proxy does.
+  private val fromProxy = "Fly-Forwarded-Port" -> "443"
+
   private def throughProxy(
       client: HttpClient,
       first: MachineAddress,
@@ -130,13 +137,13 @@ class WriterHandoffSpec extends CatsEffectSuite:
       path: String,
       command: Option[String]
   ): IO[Int] =
-    send(client, first.url + path, command).flatMap { answer =>
+    send(client, first.url + path, command, fromProxy).flatMap { answer =>
       val replay = answer.headers.firstValue("fly-replay")
       if replay.isEmpty then IO.pure(answer.statusCode)
       else
         val id = replay.get.stripPrefix("instance=")
-        val machine = machines.find(_.flyMachineId == id).getOrElse(fail(s"no machine $id"))
-        send(client, machine.url + path, command).map(_.statusCode)
+        val machine = machines.find(_.flyMachineId.value == id).getOrElse(fail(s"no machine $id"))
+        send(client, machine.url + path, command, fromProxy).map(_.statusCode)
     }
 
   private def closedSocket(client: HttpClient, machine: MachineAddress): IO[IO[Unit]] =
@@ -163,8 +170,8 @@ class WriterHandoffSpec extends CatsEffectSuite:
       (s3log, _) <- InMemoryS3Ops.fresh
       oldPort <- freePort
       nextPort <- freePort
-      old = MachineAddress("old", s"http://127.0.0.1:$oldPort")
-      next = MachineAddress("next", s"http://127.0.0.1:$nextPort")
+      old = machineAt("old", oldPort)
+      next = machineAt("next", nextPort)
       path = "/__marcel/commands/add_member"
       written <- Ref.of[IO, Vector[String]](Vector.empty)
       refused <- Ref.of[IO, Vector[Int]](Vector.empty)
@@ -198,7 +205,7 @@ class WriterHandoffSpec extends CatsEffectSuite:
               registerFrom(1).background,
               (read >> IO.sleep(5.millis)).foreverM.background
             ).tupled
-              .surround(socketClosed.timeout(10.seconds) *> IO.sleep(300.millis))
+              .surround(socketClosed.timeout(20.seconds) *> IO.sleep(300.millis))
               // A server waits for idle connections before it stops.
               .guarantee(IO.blocking(client.shutdownNow()))
           )
@@ -214,12 +221,11 @@ class WriterHandoffSpec extends CatsEffectSuite:
     yield
       assertEquals(failures, Vector.empty)
       assert(names.size > 1, names)
-      // The last write can be cut off after its commit.
       assertEquals(logged.take(names.size).toVector, names)
       assertEquals(logged.distinct, logged)
 
-  private val self = MachineAddress("old", "http://127.0.0.1:1")
-  private val nextMachine = MachineAddress("next", "http://127.0.0.1:1")
+  private val self = machineAt("old", port"1")
+  private val nextMachine = machineAt("next", port"1")
 
   private def handoffRequest(token: String): Request[IO] =
     Request[IO](Method.POST, uri"/__marcel/admin/handoff")
@@ -235,18 +241,23 @@ class WriterHandoffSpec extends CatsEffectSuite:
   private final class FakeWriter(
       val stopped: Ref[IO, Boolean],
       val stops: Ref[IO, Int],
-      val areJobsDone: Ref[IO, Boolean],
+      val areJobsDone: Ref[IO, IO[Boolean]],
       val lease: Ref[IO, Option[LeaseBody]],
       val serving: Ref[IO, Option[MachineAddress]],
+      val isNextReached: Ref[IO, Boolean],
       val answered: Ref[IO, List[String]],
       val writeTime: Ref[IO, FiniteDuration]
   ):
     val writer: WriterHandoff.Writer = WriterHandoff.Writer(
-      pauseJobs = _ => Resource.eval(areJobsDone.get),
+      isWriter = stopped.get.map(!_),
+      pauseJobs = _ => Resource.eval(areJobsDone.get.flatten),
       quiesce = stops.update(_ + 1) *> stopped.set(true),
       takeBack = stopped.set(false).as(WriterResumption.Resumed),
       liveLease = lease.get,
-      isServedBy = machine => serving.get.map(_.contains(machine)),
+      statusOf = machine =>
+        (serving.get, isNextReached.get).mapN((serving, isReached) =>
+          serving.map(writer => HandoffStatus(writer == machine, isReached))
+        ),
       endProcess = _ => IO.unit
     )
     val app: HttpApp[IO] = HttpApp(request =>
@@ -268,12 +279,13 @@ class WriterHandoffSpec extends CatsEffectSuite:
     (
       Ref.of[IO, Boolean](false),
       Ref.of[IO, Int](0),
-      Ref.of[IO, Boolean](true),
+      Ref.of[IO, IO[Boolean]](IO.pure(true)),
       Ref.of[IO, Option[LeaseBody]](Some(leaseOf(nextMachine))),
       Ref.of[IO, Option[MachineAddress]](None),
+      Ref.of[IO, Boolean](false),
       Ref.of[IO, List[String]](Nil),
       Ref.of[IO, FiniteDuration](Duration.Zero)
-    ).mapN(FakeWriter(_, _, _, _, _, _, _))
+    ).mapN(FakeWriter(_, _, _, _, _, _, _, _))
       .flatMap(fake =>
         WriterHandoff
           .create(None, self, fake.writer, secret, WriterHandoff.Timing(20.millis, 20.millis))
@@ -285,6 +297,9 @@ class WriterHandoffSpec extends CatsEffectSuite:
 
   private def replayOf(response: Response[IO]): Option[String] =
     response.headers.get(CIString("fly-replay")).map(_.head.value)
+
+  private def closesConnection(response: Response[IO]): Boolean =
+    response.headers.get(CIString("Connection")).exists(_.head.value == "close")
 
   private def chunked(bytes: Int): Request[IO] =
     write
@@ -302,7 +317,9 @@ class WriterHandoffSpec extends CatsEffectSuite:
         repeated <- app.run(handoffRequest(supervisorToken))
         _ <- fake.serving.set(Some(nextMachine))
         waited <- waiting.traverse(_.joinWithNever)
-        afterRead <- app.run(read)
+        beforeReached <- app.run(read)
+        _ <- fake.isNextReached.set(true)
+        afterRead <- app.run(read).iterateUntil(replayOf(_).isDefined)
         small <- app.run(chunked(1_000_000))
         large <- List(chunked(1_000_001), write.withEntity(Array.fill[Byte](1_000_001)(1)))
           .traverse(app.run)
@@ -312,18 +329,25 @@ class WriterHandoffSpec extends CatsEffectSuite:
         assertEquals(repeated.status, Status.Accepted)
         assertEquals(stops, 1)
         assertEquals((duringRead.status, replayOf(duringRead)), (Status.Ok, None))
-        assertEquals(waited.map(replayOf), List.fill(2)(Some("instance=next")))
-        assertEquals(replayOf(afterRead), Some("instance=next"))
+        assertEquals(
+          waited.map(answer => (answer.status, replayOf(answer))),
+          List.fill(2)((Status.ServiceUnavailable, Some("instance=next")))
+        )
+        assertEquals((beforeReached.status, replayOf(beforeReached)), (Status.Ok, None))
+        assertEquals((afterRead.status, replayOf(afterRead)), (Status.Ok, Some("instance=next")))
         assertEquals(replayOf(small), Some("instance=next"))
         assertEquals(
-          (largeWhileWaiting :: large).map(answer => (answer.status, replayOf(answer))),
-          List.fill(3)((Status.ServiceUnavailable, None))
+          (largeWhileWaiting :: large).map(answer =>
+            (answer.status, replayOf(answer), closesConnection(answer))
+          ),
+          List.fill(3)((Status.ServiceUnavailable, None, true))
         )
+        assert(!closesConnection(small))
     }
 
   test("writes follow the machine that has the lease, not the one that asked"):
     withHandoff { (fake, app) =>
-      val third = MachineAddress("third", "http://127.0.0.1:2")
+      val third = machineAt("third", port"2")
       for
         _ <- app.run(handoffRequest(supervisorToken))
         _ <- fake.stopped.get.iterateUntil(identity)
@@ -333,21 +357,19 @@ class WriterHandoffSpec extends CatsEffectSuite:
         waited <- waiting.joinWithNever
         _ <- fake.serving.set(Some(nextMachine))
         _ <- fake.lease.set(Some(leaseOf(nextMachine)))
-        moved <- app.run(read).iterateUntil(replayOf(_).contains("instance=next"))
-      yield
-        assertEquals(replayOf(waited), Some("instance=third"))
-        assertEquals(moved.status, Status.Ok)
+        _ <- app.run(write).iterateUntil(replayOf(_).contains("instance=next"))
+      yield assertEquals(replayOf(waited), Some("instance=third"))
     }
 
   test("no write is refused while running jobs keep the app here, and a later request moves it"):
     withHandoff { (fake, app) =>
       for
-        _ <- fake.areJobsDone.set(false)
+        _ <- fake.areJobsDone.set(IO.pure(false))
         _ <- app.run(handoffRequest(supervisorToken))
         written <- app.run(write)
         _ <- IO.sleep(100.millis)
         stopsWhileJobsRun <- fake.stops.get
-        _ <- fake.areJobsDone.set(true)
+        _ <- fake.areJobsDone.set(IO.pure(true))
         _ <- app.run(handoffRequest(supervisorToken))
         _ <- fake.stopped.get.iterateUntil(identity)
       yield
@@ -362,7 +384,7 @@ class WriterHandoffSpec extends CatsEffectSuite:
         _ <- app.run(handoffRequest(supervisorToken))
         _ <- (IO.sleep(1.milli) *> fake.stopped.get).iterateUntil(identity)
         waiting <- app.run(write.withEntity("a row")).start
-        _ <- IO.sleep(40.seconds)
+        _ <- IO.sleep(20.seconds)
         _ <- fake.lease.set(None)
         written <- waiting.joinWithNever
         answered <- fake.answered.get
@@ -370,6 +392,79 @@ class WriterHandoffSpec extends CatsEffectSuite:
         assertEquals(answered, List("a row"))
         assertEquals((written.status, replayOf(written)), (Status.Ok, None))
     })
+
+  test("a write that arrived before writes closed keeps its body and runs here after the return"):
+    withHandoff { (fake, app) =>
+      for
+        jobsDone <- Deferred[IO, Unit]
+        bodyArrives <- Deferred[IO, Unit]
+        _ <- fake.areJobsDone.set(jobsDone.get.as(true))
+        _ <- app.run(handoffRequest(supervisorToken))
+        body = fs2.Stream.exec(bodyArrives.get) ++ fs2.Stream.emits("a row".getBytes)
+        inFlight <- app.run(write.withBodyStream(body)).start
+        large <- app.run(chunked(1_000_001))
+        _ <- IO.sleep(50.millis) *> jobsDone.complete(())
+        _ <- fake.stopped.get.iterateUntil(identity)
+        _ <- fake.lease.set(None) *> bodyArrives.complete(())
+        written <- inFlight.joinWithNever
+        answered <- fake.answered.get
+      yield
+        assertEquals(large.status, Status.Ok)
+        assertEquals((written.status, replayOf(written)), (Status.Ok, None))
+        assertEquals(answered.head, "a row")
+    }
+
+  test("a write is refused while the browser still sends it again"):
+    TestControl.executeEmbed(withHandoff { (fake, app) =>
+      for
+        _ <- app.run(handoffRequest(supervisorToken))
+        _ <- (IO.sleep(1.milli) *> fake.stopped.get).iterateUntil(identity)
+        (waited, refused) <- app.run(write).timed
+      yield
+        assertEquals(refused.status, Status.ServiceUnavailable)
+        assertEquals(waited, 25.seconds)
+    })
+
+  test("reads come back here, and writes wait, when the next machine stops answering"):
+    withHandoff { (fake, app) =>
+      for
+        _ <- fake.serving.set(Some(nextMachine)) *> fake.isNextReached.set(true)
+        _ <- app.run(handoffRequest(supervisorToken))
+        _ <- app.run(read).iterateUntil(replayOf(_).isDefined)
+        _ <- fake.serving.set(None)
+        _ <- app.run(read).iterateUntil(replayOf(_).isEmpty)
+        waiting <- app.run(write).start
+        _ <- fake.serving.set(Some(nextMachine))
+        waited <- waiting.joinWithNever
+      yield assertEquals(replayOf(waited), Some("instance=next"))
+    }
+
+  test("reads move after a minute when the next machine never says that the proxy reaches it"):
+    TestControl.executeEmbed(withHandoff { (fake, app) =>
+      for
+        _ <- fake.serving.set(Some(nextMachine))
+        _ <- app.run(handoffRequest(supervisorToken))
+        _ <- (IO.sleep(1.milli) *> app.run(write)).iterateUntil(replayOf(_).isDefined)
+        _ <- IO.sleep(55.seconds)
+        before <- app.run(read)
+        _ <- IO.sleep(10.seconds)
+        after <- app.run(read)
+      yield assertEquals(List(before, after).map(replayOf), List(None, Some("instance=next")))
+    })
+
+  test("a machine says that it writes the app, and whether the Fly proxy reached it"):
+    withHandoff { (_, app) =>
+      def status(token: String): IO[String] =
+        app.run(handoffRequest(token).withMethod(Method.GET)).flatMap(_.as[String])
+      for
+        _ <- app.run(read)
+        before <- status(supervisorToken)
+        _ <- app.run(read.putHeaders(fromProxy))
+        after <- status(supervisorToken)
+      yield
+        assertEquals(before, """{"isWriter":true,"hasProxyRequests":false}""")
+        assertEquals(after, """{"isWriter":true,"hasProxyRequests":true}""")
+    }
 
   test("only a machine with the app's secret may ask for the app"):
     withHandoff { (fake, app) =>
@@ -390,13 +485,25 @@ class WriterHandoffSpec extends CatsEffectSuite:
     }
 
   test("a machine asks the holder, but not right after it had the app itself"):
-    val holder = MachineAddress("old", "http://old")
-    val lease =
-      LeaseBody(3L, "holder", Long.MaxValue, Some(holder), previousMachine = Some("older"))
+    val holder = machineAt("old", port"2")
+    val older = machineAt("older", port"3")
+    val lease = LeaseBody(3L, "holder", Long.MaxValue, Some(holder), previousMachine = Some(older))
     assertEquals(LeaseRequest.holderToAsk(lease, nextMachine), Some(holder))
     assertEquals(LeaseRequest.holderToAsk(lease, holder), None)
-    assertEquals(LeaseRequest.holderToAsk(lease, MachineAddress("older", "http://older")), None)
+    assertEquals(LeaseRequest.holderToAsk(lease, older), None)
     assertEquals(LeaseRequest.holderToAsk(lease.copy(machine = None), nextMachine), None)
+
+  test("a machine leaves the app to the one before it only if it had the app last itself"):
+    val holder = machineAt("old", port"2")
+    val older = machineAt("older", port"3")
+    val lease = LeaseBody(3L, "holder", 0L, Some(holder), previousMachine = Some(older))
+    assertEquals(LeaseRequest.previousMachineOf(lease, holder), Some(older))
+    assertEquals(LeaseRequest.previousMachineOf(lease, nextMachine), None)
+    assertEquals(LeaseRequest.previousMachineOf(lease, older), None)
+    assertEquals(
+      LeaseRequest.previousMachineOf(lease.copy(previousMachine = Some(holder)), holder),
+      None
+    )
 
   private final case class ReportJob(reportId: String) derives MarcelCodec
 
@@ -462,22 +569,24 @@ class WriterHandoffSpec extends CatsEffectSuite:
   private def holder(
       dbPath: Path,
       s3log: S3EventLog,
+      machine: MachineAddress = self,
       isNextServing: IO[Boolean] = IO.pure(false),
       jobHandlers: List[JobHandler[?, Unit, ?]] = Nil,
       maxJobWait: FiniteDuration = 5.seconds
   ): Resource[IO, Holder] =
     for
       ended <- Resource.eval(Deferred[IO, Throwable])
-      runtime <- Runtime.create(options(self, dbPath, s3log, jobHandlers))
+      runtime <- Runtime.create(options(machine, dbPath, s3log, jobHandlers))
       handoff <- WriterHandoff.create(
         None,
-        self,
+        machine,
         WriterHandoff.Writer(
+          isWriter = runtime.isQuiesced.map(!_),
           pauseJobs = runtime.pauseJobs,
           quiesce = runtime.quiesce,
           takeBack = runtime.takeBack,
           liveLease = runtime.liveLease,
-          isServedBy = _ => isNextServing,
+          statusOf = _ => isNextServing.map(isWriter => Some(HandoffStatus(isWriter, isWriter))),
           endProcess = ended.complete(_).void
         ),
         secret,
@@ -566,7 +675,7 @@ class WriterHandoffSpec extends CatsEffectSuite:
       (s3log, s3) <- InMemoryS3Ops.fresh
       dbPath <- freshDatabase
       isNextServing <- Ref.of[IO, Boolean](false)
-      (moved, afterEnd) <- holder(dbPath, s3log, isNextServing.get).use { old =>
+      (moved, afterEnd) <- holder(dbPath, s3log, isNextServing = isNextServing.get).use { old =>
         old.ask *> nextRuntime(s3).use { (next, die) =>
           for
             _ <- isNextServing.set(true)
@@ -585,24 +694,125 @@ class WriterHandoffSpec extends CatsEffectSuite:
       assertEquals(again.status, Status.Ok)
       assertEquals(members, List("written there", "after"))
 
-  test("a machine that waits without preparing asks for the app too"):
+  test("a next machine that dies and starts again leaves the app to the old one"):
     for
-      (s3log, _) <- InMemoryS3Ops.fresh
+      (s3log, s3) <- InMemoryS3Ops.fresh
       port <- freePort
       dbPath <- freshDatabase
-      _ <- serve(MachineAddress("old", s"http://127.0.0.1:$port"), port, s3log).surround(
-        EventStore
-          .open(dbPath)
-          .flatMap(store =>
-            Runtime.create(
-              options(nextMachine, dbPath, s3log, Nil).copy(eventStoreOverride = Some(store))
-            )
-          )
-          .use(_.append(member("written there")))
-          .timeout(10.seconds)
-      )
+      (waited, startingAgain) <- holder(dbPath, s3log, machineAt("old", port)).use { old =>
+        MarcelServer.httpServer(host"127.0.0.1", port).withHttpApp(old.app).build.surround {
+          for
+            _ <- old.ask
+            _ <- old.runtime.isQuiesced.iterateUntil(identity)
+            waiting <- old.add("waited").start
+            _ <- nextRuntime(s3, Promotion.BySupervisor).use((_, die) => die)
+            startingAgain <- nextRuntime(s3).use((next, _) => next.append(member("next"))).start
+            waited <- waiting.joinWithNever
+            _ <- old.add("after")
+          yield (waited, startingAgain)
+        }
+      }
+      _ <- startingAgain.joinWithNever
       members <- membersIn(s3log)
-    yield assertEquals(members, List("written there"))
+    yield
+      assertEquals(waited.status, Status.Ok)
+      assertEquals(members, List("waited", "after", "next"))
+
+  test("a machine that starts again takes the app at once when the one before it is gone"):
+    for
+      (s3log, s3) <- InMemoryS3Ops.fresh
+      dbPath <- freshDatabase
+      _ <- holder(dbPath, s3log).use(_.add("first"))
+      _ <- nextRuntime(s3).use((next, _) => next.append(member("second")))
+      _ <- nextRuntime(s3).use((next, _) => next.append(member("third"))).timeout(10.seconds)
+      members <- membersIn(s3log)
+    yield assertEquals(members, List("first", "second", "third"))
+
+  test("a machine whose log moved on leaves the lease and HEAD alone"):
+    for
+      (s3log, s3) <- InMemoryS3Ops.fresh
+      dbPath <- freshDatabase
+      (resumption, before, after) <- holder(dbPath, s3log).use { old =>
+        val stored = List("LEASE", "HEAD")
+          .traverse(name =>
+            s3.list("").map(_.filter(_.endsWith(s"/$name"))).flatMap(_.traverse(s3.stored))
+          )
+          .map(_.flatten.flatten.map(_._2))
+        for
+          _ <- old.runtime.quiesce
+          _ <- nextRuntime(s3).use((next, _) => next.append(member("written there")))
+          before <- stored
+          resumption <- old.runtime.takeBack
+          after <- stored
+        yield (resumption, before, after)
+      }
+    yield
+      assertEquals(resumption, WriterResumption.LogMovedOn)
+      assertEquals(before.size, 2)
+      assertEquals(after, before)
+
+  test("a machine asks for the app only once it could prepare"):
+    for
+      (s3log, s3) <- InMemoryS3Ops.fresh
+      port <- freePort
+      dbPath <- freshDatabase
+      canPrepare <- Ref.of[IO, Boolean](false)
+      failures <- Ref.of[IO, Int](0)
+      faulty = FaultyS3Ops.over(s3) {
+        case FaultyS3Ops.Call.Get(key) if key.contains("/seg-") =>
+          canPrepare.get.ifM(
+            IO.pure(FaultyS3Ops.Fault.Pass),
+            failures.update(_ + 1).as(FaultyS3Ops.Fault.Fail(FaultyS3Ops.down))
+          )
+        case _ => IO.pure(FaultyS3Ops.Fault.Pass)
+      }
+      old = machineAt("old", port)
+      afterFailures <- serve(old, port, s3log).surround {
+        val add = Resource
+          .fromAutoCloseable(IO(HttpClient.newHttpClient()))
+          .use(send(_, s"${old.url}/__marcel/commands/add_member", Some(addMember("m"))))
+          .map(_.statusCode)
+        for
+          _ <- add
+          starting <- Runtime
+            .create(options(nextMachine, dbPath, faulty, Nil))
+            .use(_.append(member("written there")))
+            .start
+          _ <- (IO.sleep(20.millis) *> failures.get).iterateUntil(_ >= 2)
+          afterFailures <- add
+          _ <- canPrepare.set(true)
+          _ <- starting.joinWithNever
+        yield afterFailures
+      }
+      members <- membersIn(s3log)
+    yield
+      assertEquals(afterFailures, 200)
+      assertEquals(members, List("m", "m", "written there"))
+
+  test("an app without an S3 log or with a supervisor does not start with a machine"):
+    freshDatabase.flatMap { dbPath =>
+      def start(s3log: Option[S3EventLog], promotion: Promotion): IO[Boolean] =
+        InMemoryS3Ops.fresh.flatMap((unused, _) =>
+          MarcelServer
+            .run(
+              options(self, dbPath, unused, Nil).copy(s3EventLog = s3log),
+              fs2.io.file.Path.fromNioPath(dbPath.getParent),
+              host"127.0.0.1",
+              port"0",
+              indexRequirement = IndexRequirement.PublishedOrSource,
+              promotion = promotion,
+              viewsJar = None
+            )
+            .use_
+            .attempt
+            .map(_.left.exists(_.getMessage == "machine needs an s3EventLog and Promotion.AtBoot"))
+        )
+      InMemoryS3Ops.fresh.flatMap((s3log, _) =>
+        (start(None, Promotion.AtBoot), start(Some(s3log), Promotion.BySupervisor))
+          .mapN(List(_, _))
+          .assertEquals(List(true, true))
+      )
+    }
 
   test("a running job finishes here, writes go on meanwhile, and the next job runs there"):
     for

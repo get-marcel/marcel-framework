@@ -65,6 +65,10 @@ object PromotionStatus extends WireNames[PromotionStatus]:
 )
 final case class PromotionResponse(status: PromotionStatus) derives MarcelCodec, Schema
 
+final case class HandoffStatus(isWriter: Boolean, hasProxyRequests: Boolean)
+    derives MarcelCodec,
+      Schema
+
 enum PromotionFailureCode:
   case QuiescedBeforePromotion, Quiesced, NotWritten, OutcomeUnknown, WriterFailed
 
@@ -168,14 +172,21 @@ object SupervisorControlContract:
           "and start jobs. Repeating it after success writes nothing."
       )
 
-  /** Served only to another machine of the app, so the document for supervisors leaves it out. The
-    * two machines can run different framework releases.
-    */
-  val handoff: Endpoint[String, Unit, Unit, Unit, Any] =
-    endpoint.post
+  // Machines of two releases can call each other here; supervisors never do.
+  private val handoffEndpoint: Endpoint[String, Unit, Unit, Unit, Any] =
+    endpoint
       .securityIn(auth.bearer[String]())
       .in(stringToPath("__marcel") / "admin" / "handoff")
       .errorOut(statusCode(StatusCode.Unauthorized))
+
+  val handoffStatus: Endpoint[String, Unit, Unit, HandoffStatus, Any] =
+    handoffEndpoint.get
+      .out(jsonBody[HandoffStatus])
+      .name("handoffStatus")
+      .description("How far this machine has taken the app over.")
+
+  val handoff: Endpoint[String, Unit, Unit, Unit, Any] =
+    handoffEndpoint.post
       .out(statusCode(StatusCode.Accepted))
       .name("handoff")
       .description("Hand the app over to the machine that takes its lease next.")

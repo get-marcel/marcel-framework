@@ -32,7 +32,7 @@ final class JobDrainGate private (
     */
   def tryEnter: IO[Boolean] = tryEnter(Work.Job).map(_ == Admission.Accepted)
 
-  /** Enter an external durable-write operation, which a hold of the jobs alone admits. */
+  /** Enter a durable write, which a hold of the jobs alone admits. */
   private[marcel] def tryEnterWrite: IO[Admission] = tryEnter(Work.Write)
 
   private def tryEnter(work: Work): IO[Admission] =
@@ -41,9 +41,9 @@ final class JobDrainGate private (
         .modify { current =>
           val (live, reopened) = reopenExpired(current, now)
           live.mode match
-            case Mode.Open => (live.entered(work), (Admission.Accepted, reopened))
+            case Mode.Open => (live.withOneMore(work), (Admission.Accepted, reopened))
             case hold: Mode.Temporary if work == Work.Write && hold.admitsWrites =>
-              (live.entered(work), (Admission.Accepted, reopened))
+              (live.withOneMore(work), (Admission.Accepted, reopened))
             case _: Mode.Temporary => (live, (Admission.TemporarilyClosed, reopened))
             case Mode.Permanent => (live, (Admission.PermanentlyClosed, reopened))
         }
@@ -55,7 +55,6 @@ final class JobDrainGate private (
     */
   def leave: IO[Unit] = leave(Work.Job)
 
-  /** Release exactly one admitted write. */
   private[marcel] def leaveWrite: IO[Unit] = leave(Work.Write)
 
   private def leave(work: Work): IO[Unit] =
@@ -64,9 +63,9 @@ final class JobDrainGate private (
         if current.countOf(work) <= 0 then
           (current, Left(new IllegalStateException("job drain work count underflow")))
         else
-          val left = current.left(work)
-          val (done, waiting) = left.waiters.partition((_, waiter) => left.isDone(waiter.awaited))
-          (left.copy(waiters = waiting), Right(done.values.map(_.empty).toList))
+          val next = current.withOneLess(work)
+          val (done, waiting) = next.waiters.partition((_, waiter) => next.isDone(waiter.awaited))
+          (next.copy(waiters = waiting), Right(done.values.map(_.empty).toList))
       }
       .flatMap {
         case Left(error) => IO.raiseError(error)
@@ -248,8 +247,8 @@ object JobDrainGate:
     def countOf(work: Work): Int = active.getOrElse(work, 0)
     def activeWork: Int = active.values.sum
     def isDone(awaited: Set[Work]): Boolean = awaited.forall(countOf(_) == 0)
-    def entered(work: Work): State = copy(active = active.updated(work, countOf(work) + 1))
-    def left(work: Work): State = copy(active = active.updated(work, countOf(work) - 1))
+    def withOneMore(work: Work): State = copy(active = active.updated(work, countOf(work) + 1))
+    def withOneLess(work: Work): State = copy(active = active.updated(work, countOf(work) - 1))
 
   private object State:
     val initial: State = State(Mode.Open, Map.empty, 0L, Map.empty)

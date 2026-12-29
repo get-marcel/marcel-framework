@@ -355,12 +355,10 @@ trait Runtime[F[_], AuthContext, CPorts, EPorts]:
     */
   def unquiesce: F[Boolean]
 
-  /** Like [[unquiesce]], but tries only once and does not wait for a lease that is held. */
+  /** Like [[unquiesce]], but does not wait for a lease that is held. */
   private[marcel] def takeBack: F[WriterResumption]
 
-  /** Holds new jobs back while the resource is in use, and writes go on. Its value is whether the
-    * running jobs finished within `waitFor`.
-    */
+  /** Holds new jobs back; true once the running ones end within `waitFor`. */
   private[marcel] def pauseJobs(waitFor: FiniteDuration): Resource[F, Boolean]
 
   /** The app's S3 lease, while a process holds it. */
@@ -621,8 +619,7 @@ object Runtime:
     s"$appId@pid${ProcessHandle.current().pid()}"
 
   /** Acquire the per-app lease, waiting out a live holder's TTL (a crashed holder's lease expires;
-    * a graceful stop releases it early), and asking a holder that can be asked to give it up. `>>`
-    * (by-name) keeps the spin stack-safe.
+    * a graceful stop releases it early). `>>` (by-name) keeps the spin stack-safe.
     */
   private def acquireLeaseLoop(
       appName: Option[String],
@@ -631,29 +628,26 @@ object Runtime:
       holder: String,
       cfg: S3EventLogConfig,
       machine: Option[MachineAddress],
-      leaseRequest: Option[LeaseRequest]
+      standby: Option[StandbyDatabase]
   ): IO[Lease] =
-    val logWait = MarcelLog.line(
-      appName,
-      "standby: another process holds the lease; waiting without preparing"
+    val acquireAgain = IO.defer(
+      acquireLeaseLoop(appName, s3log, appId, holder, cfg, machine, standby)
     )
-    def acquire(isWaitLogged: Boolean): IO[Lease] =
-      IO.realTime.map(_.toMillis).flatMap { now =>
-        acquireLeaseOrRaise(s3log, appId, holder, now, cfg, machine).flatMap {
-          case AcquireOutcome.Acquired(l) => IO.pure(l)
-          case AcquireOutcome.Held(held) =>
-            val untilExpiry =
-              IO.realTime.map(t => (math.max(held.expEpochMs - t.toMillis, 0L) + 50L).millis)
-            IO.unlessA(isWaitLogged)(logWait) *> (leaseRequest match
-              case None => untilExpiry.flatMap(IO.sleep) >> acquire(isWaitLogged = false)
-              case Some(request) =>
-                request.ask(held) *>
-                  untilExpiry.flatMap(wait => IO.sleep(wait.min(LeaseRequest.AskEvery))) >>
-                  acquire(isWaitLogged = true))
-          case AcquireOutcome.Contended => IO.sleep(50.millis) >> acquire(isWaitLogged)
-        }
+    IO.realTime.map(_.toMillis).flatMap { now =>
+      acquireLeaseOrRaise(s3log, appId, holder, now, cfg, machine).flatMap {
+        case AcquireOutcome.Acquired(l) => IO.pure(l)
+        case AcquireOutcome.Held(held) =>
+          val waitWithoutPreparing = MarcelLog.line(
+            appName,
+            "standby: another process holds the lease; waiting without preparing"
+          ) *> IO.realTime
+            .map(_.toMillis)
+            .flatMap(t => IO.sleep((math.max(held.expEpochMs - t, 0L) + 50L).millis))
+          standby.fold(waitWithoutPreparing)(_.prepareWhileLeaseHeld *> IO.sleep(50.millis)) >>
+            acquireAgain
+        case AcquireOutcome.Contended => IO.sleep(50.millis) >> acquireAgain
       }
-    acquire(isWaitLogged = false)
+    }
 
   private def acquireLeaseOrRaise(
       s3log: S3EventLog,
@@ -766,7 +760,7 @@ object Runtime:
   private def acquireS3Lease(
       appName: Option[String],
       canonicalLog: Option[CanonicalLog],
-      leaseRequest: Option[LeaseRequest],
+      standby: Option[StandbyDatabase],
       currentLease: AtomicCell[IO, Option[Lease]],
       shouldRenewLease: IO[Boolean],
       promoted: Deferred[IO, Unit]
@@ -778,7 +772,7 @@ object Runtime:
         for
           // Renewal or reacquisition can rotate the lease ETag.
           lease <- Resource.make(
-            acquireLeaseLoop(appName, s3log, appId, holder, cfg, machine, leaseRequest)
+            acquireLeaseLoop(appName, s3log, appId, holder, cfg, machine, standby)
           )(l => currentLease.get.flatMap(cur => s3log.releaseLease(appId, cur.getOrElse(l))))
           head0 <- Resource.eval(
             s3log
@@ -1681,24 +1675,20 @@ object Runtime:
       leaseRequest = opts.machine.map(LeaseRequest(opts.name, _, opts.authConfig.secret))
       standbyT0 <- Resource.eval(IO.monotonic)
       // Before the lease, or its new holder opens a file that another one prepares.
-      lockedDatabase <- copiedLog.traverse { log =>
-        val copies = databaseCopiesAt(opts.dbPath, opts.name, log)
-        DatabaseLock
-          .hold(opts.dbPath, opts.name)
-          .evalTap(lock =>
-            StandbyDatabase(
-              opts.name,
-              log.appId,
-              lock,
-              log.s3log,
-              copies.prepareFile,
-              replayInto,
-              leaseRequest
-            ).prepareWhileLeaseHeld
-          )
-          .map(_ -> copies)
-      }
-      (databaseLock, databaseCopies) = lockedDatabase.unzip
+      databaseLock <- copiedLog.traverse(_ => DatabaseLock.hold(opts.dbPath, opts.name))
+      databaseCopies = copiedLog.map(databaseCopiesAt(opts.dbPath, opts.name, _))
+      standby = (copiedLog, databaseLock, databaseCopies).mapN((log, lock, copies) =>
+        StandbyDatabase(
+          opts.name,
+          log.appId,
+          lock,
+          log.s3log,
+          copies.prepareFile,
+          replayInto,
+          leaseRequest
+        )
+      )
+      _ <- Resource.eval(standby.traverse_(_.prepareWhileLeaseHeld))
       // Acquire the S3 lease/epoch + start the renew fiber BEFORE replay, so the
       // lease stays alive across a long cold-boot replay. `None` when the durability flip is OFF.
       // Time lease acquisition, S3 materialization, and replay separately so slow wakes remain attributable.
@@ -1712,7 +1702,7 @@ object Runtime:
       s3State <- acquireS3Lease(
         opts.name,
         canonicalLog,
-        leaseRequest,
+        standby,
         currentLease,
         (writerState.get, isQuiesceDraining.get).mapN(_.shouldRenewLease(_)),
         promoted
@@ -2302,9 +2292,22 @@ object Runtime:
           .make(hold)(_.traverse_(jobDrainGate.releaseTemporary))
           .evalMap(_.existsM(_.empty.get.as(true).timeoutTo(waitFor, IO.pure(false))))
 
-      def unquiesce: IO[Boolean] = resumeWrites(maxResumption).map(_ == WriterResumption.Resumed)
+      def unquiesce: IO[Boolean] =
+        resumeWrites("unquiesce", maxResumption).map(_ == WriterResumption.Resumed)
 
-      def takeBack: IO[WriterResumption] = resumeWrites(waitForLease = Duration.Zero)
+      def takeBack: IO[WriterResumption] =
+        hasLogMovedOn.ifM(
+          log("take-back: another machine wrote to the log, so only a new boot can go on")
+            .as(WriterResumption.LogMovedOn),
+          resumeWrites("take-back", waitForLease = Duration.Zero)
+        )
+
+      private def hasLogMovedOn: IO[Boolean] =
+        s3State.existsM(st =>
+          (isQuiesced, st.s3log.lastSeq(st.appId), st.head.get).mapN((isQuiesced, last, head) =>
+            isQuiesced && last > head.lastSeq
+          )
+        )
 
       private val maxResumption: FiniteDuration =
         s3State.fold(Duration.Zero)(st => (st.cfg.ttlMs.millis + 15.seconds).min(45.seconds))
@@ -2312,12 +2315,15 @@ object Runtime:
       // Set Writer last, so no write ships before `head` holds the new epoch.
       // Refuse when HEAD passed our last seq: resuming would fork the log.
       // Re-check the deadline before mutating: a late unquiesce must not resume.
-      private def resumeWrites(waitForLease: FiniteDuration): IO[WriterResumption] =
+      private def resumeWrites(
+          operation: String,
+          waitForLease: FiniteDuration
+      ): IO[WriterResumption] =
         handoffMutex.lock.surround {
           writerState.get.flatMap {
             case WriterState.Writer => IO.pure(WriterResumption.Resumed)
             case WriterState.AwaitingPromotion | WriterState.QuiescedBeforePromotion =>
-              log("unquiesce: never promoted, so it does not accept writes")
+              log(s"$operation: never promoted, so it does not accept writes")
                 .as(WriterResumption.NotYet)
             case WriterState.Quiesced =>
               s3State match
@@ -2326,12 +2332,14 @@ object Runtime:
                     jobDrainGate.reopenPermanentAfterReloadFailure *>
                       writerState.set(WriterState.Writer)
                   } *>
-                    log("unquiesce: writes resumed (durability flip off — no lease to re-acquire)")
+                    log(
+                      s"$operation: writes resumed (durability flip off — no lease to re-acquire)"
+                    )
                       .as(WriterResumption.Resumed)
                 case Some(st) =>
                   def refuse(lease: Lease, why: String): IO[Unit] =
                     st.s3log.releaseLease(st.appId, lease) *>
-                      log(s"unquiesce: $why — released the lease, staying quiesced (reads only)")
+                      log(s"$operation: $why — released the lease, staying quiesced (reads only)")
                   for
                     t0 <- IO.monotonic
                     pastDeadline = IO.monotonic.map(t => t - t0 > maxResumption)
@@ -2348,7 +2356,7 @@ object Runtime:
                     out <- leaseOpt match
                       case None =>
                         log(
-                          s"unquiesce: could NOT re-acquire the S3 lease for ${st.appId} within " +
+                          s"$operation: could NOT re-acquire the S3 lease for ${st.appId} within " +
                             s"${waitForLease.toSeconds}s — staying quiesced (reads only)"
                         ).as(WriterResumption.NotYet)
                       case Some(lease) =>
@@ -2392,7 +2400,7 @@ object Runtime:
                                         writerState.set(WriterState.Writer)
                                     } *>
                                       log(
-                                        s"unquiesce: re-acquired S3 lease epoch ${lease.epoch} " +
+                                        s"$operation: re-acquired S3 lease epoch ${lease.epoch} " +
                                           s"for ${st.appId} — writes resumed"
                                       ).as(WriterResumption.Resumed)
                                 }

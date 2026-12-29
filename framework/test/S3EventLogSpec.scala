@@ -175,23 +175,24 @@ class S3EventLogSpec extends CatsEffectSuite:
     assertEquals(policy.cappedAt(10.minutes), policy)
 
   test("Lease.isSameTenure matches holder and epoch, whatever the ETag and expiry"):
-    val lease = Lease(epoch = 3L, holder = "A", expEpochMs = 100L, etag = "etag-1")
-    assert(lease.isSameTenure(lease.copy(expEpochMs = 900L, etag = "etag-2")))
-    assert(!lease.isSameTenure(lease.copy(epoch = 4L)))
-    assert(!lease.isSameTenure(lease.copy(holder = "B")))
+    val body = LeaseBody(epoch = 3L, holder = "A", expEpochMs = 100L)
+    val lease = Lease(body, etag = "etag-1")
+    assert(lease.isSameTenure(Lease(body.copy(expEpochMs = 900L), etag = "etag-2")))
+    assert(!lease.isSameTenure(Lease(body.copy(epoch = 4L), etag = "etag-1")))
+    assert(!lease.isSameTenure(Lease(body.copy(holder = "B"), etag = "etag-1")))
 
   test("a lease is held up to and at its expiry"):
     val lease = LeaseBody(epoch = 1L, holder = "A", expEpochMs = 100L)
     assertEquals(List(99L, 100L, 101L).map(lease.isHeldAt), List(true, true, false))
 
-  private val address = MachineAddress("148e21f", "http://[fdaa:0:1::3]:9001")
+  private val address = MachineAddress(FlyMachineId("148e21f"), "http://[fdaa:0:1::3]:9001")
 
-  // Machines on two framework releases read each other's lease.
   test("the lease's JSON is fixed, and a lease of the release before is read"):
     val json = """{"epoch":2,"holder":"A","expEpochMs":100,""" +
       """"machine":{"flyMachineId":"148e21f","url":"http://[fdaa:0:1::3]:9001"},""" +
-      """"previousMachine":"0815"}"""
-    val lease = LeaseBody(2L, "A", 100L, Some(address), Some("0815"))
+      """"previousMachine":{"flyMachineId":"0815","url":"http://[fdaa:0:1::2]:9001"}}"""
+    val previous = MachineAddress(FlyMachineId("0815"), "http://[fdaa:0:1::2]:9001")
+    val lease = LeaseBody(2L, "A", 100L, Some(address), Some(previous))
     assertEquals(lease.asJson.noSpaces, json)
     assertEquals(decode[LeaseBody](json), Right(lease))
     assertEquals(
@@ -201,11 +202,11 @@ class S3EventLogSpec extends CatsEffectSuite:
 
   test("a lease names its holder's machine and the one before, through renewal and release"):
     def acquire(log: S3EventLog, machine: MachineAddress, now: Long): IO[Lease] =
-      log.acquireLease(uuid, machine.flyMachineId, now, ttlMs = 100L, Some(machine)).map {
+      log.acquireLease(uuid, machine.flyMachineId.value, now, ttlMs = 100L, Some(machine)).map {
         case Right(AcquireOutcome.Acquired(lease)) => lease
         case other => fail(s"expected Acquired, got $other")
       }
-    val next = MachineAddress("next", "http://next")
+    val next = MachineAddress(FlyMachineId("next"), "http://next")
     for
       (log, _) <- freshLog
       first <- acquire(log, address, now = 1000L)
@@ -222,8 +223,8 @@ class S3EventLogSpec extends CatsEffectSuite:
     yield
       assertEquals(whileHeld.map(_.machine), Some(Some(address)))
       assertEquals(afterRelease, None)
-      assertEquals((again.machine, again.previousMachine), (Some(address), None))
-      assertEquals((second.machine, second.previousMachine), (Some(next), Some("148e21f")))
+      assertEquals((again.body.machine, again.body.previousMachine), (Some(address), None))
+      assertEquals((second.body.machine, second.body.previousMachine), (Some(next), Some(address)))
 
   private def segment(epoch: Long, firstSeq: Long, lastSeq: Long): S3EventLog.SegMeta =
     S3EventLog.SegMeta(epoch, firstSeq, lastSeq, s"a/$epoch/seg-$firstSeq-$lastSeq.ndjson")

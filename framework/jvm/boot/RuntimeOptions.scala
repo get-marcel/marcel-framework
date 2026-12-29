@@ -92,9 +92,7 @@ final case class RuntimeOptions[AuthContext, CPorts, EPorts](
     appId: Option[String] = None,
     s3EventLog: Option[S3EventLog] = None,
     s3LeaseConfig: Option[S3EventLogConfig] = None,
-    /** This machine, where the app's machines hand it over among themselves. It needs `s3EventLog`
-      * and [[marcel.runtime.Promotion.AtBoot]].
-      */
+    /** This machine, where the app's machines hand it over among themselves. */
     machine: Option[MachineAddress] = None,
     private[marcel] shipperOverride: Option[Shipper] = None,
     private[marcel] eventStoreOverride: Option[EventStore] = None,
