@@ -150,6 +150,21 @@ class DatabaseCopySpec extends CatsEffectSuite:
       val firstSeqs = segmentStarts(keys)
       assert(firstSeqs.nonEmpty && firstSeqs.forall(_ >= copy.anchor.seq), firstSeqs.toString)
 
+  test("a copy is restored into a directory that does not exist yet"):
+    copiedApp.flatMap((_, s3, copy) =>
+      freshPath.use { root =>
+        val missing =
+          root.resolveSibling(s"${root.getFileName}-new").resolve("data").resolve("app.db")
+        for
+          (recorded, reads) <- readsOf(s3)
+          names <- booted(missing, recorded, neverCopied).use(namesIn)
+          keys <- reads
+        yield
+          assertEquals(names, firstNames)
+          assert(segmentStarts(keys).forall(_ >= copy.anchor.seq), keys.toString)
+      }
+    )
+
   test("a copy with an altered part is not used"):
     for
       (log, s3, _) <- copiedApp

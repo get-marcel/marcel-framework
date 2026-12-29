@@ -63,10 +63,13 @@ private[marcel] object DatabaseFile:
 
   def delete(path: Path): IO[Unit] = IO.blocking(deleteFiles(path))
 
-  /** A file beside `path` that exists only while in use, even if an earlier process left it. */
+  /** A file beside `path` that exists only while in use, even if an earlier process left it. Makes
+    * the directory of `path`.
+    */
   def scratch(path: Path, suffix: String): Resource[IO, Path] =
     val file = path.resolveSibling(s"${path.getFileName}.$suffix")
-    Resource.make(delete(file).as(file))(_ => delete(file))
+    val directory = IO.blocking(Files.createDirectories(path.toAbsolutePath.getParent))
+    Resource.make(directory *> delete(file).as(file))(_ => delete(file))
 
   def usableBytesBeside(path: Path): IO[Long] =
     IO.blocking(Files.getFileStore(path.toAbsolutePath.getParent).getUsableSpace)
