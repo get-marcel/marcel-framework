@@ -1,0 +1,13 @@
+Check or fill in the app's translations.
+
+Usage:
+  marcel i18n check       (--jar PATH | --contract-only) [--json] [--workspace PATH]
+  marcel i18n translate   (--jar PATH | --contract-only) [--json] [--workspace PATH]
+
+  --jar PATH         The packaged app to read the texts from
+  --contract-only    Only the contract's own translations, with no packaged app
+  --json             Print the report as JSON
+  --workspace PATH   The app's folder (default: the current one)
+
+check reports translation coverage and never writes. translate reconciles the
+catalogs and fills them through the translator.

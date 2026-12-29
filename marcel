@@ -2,6 +2,34 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")" && pwd)"
+
+# Runs before anything that needs Java.
+show_help() {
+  local topic="${1:-marcel}"
+  case "$topic" in
+    help | -h | --help) topic=marcel ;;
+    logout | whoami) topic=login ;;
+  esac
+  if [[ "$topic" == */* ]] || [ ! -f "$ROOT/marcel-cli/help/$topic.txt" ]; then
+    echo "Unknown command: marcel $topic" >&2
+    echo "Run 'marcel help' to see the commands." >&2
+    exit 4
+  fi
+  cat "$ROOT/marcel-cli/help/$topic.txt"
+  exit 0
+}
+
+case "${1:-}" in
+  "" | -h | --help) show_help ;;
+  help) show_help "${2:-}" ;;
+  app | contract | i18n | token) [ "$#" -gt 1 ] || show_help "$1" ;;
+esac
+if [ "$1" != scala-cli ]; then
+  for argument in "$@"; do
+    case "$argument" in -h | --help) show_help "$1" ;; esac
+  done
+fi
+
 : "${MARCEL_CONTRACT_SCHEMA:=$ROOT/framework/contract/app-contract.schema.json}"
 : "${MARCEL_BLOOP_HEAP:=4g}"
 # This CLI parses the --print-class-path output of the scala-cli it spawns.
@@ -32,13 +60,6 @@ if [ -d "$APP_SDK" ]; then
     build) shift; exec bash "$APP_SDK/build-image.sh" "$@" ;;
     deploy) shift; exec bash "$APP_SDK/deploy.sh" "$@" ;;
     scala-cli) shift; exec scala-cli "$@" ;;
-    "" | help | -h | --help)
-      echo "Create an app:  marcel new PATH" >&2
-      echo "Run an app:     marcel dev [--workspace PATH] [--port PORT]" >&2
-      echo "Build an app:   marcel build [--workspace PATH] [--image TAG]" >&2
-      echo "Host an app:    marcel deploy --name NAME [--to fly | --to cloud]" >&2
-      echo "Marcel Cloud:   marcel login | logout | whoami | token" >&2
-      echo "Test an app:    marcel scala-cli test . --platform jvm" >&2 ;;
   esac
 fi
 

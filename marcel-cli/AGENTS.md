@@ -453,7 +453,12 @@ including each diagnostic's `expected`/`actual` and the tail of the compiler out
 heading that names the command's verdict (`ReportSubject`). The exit code comes from the report
 (`ContractReport.exitCode`): 0 clean or a non-blocking change, 2 an invalid contract, a conflict
 or a blocking change, 3 a compile error, 4 a tool or argument error. With `--json` anywhere in the
-arguments, an argument error prints a `CONTRACT_TOOL_ERROR` report instead of the usage text.
+arguments, an argument error prints a `CONTRACT_TOOL_ERROR` report instead of the message.
+
+The help is plain text in `help/`, one file per command, which `./marcel` prints without starting
+Java. Give a new command a file there and a place in `help/marcel.txt`, which lists what a person
+uses; `scripts/test-help.sh` checks both. An argument error prints its message and names the help
+to read, never the help itself.
 
 The report is the CLI's output interface, and `report/diagnostics.scala` and
 `report/diagnosticCodes.scala` own its vocabulary. Every diagnostic code is a case of one enum per

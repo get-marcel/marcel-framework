@@ -21,10 +21,10 @@ class MainArgumentsSpec extends FunSuite:
   private val defaultWorkspace = WorkspaceLayout(Paths.get("."))
 
   test("marcel i18n selects its mode by subcommand") {
-    assertEquals(parse("i18n").left.toOption, Some("Unknown command."))
+    assertEquals(parse("i18n").left.toOption, Some("Unknown command: marcel i18n"))
     assertEquals(
       parse("i18n", "--check", "--contract-only").left.toOption,
-      Some("Unknown command.")
+      Some("Unknown command: marcel i18n --check")
     )
     assertEquals(
       parse("i18n", "check", "--contract-only"),
@@ -137,8 +137,20 @@ class MainArgumentsSpec extends FunSuite:
       parse("contract", "validate", "--contract-only").left.toOption,
       Some("Unknown option: --contract-only")
     )
-    assertEquals(parse("app").left.toOption, Some("Unknown command."))
-    assertEquals(parse("nonsense").left.toOption, Some("Unknown command."))
+    assertEquals(parse("app").left.toOption, Some("Unknown command: marcel app"))
+    assertEquals(
+      parse("nonsense", "--workspace", "/tmp/app").left.toOption,
+      Some("Unknown command: marcel nonsense")
+    )
+  }
+
+  test("a refused command points at its own help") {
+    def hint(args: String*) = Main.Arguments.helpHint(args.toList)
+    assertEquals(hint("app", "verfy"), "Run 'marcel help app' to see how to use it.")
+    assertEquals(hint("app", "dev", "--prot"), "Run 'marcel help dev' to see how to use it.")
+    assertEquals(hint("whoami", "--json"), "Run 'marcel help whoami' to see how to use it.")
+    assertEquals(hint("nonsense"), "Run 'marcel help' to see the commands.")
+    assertEquals(hint(), "Run 'marcel help' to see the commands.")
   }
 
   test("marcel dev takes a port, and its status takes neither a port nor --json") {
@@ -184,7 +196,7 @@ class MainArgumentsSpec extends FunSuite:
       List("sync-contract", "--check"),
       List("contract", "actual"),
       List("api-card")
-    ).foreach(args => assertEquals(parse(args*).left.toOption, Some("Unknown command.")))
+    ).foreach(args => assert(parse(args*).left.toOption.exists(_.startsWith("Unknown command: "))))
   }
 
   test("the workspace defaults to the current directory, absolute and normalized") {

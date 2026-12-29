@@ -1,0 +1,28 @@
+Generate, check and describe an app's code. Coding agents and builds use these.
+
+Usage: marcel app COMMAND [--json] [--workspace PATH]
+
+  scaffold   Write the managed files and pending stubs the contract asks for
+  verify     Check the app against its contract, without writing anything
+  describe   Print the app's machine-made API surface
+  snapshot   Print the compiled app's contract inventory, always as JSON
+  bundle     Shrink web/app.js and compress the scripts and stylesheets in web/
+
+  --json             Print the report as JSON
+  --workspace PATH   The app's folder (default: the current one)
+
+verify is the publish gate. scaffold is not: a clean scaffold does not mean the
+app passes.
+
+describe prints entities and their fields, commands and queries with their WIRE
+names and payload shapes, effect payloads, temporal rules, write constraints,
+enums, products, the access AppMain is given and declared error codes. Every
+name is read from compiled TASTy, and a wire name is derived by the framework's
+own rule (the spec OBJECT's name, never the args type's). It compiles the jvm
+platform only, so the Scala.js-exclusive surfaces, which are the route table and
+page Model/Msg/init/update, are out of scope and the card says so.
+
+snapshot reads both platforms. There, --json selects only the format of the
+report a failed inspection prints.
+
+marcel build runs bundle. Run it after any other tool that writes those files.

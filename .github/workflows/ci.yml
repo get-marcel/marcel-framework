@@ -62,6 +62,7 @@ jobs:
 
       - name: installer, deploy, sbt wrapper and skill block tooling
         run: |
+          bash scripts/test-help.sh
           bash scripts/test-install.sh
           bash scripts/test-deploy.sh
           bash scripts/test-sbt.sh
