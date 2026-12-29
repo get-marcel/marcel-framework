@@ -12,9 +12,8 @@ import marcel.read.*
 import marcel.runtime.*
 import marcel.server.*
 import marcel.values.*
-import marcel.appaccess.{BuilderBootstrap, ManagedPeople, SignedInAccess, SignedInRefusal}
+import marcel.appaccess.{ManagedPeople, SignedInAccess, SignedInRefusal}
 import marcel.auth.BootstrapContract.BootstrapErrorResponse
-import marcel.auth.BootstrapFirstAdminCommand.ClaimRefusal
 import marcel.auth.RouteResponses.{
   decodeBody,
   internalError,
@@ -184,7 +183,15 @@ object AuthRoutes:
             }
 
     }
-    contractRoutes(runtime, messages, cfg, scopeRegistry, appRequiresAuth, firstAdminScopes) <+>
+    contractRoutes(
+      runtime,
+      messages,
+      cfg,
+      scopeRegistry,
+      appRequiresAuth,
+      firstAdminScopes,
+      passwordResets
+    ) <+>
       apiRoutes <+>
       passwordResetRoutes(runtime, messages, cfg, passwordResets, trustedProxyHops) <+>
       invitationRoutes(runtime, messages, cfg, invitationAcceptance) <+>
@@ -290,24 +297,43 @@ object AuthRoutes:
       cfg: AuthConfig,
       scopeRegistry: ScopeRegistry[?],
       appRequiresAuth: Boolean,
-      firstAdminScopes: Option[PermissionScopes]
+      firstAdminScopes: Option[PermissionScopes],
+      passwordResets: PasswordResets
   ): HttpRoutes[IO] =
+    val firstAdmin =
+      new FirstAdminBootstrap(runtime, cfg, scopeRegistry, appRequiresAuth, firstAdminScopes)
+    val administratorLinks = new AdministratorLinks(runtime, firstAdmin, passwordResets)
+
+    def answering[Answer](operation: String)(
+        answer: IO[Either[BootstrapErrorResponse, Answer]]
+    ): IO[Either[BootstrapErrorResponse, Answer]] =
+      answer.handleErrorWith(failure =>
+        logInternalError(runtime, operation, failure).as(Left(internalErrorBody(messages)))
+      )
+
     AppServedContract.routes(
       List(
         BootstrapContract.bootstrap.serverLogic((body, isSecureRequest) =>
-          handleBootstrap(
-            runtime,
-            messages,
-            cfg,
-            isSecureRequest,
-            scopeRegistry,
-            appRequiresAuth,
-            firstAdminScopes,
-            body
+          answering("POST /__marcel/auth/bootstrap")(
+            handleBootstrap(
+              runtime,
+              messages,
+              cfg,
+              isSecureRequest,
+              firstAdmin,
+              body
+            )
+          )
+        ),
+        BootstrapContract.administratorLink.serverLogic(body =>
+          answering("POST /__marcel/auth/administrator-link")(
+            administratorLinks
+              .create(body.token, body.email)
+              .map(_.left.map(bootstrapError(_, messages)))
           )
         ),
         BootstrapContract.bootstrapStatus.serverLogicSuccess(_ =>
-          bootstrapStatus(runtime, cfg, appRequiresAuth, firstAdminScopes)
+          bootstrapStatus(runtime, cfg, firstAdmin)
         )
       )
     )
@@ -315,22 +341,16 @@ object AuthRoutes:
   private def bootstrapStatus(
       runtime: Runtime[IO, ?, ?, ?],
       cfg: AuthConfig,
-      appRequiresAuth: Boolean,
-      firstAdminScopes: Option[PermissionScopes]
+      firstAdmin: FirstAdminBootstrap
   ): IO[BootstrapStatusResponse] =
     runtime.currentDb.map { currentDb =>
-      given TypedDb[Any] = currentDb
-      val isFirstAdminMissing = firstAdminScopes match
-        case Some(declared) => appRequiresAuth && !Users.existsHoldingAll(declared)
-        case None => !cfg.allowPublicRegistration && appRequiresAuth && Users.isEmpty
-      val needsFirstAdmin = isFirstAdminMissing && !BuilderBootstrap.hasCompleted
       BootstrapStatusResponse(
-        needsFirstAdmin = needsFirstAdmin,
-        claimMode = firstAdminScopes.isDefined,
+        needsFirstAdmin = firstAdmin.needsFirstAdmin(using currentDb),
+        claimMode = firstAdmin.isClaimMode,
         socialMethods = cfg.resolvedLoginMethods.toList
           .filter(_ != LoginMethod.EmailPassword)
           .sortBy(_.wire),
-        emailEnabled = cfg.resolvedLoginMethods.contains(LoginMethod.EmailPassword)
+        emailEnabled = passwordMethodEnabled(cfg)
       )
     }
 
@@ -402,163 +422,84 @@ object AuthRoutes:
       messages: Messages,
       cfg: AuthConfig,
       isSecureRequest: Boolean,
-      scopeRegistry: ScopeRegistry[?],
-      appRequiresAuth: Boolean,
-      firstAdminScopes: Option[PermissionScopes],
+      firstAdmin: FirstAdminBootstrap,
       body: BootstrapRequest
   ): IO[BootstrapOutcome] =
-    val bootstrapNotNeeded =
-      !appRequiresAuth || (firstAdminScopes.isEmpty && cfg.allowPublicRegistration)
-    if bootstrapNotNeeded then forbidden(BootstrapForbiddenCode.BootstrapNotNeeded)
-    else
-      cfg.bootstrapToken match
-        case None => forbidden(BootstrapForbiddenCode.BootstrapNotConfigured)
-        case Some(expected) if !constantTimeEquals(expected, body.token) =>
-          forbidden(BootstrapForbiddenCode.InvalidBootstrapToken)
-        case Some(_) =>
-          runtime.currentDb.flatMap { currentDb =>
-            given TypedDb[Any] = currentDb
-            firstAdminScopes.flatMap(BootstrapFirstAdminCommand.claimRefusal(body.email, _)) match
-              case Some(ClaimRefusal.OwnershipUnproven) =>
-                // Deployed controllers decode this code, not the command's own code.
-                rejectedCredentials(
-                  BootstrapCredentialsRejectedCode.NoLoginMethod,
-                  messages(FrameworkCopy.accountOwnershipUnproven)
-                )
-              case Some(ClaimRefusal.AlreadyBootstrapped | ClaimRefusal.AccountDisabled) | None =>
-                val claimTarget =
-                  if firstAdminScopes.isDefined then Users.findByEmail(body.email) else None
-                claimTarget match
-                  case Some(user) if !canSignIn(user.id, cfg) =>
-                    rejectedCredentials(
-                      BootstrapCredentialsRejectedCode.NoLoginMethod,
-                      "that account has no way to sign in under the app's enabled login " +
-                        "methods — claim a different email or enable a method it can use"
-                    )
-                  case Some(_) =>
-                    bootstrapAdmin(
-                      runtime,
-                      messages,
-                      cfg,
-                      isSecureRequest,
-                      scopeRegistry,
-                      firstAdminScopes,
-                      body.email,
-                      body.password
-                    )
-                  case None =>
-                    createPathGates(
-                      runtime,
-                      messages,
-                      cfg,
-                      isSecureRequest,
-                      scopeRegistry,
-                      firstAdminScopes,
-                      body
-                    )
-          }
-
-  private def createPathGates(
-      runtime: Runtime[IO, ?, ?, ?],
-      messages: Messages,
-      cfg: AuthConfig,
-      isSecureRequest: Boolean,
-      scopeRegistry: ScopeRegistry[?],
-      firstAdminScopes: Option[PermissionScopes],
-      body: BootstrapRequest
-  ): IO[BootstrapOutcome] =
-    val emailEnabled = cfg.resolvedLoginMethods.contains(LoginMethod.EmailPassword)
-    val socialAvailable = cfg.resolvedLoginMethods.exists(_ != LoginMethod.EmailPassword)
-    body.password match
-      case None if firstAdminScopes.isEmpty && !socialAvailable =>
-        rejectedCredentials(
-          BootstrapCredentialsRejectedCode.PasswordRequired,
-          messages(FrameworkCopy.firstAdminNeedsPassword)
-        )
-      case Some(_) if !emailEnabled => forbidden(BootstrapForbiddenCode.MethodNotEnabled)
-      case Some(password) if NewPassword.parse(password).isLeft =>
-        rejectedCredentials(
-          BootstrapCredentialsRejectedCode.PasswordTooShort,
-          passwordTooShort(messages, FrameworkCopy.passwordTooShort).message
-        )
-      case maybePassword =>
-        bootstrapAdmin(
-          runtime,
-          messages,
-          cfg,
-          isSecureRequest,
-          scopeRegistry,
-          firstAdminScopes,
-          body.email,
-          maybePassword
-        )
-
-  /** Whether the user can sign in at all under the app's currently enabled login methods: a usable
-    * password, a linked identity whose provider is enabled, or — for a shell (no password, no
-    * identities) — any enabled social method that could adopt it. Gates the claim-of-existing
-    * bootstrap path: an account failing this can never become a reachable owner.
-    */
-  private def canSignIn(userId: RefTo[User], cfg: AuthConfig)(using TypedDb[Any]): Boolean =
-    val methods = cfg.resolvedLoginMethods
-    val passwordHash = UserCredentials.passwordHashOf(userId)
-    val externalIdentities = UserCredentials.externalIdentitiesOf(userId)
-    val emailOk = methods.contains(LoginMethod.EmailPassword) && passwordHash.isDefined
-    val identityOk = externalIdentities.exists(identity =>
-      LoginMethod
-        .fromWire(identity.provider)
-        .exists(m => m != LoginMethod.EmailPassword && methods.contains(m))
-    )
-    val shellAdoptable = methods.exists(_ != LoginMethod.EmailPassword) &&
-      passwordHash.isEmpty && externalIdentities.isEmpty
-    emailOk || identityOk || shellAdoptable
-
-  private def bootstrapAdmin(
-      runtime: Runtime[IO, ?, ?, ?],
-      messages: Messages,
-      cfg: AuthConfig,
-      isSecureRequest: Boolean,
-      scopeRegistry: ScopeRegistry[?],
-      firstAdminScopes: Option[PermissionScopes],
-      email: Email,
-      password: Option[String]
-  ): IO[BootstrapOutcome] =
-    val hashed = password.map(Password.hash)
-    val args = BootstrapFirstAdminCommand(
-      email = email,
-      hashedPassword = hashed,
-      scopes = firstAdminScopes.getOrElse(PermissionScopes(scopeRegistry.all)),
-      claimByScopes = firstAdminScopes.isDefined
-    )
-    val argsJson = io.circe.Encoder[BootstrapFirstAdminCommand].apply(args)
-    runtime
-      .invokeByName(
-        CommandName("BootstrapFirstAdmin"),
-        argsJson,
-        actor = None,
-        causation = None,
-        clientReqId = ClientReqId.fresh()
-      )
-      .attempt
-      .flatMap {
+    def grant(password: Option[String]): IO[BootstrapOutcome] =
+      firstAdmin.grant(body.email, password).flatMap {
+        case Left(refusal) => IO.pure(Left(bootstrapError(refusal, messages)))
         // A claim never proves the caller owns the email, so it signs no one in.
-        case Right(_) =>
-          if firstAdminScopes.isDefined then claimedUser(runtime, email)
-          else signedInUser(runtime, cfg, isSecureRequest, email)
-        case Left(err: CommandRejectedError) =>
-          IO.pure(Left(OperationRejectedBody.of(err.errors, messages)))
-        case Left(other) =>
-          logInternalError(runtime, "POST /__marcel/auth/bootstrap", other)
-            .as(Left(internalErrorBody(messages)))
+        case Right(()) if firstAdmin.isClaimMode => claimedUser(runtime, body.email)
+        case Right(()) => signedInUser(runtime, cfg, isSecureRequest, body.email)
       }
 
-  private def forbidden(code: BootstrapForbiddenCode): IO[BootstrapOutcome] =
-    IO.pure(Left(BootstrapForbiddenResponse(code)))
+    if !firstAdmin.takesFirstAdmin then
+      IO.pure(Left(BootstrapForbiddenResponse(BootstrapForbiddenCode.BootstrapNotNeeded)))
+    else
+      firstAdmin.tokenRefusal(body.token) match
+        case Some(refusal) => IO.pure(Left(bootstrapError(refusal, messages)))
+        case None =>
+          runtime.currentDb.flatMap { currentDb =>
+            given TypedDb[Any] = currentDb
+            firstAdmin.accountRefusal(body.email, isLinkOffered = false) match
+              case Some(refusal) => IO.pure(Left(bootstrapError(refusal, messages)))
+              case None if firstAdmin.isClaimMode && Users.findByEmail(body.email).isDefined =>
+                grant(body.password)
+              case None =>
+                newAccountRefusal(messages, cfg, firstAdmin, body.password)
+                  .fold(grant(body.password))(refusal => IO.pure(Left(refusal)))
+          }
 
-  private def rejectedCredentials(
-      code: BootstrapCredentialsRejectedCode,
-      message: String
-  ): IO[BootstrapOutcome] =
-    IO.pure(Left(BootstrapCredentialsRejectedResponse(code, message)))
+  private def bootstrapError(
+      refusal: FirstAdminRefusal,
+      messages: Messages
+  ): BootstrapErrorResponse = refusal match
+    case FirstAdminRefusal.Forbidden(code) => BootstrapForbiddenResponse(code)
+    // Deployed controllers decode this code, not the command's own code.
+    case FirstAdminRefusal.OwnershipUnproven =>
+      BootstrapCredentialsRejectedResponse(
+        BootstrapCredentialsRejectedCode.NoLoginMethod,
+        messages(FrameworkCopy.accountOwnershipUnproven)
+      )
+    case FirstAdminRefusal.NoEnabledSignIn =>
+      BootstrapCredentialsRejectedResponse(
+        BootstrapCredentialsRejectedCode.NoLoginMethod,
+        "that account has no way to sign in under the app's enabled login " +
+          "methods — claim a different email or enable a method it can use"
+      )
+    case FirstAdminRefusal.AdministratorCannotEnter =>
+      BootstrapCredentialsRejectedResponse(
+        BootstrapCredentialsRejectedCode.NoLoginMethod,
+        "the app's administrator has no way to sign in under the app's enabled login " +
+          "methods — enable a method they can use"
+      )
+    case FirstAdminRefusal.CommandRejected(errors) => OperationRejectedBody.of(errors, messages)
+
+  private def newAccountRefusal(
+      messages: Messages,
+      cfg: AuthConfig,
+      firstAdmin: FirstAdminBootstrap,
+      password: Option[String]
+  ): Option[BootstrapErrorResponse] =
+    val socialAvailable = cfg.resolvedLoginMethods.exists(_ != LoginMethod.EmailPassword)
+    password match
+      case None if !firstAdmin.isClaimMode && !socialAvailable =>
+        Some(
+          BootstrapCredentialsRejectedResponse(
+            BootstrapCredentialsRejectedCode.PasswordRequired,
+            messages(FrameworkCopy.firstAdminNeedsPassword)
+          )
+        )
+      case Some(_) if !passwordMethodEnabled(cfg) =>
+        Some(BootstrapForbiddenResponse(BootstrapForbiddenCode.MethodNotEnabled))
+      case Some(password) if NewPassword.parse(password).isLeft =>
+        Some(
+          BootstrapCredentialsRejectedResponse(
+            BootstrapCredentialsRejectedCode.PasswordTooShort,
+            passwordTooShort(messages, FrameworkCopy.passwordTooShort).message
+          )
+        )
+      case _ => None
 
   private def claimedUser(runtime: Runtime[IO, ?, ?, ?], email: Email): IO[BootstrapOutcome] =
     userByEmail(runtime, email, s"claimed User with email '${email.value}' not visible in state")
@@ -623,15 +564,6 @@ object AuthRoutes:
         UnprocessableContent(passwordTooShort(messages, FrameworkCopy.newPasswordTooShort))
       case Left(failure) => internalError(runtime, messages, req, failure)
     }
-
-  /** Constant-time string comparison for the bootstrap token, so a timing side-channel can't be
-    * used to recover it byte by byte.
-    */
-  private def constantTimeEquals(a: String, b: String): Boolean =
-    java.security.MessageDigest.isEqual(
-      a.getBytes(java.nio.charset.StandardCharsets.UTF_8),
-      b.getBytes(java.nio.charset.StandardCharsets.UTF_8)
-    )
 
   // Only the client layer may refuse: per-account refusal enables lockout.
   private def handleLogin(

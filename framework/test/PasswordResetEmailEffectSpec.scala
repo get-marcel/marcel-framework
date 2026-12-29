@@ -20,6 +20,8 @@ import marcel.auth.{
   EmailProofToken,
   Password,
   PasswordResetProofKey,
+  PasswordLinkDelivery,
+  PasswordLinks,
   PasswordResetSettings,
   RequestPasswordResetCommand,
   ResettableAccounts
@@ -48,7 +50,10 @@ class PasswordResetEmailEffectSpec extends CatsEffectSuite:
     .derive(Array.tabulate[Byte](64)(_.toByte))
     .getOrElse(fail("proof key"))
   private val firstPasswordHandler = new MarcelFirstPasswordEmailHandler(
-    PasswordResetSettings.Available(proofKey, AppPublicUrl.forScenarios)
+    PasswordResetSettings.Enabled(
+      PasswordLinks(proofKey, AppPublicUrl.forScenarios),
+      PasswordLinkDelivery.ByEmail
+    )
   )
 
   private def firstPasswordRequest(expiry: Instant = expiresAt) =

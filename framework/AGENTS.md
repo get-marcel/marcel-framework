@@ -403,13 +403,18 @@ re-checks the marker before rotating the password. The request command mints
 the token, and the persisted `MarcelPasswordResetEmailRequested.resetLink`
 carries it in the fragment URL, so the event log holds a live reset link until
 it expires or the marker changes. Reset is available when email login and
-platform email are on and the auth secret is non-empty; the link is built from
-the app public URL, which every serving process has. An eligible passwordless
-account can set its first password through this flow. A passwordless builder
-bootstrap requests `MarcelFirstPasswordEmailRequested` in the same batch as the
-account, Active membership, and bootstrap marker; that effect persists no
-link and derives the token when it sends. Unknown addresses and accounts whose
-membership standing forbids reset create no event.
+platform email are on and the auth secret is non-empty; without platform
+email a link still works, but only the administrator link below hands one
+out. It is built from the app public URL, which every serving process has.
+An eligible passwordless account can set its first password through this
+flow. A passwordless builder bootstrap requests
+`MarcelFirstPasswordEmailRequested` in the same batch as the account, Active
+membership, and bootstrap marker; that effect persists no link and derives
+the token when it sends. `POST /__marcel/auth/administrator-link` takes the
+bootstrap token, makes the same bootstrap, and answers that first-password
+link instead of logging it, until an administrator can enter. Where platform
+email is on, the bootstrap still emails a link too. Unknown addresses and
+accounts whose membership standing forbids reset create no event.
 
 The app process requires `MARCEL_APP_PUBLIC_URL` and stops at boot when it is
 missing or not an absolute http(s) URL. Platform email is
