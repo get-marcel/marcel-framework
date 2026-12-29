@@ -130,7 +130,9 @@ object AppRunner extends IOApp:
             appEnv.httpSecurity,
             appEnv.indexRequirement,
             appEnv.promotion,
-            appEnv.viewsJar
+            appEnv.viewsJar,
+            haltProcess = IO.println("[app-runner] the process did not end in time; halting it") *>
+              IO(Runtime.getRuntime.halt(1))
           )
           .evalTap(_ =>
             IO.monotonic.flatMap(serverReady =>

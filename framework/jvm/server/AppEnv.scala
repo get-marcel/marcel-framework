@@ -41,6 +41,40 @@ enum HandoffSetup:
     case On(address) => Some(address)
     case Off | Unreachable(_) => None
 
+  /** Where the app listens if `MARCEL_HOST` does not say. */
+  def defaultHost: Host = this match
+    // Fly's private network needs the IPv6 of "::".
+    case On(_) => ipv6"::"
+    case Off | Unreachable(_) => host"0.0.0.0"
+
+object HandoffSetup:
+  val EnvFlyMachineId = "FLY_MACHINE_ID"
+  val EnvFlyPrivateIp = "FLY_PRIVATE_IP"
+
+  /** For an app with an S3 log that no supervisor promotes. */
+  def parse(
+      env: Map[String, String],
+      port: Port,
+      host: Option[Host]
+  ): Either[String, HandoffSetup] =
+    (EnvParsing.trimmed(env, EnvFlyMachineId), EnvParsing.trimmed(env, EnvFlyPrivateIp)) match
+      case (None, None) => Right(Off)
+      case (Some(id), Some(rawIp)) =>
+        Ipv6Address
+          .fromString(rawIp)
+          .toRight(s"$EnvFlyPrivateIp is not an IPv6 address: '$rawIp'")
+          .map(ip =>
+            host.filterNot(isReachableOverIpv6) match
+              case Some(unreachable) => Unreachable(unreachable)
+              case None => On(MachineAddress(FlyMachineId(id), s"http://[$ip]:$port"))
+          )
+      case _ => Left(s"$EnvFlyMachineId and $EnvFlyPrivateIp must be set together, as Fly does")
+
+  private def isReachableOverIpv6(host: Host): Boolean = host match
+    case ip: Ipv6Address => !ip.isLoopback
+    case _: Ipv4Address => false
+    case name => name.toString != "localhost"
+
 /** The app runtime env boundary: variables are parsed here, once, at boot. */
 final case class AppEnv(
     host: Host,
@@ -63,6 +97,7 @@ final case class AppEnv(
     auth: AuthEnv
 )
 
+// The CLI loads this object without ip4s on its class path.
 object AppEnv:
   val EnvHost = "MARCEL_HOST"
   val EnvPort = "MARCEL_PORT"
@@ -75,8 +110,6 @@ object AppEnv:
   val EnvRequirePublishedIndex = "MARCEL_REQUIRE_PUBLISHED_INDEX"
   val EnvPromotion = "MARCEL_PROMOTION"
   val EnvAppId = "MARCEL_APP_ID"
-  val EnvFlyMachineId = "FLY_MACHINE_ID"
-  val EnvFlyPrivateIp = "FLY_PRIVATE_IP"
 
   val EnvLocale = "MARCEL_LOCALE"
 
@@ -103,9 +136,8 @@ object AppEnv:
       configuredHost <- parseHost(env)
       handoff <-
         if s3EventLog.isEmpty || promotion != Promotion.AtBoot then Right(HandoffSetup.Off)
-        else parseHandoff(env, port, configuredHost)
-      // Fly's private network needs the IPv6 of "::".
-      host = configuredHost.getOrElse(handoff.machine.fold(host"0.0.0.0")(_ => ipv6"::"))
+        else HandoffSetup.parse(env, port, configuredHost)
+      host = configuredHost.getOrElse(handoff.defaultHost)
     yield AppEnv(
       host = host,
       port = port,
@@ -127,32 +159,12 @@ object AppEnv:
       auth = auth
     )
 
-  // Unset listens everywhere.
   private def parseHost(env: Map[String, String]): Either[String, Option[Host]] =
     EnvParsing
       .trimmed(env, EnvHost)
       .traverse(raw =>
         Host.fromString(raw).toRight(s"$EnvHost is not a host or IP address: '$raw'")
       )
-
-  private def parseHandoff(
-      env: Map[String, String],
-      port: Port,
-      host: Option[Host]
-  ): Either[String, HandoffSetup] =
-    (EnvParsing.trimmed(env, EnvFlyMachineId), EnvParsing.trimmed(env, EnvFlyPrivateIp)) match
-      case (None, None) => Right(HandoffSetup.Off)
-      case (Some(id), Some(ip)) =>
-        Right(host.filterNot(isReachableOverIpv6) match
-          case Some(unreachable) => HandoffSetup.Unreachable(unreachable)
-          case None =>
-            HandoffSetup.On(MachineAddress(FlyMachineId(id), s"http://[$ip]:$port")))
-      case _ => Left(s"$EnvFlyMachineId and $EnvFlyPrivateIp must be set together, as Fly does")
-
-  private def isReachableOverIpv6(host: Host): Boolean = host match
-    case ip: Ipv6Address => !ip.isLoopback
-    case _: Ipv4Address => false
-    case name => name.toString != "localhost"
 
   private def parsePort(env: Map[String, String]): Either[String, Port] =
     EnvParsing

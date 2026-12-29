@@ -13,4 +13,5 @@ object FlyMachineId:
   given Decoder[FlyMachineId] = Decoder.decodeString
 
 /** A machine of the app and its own `url` on the app's private network. */
-final case class MachineAddress(flyMachineId: FlyMachineId, url: String) derives Codec.AsObject
+final case class MachineAddress(flyMachineId: FlyMachineId, url: String) derives Codec.AsObject:
+  def isSameMachine(other: MachineAddress): Boolean = flyMachineId == other.flyMachineId

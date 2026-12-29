@@ -1702,7 +1702,7 @@ object Runtime:
       s3State <- acquireS3Lease(
         opts.name,
         canonicalLog,
-        standby,
+        standby.filter(_ => leaseRequest.isDefined),
         currentLease,
         (writerState.get, isQuiesceDraining.get).mapN(_.shouldRenewLease(_)),
         promoted

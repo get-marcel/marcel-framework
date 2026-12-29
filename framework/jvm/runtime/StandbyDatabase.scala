@@ -26,15 +26,18 @@ private[marcel] final class StandbyDatabase(
   private val MaxLooksBetweenTries = 128
   private val MaxCatchUpRounds = 5
 
-  /** While another process holds the app's lease, prepares the file and closes it once this machine
-    * may take the lease. Until then it waits for a process of this machine that has the file open,
-    * and tries a failure again. Returns at once when the lease is free already, or when it cannot
-    * be read. `lock` must still be held.
-    */
+  /** Needs `lock`. Returns, the file closed, once the lease may be taken. */
   def prepareWhileLeaseHeld: IO[Unit] =
-    isLeaseHeld
-      .handleErrorWith(error => line(s"standby: could not read the lease: $error").as(false))
-      .ifM(isDoneWhileHeld(isFileFreeWhileHeld.ifM(prepareUntilFree, IO.unit)).void, IO.unit)
+    val prepare = isFileFreeWhileHeld.ifM(prepareUntilFree, IO.unit)
+    val prepareOnce =
+      prepare.handleErrorWith(error => line(s"standby: gave up, the boot starts over: $error"))
+    orFalseIfUnread(isLeaseHeld)
+      .ifM(leaseRequest.fold(prepareOnce)(_ => isDoneWhileHeld(prepare).void), IO.unit) *>
+      orFalseIfUnread(leaseRequest.existsM(isTakenByPreviousMachine))
+        .ifM(prepareWhileLeaseHeld, IO.unit)
+
+  private def orFalseIfUnread(look: IO[Boolean]): IO[Boolean] =
+    look.handleErrorWith(error => line(s"standby: could not read the lease: $error").as(false))
 
   private def isFileFreeWhileHeld: IO[Boolean] =
     val isOpen = DatabaseFile.isOpen(lock.path)
@@ -117,24 +120,24 @@ private[marcel] final class StandbyDatabase(
       )
     yield ()
 
-  // The machine before this one goes first, or restarts could keep the app here.
   private def isLeaseHeld: IO[Boolean] =
-    (IO.realTime, s3log.lastLease(appId)).flatMapN {
-      case (now, Some(lease)) if !lease.isHeldAt(now.toMillis) =>
-        leaseRequest
-          .existsM(_.isPreviousMachineUp(lease))
-          .ifM(isTakenByPrevious(lease), IO.pure(false))
-      case (_, lease) => IO.pure(lease.isDefined)
-    }
+    IO.realTime.flatMap(now => s3log.liveLease(appId, now.toMillis)).map(_.isDefined)
 
-  private def isTakenByPrevious(free: LeaseBody): IO[Boolean] =
-    def isTakenWithin(looks: Long): IO[Boolean] =
+  // The machine before this one goes first, or restarts could keep the app here.
+  private def isTakenByPreviousMachine(request: LeaseRequest): IO[Boolean] =
+    def isTakenWithin(looks: Long, free: LeaseBody): IO[Boolean] =
       (IO.sleep(LookEvery) *> (IO.realTime, s3log.lastLease(appId)).tupled).attempt.flatMap {
         case Right((now, Some(lease))) if lease != free => IO.pure(lease.isHeldAt(now.toMillis))
-        case _ if looks > 1 => isTakenWithin(looks - 1)
+        case _ if looks > 1 => isTakenWithin(looks - 1, free)
         case _ => IO.pure(false)
       }
-    line("standby: this machine had the app and stopped; the one before it may take it back") *>
-      isTakenWithin((LeaseRequest.LeaveToPreviousFor / LookEvery).toLong)
+    val leave =
+      line("standby: this machine had the app and stopped; the one before it may take it back")
+    (IO.realTime, s3log.lastLease(appId)).flatMapN {
+      case (now, Some(free)) if !free.isHeldAt(now.toMillis) =>
+        val looks = (HandoffTiming.LeaveToPreviousFor / LookEvery).toLong
+        request.isPreviousMachineUp(free).ifM(leave *> isTakenWithin(looks, free), IO.pure(false))
+      case (_, lease) => IO.pure(lease.isDefined)
+    }
 
   private def line(text: String): IO[Unit] = MarcelLog.line(appName, text)

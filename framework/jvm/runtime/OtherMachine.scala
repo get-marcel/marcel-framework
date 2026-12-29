@@ -26,16 +26,17 @@ private[marcel] final class OtherMachine(address: MachineAddress, secret: Array[
       connection.setRequestMethod("POST")
       connection.getResponseCode
     }.flatMap(status =>
-      IO.raiseUnless(status == HttpURLConnection.HTTP_ACCEPTED)(
-        IllegalStateException(s"it answered $status to $HandoffPath")
-      )
+      IO.raiseUnless(status == HttpURLConnection.HTTP_ACCEPTED)(unexpectedAnswer(status))
     )
 
-  /** `None` when the machine does not say. */
-  def handoffStatus: IO[Option[HandoffStatus]] =
+  /** `Left` has the reason why the machine does not say. */
+  def handoffStatus: IO[Either[Throwable, HandoffStatus]] =
     call(connection =>
-      Using.resource(connection.getInputStream)(body => String(body.readAllBytes, UTF_8))
-    ).attempt.map(_.toOption.flatMap(decode[HandoffStatus](_).toOption))
+      connection.getResponseCode match
+        case HttpURLConnection.HTTP_OK =>
+          Using.resource(connection.getInputStream)(body => String(body.readAllBytes, UTF_8))
+        case status => throw unexpectedAnswer(status)
+    ).flatMap(body => IO.fromEither(decode[HandoffStatus](body))).attempt
 
   /** Whether the machine answers a short call at all. */
   def isUp: IO[Boolean] =
@@ -72,7 +73,9 @@ private[marcel] object OtherMachine:
 
   private val TokenLifetime = 1.minute
 
-/** How `machine`, which waits for the app's lease, asks for the app. */
+  private def unexpectedAnswer(status: Int): IllegalStateException =
+    IllegalStateException(s"it answered $status to $HandoffPath")
+
 private[marcel] final class LeaseRequest(
     appName: Option[String],
     machine: MachineAddress,
@@ -87,7 +90,6 @@ private[marcel] final class LeaseRequest(
         )
     }
 
-  /** Whether `machine` had this `lease` last, and the one before it is up. */
   def isPreviousMachineUp(lease: LeaseBody): IO[Boolean] =
     LeaseRequest.previousMachineOf(lease, machine).existsM(OtherMachine(_, secret).isUp)
 
@@ -97,19 +99,14 @@ private[marcel] object LeaseRequest:
   /** A holder can refuse a request, or take the app back later. */
   val AskEvery: FiniteDuration = 2.seconds
 
-  /** Must outlast `WriterHandoff`'s take-back and a restart of its process. */
-  val LeaveToPreviousFor: FiniteDuration = 20.seconds
-
-  /** None for the machine that had the app just before, or two would exchange it. */
+  /** None for the machine that had the app before, or two would exchange it. */
   def holderToAsk(lease: LeaseBody, machine: MachineAddress): Option[MachineAddress] =
     lease.machine.filter(holder =>
-      holder.flyMachineId != machine.flyMachineId &&
-        !lease.previousMachine.exists(_.flyMachineId == machine.flyMachineId)
+      !holder.isSameMachine(machine) && !lease.previousMachine.exists(_.isSameMachine(machine))
     )
 
-  /** The machine that had the app before `machine`, if `machine` had `lease` last. */
+  /** The machine that had the app before `machine`, the last one in `lease`. */
   def previousMachineOf(lease: LeaseBody, machine: MachineAddress): Option[MachineAddress] =
     lease.previousMachine.filter(previous =>
-      previous.flyMachineId != machine.flyMachineId &&
-        lease.machine.exists(_.flyMachineId == machine.flyMachineId)
+      !previous.isSameMachine(machine) && lease.machine.exists(_.isSameMachine(machine))
     )

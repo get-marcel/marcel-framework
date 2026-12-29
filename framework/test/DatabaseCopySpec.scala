@@ -406,7 +406,7 @@ class DatabaseCopySpec extends CatsEffectSuite:
         assertEquals(names, Set("a", "b", "later"))
     }
 
-  test("a machine prepares, and tries again, while the lease is held and nobody here has the file"):
+  test("a machine prepares while the lease is held, once nobody here has the file open"):
     freshPath.use { path =>
       for
         (log, _) <- InMemoryS3Ops.fresh
@@ -435,24 +435,21 @@ class DatabaseCopySpec extends CatsEffectSuite:
           .surround(
             prepare.start.flatMap(waiting => IO.sleep(500.millis) *> asked.get.map(waiting -> _))
           )
-        _ <- eventually(asked.get.map(times => Option.when(times == 2)(())))
-        _ <- releaseLease(log, held)
         _ <- waiting.joinWithNever
         askedOnceClosed <- asked.get
-        heldAgain <- holdLease
         _ <- EventStore
           .open(path)
           .surround(
             prepare.start.flatMap(waiting =>
-              IO.sleep(500.millis) *> releaseLease(log, heldAgain) *> waiting.joinWithNever
+              IO.sleep(500.millis) *> releaseLease(log, held) *> waiting.joinWithNever
             )
           )
         askedAfterRelease <- asked.get
       yield
         assertEquals(askedWhileFree, 0)
         assertEquals(askedWhileOpen, 0)
-        assertEquals(askedOnceClosed, 2)
-        assertEquals(askedAfterRelease, 2)
+        assertEquals(askedOnceClosed, 1)
+        assertEquals(askedAfterRelease, 1)
     }
 
   test("two processes on one disk serve one after the other when a lease expires"):

@@ -237,7 +237,6 @@ class WriterHandoffSpec extends CatsEffectSuite:
   private def leaseOf(machine: MachineAddress): LeaseBody =
     LeaseBody(2L, "holder", Long.MaxValue, Some(machine))
 
-  /** An app that refuses writes while its writer is stopped. */
   private final class FakeWriter(
       val stopped: Ref[IO, Boolean],
       val stops: Ref[IO, Int],
@@ -256,7 +255,9 @@ class WriterHandoffSpec extends CatsEffectSuite:
       liveLease = lease.get,
       statusOf = machine =>
         (serving.get, isNextReached.get).mapN((serving, isReached) =>
-          serving.map(writer => HandoffStatus(writer == machine, isReached))
+          serving
+            .map(writer => HandoffStatus(writer == machine, isReached))
+            .toRight(IllegalStateException("no answer"))
         ),
       endProcess = _ => IO.unit
     )
@@ -273,8 +274,13 @@ class WriterHandoffSpec extends CatsEffectSuite:
           )
     )
 
-  private def withHandoff[A](
-      use: (FakeWriter, HttpApp[IO]) => IO[A]
+  private def withHandoff[A](use: (FakeWriter, HttpApp[IO]) => IO[A]): IO[A] =
+    withHandoffIn(WriterHandoff.Timing(20.millis, 20.millis))((fake, handoff) =>
+      use(fake, handoff(fake.app, logged = identity))
+    )
+
+  private def withHandoffIn[A](timing: WriterHandoff.Timing)(
+      use: (FakeWriter, WriterHandoff) => IO[A]
   ): IO[A] =
     (
       Ref.of[IO, Boolean](false),
@@ -288,12 +294,13 @@ class WriterHandoffSpec extends CatsEffectSuite:
     ).mapN(FakeWriter(_, _, _, _, _, _, _, _))
       .flatMap(fake =>
         WriterHandoff
-          .create(None, self, fake.writer, secret, WriterHandoff.Timing(20.millis, 20.millis))
-          .use(handoff => use(fake, handoff(fake.app)))
+          .create(None, self, fake.writer, secret, timing)
+          .use(use(fake, _))
       )
 
   private val write = Request[IO](Method.POST, uri"/write")
-  private val read = Request[IO](Method.GET, uri"/read")
+  private val directRead = Request[IO](Method.GET, uri"/read")
+  private val read = directRead.putHeaders(fromProxy)
 
   private def replayOf(response: Response[IO]): Option[String] =
     response.headers.get(CIString("fly-replay")).map(_.head.value)
@@ -320,6 +327,7 @@ class WriterHandoffSpec extends CatsEffectSuite:
         beforeReached <- app.run(read)
         _ <- fake.isNextReached.set(true)
         afterRead <- app.run(read).iterateUntil(replayOf(_).isDefined)
+        direct <- app.run(directRead)
         small <- app.run(chunked(1_000_000))
         large <- List(chunked(1_000_001), write.withEntity(Array.fill[Byte](1_000_001)(1)))
           .traverse(app.run)
@@ -335,6 +343,7 @@ class WriterHandoffSpec extends CatsEffectSuite:
         )
         assertEquals((beforeReached.status, replayOf(beforeReached)), (Status.Ok, None))
         assertEquals((afterRead.status, replayOf(afterRead)), (Status.Ok, Some("instance=next")))
+        assertEquals((direct.status, replayOf(direct)), (Status.Ok, None))
         assertEquals(replayOf(small), Some("instance=next"))
         assertEquals(
           (largeWhileWaiting :: large).map(answer =>
@@ -439,27 +448,122 @@ class WriterHandoffSpec extends CatsEffectSuite:
       yield assertEquals(replayOf(waited), Some("instance=next"))
     }
 
-  test("reads move after a minute when the next machine never says that the proxy reaches it"):
-    TestControl.executeEmbed(withHandoff { (fake, app) =>
+  test("reads stay with the next machine while it serves the app"):
+    TestControl.executeEmbed(withHandoffIn(WriterHandoff.Timing()) { (fake, handoff) =>
+      val app = handoff(fake.app, logged = identity)
+      for
+        _ <- fake.serving.set(Some(nextMachine)) *> fake.isNextReached.set(true)
+        _ <- app.run(handoffRequest(supervisorToken))
+        _ <- (IO.sleep(1.milli) *> app.run(read)).iterateUntil(replayOf(_).isDefined)
+        later <- (IO.sleep(10.millis) *> app.run(read)).replicateA(500)
+      yield assertEquals(later.map(replayOf).distinct, List(Some("instance=next")))
+    })
+
+  test("until the proxy reaches the next machine, reads stay here and screens leave each minute"):
+    TestControl.executeEmbed(withHandoffIn(WriterHandoff.Timing()) { (fake, handoff) =>
+      val app = handoff(fake.app, logged = identity)
       for
         _ <- fake.serving.set(Some(nextMachine))
         _ <- app.run(handoffRequest(supervisorToken))
         _ <- (IO.sleep(1.milli) *> app.run(write)).iterateUntil(replayOf(_).isDefined)
-        _ <- IO.sleep(55.seconds)
-        before <- app.run(read)
-        _ <- IO.sleep(10.seconds)
-        after <- app.run(read)
-      yield assertEquals(List(before, after).map(replayOf), List(None, Some("instance=next")))
+        first <- handoff.shouldScreensReconnect.waitUntil(identity).timed.map(_._1)
+        _ <- handoff.shouldScreensReconnect.waitUntil(!_)
+        second <- handoff.shouldScreensReconnect.waitUntil(identity).timed.map(_._1)
+        duringSecond <- app.run(read)
+      yield
+        assertEquals(List(first, second).map(_.toUnit(SECONDS).round), List(60L, 60L))
+        assertEquals((duringSecond.status, replayOf(duringSecond)), (Status.Ok, None))
     })
+
+  test("reads come back here when a machine without an address takes the lease"):
+    withHandoff { (fake, app) =>
+      for
+        _ <- fake.serving.set(Some(nextMachine)) *> fake.isNextReached.set(true)
+        _ <- app.run(handoffRequest(supervisorToken))
+        _ <- app.run(read).iterateUntil(replayOf(_).isDefined)
+        _ <- fake.lease.set(Some(leaseOf(nextMachine).copy(machine = None)))
+        here <- app.run(read).iterateUntil(replayOf(_).isEmpty)
+      yield assertEquals(here.status, Status.Ok)
+    }
+
+  test("the bodies of waiting writes take 32 MB at most, and make room again"):
+    TestControl.executeEmbed(withHandoff { (fake, app) =>
+      for
+        _ <- app.run(handoffRequest(supervisorToken))
+        _ <- (IO.sleep(1.milli) *> fake.stopped.get).iterateUntil(identity)
+        waiting <- app.run(chunked(1)).start.replicateA(32)
+        _ <- IO.sleep(1.second)
+        (waited, refused) <- app.run(chunked(1)).timed
+        small <- app.run(write).start
+        _ <- IO.sleep(1.second) *> fake.serving.set(Some(nextMachine))
+        answers <- (small :: waiting).traverse(_.joinWithNever)
+        after <- app.run(chunked(1))
+      yield
+        assertEquals(waited, Duration.Zero)
+        assertEquals((refused.status, replayOf(refused)), (Status.ServiceUnavailable, None))
+        assertEquals((after :: answers).map(replayOf).distinct, List(Some("instance=next")))
+    })
+
+  test("the calls between machines are not in the request log"):
+    withHandoffIn(WriterHandoff.Timing()) { (fake, handoff) =>
+      for
+        lines <- Ref.of[IO, List[String]](Nil)
+        app = handoff(
+          fake.app,
+          HttpRequestLogging(HttpRequestLogging.ServerName.App, line => lines.update(line :: _))
+        )
+        status <- app.run(handoffRequest(supervisorToken).withMethod(Method.GET))
+        afterStatus <- lines.get
+        _ <- app.run(read)
+        afterRead <- lines.get
+      yield
+        assertEquals((status.status, afterStatus), (Status.Ok, Nil))
+        assertEquals(afterRead.size, 2)
+    }
+
+  test("a process that does not end soon after the signal is halted"):
+    TestControl.executeEmbed(
+      for
+        signal <- Deferred[IO, Throwable]
+        halted <- Deferred[IO, Unit]
+        reason = IllegalStateException("the log moved on")
+        _ <- WriterHandoff.endProcess(Some(signal), halted.complete(()).void)(reason)
+        signalled <- signal.tryGet
+        (waited, _) <- halted.get.timed
+      yield
+        assertEquals(signalled, Some(reason))
+        assertEquals(waited, 5.seconds)
+    )
+
+  test("a machine that does not say its state has a reason"):
+    withHandoff { (_, app) =>
+      for
+        port <- freePort
+        address = machineAt("old", port)
+        answers <- MarcelServer
+          .httpServer(host"127.0.0.1", port)
+          .withHttpApp(app)
+          .build
+          .surround(
+            List(secret, Array.fill[Byte](32)(8)).traverse(OtherMachine(address, _).handoffStatus)
+          )
+      yield assertEquals(
+        answers.map(_.leftMap(_.getMessage)),
+        List(
+          Right(HandoffStatus(isWriter = true, hasProxyRequests = false)),
+          Left("it answered 401 to /__marcel/admin/handoff")
+        )
+      )
+    }
 
   test("a machine says that it writes the app, and whether the Fly proxy reached it"):
     withHandoff { (_, app) =>
       def status(token: String): IO[String] =
         app.run(handoffRequest(token).withMethod(Method.GET)).flatMap(_.as[String])
       for
-        _ <- app.run(read)
+        _ <- app.run(directRead)
         before <- status(supervisorToken)
-        _ <- app.run(read.putHeaders(fromProxy))
+        _ <- app.run(read)
         after <- status(supervisorToken)
       yield
         assertEquals(before, """{"isWriter":true,"hasProxyRequests":false}""")
@@ -557,7 +661,6 @@ class WriterHandoffSpec extends CatsEffectSuite:
       authConfig = AuthConfig(secret)
     )
 
-  /** The machine that has the app. Each request to `app` writes a member. */
   private final class Holder(
       val runtime: Runtime[IO, Unit, Unit, Unit],
       val app: HttpApp[IO],
@@ -586,7 +689,7 @@ class WriterHandoffSpec extends CatsEffectSuite:
           quiesce = runtime.quiesce,
           takeBack = runtime.takeBack,
           liveLease = runtime.liveLease,
-          statusOf = _ => isNextServing.map(isWriter => Some(HandoffStatus(isWriter, isWriter))),
+          statusOf = _ => isNextServing.map(isWriter => Right(HandoffStatus(isWriter, isWriter))),
           endProcess = ended.complete(_).void
         ),
         secret,
@@ -597,7 +700,7 @@ class WriterHandoffSpec extends CatsEffectSuite:
           .flatMap(name => runtime.append(member(name)).as(Response[IO](Status.Ok)))
           .recover { case WriteRefusal(refusal) => refusal }
       )
-    yield Holder(runtime, handoff(app), ended.get)
+    yield Holder(runtime, handoff(app, logged = identity), ended.get)
 
   /** The next machine, which `die` cuts off from S3 as a crash does. */
   private def nextRuntime(

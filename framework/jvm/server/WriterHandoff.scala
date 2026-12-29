@@ -2,12 +2,12 @@ package marcel.server
 
 import marcel.auth.{AuthMiddleware, JwtCodec}
 import marcel.contracts.{AppServedContract, HandoffStatus, SupervisorControlContract}
-import marcel.runtime.{MarcelLog, WriterResumption}
+import marcel.runtime.{HandoffTiming, MarcelLog, WriterResumption}
 import marcel.runtime.store.{LeaseBody, MachineAddress}
 import marcel.write.InteractiveWrite
 
-import cats.effect.std.Supervisor
-import cats.effect.{IO, Ref, Resource}
+import cats.effect.std.{Semaphore, Supervisor}
+import cats.effect.{Deferred, IO, Ref, Resource}
 import cats.syntax.all.*
 import fs2.concurrent.{Signal, SignallingRef}
 import fs2.{Chunk, Stream}
@@ -17,7 +17,7 @@ import org.typelevel.ci.CIString
 
 import scala.concurrent.duration.*
 
-/** Hands the app over to its next machine without refusing a request. */
+/** Hands the app over to its next machine; writes wait meanwhile. */
 private[marcel] final class WriterHandoff private (
     appName: Option[String],
     self: MachineAddress,
@@ -26,21 +26,26 @@ private[marcel] final class WriterHandoff private (
     timing: WriterHandoff.Timing,
     state: SignallingRef[IO, WriterHandoff.State],
     hasProxyRequests: Ref[IO, Boolean],
+    lastStatusFailure: Ref[IO, Option[String]],
+    roomForBodies: Semaphore[IO],
     supervisor: Supervisor[IO]
 ):
   import WriterHandoff.*
 
-  /** True while this machine does not serve reads, so that open connections move. */
-  def isHandedOver: Signal[IO, Boolean] = state.map {
+  /** True while open screens must connect again, through the Fly proxy. */
+  def shouldScreensReconnect: Signal[IO, Boolean] = state.map {
     case _: State.AllMoved | State.Ending => true
-    case State.Here | State.Asked | State.HandingOver | _: State.WritesMoved => false
+    case State.WritesMoved(_, _, areScreensLeaving) => areScreensLeaving
+    case State.Here | State.Asked | State.HandingOver => false
   }
 
-  def apply(app: HttpApp[IO]): HttpApp[IO] =
+  /** `logged` logs the requests, except the frequent ones between machines. */
+  def apply(app: HttpApp[IO], logged: HttpApp[IO] => HttpApp[IO]): HttpApp[IO] =
+    val answered = logged(HttpApp(answer(app, _)))
     ConnectionReuse(
       HttpApp(request =>
-        IO.whenA(request.headers.get(ProxyHeader).isDefined)(hasProxyRequests.set(true)) *>
-          handoffRoutes(request).getOrElseF(answer(app, request))
+        IO.whenA(isFromProxy(request))(hasProxyRequests.set(true)) *>
+          handoffRoutes(request).getOrElseF(answered(request))
       )
     )
 
@@ -59,21 +64,33 @@ private[marcel] final class WriterHandoff private (
         }
       state.get.flatMap {
         case State.Asked if !isRead(request) =>
-          KeptBody.of(request).flatMap(kept => run(kept.request, kept.repeatable))
+          hasRoomFor(request).use {
+            case true => KeptBody.of(request).flatMap(kept => run(kept.request, kept.repeatable))
+            case false => run(request, IO.pure(None))
+          }
         case State.HandingOver | _: State.WritesMoved if !isRead(request) =>
-          whole(request).flatMap {
-            case None => IO.pure(WriteRefusal.reloading)
-            case Some(again) =>
-              state.get.flatMap {
-                case Moved(next) => IO.pure(replayTo(next, request))
-                case _ => run(again, IO.pure(Some(again)))
+          hasRoomFor(request).use {
+            case false => IO.pure(WriteRefusal.reloading)
+            case true =>
+              whole(request).flatMap {
+                case None => IO.pure(WriteRefusal.reloading)
+                case Some(again) =>
+                  state.get.flatMap {
+                    case Moved(next) => IO.pure(replayTo(next, request))
+                    case _ => run(again, IO.pure(Some(again)))
+                  }
               }
           }
-        case State.AllMoved(next) =>
+        case State.AllMoved(next) if !isRead(request) || isFromProxy(request) =>
           whole(request).map(_.fold(WriteRefusal.reloading)(_ => replayTo(next, request)))
         case _ => run(request, IO.pure(Option.when(isRead(request))(request)))
       }
     }
+
+  private def hasRoomFor(request: Request[IO]): Resource[IO, Boolean] =
+    val most = MaxReplayedBytes + 1L
+    val bytes = if request.isChunked then most else request.contentLength.fold(0L)(_.min(most))
+    Resource.make(roomForBodies.tryAcquireN(bytes))(IO.whenA(_)(roomForBodies.releaseN(bytes)))
 
   private def stateAfterHandover(until: FiniteDuration): IO[State] =
     IO.monotonic.flatMap(now =>
@@ -142,17 +159,16 @@ private[marcel] final class WriterHandoff private (
     writer.liveLease.attempt.flatMap {
       case Left(error) =>
         line(s"handoff: could not read the lease: $error") *> lookAgain *> followLease()
-      case Right(None) if freeLooks < MaxFreeLooks =>
+      case Right(None) if freeLooks < HandoffTiming.MaxFreeLooks =>
         serveReadsAgain *> lookAgain *> followLease(freeLooks + 1)
       case Right(None) => takeBack
       case Right(Some(lease)) =>
         lease.machine match
-          case Some(holder) if holder == self => takeBack
+          case Some(holder) if holder.isSameMachine(self) => takeBack
           case Some(holder) => moveTo(holder) *> followLease()
-          case None => lookAgain *> followLease()
+          case None => serveReadsAgain *> lookAgain *> followLease()
     }
 
-  /** Returns when it is time to look at the lease. */
   private def moveTo(next: MachineAddress): IO[Unit] =
     def pollUntil(end: FiniteDuration): IO[Unit] =
       moveFurther(next) *> IO.sleep(PollEvery) *>
@@ -163,21 +179,43 @@ private[marcel] final class WriterHandoff private (
     }
 
   private def moveFurther(next: MachineAddress): IO[Unit] =
-    (writer.statusOf(next), state.get, IO.monotonic).flatMapN {
-      case (Some(HandoffStatus(true, isReached)), State.WritesMoved(`next`, since), now) =>
-        IO.whenA(isReached || now - since >= timing.maxReadsHere)(
-          state.set(State.AllMoved(next)) *>
-            line(s"handoff: machine ${next.flyMachineId.value} answers every request")
-        )
+    val id = next.flyMachineId.value
+    (statusOf(next), state.get, IO.monotonic).flatMapN {
+      case (Some(HandoffStatus(true, true)), State.WritesMoved(`next`, _, _), _) =>
+        state.set(State.AllMoved(next)) *> line(s"handoff: machine $id answers every request")
+      case (Some(HandoffStatus(true, false)), State.WritesMoved(`next`, since, isLeaving), now) =>
+        if isLeaving then state.set(State.WritesMoved(next, since = now))
+        else
+          IO.whenA(now - since >= timing.maxScreensHere)(
+            state.set(State.WritesMoved(next, since, areScreensLeaving = true)) *>
+              line(s"handoff: the proxy has not reached machine $id; open screens connect again")
+          )
       case (Some(HandoffStatus(true, _)), State.HandingOver, now) =>
         state.set(State.WritesMoved(next, since = now)) *>
-          line(s"handoff: machine ${next.flyMachineId.value} writes the app")
-      case (_, State.WritesMoved(`next`, _), _) => comeBackIfGone(next)
+          line(s"handoff: machine $id writes the app")
+      case (_, Moved(`next`), _) => comeBackIfGone(next)
       case _ => serveReadsAgain
     }
 
+  private def statusOf(next: MachineAddress): IO[Option[HandoffStatus]] =
+    writer
+      .statusOf(next)
+      .flatTap { status =>
+        val failure = status.left.toOption.map(_.toString)
+        lastStatusFailure
+          .getAndSet(failure)
+          .flatMap(last =>
+            failure
+              .filterNot(last.contains)
+              .traverse_(reason =>
+                line(s"handoff: machine ${next.flyMachineId.value} does not say its state: $reason")
+              )
+          )
+      }
+      .map(_.toOption)
+
   private def comeBackIfGone(next: MachineAddress): IO[Unit] =
-    val isGone = writer.statusOf(next).map(!_.exists(_.isWriter))
+    val isGone = statusOf(next).map(!_.exists(_.isWriter))
     val isStillGone = IO.sleep(timing.leaseLookEvery) *> isGone
     isGone.ifM(isStillGone, IO.pure(false)).ifM(serveReadsAgain, IO.unit)
 
@@ -214,45 +252,43 @@ private[marcel] object WriterHandoff:
     /** The next machine is ready; this one writes until its jobs finish. */
     case Asked
 
-    /** Nobody serves writes. */
     case HandingOver
 
     /** `next` writes, and reads stay here until the Fly proxy reaches it. */
-    case WritesMoved(next: MachineAddress, since: FiniteDuration)
+    case WritesMoved(
+        next: MachineAddress,
+        since: FiniteDuration,
+        areScreensLeaving: Boolean = false
+    )
     case AllMoved(next: MachineAddress)
 
     /** Only a new boot can write the app again. */
     case Ending
 
-  /** The machine that writes the app instead of this one. */
   private object Moved:
     def unapply(state: State): Option[MachineAddress] = state match
-      case State.WritesMoved(next, _) => Some(next)
+      case State.WritesMoved(next, _, _) => Some(next)
       case State.AllMoved(next) => Some(next)
       case State.Here | State.Asked | State.HandingOver | State.Ending => None
 
-  /** What the handoff does with this machine's runtime, and asks of the next machine. */
   final case class Writer(
       isWriter: IO[Boolean],
       pauseJobs: FiniteDuration => Resource[IO, Boolean],
       quiesce: IO[Unit],
       takeBack: IO[WriterResumption],
       liveLease: IO[Option[LeaseBody]],
-      statusOf: MachineAddress => IO[Option[HandoffStatus]],
+      statusOf: MachineAddress => IO[Either[Throwable, HandoffStatus]],
       endProcess: Throwable => IO[Unit]
   )
 
   final case class Timing(
-      leaseLookEvery: FiniteDuration = 1.second,
+      leaseLookEvery: FiniteDuration = HandoffTiming.LeaseLookEvery,
       // A command can wait for the effect of a job that is held.
       maxJobWait: FiniteDuration = 20.seconds,
-      maxReadsHere: FiniteDuration = 1.minute
+      maxScreensHere: FiniteDuration = 1.minute
   )
 
   private val PollEvery = 100.millis
-
-  // The next machine needs a moment to see that the lease is free.
-  private val MaxFreeLooks = 5
 
   // The refusal must reach the browser while it still sends the write again.
   private val MaxHold = InteractiveWrite.Deadline - 5.seconds
@@ -260,11 +296,16 @@ private[marcel] object WriterHandoff:
   // The Fly proxy does not send a larger request again.
   private val MaxReplayedBytes = 1_000_000
 
+  private val MaxHeldBytes = 32L * (MaxReplayedBytes + 1L)
+
   // Fly's health checks and the app's machines do not send it.
   private val ProxyHeader = CIString("Fly-Forwarded-Port")
 
   private def isRead(request: Request[IO]): Boolean =
     request.method == Method.GET || request.method == Method.HEAD
+
+  private def isFromProxy(request: Request[IO]): Boolean =
+    request.headers.get(ProxyHeader).isDefined
 
   private def isKnownToFit(request: Request[IO]): Boolean =
     !request.isChunked &&
@@ -278,12 +319,14 @@ private[marcel] object WriterHandoff:
 
   private def replayTo(next: MachineAddress, request: Request[IO]): Response[IO] =
     // A caller that does not pass the proxy must not take it for a done write.
-    val answer = if isRead(request) then Response[IO](Status.Ok) else WriteRefusal.reloading
+    val answer =
+      if isRead(request) && isFromProxy(request) then Response[IO](Status.Ok)
+      else WriteRefusal.reloading
     answer.putHeaders(
       Header.Raw(CIString("fly-replay"), s"instance=${next.flyMachineId.value}")
     )
 
-  /** `repeatable` is the `request` again, once its body was read and if it fits. */
+  /** `repeatable` has the body again, once it was read and if it fits. */
   private final case class KeptBody(request: Request[IO], repeatable: IO[Option[Request[IO]]])
 
   private object KeptBody:
@@ -304,6 +347,14 @@ private[marcel] object WriterHandoff:
         )
       }
 
+  /** Completes `fatalSignal`, and runs `halt` if the process outlives it. */
+  def endProcess(fatalSignal: Option[Deferred[IO, Throwable]], halt: IO[Unit])(
+      cause: Throwable
+  ): IO[Unit] =
+    // A detached fiber, since the end of the process cancels the others.
+    (IO.sleep(HandoffTiming.MaxProcessEnd) *> halt).start *>
+      fatalSignal.traverse_(_.complete(cause))
+
   def create(
       appName: Option[String],
       self: MachineAddress,
@@ -315,6 +366,8 @@ private[marcel] object WriterHandoff:
       supervisor <- Supervisor[IO](await = false)
       state <- Resource.eval(SignallingRef.of[IO, State](State.Here))
       hasProxyRequests <- Resource.eval(Ref.of[IO, Boolean](false))
+      lastStatusFailure <- Resource.eval(Ref.of[IO, Option[String]](None))
+      roomForBodies <- Resource.eval(Semaphore[IO](MaxHeldBytes))
     yield WriterHandoff(
       appName,
       self,
@@ -323,5 +376,7 @@ private[marcel] object WriterHandoff:
       timing,
       state,
       hasProxyRequests,
+      lastStatusFailure,
+      roomForBodies,
       supervisor
     )

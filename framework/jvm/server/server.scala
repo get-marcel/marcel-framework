@@ -844,7 +844,7 @@ object MarcelServer:
       publicSite: Option[PublicSite] = None,
       serverPages: Option[ServerPages] = None,
       staticPages: StaticPages = StaticPages.none,
-      isHandedOver: Signal[IO, Boolean] = Signal.constant(false)
+      shouldScreensReconnect: Signal[IO, Boolean] = Signal.constant(false)
   ): HttpRoutes[IO] =
     val dependencies = RouteDependencies(
       runtime,
@@ -865,7 +865,7 @@ object MarcelServer:
       serverPages,
       staticPages,
       WebhookGetHandshake(runtime),
-      isHandedOver
+      shouldScreensReconnect
     )
     contractRoutes(dependencies) <+>
       staticPageRoutes(dependencies) <+>
@@ -901,7 +901,7 @@ object MarcelServer:
       serverPages: Option[ServerPages],
       staticPages: StaticPages,
       handshakeWebhook: WebhookGetHandshake,
-      isHandedOver: Signal[IO, Boolean]
+      shouldScreensReconnect: Signal[IO, Boolean]
   ):
     val authorizedProjection =
       new AuthorizedProjection(readPolicy, appDefs, runtime.runLiveQuery, runtime.migrations)
@@ -1983,7 +1983,7 @@ object MarcelServer:
                 .merge(keepAlive)
                 .merge(Stream.fromQueueUnterminated(outCtl))
                 .interruptWhen(interrupt.get.attempt)
-                .interruptWhen(isHandedOver)
+                .interruptWhen(shouldScreensReconnect)
                 .concurrently(watchdog)
                 .onFinalize(onClose)
             receive =
@@ -2902,7 +2902,8 @@ object MarcelServer:
     IO.blocking(MediaType.forExtension("js")).void
 
   /** Serves an app; under [[Promotion.AtBoot]] it listens only once its boot state is canonical.
-    * `viewsJar` replaces the views packaged with the app.
+    * `viewsJar` replaces the views packaged with the app. `haltProcess` runs when an app that must
+    * boot again does not end soon after its `fatalWriteSignal`.
     */
   def run[AuthContext, CPorts, EPorts](
       opts: RuntimeOptions[AuthContext, CPorts, EPorts],
@@ -2912,7 +2913,8 @@ object MarcelServer:
       httpSecurity: HttpSecurityEnv = HttpSecurityEnv.fromProcessEnv,
       indexRequirement: IndexRequirement,
       promotion: Promotion,
-      viewsJar: Option[JPath]
+      viewsJar: Option[JPath],
+      haltProcess: IO[Unit] = IO.unit
   ): Resource[IO, org.http4s.server.Server] =
     for
       _ <- Resource.eval(
@@ -3066,62 +3068,61 @@ object MarcelServer:
             takeBack = runtime.takeBack,
             liveLease = runtime.liveLease,
             statusOf = OtherMachine(_, opts.authConfig.secret).handoffStatus,
-            endProcess = cause => opts.fatalWriteSignal.traverse_(_.complete(cause))
+            endProcess = WriterHandoff.endProcess(opts.fatalWriteSignal, haltProcess)
           ),
           opts.authConfig.secret
         )
       )
       server <- httpServer(host, port)
         .withHttpWebSocketApp(ws =>
-          HttpRequestLogging(
+          val logged: HttpApp[IO] => HttpApp[IO] = HttpRequestLogging(
             HttpRequestLogging.ServerName.App,
             message => MarcelLog.line(None, message)
-          )(
+          )
+          handoff.fold(logged)(handoff => handoff(_, logged))(
             // Reject cross-origin writes before parsing credentials.
-            handoff.fold(identity[HttpApp[IO]])(_.apply)(
-              secureApp(
-                security = httpSecurity,
-                inner = OriginGuard(httpSecurity.allowedOrigins, runtime.name)(
-                  AuthMiddleware(opts.authConfig, runtime.currentDb)(
-                    marcel.auth.AuthRoutes.routes(
+            secureApp(
+              security = httpSecurity,
+              inner = OriginGuard(httpSecurity.allowedOrigins, runtime.name)(
+                AuthMiddleware(opts.authConfig, runtime.currentDb)(
+                  marcel.auth.AuthRoutes.routes(
+                    runtime,
+                    opts.authConfig,
+                    webDir,
+                    opts.readPolicy,
+                    opts.authContextEncoder,
+                    opts.scopeRegistry,
+                    opts.hasAuthenticatedCommands,
+                    opts.firstAdminScopes,
+                    failureBudget,
+                    httpSecurity.trustedProxyHops,
+                    passwordResets,
+                    invitationAcceptance,
+                    signedInAccess,
+                    managedPeople,
+                    i18nCatalogs,
+                    staticPages.signedInPath
+                  ) <+>
+                    routes(
                       runtime,
-                      opts.authConfig,
-                      webDir,
+                      schema,
                       opts.readPolicy,
                       opts.authContextEncoder,
+                      visibilityDefs,
+                      opts.access,
                       opts.scopeRegistry,
-                      opts.hasAuthenticatedCommands,
-                      opts.firstAdminScopes,
-                      failureBudget,
-                      httpSecurity.trustedProxyHops,
-                      passwordResets,
-                      invitationAcceptance,
-                      signedInAccess,
-                      managedPeople,
+                      opts.adminJobsEnabled,
+                      webDir,
+                      ws,
+                      opts.presenceTimeout,
+                      Some(presenceChannel),
                       i18nCatalogs,
-                      staticPages.signedInPath
-                    ) <+>
-                      routes(
-                        runtime,
-                        schema,
-                        opts.readPolicy,
-                        opts.authContextEncoder,
-                        visibilityDefs,
-                        opts.access,
-                        opts.scopeRegistry,
-                        opts.adminJobsEnabled,
-                        webDir,
-                        ws,
-                        opts.presenceTimeout,
-                        Some(presenceChannel),
-                        i18nCatalogs,
-                        servedIndex,
-                        publicSite,
-                        serverPages,
-                        staticPages,
-                        handoff.fold(Signal.constant[IO, Boolean](false))(_.isHandedOver)
-                      )
-                  )
+                      servedIndex,
+                      publicSite,
+                      serverPages,
+                      staticPages,
+                      handoff.fold(Signal.constant[IO, Boolean](false))(_.shouldScreensReconnect)
+                    )
                 )
               )
             )

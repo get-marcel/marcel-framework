@@ -467,7 +467,7 @@ final class S3EventLog private (
           if prev.isHeldAt(nowMs) then IO.pure(Right(AcquireOutcome.Held(prev)))
           else
             val previousMachine = prev.machine
-              .filterNot(holder => machine.exists(_.flyMachineId == holder.flyMachineId))
+              .filterNot(holder => machine.exists(_.isSameMachine(holder)))
               .orElse(prev.previousMachine)
             val next =
               LeaseBody(prev.epoch + 1, holder, nowMs + ttlMs, machine, previousMachine)
@@ -477,11 +477,9 @@ final class S3EventLog private (
         }
     }
 
-  /** The app's lease, while a process holds it. */
   private[marcel] def liveLease(uuid: String, nowMs: Long): IO[Option[LeaseBody]] =
     lastLease(uuid).map(_.filter(_.isHeldAt(nowMs)))
 
-  /** The app's lease, also once it is free. */
   private[marcel] def lastLease(uuid: String): IO[Option[LeaseBody]] =
     val key = leaseKey(uuid)
     calls.control

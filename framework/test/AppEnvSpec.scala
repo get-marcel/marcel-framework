@@ -74,6 +74,10 @@ class AppEnvSpec extends FunSuite:
       handoff(withS3 :: onFly.head :: atBoot*),
       Left("FLY_MACHINE_ID and FLY_PRIVATE_IP must be set together, as Fly does")
     )
+    assertEquals(
+      handoff(withS3 :: onFly.head :: ("FLY_PRIVATE_IP" -> "10.0.0.1") :: atBoot*),
+      Left("FLY_PRIVATE_IP is not an IPv6 address: '10.0.0.1'")
+    )
 
   test("a machine that others cannot reach over IPv6 boots without the handoff"):
     def isOnWith(host: String): Boolean =
