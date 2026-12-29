@@ -11,9 +11,6 @@ trait CloudTerminal:
   def deviceName: String
   def showLogin(login: DeviceLogin, address: CloudAddress): Unit
   def showStep(text: String): Unit
-
-  /** The only time that the password is shown, before anyone knows whether it will be used. */
-  def showAdministrator(email: String, password: AdministratorPassword): Unit
   def pause(duration: FiniteDuration): Unit
 
   /** A clock that never goes back, for limits on waits. */
@@ -36,15 +33,6 @@ object SystemCloudTerminal extends CloudTerminal:
       openBrowser(login.verificationUriComplete)
 
   def showStep(text: String): Unit = System.err.println(s"[deploy] $text")
-
-  def showAdministrator(email: String, password: AdministratorPassword): Unit =
-    System.err.println(
-      s"""If this deploy creates the app's first administrator, it is $email, with this password:
-         |
-         |    ${password.value}
-         |
-         |It is shown only now. Keep it until a deploy succeeds and says whether it is in use.""".stripMargin
-    )
 
   def pause(duration: FiniteDuration): Unit = Thread.sleep(duration.toMillis)
 

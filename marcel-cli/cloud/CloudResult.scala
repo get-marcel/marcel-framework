@@ -20,11 +20,10 @@ enum CloudResult:
   case TokenRevoked(id: CloudTokenId)
   case AppPrepared(app: CloudAppSlug)
 
-  /** `wasPasswordShown` says that the person saw a password whose use was not yet known. */
   case AppPublished(
       url: String,
-      administrator: Option[AdministratorOutcome],
-      wasPasswordShown: Boolean
+      account: CloudAccount,
+      administrator: Option[AdministratorOutcome]
   )
 
   /** The text for standard output. A new token is alone there, so that a script can read it. */
@@ -65,20 +64,30 @@ enum CloudResult:
     case SignedOut(Revocation.Confirmed) | Identity(_, _) | Tokens(_, _) | TokenRevoked(_) |
         AppPrepared(_) =>
       Nil
-    case AppPublished(_, Some(AdministratorOutcome.Created), _) =>
-      List("Your account is the app's first administrator, with the password shown above.")
-    case AppPublished(_, Some(AdministratorOutcome.CreatedWithoutPassword), _) =>
+    case AppPublished(_, account, Some(AdministratorOutcome.AwaitingPassword(Some(link)))) =>
       List(
-        "Your account is the app's first administrator. The app has no email sign-in, so the " +
-          "password shown above opens nothing."
+        s"""Create your administrator account, ${account.email}, by choosing its password:
+           |
+           |    ${link.value}
+           |
+           |The link works once, for an hour. If it expires, deploy again to get another.""".stripMargin
       )
-    case AppPublished(_, None, wasPasswordShown) =>
-      Option
-        .when(wasPasswordShown)(
-          "This deploy created no administrator, so the password shown above opens nothing. " +
-            "One that an earlier deploy showed may still work."
-        )
-        .toList
+    case AppPublished(_, account, Some(AdministratorOutcome.AwaitingPassword(None))) =>
+      List(
+        s"The app's administrator, ${account.email}, has no password yet. Deploy again to get a " +
+          "link to choose one."
+      )
+    case AppPublished(_, account, Some(AdministratorOutcome.Created)) =>
+      List(
+        s"Your account is the app's first administrator. Sign in to the app as ${account.email}."
+      )
+    case AppPublished(_, account, Some(AdministratorOutcome.Refused)) =>
+      List(
+        s"The app is running, but it refused to make your account, ${account.email}, its " +
+          "administrator. That can happen when the email is already registered in the app, or " +
+          "when the app offers no sign-in method that this account can use."
+      )
+    case AppPublished(_, _, None) => Nil
 
 object CloudResult:
   private val Minute = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm 'UTC'")

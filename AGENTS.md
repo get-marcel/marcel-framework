@@ -11,6 +11,9 @@ The framework's central design choice is a constrained, typed vocabulary that
 prevents categories of app bugs. Optimize apps for correctness, ease of
 change, and ease of explanation.
 
+`framework/BEST-PRACTICES.md` lists those practices and what enforces each one
+today. Update it in the change that adds or removes an enforcement.
+
 This file owns repository-wide rules. Before changing a subsystem, read its
 nearest `AGENTS.md`: `framework/AGENTS.md` or `marcel-cli/AGENTS.md`.
 `framework/APP-CODER-AGENTS.md` is for the Coder, not for this repository.

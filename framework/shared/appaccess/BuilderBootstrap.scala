@@ -21,4 +21,7 @@ object BuilderBootstrap extends MarcelEntityCompanion[BuilderBootstrap]:
   def hasCompleted(using db: TypedDb[?]): Boolean =
     db.view[BuilderBootstrap].count > 0
 
+  def builderEmail(using db: TypedDb[?]): Option[Email] =
+    db.view[BuilderBootstrap].all.headOption.map(_.builderEmail)
+
 case class NewBuilderBootstrap(builderEmail: Email) derives MarcelCodec

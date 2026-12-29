@@ -714,11 +714,15 @@ class PromotionSpec extends CatsEffectSuite:
         )
     yield (answer.statusCode, parse(answer.body).flatMap(_.hcursor.get[String]("error")))
 
-  test("a sign-up and the bootstrap, too, answer AWAITING_PROMOTION until the promotion"):
+  test("account writes, too, answer AWAITING_PROMOTION until the promotion"):
     for
       signUp <- accountWriteBeforePromotion("register", allowPublicRegistration = true)
       bootstrap <- accountWriteBeforePromotion("bootstrap", allowPublicRegistration = false)
-    yield assertEquals(List(signUp, bootstrap), List.fill(2)((503, Right("AWAITING_PROMOTION"))))
+      link <- accountWriteBeforePromotion("administrator-link", allowPublicRegistration = false)
+    yield assertEquals(
+      List(signUp, bootstrap, link),
+      List.fill(3)((503, Right("AWAITING_PROMOTION")))
+    )
 
   private def postAddMember(portNumber: Int): IO[Int] =
     val body = CommandRequest(

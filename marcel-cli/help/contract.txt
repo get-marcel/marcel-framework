@@ -1,0 +1,8 @@
+Check the app's contract and the workspace files related to it.
+
+Usage: marcel contract validate [--json] [--workspace PATH]
+
+  --json             Print the report as JSON
+  --workspace PATH   The app's folder (default: the current one)
+
+It never compiles.

@@ -13,7 +13,7 @@ import marcel.contracts.{
   MarcelCodecSchemas,
   WireNames
 }
-import marcel.contracts.ProductSchemas.{field, product}
+import marcel.contracts.ProductSchemas.{field, nullableField, product}
 import sttp.model.StatusCode
 import sttp.model.headers.CookieValueWithMeta
 import sttp.tapir.*
@@ -142,6 +142,70 @@ final case class BootstrapStatusResponse(
 ) derives MarcelCodec,
       Schema
 
+final case class AdministratorLinkRequest(token: String, email: Email) derives MarcelCodec, Schema
+
+enum AdministratorLinkResponse:
+  /** The app has no sign-in, or its administrator can already enter or left the app. */
+  case NotNeeded
+
+  /** This call made the person an administrator, and they can already enter. */
+  case Added
+  case AwaitingPassword(link: String)
+
+object AdministratorLinkResponse:
+
+  private enum Administrator:
+    case NotNeeded, Added, AwaitingPassword
+
+  private object Administrator extends WireNames[Administrator]:
+    protected def wireValues: List[Administrator] = values.toList
+    def wireName(administrator: Administrator): String = administrator match
+      case NotNeeded => "not_needed"
+      case Added => "added"
+      case AwaitingPassword => "awaiting_password"
+
+  private final case class Fields(administrator: Administrator, link: Option[String])
+      derives MarcelCodec
+
+  private def toFields(response: AdministratorLinkResponse): Fields = response match
+    case NotNeeded => Fields(Administrator.NotNeeded, None)
+    case Added => Fields(Administrator.Added, None)
+    case AwaitingPassword(link) => Fields(Administrator.AwaitingPassword, Some(link))
+
+  given Codec[AdministratorLinkResponse] = Codec.from(
+    Decoder[Fields].emap {
+      case Fields(Administrator.NotNeeded, None) => Right(NotNeeded)
+      case Fields(Administrator.Added, None) => Right(Added)
+      case Fields(Administrator.AwaitingPassword, Some(link)) => Right(AwaitingPassword(link))
+      case Fields(administrator, link) =>
+        val linkText = if link.isDefined then "a link" else "no link"
+        Left(s"${Administrator.wireName(administrator)} with $linkText")
+    },
+    Encoder[Fields].contramap(toFields)
+  )
+
+  given Schema[AdministratorLinkResponse] =
+    product[AdministratorLinkResponse](
+      "marcel.auth.AdministratorLinkResponse",
+      field(
+        "administrator",
+        summon[Schema[Administrator]].description(
+          "not_needed when the app has no sign-in, or its administrator can already enter or " +
+            "left the app; added when this call made the person an administrator who can already " +
+            "enter; awaiting_password when they enter after choosing a password at the link."
+        ),
+        toFields(_).administrator
+      ),
+      nullableField(
+        "link",
+        Schema.schemaForString.description(
+          "Where the administrator chooses their password: it works once, for an hour. " +
+            "Null unless administrator is awaiting_password."
+        ),
+        toFields(_).link
+      )
+    )
+
 enum BootstrapForbiddenCode:
   case BootstrapNotNeeded, BootstrapNotConfigured, InvalidBootstrapToken, MethodNotEnabled
 
@@ -157,7 +221,7 @@ object BootstrapForbiddenCode extends WireNames[BootstrapForbiddenCode]:
   "The app does not allow this bootstrap: BOOTSTRAP_NOT_NEEDED when it needs no first " +
     "admin, BOOTSTRAP_NOT_CONFIGURED when it has no bootstrap token, " +
     "INVALID_BOOTSTRAP_TOKEN when the token does not match, METHOD_NOT_ENABLED for a " +
-    "password without email sign-in."
+    "password or a password link without email sign-in."
 )
 final case class BootstrapForbiddenResponse(error: BootstrapForbiddenCode)
     derives MarcelCodec,
@@ -201,6 +265,29 @@ object BootstrapContract:
   private val RejectedDescription =
     "The app rejected the credentials (error) or the bootstrap command (errors)."
 
+  private val bootstrapErrorOutput: EndpointOutput[BootstrapErrorResponse] =
+    oneOf[BootstrapErrorResponse](
+      InvalidRequestBodyResponse.variant,
+      oneOfVariant(
+        ForbiddenStatus,
+        jsonBody[BootstrapForbiddenResponse].description(
+          "The app does not allow this bootstrap; the error code says why."
+        )
+      ),
+      oneOfVariant(
+        RejectedStatus,
+        jsonBody[BootstrapCredentialsRejectedResponse].description(RejectedDescription)
+      ),
+      oneOfVariant(
+        RejectedStatus,
+        jsonBody[OperationRejectedBody].description(RejectedDescription)
+      ),
+      oneOfVariant(
+        StatusCode.InternalServerError,
+        jsonBody[InternalErrorResponse].description("The app failed unexpectedly.")
+      )
+    )
+
   private val bootstrapPath = "__marcel" / "auth" / "bootstrap"
 
   val bootstrap
@@ -215,31 +302,26 @@ object BootstrapContract:
           .description("The admin's session, set only when the response signs the admin in.")
       )
       .mapOutDecode(BootstrapGrant.fromWire.tupled)(BootstrapGrant.toWire)
-      .errorOut(
-        oneOf[BootstrapErrorResponse](
-          InvalidRequestBodyResponse.variant,
-          oneOfVariant(
-            ForbiddenStatus,
-            jsonBody[BootstrapForbiddenResponse].description(
-              "The app does not allow this bootstrap; the error code says why."
-            )
-          ),
-          oneOfVariant(
-            RejectedStatus,
-            jsonBody[BootstrapCredentialsRejectedResponse].description(RejectedDescription)
-          ),
-          oneOfVariant(
-            RejectedStatus,
-            jsonBody[OperationRejectedBody].description(RejectedDescription)
-          ),
-          oneOfVariant(
-            StatusCode.InternalServerError,
-            jsonBody[InternalErrorResponse].description("The app failed unexpectedly.")
-          )
-        )
-      )
+      .errorOut(bootstrapErrorOutput)
       .name("bootstrapFirstAdmin")
       .description("Create or claim the app's first admin with its bootstrap token.")
+
+  val administratorLink: PublicEndpoint[
+    AdministratorLinkRequest,
+    BootstrapErrorResponse,
+    AdministratorLinkResponse,
+    Any
+  ] =
+    endpoint.post
+      .in("__marcel" / "auth" / "administrator-link")
+      .in(JsonRequestBody[AdministratorLinkRequest])
+      .out(jsonBody[AdministratorLinkResponse])
+      .errorOut(bootstrapErrorOutput)
+      .name("createAdministratorLink")
+      .description(
+        "Create the app's first admin without a password, unless one exists, and give the link " +
+          "where they choose it. Repeating it gives a new link until they can enter."
+      )
 
   val bootstrapStatus: PublicEndpoint[Unit, Unit, BootstrapStatusResponse, Any] =
     endpoint.get
@@ -248,4 +330,4 @@ object BootstrapContract:
       .name("bootstrapStatus")
       .description("Whether the app still needs its first admin, and how one can sign in.")
 
-  val endpoints: List[AnyEndpoint] = List(bootstrap, bootstrapStatus)
+  val endpoints: List[AnyEndpoint] = List(bootstrap, administratorLink, bootstrapStatus)

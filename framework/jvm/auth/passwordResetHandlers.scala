@@ -23,41 +23,40 @@ import marcel.i18n.{FrameworkCopy, Message}
 
 import java.time.{Duration, Instant}
 
-enum PasswordResetSettings:
-  case Available(key: PasswordResetProofKey, publicUrl: AppPublicUrl)
-  case Unavailable
-
-  private[auth] def emailDraft(
+final case class PasswordLinks(key: PasswordResetProofKey, publicUrl: AppPublicUrl):
+  def link(
       userId: RefTo[User],
       email: Email,
       expiresAt: Instant,
       credentialState: PasswordResetCredentialState
-  ): Option[EventDraft] = this match
-    case Available(key, publicUrl) =>
-      val token = PasswordResetToken.sign(userId, email, expiresAt, credentialState, key)
-      Some(
-        EffectRequested.toDraft(
-          MarcelPasswordResetEmailRequested(
-            email,
-            PasswordResetLink.of(publicUrl, token),
-            Some(userId)
-          )
-        )
-      )
-    case Unavailable => None
+  ): String =
+    PasswordResetLink.of(
+      publicUrl,
+      PasswordResetToken.sign(userId, email, expiresAt, credentialState, key)
+    )
+
+enum PasswordLinkDelivery:
+  case ByEmail
+
+  /** Only the operator can hand over a link, through the administrator link endpoint. */
+  case ByOperator
+
+enum PasswordResetSettings:
+  case Enabled(links: PasswordLinks, delivery: PasswordLinkDelivery)
+  case Unavailable
+
+  private[marcel] def emailedLinks: Option[PasswordLinks] = this match
+    case Enabled(links, PasswordLinkDelivery.ByEmail) => Some(links)
+    case Enabled(_, PasswordLinkDelivery.ByOperator) | Unavailable => None
 
   private[auth] def firstPasswordEmailDraft(
       userId: RefTo[User],
       email: Email,
       expiresAt: Instant
-  ): Option[EventDraft] = this match
-    case Available(_, _) =>
-      Some(
-        EffectRequested.toDraft(
-          MarcelFirstPasswordEmailRequested(email, userId, expiresAt)
-        )
-      )
-    case Unavailable => None
+  ): Option[EventDraft] =
+    emailedLinks.map(_ =>
+      EffectRequested.toDraft(MarcelFirstPasswordEmailRequested(email, userId, expiresAt))
+    )
 
 object PasswordResetSettings:
   val LinkLifetime: Duration = Duration.ofHours(1)
@@ -67,8 +66,13 @@ object PasswordResetSettings:
   ): PasswordResetSettings =
     PasswordResetProofKey
       .derive(options.authConfig.secret)
-      .filter(_ => options.frameworkEffects.isPlatformEmailAvailable)
-      .fold(Unavailable)(key => Available(key, options.appPublicUrl))
+      .fold(Unavailable)(key =>
+        Enabled(
+          PasswordLinks(key, options.appPublicUrl),
+          if options.frameworkEffects.isPlatformEmailAvailable then PasswordLinkDelivery.ByEmail
+          else PasswordLinkDelivery.ByOperator
+        )
+      )
 
 object PasswordResetLink:
   private val PagePath = "auth/reset-password"
@@ -158,21 +162,24 @@ final class RequestPasswordResetHandler(settings: PasswordResetSettings)
   def handle(args: RequestPasswordResetCommand, proof: Unit, ports: Any)(using
       db: TypedDb[Any]
   ): Either[OperationError, List[EventDraft]] =
-    settings match
-      case PasswordResetSettings.Unavailable =>
+    settings.emailedLinks match
+      case None =>
         Left(
           OperationError.Form(
             RequestPasswordResetCommand.UnavailableCode,
             FrameworkCopy.passwordResetNotAvailable
           )
         )
-      case PasswordResetSettings.Available(_, _) =>
+      case Some(links) =>
         Right(
           ResettableAccounts
             .findByEmail(args.email)
-            .flatMap((user, credentialState) =>
-              settings.emailDraft(user.id, user.email, args.expiresAt, credentialState)
-            )
+            .map { (user, credentialState) =>
+              val link = links.link(user.id, user.email, args.expiresAt, credentialState)
+              EffectRequested.toDraft(
+                MarcelPasswordResetEmailRequested(user.email, link, Some(user.id))
+              )
+            }
             .toList
         )
 
@@ -195,7 +202,7 @@ final class ResetPasswordHandler(settings: PasswordResetSettings)
       SystemHandlerMarker:
 
   private def linkKey: Either[ResetLinkError, PasswordResetProofKey] = settings match
-    case PasswordResetSettings.Available(key, _) => Right(key)
+    case PasswordResetSettings.Enabled(links, _) => Right(links.key)
     case PasswordResetSettings.Unavailable => Left(ResetLinkError.Invalid)
 
   override def validate(

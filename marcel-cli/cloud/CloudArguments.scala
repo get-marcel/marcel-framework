@@ -5,13 +5,6 @@ import cats.data.NonEmptyList
 import java.nio.file.Path
 
 object CloudArguments:
-  val usage = """  marcel login
-  marcel logout
-  marcel whoami
-  marcel token create      (--app NAME | --account) [--name TEXT] [--expires DAYSd]
-  marcel token list
-  marcel token revoke ID"""
-
   private val DefaultExpiryDays = 90
   private val DeployPermissions = NonEmptyList.of(AppPermission.Read, AppPermission.Publish)
   private val scopeNeeded =

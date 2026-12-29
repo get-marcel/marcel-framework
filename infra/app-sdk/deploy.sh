@@ -214,31 +214,47 @@ STATUS="$(curl -fsS --max-time 60 "${URL%/}/__marcel/auth/bootstrap-status")" \
   || die "$URL answers, but could not say whether it has an administrator$WAKER_FAILURE"
 status_is_true() { grep -q "\"$1\" *: *true" <<<"$STATUS"; }
 
-if ! status_is_true needsFirstAdmin; then
-  [ -z "$ADMIN" ] || echo "The app needs no first administrator, so this run did not add $ADMIN."
-elif [ -z "$ADMIN" ]; then
-  echo "This app has no administrator. Before you sign up in it, run: marcel deploy --admin EMAIL"
-else
-  PASSWORD=""
-  PASSWORD_FIELD=""
-  PASSWORD_NOTE=""
-  # The app refuses any password while email sign-in is off.
-  if status_is_true emailEnabled; then
-    PASSWORD="$(head -c 18 /dev/urandom | base64)"
-    PASSWORD_FIELD=",\"password\":\"$PASSWORD\""
-    PASSWORD_NOTE="
-Password, shown only now and only for a new account: $PASSWORD"
-  fi
-  # The HTTP status follows the body, after a space; 000 means no answer.
-  ANSWER="$(printf '{"token":"%s","email":"%s"%s}' "$BOOTSTRAP_TOKEN" "$ADMIN" "$PASSWORD_FIELD" \
+unknown_administrator() {
+  die "the app is running, but it is unknown whether $ADMIN is its administrator.
+Run this again: marcel deploy --admin $ADMIN$WAKER_FAILURE"
+}
+# The HTTP status follows the body, after a space; 000 means no answer.
+send_administrator() {
+  ANSWER="$(printf '{"token":"%s","email":"%s"}' "$BOOTSTRAP_TOKEN" "$ADMIN" \
     | curl -sS --max-time 60 -w ' %{http_code}' -H 'Content-Type: application/json' \
-      --data-binary @- "${URL%/}/__marcel/auth/bootstrap")" || true
+      --data-binary @- "${URL%/}/__marcel/auth/$1")" || true
   case "${ANSWER##* }" in
-    2??) echo "Administrator: $ADMIN$PASSWORD_NOTE" ;;
+    2??) ;;
     4??) die "the app is running, but refused the administrator: ${ANSWER% *}$WAKER_FAILURE" ;;
-    *) die "the app is running, but it is unknown whether $ADMIN is its administrator.$PASSWORD_NOTE
-If you cannot sign in, run this: marcel deploy --admin $ADMIN$WAKER_FAILURE" ;;
+    *) unknown_administrator ;;
   esac
+}
+
+ADMIN_LINK=""
+NOTHING_ADDED="The app needs no first administrator, so this run did not add $ADMIN."
+if [ -z "$ADMIN" ]; then
+  ! status_is_true needsFirstAdmin \
+    || echo "This app has no administrator. Before you sign up in it, run: marcel deploy --admin EMAIL"
+elif status_is_true emailEnabled; then
+  send_administrator administrator-link
+  OUTCOME="$(sed -nE 's/.*"administrator" *: *"([^"]*)".*/\1/p' <<<"$ANSWER")"
+  LINK="$(sed -nE 's/.*"link" *: *(null|"[^"]+").*/\1/p' <<<"$ANSWER")"
+  case "$OUTCOME $LINK" in
+    'awaiting_password "'*) ADMIN_LINK="$(tr -d '"' <<<"$LINK")" ;;
+    "added null") echo "Administrator: $ADMIN" ;;
+    "not_needed null") echo "$NOTHING_ADDED" ;;
+    *) unknown_administrator ;;
+  esac
+elif status_is_true needsFirstAdmin; then
+  send_administrator bootstrap
+  echo "Administrator: $ADMIN"
+else
+  echo "$NOTHING_ADDED"
 fi
+[ -z "$ADMIN_LINK" ] || echo "Create the administrator account, $ADMIN, by choosing its password:
+
+    $ADMIN_LINK
+
+The link works once, for an hour. If it expires, get another: marcel deploy --admin $ADMIN"
 [ -z "$WAKER_FAILURE" ] || die "the app is running, but the deploy is not complete.$WAKER_FAILURE"
 echo "Running at $URL"
