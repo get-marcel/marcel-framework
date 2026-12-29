@@ -136,7 +136,7 @@ object Main:
 
   private[cli] object Arguments:
     private val groups = Set("app", "contract", "i18n", "token")
-    private val commandsWithHelp = groups ++ Set("login", "logout", "whoami")
+    private[cli] val commandsWithHelp = groups ++ Set("login", "logout", "whoami")
 
     /** Where to read about the command these arguments tried to run. */
     def helpHint(args: List[String]): String = args match

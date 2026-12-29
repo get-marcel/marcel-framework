@@ -4,7 +4,7 @@ Usage: marcel deploy [--to fly | --to cloud] [--name NAME] [OPTIONS]
 
   --to fly           Your own Fly.io account (default the first time)
   --to cloud         Marcel Cloud, after marcel login
-  --name NAME        The app's name in its address. First deploy only
+  --name NAME        The app's name in its address. Needed only the first time
   --workspace PATH   The app's folder (default: the current one)
 
 Only on Fly.io:

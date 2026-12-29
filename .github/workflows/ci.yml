@@ -322,6 +322,7 @@ jobs:
           bash infra/app-sdk/build-sdk.sh "$RUNNER_TEMP/sdk"
           tar -xzf "$RUNNER_TEMP"/sdk/marcel-sdk-*.tar.gz -C "$RUNNER_TEMP/sdk"
           marcel="$RUNNER_TEMP/sdk/marcel-sdk/marcel"
+          "$marcel" help dev
           "$marcel" new "$RUNNER_TEMP/fresh-app"
           # The image runs as another user and must still read this file.
           chmod 600 "$RUNNER_TEMP/fresh-app/web/i18n/pt-BR.json"

@@ -191,12 +191,14 @@ class MainArgumentsSpec extends FunSuite:
 
   test("the old command names are gone") {
     List(
-      List("validate-contract"),
-      List("sync-contract"),
-      List("sync-contract", "--check"),
-      List("contract", "actual"),
-      List("api-card")
-    ).foreach(args => assert(parse(args*).left.toOption.exists(_.startsWith("Unknown command: "))))
+      List("validate-contract") -> "validate-contract",
+      List("sync-contract") -> "sync-contract",
+      List("sync-contract", "--check") -> "sync-contract",
+      List("contract", "actual") -> "contract actual",
+      List("api-card") -> "api-card"
+    ).foreach((args, name) =>
+      assertEquals(parse(args*).left.toOption, Some(s"Unknown command: marcel $name"))
+    )
   }
 
   test("the workspace defaults to the current directory, absolute and normalized") {

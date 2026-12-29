@@ -53,6 +53,11 @@ for command in $listed; do
   marcel help "$command" || fail "marcel help $command: failed"
   grep -q "marcel $command" "$fixture_root/output" || fail "marcel help $command: not about it"
 done
+dispatched="$(sed -n 's/^    \([a-z][a-z0-9-]*\)) shift; exec .*/\1/p' "$sdk/marcel")"
+[ -n "$dispatched" ] || fail "found no command in the marcel script"
+for command in $dispatched; do
+  grep -qw -- "$command" <<<"$listed" || fail "$command is not in the list"
+done
 for file in "$sdk/marcel-cli/help/"*.txt; do
   topic="$(basename "$file" .txt)"
   [ "$topic" = marcel ] || grep -qw -- "$topic" <<<"$listed" || fail "$topic is not in the list"

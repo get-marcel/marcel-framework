@@ -1,8 +1,8 @@
 Check or fill in the app's translations.
 
 Usage:
-  marcel i18n check       (--jar PATH | --contract-only) [--json] [--workspace PATH]
-  marcel i18n translate   (--jar PATH | --contract-only) [--json] [--workspace PATH]
+  marcel i18n check       (--jar PATH | --contract-only) [OPTIONS]
+  marcel i18n translate   (--jar PATH | --contract-only) [OPTIONS]
 
   --jar PATH         The packaged app to read the texts from
   --contract-only    Only the contract's own translations, with no packaged app
@@ -10,4 +10,5 @@ Usage:
   --workspace PATH   The app's folder (default: the current one)
 
 check reports translation coverage and never writes. translate reconciles the
-catalogs and fills them through the translator.
+catalogs and fills them through Anthropic's API, which charges for each run that
+translates. Without a key in ANTHROPIC_API_KEY it only reconciles.
