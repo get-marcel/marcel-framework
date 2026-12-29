@@ -297,8 +297,10 @@ class DatabaseCopySpec extends CatsEffectSuite:
       keys.update(deleted ++ _) *> s3.deleteAll(deleted)
     def until(deadline: RetryDeadline): S3Ops = WritesOf(s3.until(deadline), keys)
 
+  // An open store has this file. An earlier look can get in the way of opening.
   private def lastSeqIn(path: Path): IO[Option[Long]] =
-    DatabaseFile.anchorOf(path).map(_.toOption.map(_.seq))
+    IO.blocking(JFiles.exists(path.resolveSibling("app.db-wal")))
+      .ifM(DatabaseFile.anchorOf(path).map(_.toOption.map(_.seq)), IO.none)
 
   test("a machine that waits for the writer prepares its own tables and writes nothing to S3"):
     (freshPath, freshPath, freshPath).tupled.use { (oldPath, newPath, inspected) =>
@@ -393,6 +395,8 @@ class DatabaseCopySpec extends CatsEffectSuite:
         _ <- old.append(added("later"))
         (recorded, readKeys) <- readsOf(s3)
         next <- booted(newPath, recorded, neverCopied).use(namesIn).start
+        // The machine reads what the copied file lacks once it has opened its store.
+        _ <- eventually(readKeys.map(keys => segmentStarts(keys).find(_ == 3L)))
         _ <- eventually(lastSeqIn(newPath).map(_.filter(_ == 3L)))
         keysBefore <- readKeys
         _ <- stop
@@ -402,30 +406,49 @@ class DatabaseCopySpec extends CatsEffectSuite:
         assertEquals(names, Set("a", "b", "later"))
     }
 
-  test("a machine prepares only when the lease is held and nobody here uses the file"):
-    (freshPath, freshPath).tupled.use { (oldPath, newPath) =>
+  test("a machine prepares while the lease is held, once nobody here has the file open"):
+    freshPath.use { path =>
       for
         (log, _) <- InMemoryS3Ops.fresh
-        asked <- Ref.of[IO, List[Path]](Nil)
-        standbyAt = (path: Path) =>
-          StandbyDatabase(
-            appName = None,
-            uuid,
-            path,
-            log,
-            prepareFile = asked.update(_ :+ path) *>
-              IO.raiseError(RuntimeException("no database today")),
-            replay = _ => IO.raiseError(IllegalStateException("nothing to replay"))
+        asked <- Ref.of[IO, Int](0)
+        prepare = DatabaseLock
+          .hold(path, appName = None)
+          .use(lock =>
+            StandbyDatabase(
+              appName = None,
+              uuid,
+              lock,
+              log,
+              prepareFile = asked.update(_ + 1) *>
+                IO.raiseError(RuntimeException("no database today")),
+              replay = _ => IO.raiseError(IllegalStateException("nothing to replay"))
+            ).prepareWhileLeaseHeld
           )
-        _ <- standbyAt(newPath).prepareWhileLeaseHeld
-        askedWhileFree <- asked.getAndSet(Nil)
-        _ <- booted(oldPath, log, neverCopied).surround(
-          standbyAt(oldPath).prepareWhileLeaseHeld *> standbyAt(newPath).prepareWhileLeaseHeld
-        )
-        askedWhileHeld <- asked.get
+        now <- IO.realTime
+        holdLease = log.acquireOrFail(uuid, "another machine", now.toMillis, ttlMs = 600_000L)
+        _ <- prepare
+        askedWhileFree <- asked.get
+        held <- holdLease
+        (waiting, askedWhileOpen) <- EventStore
+          .open(path)
+          .surround(
+            prepare.start.flatMap(waiting => IO.sleep(500.millis) *> asked.get.map(waiting -> _))
+          )
+        _ <- waiting.joinWithNever
+        askedOnceClosed <- asked.get
+        _ <- EventStore
+          .open(path)
+          .surround(
+            prepare.start.flatMap(waiting =>
+              IO.sleep(500.millis) *> releaseLease(log, held) *> waiting.joinWithNever
+            )
+          )
+        askedAfterRelease <- asked.get
       yield
-        assertEquals(askedWhileFree, Nil)
-        assertEquals(askedWhileHeld, List(newPath))
+        assertEquals(askedWhileFree, 0)
+        assertEquals(askedWhileOpen, 0)
+        assertEquals(askedOnceClosed, 1)
+        assertEquals(askedAfterRelease, 1)
     }
 
   test("two processes on one disk serve one after the other when a lease expires"):
@@ -469,6 +492,10 @@ class DatabaseCopySpec extends CatsEffectSuite:
         )
       yield assertEquals(names, Set("a", "b"))
     }
+
+  private def releaseLease(log: S3EventLog, held: AcquireOutcome): IO[Unit] = held match
+    case AcquireOutcome.Acquired(lease) => log.releaseLease(uuid, lease)
+    case other => fail(s"unexpected outcome $other")
 
   private val refreshedOften = neverCopied.copy(minEvents = 2L)
 

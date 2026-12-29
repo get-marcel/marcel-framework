@@ -57,8 +57,8 @@ costs time before the switch, not during it. That work needs no lease, since it
 only reads S3. It happens in the app's own file, so a machine whose disk already
 has one only reads the end of the log. Whatever stops the old process, or asks it
 to release its lease, should do so after the boot log says `standby: ready`. A
-machine that does not prepare, or that gave up, logs `standby: another process
-holds the lease; waiting without preparing` instead, and `ready` never comes.
+machine whose preparation failed logs `standby: another process holds the lease;
+waiting without preparing` instead, and `ready` never comes.
 
 **The disk can be a copy of the old machine's.** The copy must be a snapshot of
 the whole volume at one instant. `cp` or `rsync` on the files of a running app is
@@ -68,10 +68,17 @@ does not detect that.
 **On one disk, one process at a time prepares and opens the file.** With a bucket,
 a process locks `app.db.lock` before it looks at the lease, and waits for the
 lock if another one has it. It unlocks the file once its store is open. From then
-on SQLite tells the others that the file is open, and a machine that finds it
-open only waits for the lease. The lock does not last until the process ends,
-since a process that gave its lease to a replacement stays alive with its store
-open.
+on SQLite tells the others that the file is open. A process that finds it open
+asks again every 2 seconds, since a shell or a backup can have it open for a
+moment, and prepares once the file is closed. It stops asking when the lease is
+free. The lock does not last until the process ends, since a process that gave its
+lease to a replacement stays alive with its store open.
+
+Each of the two waits is logged once, as `another process of this machine is
+preparing or opening the database` or `another process of this machine has the
+database open`. After a line with `another process of this machine`, `ready` does
+not come while that process goes on. If it is the app's old process, stop it
+without waiting for `ready`.
 
 **A framework from before the lock is only partly covered.** On the same disk, it
 is seen only while its store is open. It is not seen while it waits for the

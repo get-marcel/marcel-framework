@@ -2,41 +2,71 @@ package marcel.runtime.store
 
 import marcel.runtime.MarcelLog
 
-import cats.effect.{IO, Resource}
+import cats.effect.{IO, Poll, Resource}
 
-import java.nio.channels.{FileChannel, OverlappingFileLockException}
+import java.nio.channels.FileChannel
 import java.nio.file.{Files, Path, StandardOpenOption}
+import java.util.concurrent.ConcurrentHashMap
 import scala.concurrent.duration.*
 
-/** Lets one process of a machine at a time prepare and open a database file. The operating system
-  * frees the lock when the process ends, and a copy of the disk does not carry it. A process must
-  * not ask twice for one path at a time: on Linux, giving up the second wait frees the first lock.
+/** The right of one holder on a machine at a time to prepare and open the database at `path`. The
+  * operating system frees it when the process ends, and a copy of the disk does not carry it.
   */
+private[marcel] final class DatabaseLock private (
+    val path: Path,
+    lockFile: Path,
+    channel: FileChannel
+):
+  /** Gives the right up early. Releasing it again does nothing. */
+  def release: IO[Unit] = IO.blocking {
+    if channel.isOpen then
+      channel.close()
+      DatabaseLock.heldHere.remove(lockFile): Unit
+  }
+
 private[marcel] object DatabaseLock:
   private val RetryEvery = 250.millis
 
-  /** Waits until no other process has the lock of the database at `path`, and says so in the log.
-    * The value releases the lock early; releasing it again does nothing. It makes the directory of
-    * `path`.
-    */
-  def hold(path: Path, appName: Option[String]): Resource[IO, IO[Unit]] =
-    val logWait =
-      MarcelLog.line(appName, "boot: another process of this machine is starting; waiting for it")
-    Resource
-      .fromAutoCloseable(IO.blocking(open(path)))
-      .evalTap(channel => tryLock(channel).ifM(IO.unit, logWait *> lockLater(channel)))
-      .map(channel => IO.blocking(channel.close()))
+  // On Linux, closing any channel on a file frees the process's lock on it.
+  private val heldHere = ConcurrentHashMap.newKeySet[Path]()
 
-  private def open(path: Path): FileChannel =
-    Files.createDirectories(path.toAbsolutePath.getParent): Unit
-    FileChannel.open(
-      path.resolveSibling(s"${path.getFileName}.lock"),
-      StandardOpenOption.CREATE,
-      StandardOpenOption.WRITE
+  /** Waits until nobody else has the lock of the database at `path`, and says so in the log. It
+    * makes the directory of `path`.
+    */
+  def hold(path: Path, appName: Option[String]): Resource[IO, DatabaseLock] =
+    val logWait = MarcelLog.line(
+      appName,
+      "boot: another process of this machine is preparing or opening the database; waiting for it"
+    )
+    Resource.eval(lockFileOf(path)).flatMap { lockFile =>
+      val tryHold = tryLock(lockFile).map(_.map(DatabaseLock(path, lockFile, _)))
+      def holdLater(poll: Poll[IO]): IO[DatabaseLock] =
+        poll(IO.sleep(RetryEvery)) *> tryHold.flatMap(_.fold(holdLater(poll))(IO.pure))
+      Resource.makeFull[IO, DatabaseLock](poll =>
+        tryHold.flatMap(_.fold(logWait *> holdLater(poll))(IO.pure))
+      )(_.release)
+    }
+
+  private def lockFileOf(path: Path): IO[Path] = IO.blocking {
+    val directory = Files.createDirectories(path.toAbsolutePath.getParent)
+    directory.toRealPath().resolve(s"${path.getFileName}.lock")
+  }
+
+  private def tryLock(lockFile: Path): IO[Option[FileChannel]] =
+    IO(heldHere.add(lockFile)).ifM(
+      IO.blocking(lockedChannel(lockFile))
+        .attempt
+        .flatTap {
+          case Right(Some(_)) => IO.unit
+          case _ => IO(heldHere.remove(lockFile))
+        }
+        .rethrow,
+      IO.none
     )
 
-  private def lockLater(channel: FileChannel): IO[Unit] =
-    IO.sleep(RetryEvery) *> tryLock(channel).ifM(IO.unit, lockLater(channel))
-
-  private def tryLock(channel: FileChannel): IO[Boolean] =
-    IO.blocking(channel.tryLock() != null).recover { case _: OverlappingFileLockException => false }
+  private def lockedChannel(lockFile: Path): Option[FileChannel] =
+    val channel =
+      FileChannel.open(lockFile, StandardOpenOption.CREATE, StandardOpenOption.WRITE)
+    val isLocked = channel.tryLock() != null
+    if !isLocked then channel.close()
+    Option.when(isLocked)(channel)

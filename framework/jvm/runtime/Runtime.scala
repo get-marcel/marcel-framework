@@ -1648,22 +1648,25 @@ object Runtime:
       canonicalLog <- Resource.eval(canonicalLogOf(opts))
       // Without its own file, the store cannot be copied or replaced whole.
       copiedLog = canonicalLog.filter(_ => opts.eventStoreOverride.isEmpty)
-      databaseCopies = copiedLog.map(databaseCopiesAt(opts.dbPath, opts.name, _))
       standbyT0 <- Resource.eval(IO.monotonic)
       // Before the lease, or its new holder opens a file that another one prepares.
-      unlockDatabase <- copiedLog.fold(Resource.pure[IO, IO[Unit]](IO.unit))(_ =>
-        DatabaseLock.hold(opts.dbPath, opts.name)
-      )
-      _ <- Resource.eval((copiedLog, databaseCopies).tupled.traverse_ { (log, copies) =>
-        StandbyDatabase(
-          opts.name,
-          log.appId,
-          opts.dbPath,
-          log.s3log,
-          copies.prepareFile,
-          replayInto
-        ).prepareWhileLeaseHeld
-      })
+      lockedDatabase <- copiedLog.traverse { log =>
+        val copies = databaseCopiesAt(opts.dbPath, opts.name, log)
+        DatabaseLock
+          .hold(opts.dbPath, opts.name)
+          .evalTap(lock =>
+            StandbyDatabase(
+              opts.name,
+              log.appId,
+              lock,
+              log.s3log,
+              copies.prepareFile,
+              replayInto
+            ).prepareWhileLeaseHeld
+          )
+          .map(_ -> copies)
+      }
+      (databaseLock, databaseCopies) = lockedDatabase.unzip
       // Acquire the S3 lease/epoch + start the renew fiber BEFORE replay, so the
       // lease stays alive across a long cold-boot replay. `None` when the durability flip is OFF.
       // Time lease acquisition, S3 materialization, and replay separately so slow wakes remain attributable.
@@ -1699,7 +1702,7 @@ object Runtime:
       storeT0 <- Resource.eval(IO.monotonic)
       (store, bootCommit) <- openBootStore(opts, promotion, s3State)
       // A quiesced process stays alive, so a longer hold would block its replacement.
-      _ <- Resource.eval(unlockDatabase)
+      _ <- Resource.eval(databaseLock.traverse_(_.release))
       storeT1 <- Resource.eval(IO.monotonic)
       _ <- Resource.eval(
         MarcelLog.line(

@@ -5,18 +5,17 @@ import marcel.runtime.store.*
 import cats.effect.{IO, Ref}
 import cats.syntax.all.*
 
-import java.nio.file.Path
 import scala.concurrent.duration.*
 
-/** Uses the wait for another process that still writes the app: a machine whose disk no other
-  * process uses brings its database file, or a new one, to the end of the canonical log and keeps
-  * it there. `prepareFile` leaves the file at `dbPath` ready to follow the log from the returned
-  * anchor, and `replay` brings the tables of a store to the end of its own log.
+/** Uses the wait for another process that still writes the app: once no other process has the
+  * locked database open, brings its file, or a new one, to the end of the canonical log and keeps
+  * it there. `prepareFile` leaves that file ready to follow the log from the returned anchor, and
+  * `replay` brings the tables of a store to the end of its own log.
   */
 private[marcel] final class StandbyDatabase(
     appName: Option[String],
     appId: String,
-    dbPath: Path,
+    lock: DatabaseLock,
     s3log: S3EventLog,
     prepareFile: IO[Option[LogAnchor]],
     replay: EventStore => IO[ReplayedLog]
@@ -26,16 +25,25 @@ private[marcel] final class StandbyDatabase(
   private val MaxLooksBetweenTries = 128
   private val MaxCatchUpRounds = 5
 
-  /** While another process holds the app's lease, prepares the file at `dbPath` and closes it once
-    * the lease is free. Call it only while holding the [[DatabaseLock]] of `dbPath`. Returns at
-    * once when the lease is free already, when a process of this machine has the file open, or when
-    * the preparation fails, which is logged. A failure to follow the log is tried again until the
-    * lease is free.
+  /** While another process holds the app's lease, prepares the file and closes it once the lease is
+    * free. Until then it waits for a process of this machine that has the file open, and tries a
+    * failure to follow the log again. Returns at once when the lease is free already, or when the
+    * preparation fails, which is logged. `lock` must still be held.
     */
   def prepareWhileLeaseHeld: IO[Unit] =
     isLeaseHeld
-      .ifM(DatabaseFile.isOpen(dbPath).ifM(IO.unit, prepareUntilFree), IO.unit)
+      .ifM(isFileFreeWhileHeld.ifM(prepareUntilFree, IO.unit), IO.unit)
       .handleErrorWith(error => line(s"standby: gave up, the boot starts over: $error"))
+
+  // False once the lease is free.
+  private def isFileFreeWhileHeld: IO[Boolean] =
+    val isOpen = DatabaseFile.isOpen(lock.path)
+    def isClosedWhileHeld: IO[Boolean] =
+      isHeldThrough(LooksPerCatchUp)
+        .ifM(isOpen.ifM(isClosedWhileHeld, IO.pure(true)), IO.pure(false))
+    val logWait =
+      line("standby: another process of this machine has the database open; waiting for it")
+    isOpen.ifM(logWait *> isClosedWhileHeld, IO.pure(true))
 
   private def prepareUntilFree: IO[Unit] =
     for
@@ -43,7 +51,7 @@ private[marcel] final class StandbyDatabase(
       startedAt <- IO.monotonic
       anchor <- prepareFile
       preparedSeq <- Ref.of[IO, Long](anchor.fold(0L)(_.seq))
-      _ <- EventStore.open(dbPath).use { store =>
+      _ <- EventStore.open(lock.path).use { store =>
         val logReady = (IO.monotonic, preparedSeq.get).flatMapN((now, seq) =>
           line(s"standby: ready at seq $seq in ${(now - startedAt).toMillis}ms")
         )
