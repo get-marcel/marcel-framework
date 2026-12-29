@@ -15,7 +15,8 @@ import java.nio.file.{Files, Path}
 class CandidateEventStoreSpec extends CatsEffectSuite:
   private val note =
     EntityDef[Map[String, String]](EntityName("note"), Map("text" -> FieldDef.Str(required = true)))
-  private val tables = EntityTables.of(List(note), Nil, Nil, Right(BuildFingerprint("test")))
+  private val tables =
+    EntityTables.of(List(note), Nil, Nil, Right(BuildFingerprint("test", "libraries")))
 
   private def rowsOf(texts: String*): RawDb =
     Map(note.name -> texts.map(text => Ref(text) -> Map("text" -> text.asJson)).toMap)

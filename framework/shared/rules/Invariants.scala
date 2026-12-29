@@ -308,7 +308,14 @@ final class InvariantEntry[A] private[marcel] (
   * macro errors at compile time when a schema entity is missing. `Invariant.none[E]` is the
   * explicit "this entity has no invariants" declaration and must be the entity's only entry.
   */
-final class InvariantSet private[marcel] (val entries: List[InvariantEntry[?]]):
+final class InvariantSet private[marcel] (
+    val entries: List[InvariantEntry[?]],
+    /** The object whose code makes these entries on its own, which `Invariants.exhaustive` sets.
+      * The runtime reads from it whether a build changed them. None when a caller can change them
+      * too.
+      */
+    private[marcel] val definedIn: Option[Class[?]] = None
+):
   locally {
     entries.groupBy(_.entity.name).foreach { (n, es) =>
       require(
@@ -689,8 +696,12 @@ object Invariants:
   inline def exhaustive[S](inline entries: InvariantEntry[?]*): InvariantSet =
     ${ InvariantsMacro.exhaustiveImpl[S]('entries) }
 
-  /** Escape hatch for the macro and for tests — no exhaustiveness check. */
+  /** Escape hatch for tests — no exhaustiveness check. */
   def unsafe(entries: InvariantEntry[?]*): InvariantSet = new InvariantSet(entries.toList)
+
+  /** What `exhaustive` expands to; not for apps. */
+  def checked(definedIn: Option[Class[?]], entries: InvariantEntry[?]*): InvariantSet =
+    new InvariantSet(entries.toList, definedIn)
 
   /** Evaluate the batch against the declared invariants: fold events into the post-batch state,
     * collect touched groups (directly written rows, parent-trigger rows, declared dependencies),

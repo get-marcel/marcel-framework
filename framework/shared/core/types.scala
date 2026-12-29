@@ -1050,7 +1050,11 @@ final class EntityDef[A](
       * NOT hold a `RefTo` to an ephemeral one (compile error — the ref would dangle after restart).
       */
     val ephemeral: Boolean = false,
-    recordPolicy0: Option[EntityRecordPolicy] = None
+    recordPolicy0: Option[EntityRecordPolicy] = None,
+    /** The class whose code names this definition's codecs, which `derives MarcelEntity` sets. The
+      * runtime reads from it whether a build changed them. None for a definition made by hand.
+      */
+    val definedIn: Option[Class[?]] = None
 )(using val decoder: io.circe.Decoder[A], val encoder: io.circe.Encoder[A]):
 
   private[marcel] def isReference(field: String): Boolean = fields.get(field).exists {
@@ -1092,7 +1096,8 @@ final class EntityDef[A](
       ownership = ownership,
       unbounded = unbounded,
       ephemeral = ephemeral,
-      recordPolicy0 = Some(policy)
+      recordPolicy0 = Some(policy),
+      definedIn = definedIn
     )
 
 object EntityDef:
@@ -1109,7 +1114,8 @@ object EntityDef:
       ownership: Option[String] = None,
       unbounded: Boolean = false,
       ephemeral: Boolean = false,
-      recordPolicy: Option[EntityRecordPolicy] = None
+      recordPolicy: Option[EntityRecordPolicy] = None,
+      definedIn: Option[Class[?]] = None
   )(using io.circe.Decoder[A], io.circe.Encoder[A]): EntityDef[A] =
     new EntityDef[A](
       name,
@@ -1124,7 +1130,8 @@ object EntityDef:
       ownership,
       unbounded,
       ephemeral,
-      recordPolicy
+      recordPolicy,
+      definedIn
     )
 
   /** Apps with `derives MarcelEntity` automatically get `given EntityDef[A]` in scope via this

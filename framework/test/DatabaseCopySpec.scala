@@ -11,7 +11,7 @@ import marcel.evolution.*
 import marcel.policy.*
 import marcel.read.*
 import marcel.runtime.*
-import marcel.runtime.db.{BuildFingerprint, EntityTableRepo, EntityTables}
+import marcel.runtime.db.{BuildFingerprint, EntityTableRepo, EntityTables, TablesStamp}
 import marcel.runtime.store.*
 import marcel.runtime.store.DatabaseFile.Unusable
 import marcel.server.*
@@ -65,7 +65,7 @@ class DatabaseCopySpec extends CatsEffectSuite:
     )
 
   private def build(name: String): IO[Either[BuildFingerprint.Unavailable, BuildFingerprint]] =
-    IO.pure(Right(BuildFingerprint(name)))
+    IO.pure(Right(BuildFingerprint(name, libraries = name)))
 
   private def booted(path: Path, log: S3EventLog, schedule: DatabaseCopySchedule) =
     Runtime.create(options(path, log, schedule))
@@ -208,8 +208,8 @@ class DatabaseCopySpec extends CatsEffectSuite:
         .use(_ => eventually(latestCopy(log).map(_.filter(_.id != earlier.id))))
     yield
       assertEquals(later.anchor, earlier.anchor)
-      assert(earlier.stamp.exists(_.text.startsWith("build=a;")), earlier.stamp)
-      assert(later.stamp.exists(_.text.startsWith("build=b;")), later.stamp)
+      assertEquals(earlier.stamp.map(_.libraries), Some("a"))
+      assertEquals(later.stamp.map(_.libraries), Some("b"))
 
   test("a copy that is replaced during its download gives way to the newer one"):
     (freshPath, freshPath, freshPath).tupled.use { (source, file, restored) =>
@@ -669,12 +669,12 @@ class DatabaseCopySpec extends CatsEffectSuite:
 
   test("a copy is due for a long log without one, for other code, and for many new events"):
     val schedule = DatabaseCopySchedule(minEvents = 100L)
-    val current = Some(EntityTables.Stamp("build=b"))
+    val current = Some(TablesStamp("b", Map.empty, Map.empty))
     def isDue(
         eventCount: Long,
         copiedSeq: Option[Long],
-        stamp: Option[EntityTables.Stamp] = current,
-        copiedStamp: Option[EntityTables.Stamp] = current
+        stamp: Option[TablesStamp] = current,
+        copiedStamp: Option[TablesStamp] = current
     ): Boolean =
       schedule.isDue(
         eventCount,
@@ -697,7 +697,7 @@ class DatabaseCopySpec extends CatsEffectSuite:
     assert(isDue(1_100L, Some(1_000L)))
     assert(!isDue(10_499L, Some(10_000L)))
     assert(isDue(10_500L, Some(10_000L)))
-    val other = Some(EntityTables.Stamp("build=a"))
+    val other = Some(TablesStamp("a", Map.empty, Map.empty))
     assert(isDue(1_000L, Some(1_000L), copiedStamp = other))
     assert(isDue(1_000L, Some(1_000L), copiedStamp = None))
     assert(!isDue(99L, Some(50L), copiedStamp = other), "the log is too short for a copy")

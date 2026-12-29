@@ -196,6 +196,7 @@ object MarcelEntityMacro:
     // lazy defers evaluation to first real use, by which point the companion is fully built.
     '{
       new MarcelEntity[A]:
+        self =>
         lazy val entityDef: EntityDef[A] = EntityDef[A](
           name = EntityName(${ Expr(entityNameStr) }),
           fields = $mapExpr,
@@ -208,7 +209,8 @@ object MarcelEntityMacro:
           transitionsTyped = $transitionsTypedExpr,
           ownership = ${ Expr(ownershipField) },
           unbounded = ${ Expr(unboundedFlag) },
-          ephemeral = ${ Expr(ephemeralFlag) }
+          ephemeral = ${ Expr(ephemeralFlag) },
+          definedIn = Some(self.getClass)
         )(using $decoderExpr, $encoderExpr)
     }
 

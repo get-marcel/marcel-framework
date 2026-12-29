@@ -63,7 +63,7 @@ class TableRowsSpec extends CatsEffectSuite:
     marcel.entity.Schema.entitiesOf[Schema],
     Nil,
     List(emailLengths, emailPeriods, failsOnOneGroup),
-    Right(BuildFingerprint("test"))
+    Right(BuildFingerprint("test", "libraries"))
   )
 
   private def rowOf(ref: Ref, text: String, email: Option[String], parent: Option[String]) =
@@ -633,7 +633,8 @@ class TableRowsSpec extends CatsEffectSuite:
         Map("row" -> FieldDef.Num(required = true, NumberKind.Decimal)),
         uniqueness = List(UniqueKey(List("row")))
       )
-      val seats = EntityTables.of(List(seat), Nil, Nil, Right(BuildFingerprint("test")))
+      val seats =
+        EntityTables.of(List(seat), Nil, Nil, Right(BuildFingerprint("test", "libraries")))
       val rows: RawDb = Map(seat.name -> Map(Ref("first") -> Map("row" -> Json.fromInt(1))))
       def created(row: Double) = Event.EntityCreated(
         EventEnvelope(EventId("new"), Instant.EPOCH, TxnId("new"), None),
@@ -663,7 +664,12 @@ class TableRowsSpec extends CatsEffectSuite:
       )
     )
     val projects =
-      EntityTables.of(List(definition), Nil, List(grouping), Right(BuildFingerprint("test")))
+      EntityTables.of(
+        List(definition),
+        Nil,
+        List(grouping),
+        Right(BuildFingerprint("test", "libraries"))
+      )
     EventStore.open(Files.createTempFile("table-rows-", ".db")).use { store =>
       val state: RawDb = Map(project -> rows)
       for _ <- fillTables(store.entityTables(projects), CommittedState(state, EventId("0"), None))

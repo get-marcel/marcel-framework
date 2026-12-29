@@ -74,7 +74,7 @@ class InvariantTablesSpec extends CatsEffectSuite:
       definitions,
       Nil,
       invariants.groupings,
-      Right(BuildFingerprint("test"))
+      Right(BuildFingerprint("test", "libraries"))
     )
     EventStore.open(Files.createTempFile("invariant-tables-", ".db")).use { store =>
       val repo = store.entityTables(tables)

@@ -19,7 +19,7 @@ import java.util.concurrent.atomic.AtomicInteger
 class SettledIndexedRowsSpec extends CatsEffectSuite:
   private val note = MarcelEntity.of[Note]
   private val tables =
-    EntityTables.of(List(note), Nil, Nil, Right(BuildFingerprint("settled")))
+    EntityTables.of(List(note), Nil, Nil, Right(BuildFingerprint("settled", "libraries")))
 
   private final class NotesWithoutSecrets extends ReadPolicy[Schema]:
     type AuthContext = Unit

@@ -48,7 +48,26 @@ object InvariantsMacro:
         s"Invariants.exhaustive must cover every app entity.$missingMsg$extraMsg"
       )
 
-    '{ Invariants.unsafe(${ entriesExpr }*) }
+    '{ Invariants.checked(${ definingObject }, ${ entriesExpr }*) }
+
+  /** The object around the expansion, unless a method's argument or an instance's state can reach
+    * it.
+    */
+  private def definingObject(using q: Quotes): Expr[Option[Class[?]]] =
+    import q.reflect.*
+    val owners =
+      Iterator.iterate(Symbol.spliceOwner)(_.owner).takeWhile(!_.isPackageDef).toList
+    def takesArguments(method: Symbol) = method.paramSymss.exists(_.nonEmpty)
+    val dependsOnCaller = owners.exists(owner =>
+      (owner.isDefDef && takesArguments(owner)) || (owner.isClassDef && !owner.flags.is(
+        Flags.Module
+      ))
+    )
+    owners.find(_.isClassDef).filterNot(_ => dependsOnCaller) match
+      case Some(owner) =>
+        val definer = This(owner).asExprOf[Any]
+        '{ Some($definer.asInstanceOf[AnyRef].getClass) }
+      case None => '{ None }
 
   private def entryEntityType(using q: Quotes)(term: q.reflect.Term): q.reflect.TypeRepr =
     import q.reflect.*

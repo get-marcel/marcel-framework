@@ -53,7 +53,33 @@ of 3.
 **A copy is renewed when replaying what came after it starts to cost.** That is
 5,000 events and a 20th of what the copy holds. A smaller app has no copy, since
 reading its log is as fast. The copy also names the code that computed its
-tables, and a writer with other code replaces it.
+tables, and a writer whose code computes other tables replaces it.
+
+**A release goes on from the tables of the release before.** The stamp of the
+tables says, per entity, which schema evolutions its rows went through and which
+code computes its columns from a row. Most releases change neither. A new
+evolution that adds, removes or renames a field is applied to each stored row,
+and other code only computes the columns again. `AppCode` finds what code
+computes them by following references between the app's compiled classes, so an
+edited page or handler leaves the tables alone. It errs on the side of going
+through rows for nothing: a class counts as a whole, and an entity with an
+invariant on groups counts with all that `Invariants.exhaustive` names. Without
+the object that holds it, as when a caller passes values in, the whole app counts.
+
+**The log decides whenever a row might not.** A schema evolution runs on each
+event of a replay. Adding, removing or renaming a field gives one result on the
+events and on the finished row, and boot checks the cases where it would not.
+`transformField` and `custom` run the app's code, which can depend on which
+fields one event has, so a release that brings one rebuilds the tables from the
+log, once. So does an edited evolution, one that sorts before an applied one,
+another default for a field, and other versions of the framework or its
+libraries. Applying every evolution to finished rows, in a replay too, would
+avoid that rebuild, but change what old migrations of existing apps give.
+
+Measured with 1,042,000 events, 256 MB of heap and the copy in a local folder:
+3.6 s for a release that touches no entity, 12.4 s when the 714,000 rows of an
+entity with an invariant are computed again, 20.1 s when that entity gains a
+field, and 28.9 s for a rebuild.
 
 **A local file is used the same way.** When the disk survived, boot checks the
 anchor of the file it has, and downloads nothing but the events after it. When

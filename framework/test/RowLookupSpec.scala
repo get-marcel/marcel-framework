@@ -35,7 +35,7 @@ class RowLookupSpec extends CatsEffectSuite:
       List(job, effect, user, credential, membership),
       Nil,
       Nil,
-      Right(BuildFingerprint("test"))
+      Right(BuildFingerprint("test", "libraries"))
     )
 
   private def jobRow(

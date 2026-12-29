@@ -16,10 +16,15 @@ import java.util.zip.ZipException
 import scala.jdk.CollectionConverters.*
 import scala.util.Using
 
-/** Differs between two builds of an app when anything on their class path differs. */
-private[marcel] final case class BuildFingerprint(text: String)
+/** `text` differs between two builds of an app when anything on their class path differs.
+  * `libraries` differs when the JVM or the code of [[BuildFingerprint.LibraryPackages]] does.
+  */
+private[marcel] final case class BuildFingerprint(text: String, libraries: String)
 
 private[marcel] object BuildFingerprint:
+  /** The framework and the libraries that read and write rows with it. */
+  val LibraryPackages: List[String] = List("marcel/", "scala/", "cats/", "io/circe/")
+
   /** Why nothing tells one build of the running app from another. */
   enum Unavailable:
     case ClassesNotOnClassPath
@@ -73,7 +78,44 @@ private[marcel] object BuildFingerprint:
         )
       }
     }
-    BuildFingerprint(HexFormat.of.formatHex(digest.digest()))
+    BuildFingerprint(HexFormat.of.formatHex(digest.digest()), librariesIn(entries))
+
+  private def librariesIn(entries: List[Path]): String =
+    val digest = MessageDigest.getInstance("SHA-256")
+    def add(name: String): Unit = digest.update(s"$name\u0000".getBytes("UTF-8"))
+    add(Runtime.version.toString)
+    entries.foreach { entry =>
+      if Files.isDirectory(entry) then
+        filesBelow(entry)
+          .map(file => entry.relativize(file).toString.replace(File.separatorChar, '/') -> file)
+          .filter((name, _) => isLibrary(name))
+          .foreach { (name, file) =>
+            add(name)
+            digest.update(Files.readAllBytes(file))
+          }
+      else checksumsIn(entry).foreach((name, checksum) => add(s"$name $checksum"))
+    }
+    HexFormat.of.formatHex(digest.digest())
+
+  private def isLibrary(name: String): Boolean = LibraryPackages.exists(name.startsWith)
+
+  // The checksums an archive holds make reading its files again needless.
+  private def checksumsIn(archive: Path): List[(String, String)] =
+    orEmptyUnlessArchive(archive)(
+      _.entries.asScala
+        .filter(entry => !entry.isDirectory && isLibrary(entry.getName))
+        .map(entry => entry.getName -> s"${entry.getCrc} ${entry.getSize}")
+        .toList
+        .sorted
+    )
+
+  private def orEmptyUnlessArchive[A](file: Path)(read: JarFile => List[A]): List[A] =
+    if !Files.isRegularFile(file) then Nil
+    else
+      // The JVM also skips a class path entry that is no archive.
+      Either
+        .catchOnly[ZipException](Using.resource(JarFile(file.toFile))(read))
+        .getOrElse(Nil)
 
   private def filesBelow(entry: Path): List[Path] =
     pathsBelow(entry).filterNot(Files.isDirectory(_))
@@ -121,17 +163,11 @@ private[marcel] object BuildFingerprint:
     visit(entries.map(_.toAbsolutePath.normalize), Vector.empty)
 
   private def manifestEntries(entry: Path): List[Path] =
-    if !Files.isRegularFile(entry) then Nil
-    else
-      // The JVM also skips a class path entry that is no archive.
-      Either
-        .catchOnly[ZipException](
-          Using.resource(JarFile(entry.toFile))(jar => Option(jar.getManifest))
-        )
-        .toOption
-        .flatten
+    orEmptyUnlessArchive(entry)(jar =>
+      Option(jar.getManifest)
         .flatMap(manifest => Option(manifest.getMainAttributes.getValue("Class-Path")))
         .toList
         .flatMap(_.split("\\s+"))
         .filter(_.nonEmpty)
         .map(relative => Path.of(entry.toUri.resolve(relative)).normalize)
+    )

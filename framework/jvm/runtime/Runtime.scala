@@ -1678,7 +1678,13 @@ object Runtime:
         )
       )
       replayT0 <- Resource.eval(IO.monotonic)
-      tables = EntityTables.of(mergedEntities, opts.migrations, opts.invariants.groupings, build)
+      tables = EntityTables.of(
+        mergedEntities,
+        opts.migrations,
+        opts.invariants.groupings,
+        build,
+        opts.invariants.definedIn
+      )
       entityTables = store.entityTables(tables)
       storedEntities = StoredEntities(tables, store.tableReads)
       replayed <- Resource.eval(

@@ -41,6 +41,15 @@ class InvariantsExhaustiveSpec extends FunSuite:
     )
     assertEquals(set.entries.size, 3)
 
+  test("names the object that declares the set, unless a caller or an instance has a say in it"):
+    assertEquals(InvariantsExhaustiveSpec.set.definedIn, Some(InvariantsExhaustiveSpec.getClass))
+    assertEquals(
+      InvariantsExhaustiveSpec.computed.definedIn,
+      Some(InvariantsExhaustiveSpec.getClass)
+    )
+    assertEquals(InvariantsExhaustiveSpec.limitedTo(3).definedIn, None)
+    assertEquals(DeclaredInInstance().set.definedIn, None)
+
   test("accepts an empty schema with no entries"):
     case class Empty()
     val set = Invariants.exhaustive[Empty]()
@@ -111,3 +120,14 @@ class InvariantsExhaustiveSpec extends FunSuite:
     val msg = errors.map(_.message).mkString("\n")
     assert(errors.nonEmpty, "expected exhaustive invariants to reject a non-schema entity")
     assert(msg.contains("not in schema: Stray"), s"error should name the stray entity, got: $msg")
+
+private object InvariantsExhaustiveSpec:
+  case class Empty()
+
+  val set: InvariantSet = Invariants.exhaustive[Empty]()
+  def computed: InvariantSet = Invariants.exhaustive[Empty]()
+  def limitedTo(limit: Int): InvariantSet =
+    if limit > 0 then Invariants.exhaustive[Empty]() else set
+
+private final class DeclaredInInstance:
+  val set: InvariantSet = Invariants.exhaustive[InvariantsExhaustiveSpec.Empty]()

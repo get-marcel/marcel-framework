@@ -253,10 +253,13 @@ Application state has one canonical logical source: the append-only event histor
 - **Entity tables:** the SQLite file also holds one table per durable entity (`EntityTables`), a
   disposable copy of the state the runtime publishes. That state includes the events boot itself
   wrote, which S3 holds only after promotion; every later commit reaches its tables after S3 holds
-  it. Boot goes on from the tables' position in the log. It rebuilds them from the start of the log
-  when their stamp names another class path, schema, set of migrations or list of invariant
-  groupings, any of which can give other rows for the same log, when it cannot fingerprint its own
-  class path, when the log lacks their position, or when they fail; the boot log says why. A log
+  it. Boot goes on from the tables' position in the log. When their `TablesStamp` shows that
+  other code computed them, boot adopts them: it goes through the rows of the entities whose code
+  changed and applies the new schema evolutions to each stored row (`TablesUpdate`). It rebuilds them
+  from the start of the log where a row alone cannot give what a replay gives, when it cannot
+  fingerprint its own class path, when the log lacks their position, or when they fail; the boot log
+  says why. An adopted row must equal the replayed one, so extend `RowEvolution` only with steps
+  that give one result for a row and for each of its events. A log
   that cannot be projected stops boot and leaves them. Logged rows of an entity without a table (one
   removed from the schema, or an `@ephemeral` one that a migration wrote) are kept beside the
   tables, so that a boot from the tables equals a full replay.
