@@ -1,44 +1,108 @@
 package marcel.test
 
-import cats.effect.IO
+import cats.effect.{IO, Resource}
+import io.circe.Json
+import marcel.core.*
 import marcel.runtime.store.{DatabaseFile, DatabaseLock, EventStore}
 import munit.CatsEffectSuite
 
-import java.nio.file.Files as JFiles
+import java.io.{BufferedReader, InputStreamReader}
+import java.nio.file.{Files as JFiles, Path}
+import java.time.Instant
+import java.util.concurrent.TimeoutException
 import scala.concurrent.duration.*
 
 class DatabaseLockSpec extends CatsEffectSuite:
+
+  override val munitIOTimeout: Duration = 60.seconds
 
   private val dbPath = ResourceFunFixture(
     fs2.io.file.Files[IO].tempDirectory.map(_.toNioPath.resolve("data").resolve("app.db"))
   )
 
-  dbPath.test("one holder at a time, and the next one gets the lock after it"): path =>
-    for
-      (first, release) <- DatabaseLock.hold(path).allocated
-      second <- DatabaseLock.hold(path).use(IO.pure)
-      _ <- release
-      third <- DatabaseLock.hold(path).use(IO.pure)
-    yield
-      assert(first)
-      assert(!second)
-      assert(third)
+  private def hold(path: Path): Resource[IO, IO[Unit]] = DatabaseLock.hold(path, appName = None)
 
-  dbPath.test("a holder that came too early gets the lock when it is free"): path =>
+  dbPath.test("the next holder waits until the one before it releases the lock"): path =>
     for
-      (_, release) <- DatabaseLock.hold(path).allocated
-      isTaken <- DatabaseLock
-        .hold(path)
-        .surround(release *> IO.sleep(1500.millis) *> DatabaseLock.hold(path).use(IO.pure).map(!_))
-    yield assert(isTaken)
+      steps <- IO.ref(List.empty[String])
+      _ <- hold(path).use { release =>
+        for
+          next <- hold(path).surround(steps.update(_ :+ "next")).start
+          _ <- IO.sleep(500.millis)
+          _ <- steps.update(_ :+ "released")
+          _ <- release *> release
+          _ <- next.joinWithNever
+        yield ()
+      }
+      order <- steps.get
+    yield assertEquals(order, List("released", "next"))
 
-  dbPath.test("a store is open while a connection to it exists"): path =>
+  private val stored: Event = Event.EntityCreated(
+    EventEnvelope(id = EventId("a"), t = Instant.EPOCH, txn = TxnId("txn"), causation = None),
+    EntityName("user"),
+    Ref("a"),
+    Map("name" -> Json.fromString("a")),
+    Version(1)
+  )
+
+  /** Another process that has the lock and the store at `path`, which the inner action kills. */
+  private def holderProcess(path: Path): Resource[IO, IO[Unit]] =
+    val start = IO.blocking {
+      val process = ProcessBuilder(
+        Path.of(System.getProperty("java.home"), "bin", "java").toString,
+        "-cp",
+        sys.env.getOrElse(
+          "MARCEL_TEST_CLASSPATH",
+          fail("MARCEL_TEST_CLASSPATH unset: run via sbt")
+        ),
+        "marcel.test.DatabaseHolder",
+        path.toString
+      ).redirectError(ProcessBuilder.Redirect.INHERIT).start()
+      process -> BufferedReader(InputStreamReader(process.getInputStream))
+    }
+    def kill(process: Process): IO[Unit] =
+      IO.blocking(process.destroyForcibly().waitFor()).void
+    Resource
+      .make(start)((process, _) => kill(process))
+      .evalTap((_, output) =>
+        IO.interruptible(output.readLine()).map(assertEquals(_, DatabaseHolder.Ready))
+      )
+      .map((process, _) => kill(process))
+
+  dbPath.test("another process has the lock and the store until it is killed"): path =>
+    EventStore.appendTo(path)(List(stored)) *> holderProcess(path).use { kill =>
+      for
+        openWhileAlive <- DatabaseFile.isOpen(path)
+        lockedWhileAlive <- hold(path).use_.timeout(1.second).attempt
+        _ <- kill
+        _ <- hold(path).use_
+        openAfterwards <- DatabaseFile.isOpen(path)
+        events <- EventStore.readAll(path)
+      yield
+        assert(openWhileAlive)
+        assert(lockedWhileAlive.left.exists(_.isInstanceOf[TimeoutException]), lockedWhileAlive)
+        assert(!openAfterwards)
+        assertEquals(events, List(stored))
+    }
+
+  dbPath.test("a store of this process is open until it closes"): path =>
     for
-      _ <- IO.blocking(JFiles.createDirectories(path.getParent))
       whileOpen <- EventStore.open(path).surround(DatabaseFile.isOpen(path))
       afterwards <- DatabaseFile.isOpen(path)
-      reopened <- EventStore.open(path).use(_ => IO.pure(true))
     yield
       assert(whileOpen)
       assert(!afterwards)
-      assert(reopened)
+
+  dbPath.test("a missing file and one that is not a database are not open"): path =>
+    for
+      missing <- DatabaseFile.isOpen(path)
+      wasCreated <- IO.blocking(JFiles.exists(path))
+      _ <- IO.blocking {
+        JFiles.createDirectories(path.getParent)
+        JFiles.write(path, Array.fill[Byte](8_192)(7))
+      }
+      notADatabase <- DatabaseFile.isOpen(path)
+    yield
+      assert(!missing)
+      assert(!wasCreated)
+      assert(!notADatabase)

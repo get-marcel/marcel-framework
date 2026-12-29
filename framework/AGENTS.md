@@ -233,8 +233,10 @@ Application state has one canonical logical source: the append-only event histor
   file holds boot events that S3 lacks. See `docs/adr/0006-database-copy.md`.
 - **Standby:** while another process holds the lease, a machine brings its database file, or a new
   one, to the end of the canonical log and follows it (`StandbyDatabase`). It writes nothing to S3
-  and takes the lease only once it is free. It only waits when another process of the machine uses
-  the file, which `DatabaseLock` and `DatabaseFile.isOpen` tell.
+  and takes the lease only once it is free. One process of a machine at a time prepares and opens
+  the file: it holds `DatabaseLock` from before its first look at the lease until its store is open.
+  From then on `DatabaseFile.isOpen` tells the others, which only wait. Do not hold the lock longer,
+  since a quiesced process stays alive beside its replacement.
 - **Commits in flight:** commits that arrive during a ship leave together in the next one, so the
   number of writes per second does not stop at one per ship. A command reads the writer's newest
   state, which may hold commits that S3 can still refuse. Its own commit ships after them, and a

@@ -1650,18 +1650,20 @@ object Runtime:
       copiedLog = canonicalLog.filter(_ => opts.eventStoreOverride.isEmpty)
       databaseCopies = copiedLog.map(databaseCopiesAt(opts.dbPath, opts.name, _))
       standbyT0 <- Resource.eval(IO.monotonic)
-      _ <- (copiedLog, databaseCopies).tupled.traverse_ { (log, copies) =>
-        val standby = StandbyDatabase(
+      // Before the lease, or its new holder opens a file that another one prepares.
+      unlockDatabase <- copiedLog.fold(Resource.pure[IO, IO[Unit]](IO.unit))(_ =>
+        DatabaseLock.hold(opts.dbPath, opts.name)
+      )
+      _ <- Resource.eval((copiedLog, databaseCopies).tupled.traverse_ { (log, copies) =>
+        StandbyDatabase(
           opts.name,
           log.appId,
           opts.dbPath,
           log.s3log,
           copies.prepareFile,
           replayInto
-        )
-        // Before anything opens the file, and until after the store closes.
-        DatabaseLock.hold(opts.dbPath).evalMap(standby.prepareWhileLeaseHeld)
-      }
+        ).prepareWhileLeaseHeld
+      })
       // Acquire the S3 lease/epoch + start the renew fiber BEFORE replay, so the
       // lease stays alive across a long cold-boot replay. `None` when the durability flip is OFF.
       // Time lease acquisition, S3 materialization, and replay separately so slow wakes remain attributable.
@@ -1696,6 +1698,8 @@ object Runtime:
       )
       storeT0 <- Resource.eval(IO.monotonic)
       (store, bootCommit) <- openBootStore(opts, promotion, s3State)
+      // A quiesced process stays alive, so a longer hold would block its replacement.
+      _ <- Resource.eval(unlockDatabase)
       storeT1 <- Resource.eval(IO.monotonic)
       _ <- Resource.eval(
         MarcelLog.line(

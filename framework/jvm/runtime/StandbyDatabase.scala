@@ -5,7 +5,7 @@ import marcel.runtime.store.*
 import cats.effect.{IO, Ref}
 import cats.syntax.all.*
 
-import java.nio.file.{Files, Path}
+import java.nio.file.Path
 import scala.concurrent.duration.*
 
 /** Uses the wait for another process that still writes the app: a machine whose disk no other
@@ -27,20 +27,15 @@ private[marcel] final class StandbyDatabase(
   private val MaxCatchUpRounds = 5
 
   /** While another process holds the app's lease, prepares the file at `dbPath` and closes it once
-    * the lease is free. `isDiskOurs` says whether this process holds the [[DatabaseLock]]. Returns
-    * at once when the lease is free already, when a process of this machine uses the file, or when
+    * the lease is free. Call it only while holding the [[DatabaseLock]] of `dbPath`. Returns at
+    * once when the lease is free already, when a process of this machine has the file open, or when
     * the preparation fails, which is logged. A failure to follow the log is tried again until the
     * lease is free.
     */
-  def prepareWhileLeaseHeld(isDiskOurs: Boolean): IO[Unit] =
+  def prepareWhileLeaseHeld: IO[Unit] =
     isLeaseHeld
-      .ifM(isFileInUse(isDiskOurs).ifM(IO.unit, prepareUntilFree), IO.unit)
+      .ifM(DatabaseFile.isOpen(dbPath).ifM(IO.unit, prepareUntilFree), IO.unit)
       .handleErrorWith(error => line(s"standby: gave up, the boot starts over: $error"))
-
-  // A framework from before the lock can hold the lease on this same disk.
-  private def isFileInUse(isDiskOurs: Boolean): IO[Boolean] =
-    if !isDiskOurs then IO.pure(true)
-    else IO.blocking(Files.exists(dbPath)).ifM(DatabaseFile.isOpen(dbPath), IO.pure(false))
 
   private def prepareUntilFree: IO[Unit] =
     for

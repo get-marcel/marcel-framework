@@ -54,15 +54,31 @@ of 3.
 lease goes on serving while the next machine restores the copy, computes tables
 for its own code and follows the log. So a release that computes every table again
 costs time before the switch, not during it. That work needs no lease, since it
-only reads S3. It happens in the app's own file, so a disk that already has one,
-such as a copy of the old machine's volume, only reads the end of the log. On one
-disk, that file can be the one the writer has open. So each process locks
-`app.db.lock` from its boot until its store closes, and a machine prepares only
-if it got the lock and SQLite finds no other connection to the file, which covers
-a framework from before the lock. Whatever stops the old process, or asks it to
-release its lease, should do so after the boot log says `standby: ready`. A
+only reads S3. It happens in the app's own file, so a machine whose disk already
+has one only reads the end of the log. Whatever stops the old process, or asks it
+to release its lease, should do so after the boot log says `standby: ready`. A
 machine that does not prepare, or that gave up, logs `standby: another process
 holds the lease; waiting without preparing` instead, and `ready` never comes.
+
+**The disk can be a copy of the old machine's.** The copy must be a snapshot of
+the whole volume at one instant. `cp` or `rsync` on the files of a running app is
+not safe: the main file and its `-wal` can come from different moments, and boot
+does not detect that.
+
+**On one disk, one process at a time prepares and opens the file.** With a bucket,
+a process locks `app.db.lock` before it looks at the lease, and waits for the
+lock if another one has it. It unlocks the file once its store is open. From then
+on SQLite tells the others that the file is open, and a machine that finds it
+open only waits for the lease. The lock does not last until the process ends,
+since a process that gave its lease to a replacement stays alive with its store
+open.
+
+**A framework from before the lock is only partly covered.** On the same disk, it
+is seen only while its store is open. It is not seen while it waits for the
+lease, nor while it holds the lease and has not opened its store yet. Then both
+processes can use one file at the same time: either can fail, and the file can no
+longer be trusted. S3 still has every write that was acknowledged, so delete the
+file and start again. A new machine with its own disk never meets this case.
 
 **A copy is renewed when replaying what came after it starts to cost.** That is
 5,000 events and a 20th of what the copy holds. A smaller app has no copy, since

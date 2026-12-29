@@ -48,8 +48,13 @@ private[marcel] object DatabaseFile:
           .handleError(error => Left(Unusable.Unreadable(error)))
     }
 
-  /** Whether any process of this machine has the store at `path` open. */
+  /** Whether any process of this machine has the store at `path` open. False when no store is
+    * there: the file is missing, damaged or something else.
+    */
   def isOpen(path: Path): IO[Boolean] =
+    IO.blocking(Files.exists(path)).ifM(isExclusiveUseRefused(path), IO.pure(false))
+
+  private def isExclusiveUseRefused(path: Path): IO[Boolean] =
     val config = SQLiteConfig()
     config.setBusyTimeout(0)
     // In WAL mode, this lock is refused while any other connection exists.
@@ -64,8 +69,16 @@ private[marcel] object DatabaseFile:
       )
       .as(false)
       .recover {
-        case error: SQLiteException if error.getResultCode == SQLiteErrorCode.SQLITE_BUSY => true
+        case error: SQLiteException if primaryCode(error) == SQLiteErrorCode.SQLITE_BUSY.code =>
+          true
+        case error: SQLiteException if NotAStore.contains(primaryCode(error)) => false
       }
+
+  private val NotAStore =
+    Set(SQLiteErrorCode.SQLITE_NOTADB.code, SQLiteErrorCode.SQLITE_CORRUPT.code)
+
+  // The low byte of an extended result code is its primary code.
+  private def primaryCode(error: SQLiteException): Int = error.getResultCode.code & 0xff
 
   /** Copies the store at `source`, whose writers go on, to the new file `target`. The copy ends
     * where the tables stand. Once the runtime is promoted, S3 confirmed all of that; before, the

@@ -1,28 +1,31 @@
 package marcel.runtime.store
 
+import marcel.runtime.MarcelLog
+
 import cats.effect.{IO, Resource}
-import cats.syntax.all.*
 
 import java.nio.channels.{FileChannel, OverlappingFileLockException}
 import java.nio.file.{Files, Path, StandardOpenOption}
 import scala.concurrent.duration.*
 
-/** Tells the processes of one machine who may prepare a database file, from before it exists until
-  * its runtime closes. The operating system frees it when the process ends, and a copy of the disk
-  * does not carry it.
+/** Lets one process of a machine at a time prepare and open a database file. The operating system
+  * frees the lock when the process ends, and a copy of the disk does not carry it. A process must
+  * not ask twice for one path at a time: on Linux, giving up the second wait frees the first lock.
   */
 private[marcel] object DatabaseLock:
-  private val RetryEvery = 1.second
+  private val RetryEvery = 250.millis
 
-  /** Holds the lock of the database at `path` as soon as no other process does. The value says
-    * whether it got the lock at once. It makes the directory of `path`.
+  /** Waits until no other process has the lock of the database at `path`, and says so in the log.
+    * The value releases the lock early; releasing it again does nothing. It makes the directory of
+    * `path`.
     */
-  def hold(path: Path): Resource[IO, Boolean] =
-    for
-      channel <- Resource.fromAutoCloseable(IO.blocking(open(path)))
-      isHeld <- Resource.eval(tryLock(channel))
-      _ <- if isHeld then Resource.unit[IO] else lockLater(channel).background.void
-    yield isHeld
+  def hold(path: Path, appName: Option[String]): Resource[IO, IO[Unit]] =
+    val logWait =
+      MarcelLog.line(appName, "boot: another process of this machine is starting; waiting for it")
+    Resource
+      .fromAutoCloseable(IO.blocking(open(path)))
+      .evalTap(channel => tryLock(channel).ifM(IO.unit, logWait *> lockLater(channel)))
+      .map(channel => IO.blocking(channel.close()))
 
   private def open(path: Path): FileChannel =
     Files.createDirectories(path.toAbsolutePath.getParent): Unit

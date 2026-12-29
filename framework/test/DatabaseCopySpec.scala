@@ -417,19 +417,57 @@ class DatabaseCopySpec extends CatsEffectSuite:
               IO.raiseError(RuntimeException("no database today")),
             replay = _ => IO.raiseError(IllegalStateException("nothing to replay"))
           )
-        _ <- standbyAt(newPath).prepareWhileLeaseHeld(isDiskOurs = true)
+        _ <- standbyAt(newPath).prepareWhileLeaseHeld
         askedWhileFree <- asked.getAndSet(Nil)
-        lockWhileHeld <- booted(oldPath, log, neverCopied).surround(
-          standbyAt(oldPath).prepareWhileLeaseHeld(isDiskOurs = true) *>
-            standbyAt(newPath).prepareWhileLeaseHeld(isDiskOurs = false) *>
-            standbyAt(newPath).prepareWhileLeaseHeld(isDiskOurs = true) *>
-            DatabaseLock.hold(oldPath).use(IO.pure)
+        _ <- booted(oldPath, log, neverCopied).surround(
+          standbyAt(oldPath).prepareWhileLeaseHeld *> standbyAt(newPath).prepareWhileLeaseHeld
         )
         askedWhileHeld <- asked.get
       yield
         assertEquals(askedWhileFree, Nil)
         assertEquals(askedWhileHeld, List(newPath))
-        assert(!lockWhileHeld)
+    }
+
+  test("two processes on one disk serve one after the other when a lease expires"):
+    (freshPath, freshPath, freshPath).tupled.use { (oldPath, path, emptyPath) =>
+      for
+        (log, s3) <- InMemoryS3Ops.fresh
+        _ <- booted(oldPath, log, neverCopied).use(old =>
+          List("a", "b").traverse_(name => old.append(added(name)))
+        )
+        now <- IO.realTime
+        _ <- log.acquireOrFail(uuid, "a killed process", now.toMillis, ttlMs = 1_000L)
+        isPreparing <- Deferred[IO, Unit]
+        slowToRead = FaultyS3Ops.over(s3) {
+          case call @ FaultyS3Ops.Call.Get(_) if call.isSegment =>
+            isPreparing.complete(()).as(FaultyS3Ops.Fault.Slow(1500.millis))
+          case _ => IO.pure(FaultyS3Ops.Fault.Pass)
+        }
+        starting <- booted(path, slowToRead, neverCopied).allocated.start
+        _ <- isPreparing.get
+        waiting <- booted(path, log, neverCopied).allocated.start
+        (first, stopFirst) <- starting.joinWithNever
+        _ <- List("c", "d").traverse_(name => first.append(added(name)))
+        _ <- stopFirst
+        (second, stopSecond) <- waiting.joinWithNever
+        _ <- second.append(added("e"))
+        names <- namesIn(second)
+        _ <- stopSecond
+        canonicalNames <- booted(emptyPath, log, neverCopied).use(namesIn)
+      yield
+        assertEquals(names, firstNames)
+        assertEquals(canonicalNames, firstNames)
+    }
+
+  test("a process that gave its lease up but keeps its store open lets the next one start"):
+    freshPath.use { path =>
+      for
+        (log, _) <- InMemoryS3Ops.fresh
+        names <- booted(path, log, neverCopied).use(old =>
+          old.append(added("a")) *> old.quiesce *>
+            booted(path, log, neverCopied).use(next => next.append(added("b")) *> namesIn(next))
+        )
+      yield assertEquals(names, Set("a", "b"))
     }
 
   private val refreshedOften = neverCopied.copy(minEvents = 2L)
