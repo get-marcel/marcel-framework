@@ -16,7 +16,7 @@
 >
 > The framework's numbering restarted at 0.0.1: an upgrade guide
 > (`UPGRADING-*.md`) that names release 48 to 118 is about one older
-> than 0.0.1. So is an app whose build files say 0.1.0 to 0.3.0.
+> than 0.0.1.
 
 ## Worldview
 

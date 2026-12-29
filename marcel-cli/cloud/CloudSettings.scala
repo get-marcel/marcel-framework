@@ -5,7 +5,9 @@ import marcel.cli.env.CliEnv
 
 import java.nio.file.Path
 
-/** Without a chosen `address`, commands use the one of the saved sign-in, or the default. */
+/** Without a chosen `address`, a saved sign-in goes to the address that issued it, while a login
+  * and `token` go to [[CloudAddress.Default]].
+  */
 final case class CloudSettings(
     address: Option[CloudAddress],
     token: Option[CloudToken],

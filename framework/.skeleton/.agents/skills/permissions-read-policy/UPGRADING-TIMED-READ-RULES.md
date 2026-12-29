@@ -1,4 +1,4 @@
-# Read rules that change with time
+# Read rules that change with time in framework 0.0.1
 
 An open page no longer loses a row whose read rule turned false on its own. A
 rule that reads the clock still compiles. A fresh load still applies it, except

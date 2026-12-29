@@ -77,6 +77,24 @@ class CloudCommandSpec extends FunSuite:
       terminal
     )
 
+  /** Runs `command` against `cloud` alone, and gives the addresses it chose. */
+  private def addressesAsked(
+      cloud: FakeCloud,
+      settings: CloudSettings,
+      terminal: CloudTerminal,
+      command: CloudCommand
+  ): List[CloudAddress] =
+    val asked = List.newBuilder[CloudAddress]
+    CloudCommandRunner(
+      settings,
+      address =>
+        asked += address
+        CloudClient(cloud.address, HttpClient.newHttpClient())
+      ,
+      terminal
+    ).run(command): Unit
+    asked.result()
+
   private def credentialIn(home: Path) = home.resolve("nested/credential.json")
 
   private def token(text: String) = CloudToken.parse(text).get
@@ -308,7 +326,10 @@ class CloudCommandSpec extends FunSuite:
       val settings = CloudSettings(Some(cloud.address), None, credentialIn(home))
       assertEquals(
         runner(settings, terminal).run(CloudCommand.Login).map(_.output),
-        Right("Signed in, but Marcel Cloud did not say to which account. Run: marcel whoami")
+        Right(
+          s"Signed in to ${cloud.address.value}, but it did not say to which account. " +
+            "Run: marcel whoami"
+        )
       )
       assertEquals(
         CloudCredentialStore(settings.credentialFile).read(),
@@ -390,7 +411,7 @@ class CloudCommandSpec extends FunSuite:
       val settings = CloudSettings(Some(cloud.address), None, credentialIn(home))
       assertEquals(
         runner(settings, terminal).run(CloudCommand.Login).map(_.output),
-        Right("Signed in as ana@example.com.")
+        Right(s"Signed in to ${cloud.address.value} as ana@example.com.")
       )
       assertEquals(
         terminal.pauses,
@@ -581,20 +602,16 @@ class CloudCommandSpec extends FunSuite:
         "GET /api/access" -> List(401 -> """{"error":"INVALID_TOKEN"}"""),
         start -> List(503 -> "")
       ) { cloud =>
-        def addressesOf(token: Option[CloudToken], command: CloudCommand) =
-          val asked = List.newBuilder[CloudAddress]
-          CloudCommandRunner(
+        def asked(token: Option[CloudToken], command: CloudCommand) =
+          addressesAsked(
+            cloud,
             CloudSettings(None, token, credentialIn(home)),
-            address =>
-              asked += address
-              CloudClient(cloud.address, HttpClient.newHttpClient())
-            ,
-            terminal
-          ).run(command): Unit
-          asked.result()
+            terminal,
+            command
+          )
         val default = List(CloudAddress.Default)
-        assertEquals(addressesOf(Some(token("environment")), CloudCommand.WhoAmI), default)
-        assertEquals(addressesOf(None, CloudCommand.Login), default)
+        assertEquals(asked(Some(token("environment")), CloudCommand.WhoAmI), default)
+        assertEquals(asked(None, CloudCommand.Login), default)
       }
   }
 
@@ -603,9 +620,10 @@ class CloudCommandSpec extends FunSuite:
       withCloud("GET /api/access" -> List(401 -> """{"error":"INVALID_TOKEN"}""")) { cloud =>
         val settings = signedIn(cloud, home).copy(address = None)
         assertEquals(
-          runner(settings, terminal).run(CloudCommand.WhoAmI),
-          Left(CloudFailure.InvalidToken(TokenSource.SignIn))
+          addressesAsked(cloud, settings, terminal, CloudCommand.WhoAmI),
+          List(cloud.address)
         )
+        assertEquals(cloud.received.flatMap(_.authorization), List("Bearer saved"))
       }
   }
 
