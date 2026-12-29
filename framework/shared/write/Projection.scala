@@ -543,9 +543,18 @@ object Projection:
     * (`EffectRequested`). The lifecycle update path uses [[updateTrackedEffect]] instead.
     */
   private def writeTrackedEffect(state: RawDb, te: TrackedEffect): RawDb =
-    val data = TrackedEffectCodec.encodeAsMap(te)
+    val data = withRecordTimestamps(TrackedEffectCodec.encodeAsMap(te), te.createdAt, te.updatedAt)
     val inner = state.getOrElse(TrackedEffectEntity, Map.empty).updated(te.id.toRef, data)
     state.updated(TrackedEffectEntity, inner)
+
+  private def withRecordTimestamps(
+      data: EntityInstance,
+      createdAt: Instant,
+      updatedAt: Instant
+  ): EntityInstance =
+    data
+      .updated(EntityRecord.CreatedAtField, EpochMillis.instantEncoder(createdAt))
+      .updated(EntityRecord.UpdatedAtField, EpochMillis.instantEncoder(updatedAt))
 
   /** Apply a scope delta to the user row's `scopes` field. Missing user → no-op: the writer rejects
     * grants to missing users at write time on every path (system/migration included), so this only
@@ -600,7 +609,11 @@ object Projection:
           case Left(_) => state
           case Right(te) =>
             val updated = f(te).copy(updatedAt = now)
-            val data = TrackedEffectCodec.encodeAsMap(updated)
+            val data = withRecordTimestamps(
+              TrackedEffectCodec.encodeAsMap(updated),
+              updated.createdAt,
+              updated.updatedAt
+            )
             val inner = state.getOrElse(TrackedEffectEntity, Map.empty).updated(ref, data)
             state.updated(TrackedEffectEntity, inner)
 
@@ -629,7 +642,7 @@ object Projection:
 
   private def writeTrackedJob(state: RawDb, job: TrackedJob): RawDb =
     val entityName = TrackedJobEntity
-    val data = TrackedJobCodec.encodeAsMap(job)
+    val data = withRecordTimestamps(TrackedJobCodec.encodeAsMap(job), job.createdAt, job.updatedAt)
     val ref = job.id.toRef
     val inner = state.getOrElse(entityName, Map.empty).updated(ref, data)
     state.updated(entityName, inner)
@@ -648,7 +661,11 @@ object Projection:
           case Left(_) => state
           case Right(job) =>
             val updated = f(job).copy(updatedAt = now)
-            val data = TrackedJobCodec.encodeAsMap(updated)
+            val data = withRecordTimestamps(
+              TrackedJobCodec.encodeAsMap(updated),
+              updated.createdAt,
+              updated.updatedAt
+            )
             val inner = state.getOrElse(entityName, Map.empty).updated(ref, data)
             state.updated(entityName, inner)
 

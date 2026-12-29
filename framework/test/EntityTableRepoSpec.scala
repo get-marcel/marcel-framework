@@ -451,6 +451,38 @@ class EntityTableRepoSpec extends CatsEffectSuite:
       )
     )
 
+  test("the writer finds a row by its unique key in any spelling of the log"):
+    val user = MarcelEntity.of[User]
+    val users = tablesOf(List(user), build = "a")
+    val usersByName = Runtime.entityDefsByName(List(user))
+    def created(id: String, email: String) = Event.EntityCreated(
+      envelope(id),
+      user.name,
+      Ref(id),
+      Map(
+        "email" -> email.asJson,
+        "isActive" -> true.asJson,
+        "scopes" -> PermissionScopes.empty.asJson
+      ),
+      Version(1)
+    )
+    def stored(events: Event*) =
+      CommittedState(Projection.projectAll(events.toList, usersByName), EventId("u"), None)
+    def readBy[A](state: CommittedState)(read: RawDb => A): IO[A] =
+      freshPath.flatMap(EventStore.open(_).use { store =>
+        fillTables(store.entityTables(users), state) *>
+          IO(read(StoredEntities(users, store.tableReads).reopen(state.rows)))
+      })
+    for
+      written <- readBy(stored(created("u1", "Bob@x.com")))(rows =>
+        List("bob@x.com", "BOB@X.com", "ana@x.com")
+          .map(email => Uniqueness.validate(usersByName, rows, List(created("u2", email))).isRight)
+      )
+      booted <- readBy(stored(created("u1", "Bob@x.com"), created("u2", "bob@x.com")))(
+        Uniqueness.validateState(usersByName, _).isRight
+      )
+    yield assertEquals((written, booted), (List(false, false, true), false))
+
   test("a record that does not decode is kept whole until it is repaired or deleted"):
     val undecoded = "SELECT ref, json_extract(instance, '$.opensAt') FROM undecoded_rows"
     def broken(eventId: String, ref: String) =

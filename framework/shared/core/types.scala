@@ -1000,9 +1000,9 @@ final case class FrameworkFieldNames(id: String, createdAt: String, updatedAt: S
   * from the uniqueness check (so multiple absent rows do not collide).
   *
   * `normalized = true` folds string values before comparison (trim + lowercase), so `"Bob@x.com "`
-  * and `"bob@x.com"` collide. Non-string values are compared raw either way. Normalization affects
-  * only the conflict check — the stored value keeps its original casing. Declared via
-  * `@uniqueKeysNormalized(...)`; the plain `@uniqueKeys(...)` compares raw values.
+  * and `"bob@x.com"` collide. Normalization affects only the conflict check — the stored value
+  * keeps its original casing. Declared via `@uniqueKeysNormalized(...)`. Both kinds compare the
+  * value that the app reads: `"Bob@x.com"` in the log of an `Email` is `"bob@x.com"`.
   */
 final case class UniqueKey(fields: List[String], normalized: Boolean = false)
 

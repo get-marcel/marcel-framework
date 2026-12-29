@@ -95,9 +95,7 @@ private[marcel] object EntityTableReader:
 
     def meeting(condition: RowCondition[?]): List[(Ref, EntityInstance)] =
       // No column tells whether a record they do not hold meets it.
-      select(RowQuery.select(table, condition))(row =>
-        Option.when(row.getObject(EntityTable.UndecodedColumn) == null)(table.recordIn(row))
-      ).flatten
+      select(RowQuery.select(table, condition))(table.decodedIn).flatten
 
     def referencing(field: String, target: Ref): List[(Ref, EntityInstance)] =
       rows(

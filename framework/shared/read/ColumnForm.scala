@@ -7,18 +7,13 @@ import io.circe.Json
 import io.circe.parser.parse
 
 /** How a table column holds a field's JSON. Reading a column gives JSON equal to what was written,
-  * so the row alone tells the record.
+  * except that `-0.0` becomes `0.0`.
   */
 private[marcel] enum ColumnForm derives EnumCodec, CanEqual:
   case Text, Integer, Real
+  case Flag, Document
 
-  /** The integer 1 or 0. */
-  case Flag
-
-  /** JSON as text, for a field of more than one value. */
-  case Document
-
-  /** None when the column cannot hold `value` exactly. */
+  /** None when the column cannot hold `value` exactly, though a `-0.0` loses its sign. */
   def write(value: Json): Option[StoredScalar] = this match
     case Text => value.asString.map(StoredScalar.Text(_))
     case Integer => value.asNumber.flatMap(_.toLong).map(StoredScalar.Integer(_))

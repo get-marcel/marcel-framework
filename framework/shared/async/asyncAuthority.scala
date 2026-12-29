@@ -60,4 +60,4 @@ enum JobPrincipalKind derives MarcelCodec:
   case Actor, System
 
 object JobPrincipalKind:
-  given MarcelPrimitive[JobPrincipalKind] = MarcelPrimitive.taggedEnum
+  private[marcel] given MarcelPrimitive[JobPrincipalKind] = MarcelPrimitive.taggedEnum

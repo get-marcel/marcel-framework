@@ -83,6 +83,7 @@ class AuthorizedSyncRoutesSpec extends CatsEffectSuite:
   private val activity = EntityDef[Json](
     EntityName("activity"),
     Map("title" -> FieldDef.Str(required = true), "note" -> FieldDef.Str(required = false)),
+    frameworkFields = Some(FrameworkFieldNames("id", "createdAt", "updatedAt")),
     unbounded = true
   )
   private val pulse = EntityDef[Json](
@@ -155,7 +156,9 @@ class AuthorizedSyncRoutesSpec extends CatsEffectSuite:
   private object CreateActivity
       extends CommandHandler[Any, Boolean, Any, Text, User](CreateActivitySpec):
     def handle(args: Text, proof: User, ports: Any)(using db: TypedDb[Any]) =
-      Right(List(EventDraft.EntityCreated(activity.name, Map("title" -> args.title.asJson))))
+      // As the draft of a typed entity has it.
+      val fields = Map("title" -> args.title.asJson, "note" -> Json.Null)
+      Right(List(EventDraft.EntityCreated(activity.name, fields)))
 
   private class RestrictedSpec(val access: AccessRule[Any, Boolean, Text, Unit])
       extends CommandSpec[Any, Boolean, Text, Unit]:

@@ -107,10 +107,11 @@ private[marcel] object EntityTableRepo:
       |    SELECT value FROM json_each(?2) WHERE key = json_extract(payload, '$.entity')
       |  ) LIMIT 1""".stripMargin
 
-  /** `values` are those of all columns, unless the row moves to another table. */
   private final case class StoredRow(
       ref: Ref,
       instance: EntityInstance,
+      isWholeRecord: Boolean,
+      // None for a row that moves to another table.
       values: Option[List[Option[StoredScalar]]]
   )
 
@@ -134,10 +135,11 @@ private[marcel] object EntityTableRepo:
   private[runtime] def eventCount(connection: Connection): Long =
     select(connection, "SELECT coalesce(max(seq), 0) FROM events")(_.map(_.getLong(1)).next())
 
-  private def select[A](connection: Connection, sql: String)(
+  private def select[A](connection: Connection, sql: String, parameters: String*)(
       read: Iterator[ResultSet] => A
   ): A =
     Using.resource(connection.prepareStatement(sql)) { statement =>
+      parameters.zipWithIndex.foreach((value, index) => statement.setString(index + 1, value))
       Using.resource(statement.executeQuery())(found =>
         read(Iterator.continually(found).takeWhile(_.next()))
       )
@@ -192,16 +194,15 @@ private[marcel] object EntityTableRepo:
     def adopt(adoption: Adoption): IO[Either[Unusable, Unit]] =
       EitherT
         .liftF(transaction(startAdoption(adoption.update)))
-        .flatMap(replaced =>
+        .flatMap(entitiesWithNewTable =>
           adoption.update.changes.traverse_(change =>
-            EitherT(adoptRows(change, replaced(change.table.entity), after = None))
+            EitherT(adoptRows(change, entitiesWithNewTable(change.table.entity), after = None))
           )
         )
         .semiflatMap(_ => transaction(writePosition(adoption.cursor)))
         .value
         .handleError(error => Left(Unusable.Unreadable(error)))
 
-    /** The entities whose rows have to move to a new table. */
     private def startAdoption(update: TablesUpdate): Set[EntityName] =
       execute(s"DELETE FROM $PositionTable")
       update.removedEntities.foreach(entity => dropTable(EntityTable.nameOf(entity)))
@@ -217,7 +218,6 @@ private[marcel] object EntityTableRepo:
       }
       replaced.map(_.table.entity).toSet
 
-    /** Whether the stored table needs nothing but more columns. */
     private def isExtensible(table: EntityTable): Boolean =
       storedColumnTypes(table).forall((column, kind) =>
         table.columnTypes.get(column).contains(kind)
@@ -232,7 +232,7 @@ private[marcel] object EntityTableRepo:
         .foreach(column => execute(table.addColumn(column, change.expectedValue(column))))
 
     private def storedColumnTypes(table: EntityTable): Map[String, String] =
-      select(connection, s"SELECT name, type FROM pragma_table_info('${table.name}')")(
+      select(connection, "SELECT name, type FROM pragma_table_info(?)", table.name)(
         _.map(row => row.getString(1) -> row.getString(2)).toMap
       )
 
@@ -241,8 +241,8 @@ private[marcel] object EntityTableRepo:
       val declared = table.createIndexes.map(_.replaceFirst("IF NOT EXISTS ", "")).toSet
       select(
         connection,
-        s"SELECT name, sql FROM sqlite_schema WHERE type = 'index' AND sql NOTNULL " +
-          s"AND tbl_name = '${table.name}'"
+        "SELECT name, sql FROM sqlite_schema WHERE type = 'index' AND sql NOTNULL AND tbl_name = ?",
+        table.name
       )(_.map(row => row.getString(1) -> row.getString(2)).toList)
         .collect { case (name, sql) if !declared(sql) => name }
         .foreach(name => execute(s"DROP INDEX ${EntityTable.quoted(name)}"))
@@ -294,14 +294,9 @@ private[marcel] object EntityTableRepo:
       val parameters = cursor.value :: fields.flatMap((entity, field) =>
         List(entity.value, s"$$.data.${EntityTable.quoted(field)}")
       )
-      Using.resource(connection.prepareStatement(sql)) { statement =>
-        parameters.zipWithIndex.foreach((value, index) => statement.setString(index + 1, value))
-        Using.resource(statement.executeQuery())(found =>
-          Option.when(found.next())(
-            TablesUpdate.Obstacle.EarlierValues(EntityName(found.getString(1)))
-          )
-        )
-      }
+      select(connection, sql, parameters*)(
+        _.map(row => TablesUpdate.Obstacle.EarlierValues(EntityName(row.getString(1)))).nextOption()
+      )
 
     private def laterEvents(
         update: TablesUpdate,
@@ -372,11 +367,16 @@ private[marcel] object EntityTableRepo:
       val stored = storedRows(change, isReplaced, after)
       stored
         .traverse { row =>
-          change.evolution(row.instance).map { instance =>
-            val adopted = table.row(row.ref, instance)
-            val isInPlace = adopted.undecoded.isEmpty && row.values.contains(adopted.values)
-            Option.unless(isInPlace)(row.ref -> adopted)
-          }
+          for
+            instance <- change.evolution(row.instance)
+            adopted = table.row(row.ref, instance)
+            _ <- Either.cond(
+              adopted.undecoded.isEmpty || row.isWholeRecord,
+              (),
+              TablesUpdate.Obstacle.IncompleteRows(table.entity)
+            )
+            isInPlace = adopted.undecoded.isEmpty && row.values.contains(adopted.values)
+          yield Option.unless(isInPlace)(row.ref -> adopted)
         }
         .map { rows =>
           upsert(table, rows.flatten)
@@ -410,11 +410,11 @@ private[marcel] object EntityTableRepo:
             .map { row =>
               val ref = Ref(row.getString(2))
               val values = RowQuery.values(row, 3, columns.size)
+              val undecoded = Option(row.getString(1)).map(EntityTable.instanceOf)
               StoredRow(
                 ref,
-                Option(row.getString(1))
-                  .map(EntityTable.instanceOf)
-                  .getOrElse(record.instanceOf(ref, recordIndexes.map(values.toIndexedSeq))),
+                undecoded.getOrElse(record.instanceOf(ref, recordIndexes.map(values.toIndexedSeq))),
+                isWholeRecord = undecoded.isDefined,
                 Option.unless(isReplaced)(values)
               )
             }
@@ -751,7 +751,7 @@ private[marcel] object EntityTableRepo:
             Difference.Column(table.entity, ref, column)
         }
 
-  // The mark stays after the log writes the field again in the form of its column.
+  // The mark stays when the log later writes the form of the column.
   private def isAlike(
       column: String,
       found: Option[StoredScalar],

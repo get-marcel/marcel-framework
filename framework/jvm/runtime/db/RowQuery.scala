@@ -13,17 +13,14 @@ private[marcel] final case class RowQuery(sql: String, parameters: List[StoredSc
 private[marcel] object RowQuery:
   private val dialect = SqliteDialect()
 
-  /** The columns of the record of each row of `table` that meets `condition`, and the mark of a row
-    * whose columns do not hold it.
-    */
+  /** The `markedColumns` of each row of `table` that meets `condition`. */
   def select(table: EntityTable, condition: RowCondition[?]): RowQuery =
     val source = Sql.Table[Any, Any](
       columns = Record.empty.asInstanceOf[Record[Any]],
       alias = RowColumns.alias,
       schemaName = Maybe.empty,
       tableName = table.name,
-      columnNames =
-        Chunk.from(table.refColumn :: table.record.names ::: EntityTable.UndecodedColumn :: Nil)
+      columnNames = Chunk.from(table.markedColumns)
     )
     val rendered = source.where(_ => condition.sql).render(dialect)
     RowQuery(

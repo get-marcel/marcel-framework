@@ -55,6 +55,11 @@ private[marcel] object TablesUpdate:
       * the two differently.
       */
     case RestatedRows(entity: EntityName)
+
+    /** A row has no value for a required field, or does not decode. Its columns do not tell whether
+      * the log has a null there or nothing, and a decoder can.
+      */
+    case IncompleteRows(entity: EntityName)
     case OtherDefaults(entity: EntityName)
     case OtherFrameworkFields(entity: EntityName)
 
@@ -73,10 +78,11 @@ private[marcel] object TablesUpdate:
   final case class Change(
       table: EntityTable,
       stored: RecordColumns,
-      addedFields: List[String],
       evolution: RowEvolution,
       newestVersion: Option[Version]
   ):
+    val addedFields: List[String] = table.record.names.filterNot(stored.forms.contains)
+
     /** What most rows get in the column of an added `field`, for the table to start from. */
     def expectedValue(field: String): Option[StoredScalar] =
       for
@@ -94,24 +100,23 @@ private[marcel] object TablesUpdate:
       steps: List[Step],
       previousDefaults: Map[String, WrittenJson],
       defaults: Map[String, WrittenJson],
-      frameworkFields: Set[String]
+      frameworkFields: Set[String],
+      requiredFields: Set[String]
   ):
     private val addedDefaults = defaults.view.mapValues(_.json).toMap
 
     def apply(row: EntityInstance): Either[Obstacle, EntityInstance] =
       evolved(row).flatMap(reached =>
-        Either.cond(
-          !isAbsenceUnclear(reached),
-          addedDefaults ++ reached,
-          Obstacle.OtherDefaults(entity)
-        )
+        if hasNull(reached, newDefaults) then Left(Obstacle.OtherDefaults(entity))
+        else if hasNull(reached, requiredFields) then Left(Obstacle.IncompleteRows(entity))
+        else Right(addedDefaults ++ reached)
       )
 
-    // A column tells no absent field, which now takes the default, from a null one.
-    private def isAbsenceUnclear(row: EntityInstance): Boolean =
-      defaults.keysIterator.exists(field =>
-        !previousDefaults.contains(field) && row.get(field).exists(_.isNull)
-      )
+    private val newDefaults = defaults.keySet -- previousDefaults.keySet
+
+    // A null in a stored row can stand for an absent field.
+    private def hasNull(row: EntityInstance, fields: Set[String]): Boolean =
+      fields.exists(row.get(_).exists(_.isNull))
 
     /** Fails unless rows that took their values from old defaults keep what a replay gives. */
     def checkDefaults: Either[Obstacle, Unit] =

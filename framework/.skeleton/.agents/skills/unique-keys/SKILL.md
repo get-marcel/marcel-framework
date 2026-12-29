@@ -16,8 +16,9 @@ instead: string values are trimmed + lowercased before comparison, so
 `"Bob "` collides with `"bob"`. Prefer it for any username, slug or tag
 key — `@uniqueKeys("username")` would treat the two as distinct. The
 stored value keeps its original casing; only the uniqueness check
-normalizes. An `Email` field is already trimmed and lowercased by
-`Email.parse`.
+normalizes. Both compare the value that the app reads, so an `Email`,
+which is trimmed and lowercased when it is read, needs no
+`@uniqueKeysNormalized`.
 
 <!-- compile-check -->
 ```scala

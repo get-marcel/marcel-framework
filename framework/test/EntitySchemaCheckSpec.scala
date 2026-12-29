@@ -2,7 +2,7 @@ package marcel.test
 
 import java.time.Instant
 
-import io.circe.{Codec, Decoder, DecodingFailure, Encoder, Json}
+import io.circe.{Codec, CursorOp, Decoder, DecodingFailure, Encoder, Json}
 import java.time.LocalTime
 import marcel.boot.*
 import marcel.codec.*
@@ -50,6 +50,22 @@ class EntitySchemaCheckSpec extends FunSuite:
       s"error should hint at the fix or the cause, got: $msg"
     )
   }
+
+  test("the codec of every enum field of a system entity reads the plain string of each case"):
+    def refusedCases(definition: EntityDef[?]): List[(String, String)] =
+      for
+        case (field, FieldDef.Enum(_, _, values, _)) <- definition.fields.toList
+        value <- values
+        refusal <- definition.decoder
+          .decodeAccumulating(Json.obj(field -> Json.fromString(value)).hcursor)
+          .fold(_.toList, _ => Nil)
+        if CursorOp.opsToPath(refusal.history) == s".$field"
+      yield field -> value
+    assertEquals(Runtime.systemEntities.flatMap(refusedCases), Nil)
+    assertEquals(
+      refusedCases(MarcelEntity.of[BadMessage]),
+      List("role" -> "User", "role" -> "Assistant")
+    )
 
   // Happy path: same entity but the enum uses EnumCodec.byName.
 

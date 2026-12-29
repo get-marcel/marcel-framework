@@ -40,7 +40,6 @@ private[marcel] final case class RecordColumns(
     case None => fields
 
 private[marcel] object RecordColumns:
-  /** The columns of the timestamps that a projection adds to a record. */
   def timestampsOf(frameworkFields: Option[FrameworkFieldNames]): List[String] =
     frameworkFields.fold(List(EntityRecord.CreatedAtField, EntityRecord.UpdatedAtField))(own =>
       List(own.createdAt, own.updatedAt)

@@ -1760,9 +1760,9 @@ object Writer:
     candidate match
       case None => Nil
       case Some((entity, data)) =>
-        StoredField.held(ed, data) match
+        StoredField.decode(ed, data) match
           case Left(failure) => List(WriterError.UndecodableCandidate(entity, failure))
-          case Right(value) =>
+          case Right(DecodedRecord(value, _)) =>
             val identityErrors = value match
               case membership: AppMembership =>
                 AccessIdentity.reassignmentErrors(
