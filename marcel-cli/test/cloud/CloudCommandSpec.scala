@@ -1,6 +1,7 @@
 package marcel.cli.cloud
 
 import cats.data.NonEmptyList
+import io.circe.parser.decode
 import com.sun.net.httpserver.{HttpExchange, HttpServer}
 import munit.FunSuite
 
@@ -851,12 +852,13 @@ class CloudCommandSpec extends FunSuite:
   fixture.test("a deploy without a link says what the administrator does, if there is one") {
     (terminal, home) =>
       withCloud(
-        "GET /api/access" -> List.fill(3)(identity),
-        s"POST $deployments" -> List.fill(3)(requested),
-        s"PUT $deployments/d1/bundle" -> List.fill(3)(202 -> ""),
+        "GET /api/access" -> List.fill(4)(identity),
+        s"POST $deployments" -> List.fill(4)(requested),
+        s"PUT $deployments/d1/bundle" -> List.fill(4)(202 -> ""),
         s"GET $deployments/d1" -> List(
           live("\"created_without_password\""),
           live("\"awaiting_password\""),
+          live("\"refused\""),
           live("null")
         )
       ) { cloud =>
@@ -881,8 +883,36 @@ class CloudCommandSpec extends FunSuite:
             )
           )
         )
+        assertEquals(
+          notices(),
+          Right(
+            List(
+              "The app is running, but it refused to make your account, ana@example.com, its " +
+                "administrator. It needs another administrator email, or a sign-in method that " +
+                "this account can use."
+            )
+          )
+        )
         assertEquals(notices(), Right(Nil))
       }
+  }
+
+  test("a live state carries its link only for an administrator who awaits a password") {
+    def stateOf(fields: String) =
+      decode[DeploymentState](s"""{"kind":"live"$fields}""").left.map(_ => "unreadable")
+    val link = AdministratorLink("https://loja.fly.dev/#token=t")
+    val linkField = s""","administratorLink":"${link.value}""""
+    assertEquals(
+      stateOf(s""","administrator":"awaiting_password"$linkField"""),
+      Right(DeploymentState.Live(Some(AdministratorOutcome.AwaitingPassword(Some(link)))))
+    )
+    assertEquals(stateOf(""","administrator":null"""), Right(DeploymentState.Live(None)))
+    assertEquals(
+      stateOf(""","administrator":"created""""),
+      Right(DeploymentState.Live(Some(AdministratorOutcome.Created)))
+    )
+    List(s""","administrator":null$linkField""", s""","administrator":"refused"$linkField""")
+      .foreach(fields => assertEquals(stateOf(fields), Left("unreadable"), fields))
   }
 
   fixture.test("an upload without a clear answer ends as its deployment does") { (terminal, home) =>

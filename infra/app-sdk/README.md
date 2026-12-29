@@ -101,17 +101,18 @@ The first deploy creates a Fly app and a Tigris bucket, which Fly bills you for,
 writes `fly.toml` in the app's folder. Commit that file. After that, `marcel deploy`
 updates the app. The name must be free in all of Fly.
 
-`--admin` creates the first administrator. When the app has email sign-in, the deploy ends
-with a link where you choose that account's password. The link works once, for an hour,
-and until the account has a password the same command gives another. Whoever opens the link
-first gets the account, so make that deploy from your own terminal, not from CI, whose log
-others may read. An app without sign-in needs no administrator.
+`--admin` creates the first administrator. When the app has email sign-in, the deploy
+ends with a link where you choose that account's password. The link works once, for an
+hour, and until the account has a password the same command gives another. Whoever opens
+the link first gets the account, so make that deploy from your own terminal, not from
+CI, whose log others may read. An app that can send email also sends a link to that
+address. An app without sign-in needs no administrator.
 
-An invite-only app lets nobody in until it
-has an administrator, and any later deploy can add the first one. In an app with open
-sign-up, run it before you sign up: it can refuse an email that is already registered.
-The first deploy also takes `--org` and `--region`, which is `iad` by default and must be
-a region where Tigris can keep a bucket.
+An invite-only app lets nobody in until it has an administrator, and any later deploy
+can add the first one. In an app with open sign-up, run it before you sign up: it can
+refuse an email that is already registered. The first deploy also takes `--org` and
+`--region`, which is `iad` by default and must be a region where Tigris can keep a
+bucket.
 
 If Fly says you must agree to Tigris's terms, read them and repeat the command with
 `--accept-tigris-terms`. With a Fly API token, every first deploy needs it.

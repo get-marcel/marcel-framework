@@ -19,6 +19,7 @@ import marcel.auth.{
   Password,
   PasswordHash,
   PasswordResetLink,
+  PasswordLinkDelivery,
   PasswordResetSettings,
   PasswordResetCredentialState,
   PasswordResetToken,
@@ -75,18 +76,20 @@ class PasswordResetUnitSpec extends CatsEffectSuite:
       )
     )
 
-  test("settings are available with a secret and platform email, carrying the public URL"):
-    settingsOf() match
-      case PasswordResetSettings.Available(_, settingsUrl) =>
-        assertEquals(settingsUrl, publicUrl("https://app.example.com"))
-      case other => fail(s"expected Available, got $other")
-
-  test("settings are unavailable without a secret, and only link without platform email"):
-    assertEquals(settingsOf(secret = Array.emptyByteArray), PasswordResetSettings.Unavailable)
-    settingsOf(emailPorts = FrameworkEffectPorts.unconfigured) match
-      case PasswordResetSettings.WithoutEmail(_, settingsUrl) =>
-        assertEquals(settingsUrl, publicUrl("https://app.example.com"))
-      case other => fail(s"expected WithoutEmail, got $other")
+  test("settings carry the public URL, and email links only with a platform email"):
+    def urlAndDeliveryOf(settings: PasswordResetSettings) = settings match
+      case PasswordResetSettings.Enabled(links, delivery) => Some(links.publicUrl -> delivery)
+      case PasswordResetSettings.Unavailable => None
+    val appUrl = publicUrl("https://app.example.com")
+    assertEquals(urlAndDeliveryOf(settingsOf(secret = Array.emptyByteArray)), None)
+    assertEquals(
+      urlAndDeliveryOf(settingsOf()),
+      Some(appUrl -> PasswordLinkDelivery.ByEmail)
+    )
+    assertEquals(
+      urlAndDeliveryOf(settingsOf(emailPorts = FrameworkEffectPorts.unconfigured)),
+      Some(appUrl -> PasswordLinkDelivery.ByOperator)
+    )
 
   test("the reset link carries the token in the fragment, never the query"):
     val link =

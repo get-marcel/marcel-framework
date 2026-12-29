@@ -120,8 +120,8 @@ final class CloudCommandRunner(
       else
         terminal.pause(DeploymentPoll)
         session.client.deployment(app, id, session.bearer) match
-          case Right(Deployment(_, url, DeploymentState.Live(administrator, link))) =>
-            Right(CloudResult.AppPublished(url, account, administrator, link))
+          case Right(Deployment(_, url, DeploymentState.Live(administrator))) =>
+            Right(CloudResult.AppPublished(url, account, administrator))
           case Right(Deployment(_, _, DeploymentState.Failed(problem))) =>
             Left(CloudFailure.DeploymentFailed(app, problem))
           // An upload can fail here and still have reached Marcel Cloud.

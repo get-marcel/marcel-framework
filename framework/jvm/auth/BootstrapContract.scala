@@ -13,7 +13,7 @@ import marcel.contracts.{
   MarcelCodecSchemas,
   WireNames
 }
-import marcel.contracts.ProductSchemas.{field, product}
+import marcel.contracts.ProductSchemas.{field, nullableField, product}
 import sttp.model.StatusCode
 import sttp.model.headers.CookieValueWithMeta
 import sttp.tapir.*
@@ -144,18 +144,67 @@ final case class BootstrapStatusResponse(
 
 final case class AdministratorLinkRequest(token: String, email: Email) derives MarcelCodec, Schema
 
-final case class AdministratorLinkResponse(
-    @description(
-      "Where the first administrator chooses their password: it works once, for an hour. " +
-        "Null when the app needs no link: it has no sign-in, or an administrator who can " +
-        "already enter."
-    )
-    link: Option[String]
-) derives MarcelCodec
+enum AdministratorLinkResponse:
+  /** The app has no sign-in, or an administrator who can already enter. */
+  case NotNeeded
+
+  /** This call made the person an administrator, and they can already enter. */
+  case Added
+  case AwaitingPassword(link: String)
 
 object AdministratorLinkResponse:
+
+  private enum Administrator:
+    case NotNeeded, Added, AwaitingPassword
+
+  private object Administrator extends WireNames[Administrator]:
+    protected def wireValues: List[Administrator] = values.toList
+    def wireName(administrator: Administrator): String = administrator match
+      case NotNeeded => "not_needed"
+      case Added => "added"
+      case AwaitingPassword => "awaiting_password"
+
+  private final case class Fields(administrator: Administrator, link: Option[String])
+      derives MarcelCodec
+
+  private def toFields(response: AdministratorLinkResponse): Fields = response match
+    case NotNeeded => Fields(Administrator.NotNeeded, None)
+    case Added => Fields(Administrator.Added, None)
+    case AwaitingPassword(link) => Fields(Administrator.AwaitingPassword, Some(link))
+
+  given Codec[AdministratorLinkResponse] = Codec.from(
+    Decoder[Fields].emap {
+      case Fields(Administrator.NotNeeded, None) => Right(NotNeeded)
+      case Fields(Administrator.Added, None) => Right(Added)
+      case Fields(Administrator.AwaitingPassword, Some(link)) => Right(AwaitingPassword(link))
+      case Fields(administrator, link) =>
+        val linkText = if link.isDefined then "a link" else "no link"
+        Left(s"${Administrator.wireName(administrator)} with $linkText")
+    },
+    Encoder[Fields].contramap(toFields)
+  )
+
   given Schema[AdministratorLinkResponse] =
-    Schema.derived[AdministratorLinkResponse].modify(_.link)(_.nullable)
+    product[AdministratorLinkResponse](
+      "marcel.auth.AdministratorLinkResponse",
+      field(
+        "administrator",
+        summon[Schema[Administrator]].description(
+          "not_needed when the app has no sign-in, or has an administrator who can already " +
+            "enter; added when this call made the person an administrator who can already " +
+            "enter; awaiting_password when they enter after choosing a password at the link."
+        ),
+        toFields(_).administrator
+      ),
+      nullableField(
+        "link",
+        Schema.schemaForString.description(
+          "Where the administrator chooses their password: it works once, for an hour. " +
+            "Null unless administrator is awaiting_password."
+        ),
+        toFields(_).link
+      )
+    )
 
 enum BootstrapForbiddenCode:
   case BootstrapNotNeeded, BootstrapNotConfigured, InvalidBootstrapToken, MethodNotEnabled
@@ -271,7 +320,7 @@ object BootstrapContract:
       .name("createAdministratorLink")
       .description(
         "Create the app's first admin without a password, unless one exists, and give the link " +
-          "where they choose it. Repeating it gives a new link until they have a sign-in."
+          "where they choose it. Repeating it gives a new link until they can enter."
       )
 
   val bootstrapStatus: PublicEndpoint[Unit, Unit, BootstrapStatusResponse, Any] =

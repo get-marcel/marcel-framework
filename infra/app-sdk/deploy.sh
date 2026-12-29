@@ -214,11 +214,11 @@ STATUS="$(curl -fsS --max-time 60 "${URL%/}/__marcel/auth/bootstrap-status")" \
   || die "$URL answers, but could not say whether it has an administrator$WAKER_FAILURE"
 status_is_true() { grep -q "\"$1\" *: *true" <<<"$STATUS"; }
 
-# The HTTP status follows the body, after a space; 000 means no answer.
 unknown_administrator() {
   die "the app is running, but it is unknown whether $ADMIN is its administrator.
 Run this again: marcel deploy --admin $ADMIN$WAKER_FAILURE"
 }
+# The HTTP status follows the body, after a space; 000 means no answer.
 send_administrator() {
   ANSWER="$(printf '{"token":"%s","email":"%s"}' "$BOOTSTRAP_TOKEN" "$ADMIN" \
     | curl -sS --max-time 60 -w ' %{http_code}' -H 'Content-Type: application/json' \
@@ -237,11 +237,14 @@ if [ -z "$ADMIN" ]; then
     || echo "This app has no administrator. Before you sign up in it, run: marcel deploy --admin EMAIL"
 elif status_is_true emailEnabled; then
   send_administrator administrator-link
-  ADMIN_LINK="$(sed -n 's/.*"link" *: *"\([^"]*\)".*/\1/p' <<<"$ANSWER")"
-  if [ -z "$ADMIN_LINK" ]; then
-    grep -q '"link" *: *null' <<<"$ANSWER" || unknown_administrator
-    echo "$NOTHING_ADDED"
-  fi
+  OUTCOME="$(sed -nE 's/.*"administrator" *: *"([^"]*)".*/\1/p' <<<"$ANSWER")"
+  LINK="$(sed -nE 's/.*"link" *: *(null|"[^"]+").*/\1/p' <<<"$ANSWER")"
+  case "$OUTCOME $LINK" in
+    'awaiting_password "'*) ADMIN_LINK="$(tr -d '"' <<<"$LINK")" ;;
+    "added null") echo "Administrator: $ADMIN" ;;
+    "not_needed null") echo "$NOTHING_ADDED" ;;
+    *) unknown_administrator ;;
+  esac
 elif status_is_true needsFirstAdmin; then
   send_administrator bootstrap
   echo "Administrator: $ADMIN"

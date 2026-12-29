@@ -212,7 +212,7 @@ them falls back to email/password.
 - Password-reset and first-password links go out by email, which needs
   `MARCEL_PLATFORM_RESEND_API_KEY` and `MARCEL_PLATFORM_EMAIL_FROM` on the
   running app. `canResetPassword` in `GET /__marcel/auth/config` is false
-  without them.
+  without them. Only the administrator link below needs no email.
 - A shadowed `web/auth-login.html` must read `GET /__marcel/auth/config`, render ONLY
   the enabled methods, and show its `forgot-password` link only when
   `canResetPassword` is true. On a social-only app the password routes answer
@@ -276,35 +276,37 @@ with a password in the app.
 
 ⚠️ On an `open-sign-up` app anyone can register the builder's email without
 proving it is theirs, so the call never makes an existing password-only
-account administrator. It answers `NO_LOGIN_METHOD`, whatever password it
-carries and even after a password reset. Use a different email.
+account administrator. It answers `NO_LOGIN_METHOD`, even after a password
+reset. Use a different email.
 
 Give them the steps:
 
 1. Start the app with `MARCEL_BOOTSTRAP_TOKEN` set to a long random value
    (`openssl rand -hex 32`), kept as secret as a password. Without a token the
    app refuses every bootstrap.
-2. Send the builder's email and a password of 8 or more characters:
+2. Ask for the link where the builder chooses their own password:
 
 ```bash
-curl -X POST https://my-app.example.com/__marcel/auth/bootstrap \
+curl -X POST https://my-app.example.com/__marcel/auth/administrator-link \
   -H 'Content-Type: application/json' \
-  -d '{"token":"<token>","email":"<email>","password":"<password>"}'
+  -d '{"token":"<token>","email":"<email>"}'
 ```
 
-3. Sign in at `/auth/login`, then remove the variable and restart.
+3. Open the `link` of the answer, which works once, for an hour, and choose the
+   password. The same call gives another link until the builder can sign in.
+4. Remove the variable and restart.
 
-`password` is optional. Leave it out when the builder signs in with Google or
-GitHub, whose first sign-in adopts the pre-authorized account, or when the app
-can send email: an email/password app then emails a link to set the password.
-Otherwise send a password: for a new email the call succeeds without one, but
-nobody can sign in and a second call is refused.
-An account linked to Google or GitHub keeps its credentials and ignores the
-password.
+The answer's `administrator` is `awaiting_password` with that link; `added` when
+the builder already enters with Google or GitHub; `not_needed` when the app has
+no sign-in or an administrator who can enter. No email service is needed.
 
-The grant runs once: the app answers `ALREADY_BOOTSTRAPPED` after that, even
-if the builder later removes themselves. An app with no command that requires
-sign-in answers `BOOTSTRAP_NOT_NEEDED`. `GET /__marcel/auth/bootstrap-status`
+An app without email sign-in answers `METHOD_NOT_ENABLED`. Make the same call
+to `/__marcel/auth/bootstrap` instead: the builder's first Google or GitHub
+sign-in adopts the pre-authorized account.
+
+The grant runs once: another email gets `ALREADY_BOOTSTRAPPED` while the
+builder has yet to choose a password, and nobody is granted again, even if the
+builder later removes themselves. `GET /__marcel/auth/bootstrap-status`
 says whether it is still needed.
 
 **Which scopes get granted** — the contract's `builderRoles` plus

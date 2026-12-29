@@ -87,7 +87,7 @@ chmod +x "$fixture_root"/bin/*
 export PATH="$fixture_root/bin:$PATH" CALLS="$fixture_root/calls"
 export FLY="$fixture_root/fly account" AWS_PROFILE=other AWS_SESSION_TOKEN=other
 export ADMIN_LINK="https://shop.fly.dev/auth/reset-password#token=abc-_.def"
-export LINK_ANSWER="{\"link\":\"$ADMIN_LINK\"} 200"
+export LINK_ANSWER="{\"administrator\":\"awaiting_password\",\"link\":\"$ADMIN_LINK\"} 200"
 export BOOTSTRAP_BODY="$fixture_root/bootstrap"
 app="$fixture_root/my app"
 
@@ -193,7 +193,14 @@ expect_no_link "no email sign-in"
 expect_output "a refused administrator" 'refused the administrator: {"error":"NO_LOGIN_METHOD"}'
 expect_token_removed "a refused administrator"
 
-for answer in " 000" "Bad Gateway 502" "{} 200"; do
+NEEDS_ADMIN=true BOOTSTRAP_ANSWER='{"administrator":"added","link":null} 200' \
+  deploy --admin ana@example.com || fail "an administrator who can enter"
+expect_output "an administrator who can enter" "Administrator: ana@example.com"
+expect_no_link "an administrator who can enter"
+
+for answer in " 000" "Bad Gateway 502" "{} 200" '{"link":null} 200' \
+  '{"administrator":"awaiting_password","link":null} 200' \
+  "{\"administrator\":\"not_needed\",\"link\":\"$ADMIN_LINK\"} 200"; do
   ! NEEDS_ADMIN=true BOOTSTRAP_ANSWER="$answer" deploy --admin ana@example.com \
     || fail "a lost answer: succeeded"
   expect_output "a lost answer" "it is unknown whether ana@example.com is its administrator"
@@ -201,7 +208,7 @@ for answer in " 000" "Bad Gateway 502" "{} 200"; do
 done
 
 for email_enabled in true false; do
-  BOOTSTRAP_ANSWER='{"link":null} 200' EMAIL_ENABLED="$email_enabled" deploy --admin ana@example.com \
+  BOOTSTRAP_ANSWER='{"administrator":"not_needed","link":null} 200' EMAIL_ENABLED="$email_enabled" deploy --admin ana@example.com \
     || fail "an unneeded administrator"
   expect_output "an unneeded administrator" "this run did not add ana@example.com"
   expect_no_call "an unneeded administrator" "/bootstrap$"

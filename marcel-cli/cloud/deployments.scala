@@ -31,14 +31,6 @@ object DeploymentFailureCode:
     case code => Unknown(code)
   }
 
-/** `CreatedWithoutPassword` when the app has no email sign-in, so that nobody chooses one. */
-enum AdministratorOutcome:
-  case AwaitingPassword, CreatedWithoutPassword
-
-object AdministratorOutcome:
-  private given Configuration = Configuration.default.withSnakeCaseConstructorNames
-  given Decoder[AdministratorOutcome] = ConfiguredEnumDecoder.derived
-
 /** Opens the administrator's account to whoever has it, so it prints only through `value`. */
 final case class AdministratorLink(value: String):
   override def toString: String = "AdministratorLink(hidden)"
@@ -46,19 +38,46 @@ final case class AdministratorLink(value: String):
 object AdministratorLink:
   given Decoder[AdministratorLink] = Decoder[String].map(AdministratorLink(_))
 
+/** What a deploy did about the app's first administrator. */
+enum AdministratorOutcome:
+  /** The person is the administrator, and enters with the app's own sign-in method. */
+  case Created
+
+  /** Without `link`, only another deploy gives one. */
+  case AwaitingPassword(link: Option[AdministratorLink])
+  case Refused
+
 enum DeploymentState:
   case AwaitingBundle, Running
 
-  /** `administrator` is absent when the app needs none, or has one who can enter. Marcel Cloud
-    * keeps `administratorLink` only in memory, so it can be absent for one who awaits a password.
-    */
-  case Live(
-      administrator: Option[AdministratorOutcome],
-      administratorLink: Option[AdministratorLink]
-  )
+  /** `administrator` is absent when the app needs none, or has one who can enter. */
+  case Live(administrator: Option[AdministratorOutcome])
   case Failed(failure: DeploymentProblem)
 
 object DeploymentState:
+  private enum Administrator:
+    case Created, CreatedWithoutPassword, AwaitingPassword, Refused
+
+  private object Administrator:
+    private given Configuration = Configuration.default.withSnakeCaseConstructorNames
+    given Decoder[Administrator] = ConfiguredEnumDecoder.derived
+
+  private given Decoder[Live] =
+    Decoder
+      .forProduct2("administrator", "administratorLink")(
+        (administrator: Option[Administrator], link: Option[AdministratorLink]) =>
+          administrator -> link
+      )
+      .emap {
+        case (Some(Administrator.AwaitingPassword), link) =>
+          Right(Live(Some(AdministratorOutcome.AwaitingPassword(link))))
+        case (_, Some(_)) => Left("a link for an administrator who awaits no password")
+        case (Some(Administrator.Created | Administrator.CreatedWithoutPassword), None) =>
+          Right(Live(Some(AdministratorOutcome.Created)))
+        case (Some(Administrator.Refused), None) => Right(Live(Some(AdministratorOutcome.Refused)))
+        case (None, None) => Right(Live(None))
+      }
+
   private given Configuration =
     Configuration.default.withDiscriminator("kind").withSnakeCaseConstructorNames
   given Decoder[DeploymentState] = ConfiguredDecoder.derived

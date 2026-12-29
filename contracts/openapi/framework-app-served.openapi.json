@@ -94,7 +94,7 @@
     },
     "/__marcel/auth/administrator-link" : {
       "post" : {
-        "description" : "Create the app's first admin without a password, unless one exists, and give the link where they choose it. Repeating it gives a new link until they have a sign-in.",
+        "description" : "Create the app's first admin without a password, unless one exists, and give the link where they choose it. Repeating it gives a new link until they can enter.",
         "operationId" : "createAdministratorLink",
         "requestBody" : {
           "content" : {
@@ -504,9 +504,22 @@
       "AdministratorLinkResponse" : {
         "title" : "AdministratorLinkResponse",
         "type" : "object",
+        "required" : [
+          "administrator",
+          "link"
+        ],
         "properties" : {
+          "administrator" : {
+            "description" : "not_needed when the app has no sign-in, or has an administrator who can already enter; added when this call made the person an administrator who can already enter; awaiting_password when they enter after choosing a password at the link.",
+            "type" : "string",
+            "enum" : [
+              "not_needed",
+              "added",
+              "awaiting_password"
+            ]
+          },
           "link" : {
-            "description" : "Where the first administrator chooses their password: it works once, for an hour. Null when the app needs no link: it has no sign-in, or an administrator who can already enter.",
+            "description" : "Where the administrator chooses their password: it works once, for an hour. Null unless administrator is awaiting_password.",
             "type" : [
               "string",
               "null"

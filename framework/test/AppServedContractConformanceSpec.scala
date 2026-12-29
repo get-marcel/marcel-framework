@@ -99,8 +99,13 @@ class AppServedContractConformanceSpec extends FunSuite:
   private val administratorLinkExamplesByStatus: Map[String, List[Json]] =
     bootstrapExamplesByStatus.updated(
       "200",
-      List(Some("https://app.example.com/auth/reset-password#token=t"), None)
-        .map(AdministratorLinkResponse(_).asJson)
+      List(
+        AdministratorLinkResponse.NotNeeded,
+        AdministratorLinkResponse.Added,
+        AdministratorLinkResponse.AwaitingPassword(
+          "https://app.example.com/auth/reset-password#token=t"
+        )
+      ).map(_.asJson)
     )
 
   private val bootstrapStatusExamplesByStatus: Map[String, List[Json]] = Map(
