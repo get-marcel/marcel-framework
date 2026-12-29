@@ -467,6 +467,12 @@ object AuthRoutes:
         "that account has no way to sign in under the app's enabled login " +
           "methods — claim a different email or enable a method it can use"
       )
+    case FirstAdminRefusal.AdministratorCannotEnter =>
+      BootstrapCredentialsRejectedResponse(
+        BootstrapCredentialsRejectedCode.NoLoginMethod,
+        "the app's administrator has no way to sign in under the app's enabled login " +
+          "methods — enable a method they can use"
+      )
     case FirstAdminRefusal.CommandRejected(errors) => OperationRejectedBody.of(errors, messages)
 
   private def newAccountRefusal(

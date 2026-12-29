@@ -20,13 +20,22 @@ import marcel.runtime.store.EventStore
 import marcel.server.*
 import marcel.values.*
 import marcel.appaccess.{
+  AccessPolicy,
   AccessStanding,
+  AdmissionRoles,
   AppMembership,
   AppPeople,
+  ApprovalAuthority,
   DeclaredAccess,
+  EntryPolicy,
+  ManagePersonCommand,
   ManagedPeople,
+  ManagementReach,
   MembershipStatus,
   NewAppMembership,
+  PeopleAuthority,
+  PeopleGrants,
+  PeopleOperation,
   SignedInAccess
 }
 import marcel.auth.{
@@ -71,7 +80,23 @@ class PasswordResetRoutesSpec extends CatsEffectSuite:
   private val bootstrapToken = "bootstrap-secret"
 
   private val builderRole = BuilderScope.builder.permission
-  private val builderScopes = PermissionScopes(Set(builderRole))
+  private val builderManagesPeople = DeclaredAccess(
+    AccessPolicy(
+      EntryPolicy.InviteOnly,
+      ApprovalAuthority.Undeclared,
+      List(
+        PeopleAuthority(
+          builderRole,
+          PeopleGrants(
+            canInvite = false,
+            assignableRoles = AdmissionRoles.none,
+            management = ManagementReach.Everyone
+          )
+        )
+      )
+    ),
+    builderRoles = Set(builderRole)
+  )
 
   case class ProtectedArgs() derives MarcelCodec
 
@@ -201,9 +226,9 @@ class PasswordResetRoutesSpec extends CatsEffectSuite:
         broker = broker
       ),
       scopeRegistry = summon[ScopeRegistry[BuilderScope]].erased,
-      firstAdminScopes = Option.when(isBootstrapApp)(builderScopes),
-      access =
-        if isBootstrapApp then DeclaredAccess.inviteOnly else AppAccessFixtures.openSignUpAccess,
+      firstAdminScopes =
+        Option.when(isBootstrapApp)(PermissionScopes(builderManagesPeople.firstAdminScopes)),
+      access = if isBootstrapApp then builderManagesPeople else AppAccessFixtures.openSignUpAccess,
       migrations = if isBootstrapApp then bootstrapAppSeed.toList else List(SeededAccounts),
       startJobWorker = false
     )
@@ -488,7 +513,7 @@ class PasswordResetRoutesSpec extends CatsEffectSuite:
     val otherAdministrator = SeededAdmission(
       Email.unsafe("other@x.com"),
       List(ExternalIdentity("github", "h-1")),
-      scopes = Set(builderRole)
+      scopes = builderManagesPeople.firstAdminScopes
     )
     for
       (settled, restartState) <- stand(
@@ -518,10 +543,57 @@ class PasswordResetRoutesSpec extends CatsEffectSuite:
     yield
       assertEquals(settled, noLinkNeeded)
       assertEquals(
-        refusalCodeOf(withoutGoogle),
-        Status.UnprocessableContent -> Some("NO_LOGIN_METHOD")
+        withoutGoogle,
+        Status.UnprocessableContent -> Json.obj(
+          "error" -> "NO_LOGIN_METHOD".asJson,
+          "message" -> ("the app's administrator has no way to sign in under the app's enabled " +
+            "login methods — enable a method they can use").asJson
+        )
       )
       assertEquals(withOther, noLinkNeeded)
+
+  test("an app whose builder was removed needs no administrator link"):
+    val builderEmail = Email.unsafe("builder@x.com")
+    val successorEmail = Email.unsafe("successor@x.com")
+    val successor = SeededAdmission(successorEmail, Nil, scopes = Set(builderRole))
+    stand(isBootstrapApp = true, bootstrapAppSeed = Some(successor)).use { stand =>
+      for
+        _ <- stand.administratorLink(builderEmail.value).map(tokenOf)
+        successorId <- userIdOf(stand, successorEmail)
+        _ <- stand.runtime.invokeByName(
+          ManagePersonCommand.name,
+          ManagePersonCommand(builderEmail, PeopleOperation.Remove).asJson,
+          actor = Some(successorId),
+          clientReqId = ClientReqId.fresh()
+        )
+        access <- accessOf(stand, builderEmail)
+        answers <- List(builderEmail, successorEmail).traverse(email =>
+          stand.administratorLink(email.value)
+        )
+      yield
+        assertEquals(access.standing, AccessStanding.Removed)
+        assertEquals(answers, List(noLinkNeeded, noLinkNeeded))
+    }
+
+  test("an administrator that a migration made without a sign-in gets the link"):
+    val email = "seeded@x.com"
+    val seed = SeededAdmission(
+      Email.unsafe(email),
+      identities = Nil,
+      scopes = builderManagesPeople.firstAdminScopes
+    )
+    stand(isBootstrapApp = true, bootstrapAppSeed = Some(seed)).use { stand =>
+      for
+        other <- stand.administratorLink("other@x.com")
+        token <- stand.administratorLink(email).map(tokenOf)
+        chosen <- stand.reset(token, "first-password")
+        settled <- stand.administratorLink("other@x.com")
+      yield
+        assertEquals(other._1, Status.UnprocessableContent)
+        assert(other._2.noSpaces.contains("ALREADY_BOOTSTRAPPED"), other._2.noSpaces)
+        assertEquals(chosen.status, Status.Ok)
+        assertEquals(settled, noLinkNeeded)
+    }
 
   test("a link that cannot be signed is an internal error"):
     stand(isBootstrapApp = true, secret = Array.emptyByteArray)

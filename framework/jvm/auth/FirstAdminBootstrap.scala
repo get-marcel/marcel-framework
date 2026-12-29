@@ -17,13 +17,13 @@ import java.security.MessageDigest
 /** Why a caller cannot make this person the app's first administrator. */
 private[auth] enum FirstAdminRefusal:
   case Forbidden(code: BootstrapForbiddenCode)
-  case OwnershipUnproven, NoEnabledSignIn
+  case OwnershipUnproven, NoEnabledSignIn, AdministratorCannotEnter
   case CommandRejected(errors: List[OperationError])
 
   def isAlreadyBootstrapped: Boolean = this match
     case CommandRejected(errors) =>
       errors.exists(OperationError.code(_) == FrameworkErrors.AlreadyBootstrapped)
-    case Forbidden(_) | OwnershipUnproven | NoEnabledSignIn => false
+    case Forbidden(_) | OwnershipUnproven | NoEnabledSignIn | AdministratorCannotEnter => false
 
 /** Who may become the app's first administrator, and the command that makes them one. */
 private[auth] final class FirstAdminBootstrap(
@@ -47,12 +47,23 @@ private[auth] final class FirstAdminBootstrap(
   def needsFirstAdmin(using TypedDb[Any]): Boolean =
     takesFirstAdmin && !hasFirstAdmin && !BuilderBootstrap.hasCompleted
 
-  /** Whether the builder, or another administrator, can sign in and act right now. */
-  def canAdministratorEnter(builderEmail: Email)(using TypedDb[Any]): Boolean =
-    (Users.findByEmail(builderEmail).iterator ++ Users.activeHoldingAll(grantedScopes))
-      .exists(user =>
-        user.isActive && AppPeople.forUser(user).standing.canAct && hasEnabledSignIn(user.id)
-      )
+  /** The bootstrapped builder, or without one an active administrator that a migration made:
+    * `preferred` when they are one of several.
+    */
+  def administratorEmail(preferred: Email)(using TypedDb[Any]): Option[Email] =
+    BuilderBootstrap.builderEmail.orElse {
+      val emails =
+        firstAdminScopes.toList.flatMap(Users.activeHoldingAll(_)).filter(isActive).map(_.email)
+      emails.find(_ == preferred).orElse(emails.headOption)
+    }
+
+  def isActive(email: Email)(using TypedDb[Any]): Boolean =
+    Users.findByEmail(email).exists(isActive)
+
+  /** Whether this administrator, or another one, can sign in and act right now. */
+  def canAdministratorEnter(administratorEmail: Email)(using TypedDb[Any]): Boolean =
+    (Users.findByEmail(administratorEmail).iterator ++ Users.activeHoldingAll(grantedScopes))
+      .exists(user => isActive(user) && hasEnabledSignIn(user.id))
 
   def tokenRefusal(token: String): Option[FirstAdminRefusal] =
     cfg.bootstrapToken match
@@ -112,7 +123,9 @@ private[auth] final class FirstAdminBootstrap(
   private def isSameToken(expected: String, token: String): Boolean =
     MessageDigest.isEqual(expected.getBytes(UTF_8), token.getBytes(UTF_8))
 
-  /** A usable password, or a linked identity whose provider is enabled. */
+  private def isActive(user: User)(using TypedDb[Any]): Boolean =
+    user.isActive && AppPeople.forUser(user).standing.canAct
+
   private def hasEnabledSignIn(userId: RefTo[User])(using TypedDb[Any]): Boolean =
     val methods = cfg.resolvedLoginMethods
     val hasUsablePassword = methods.contains(LoginMethod.EmailPassword) &&

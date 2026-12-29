@@ -298,7 +298,8 @@ curl -X POST https://my-app.example.com/__marcel/auth/administrator-link \
 
 The answer's `administrator` is `awaiting_password` with that link; `added` when
 the builder already enters with Google or GitHub; `not_needed` when the app has
-no sign-in or an administrator who can enter. No email service is needed.
+no sign-in, or its administrator can enter or left the app. No email service is
+needed.
 
 An app without email sign-in answers `METHOD_NOT_ENABLED`. Make the same call
 to `/__marcel/auth/bootstrap` instead: the builder's first Google or GitHub

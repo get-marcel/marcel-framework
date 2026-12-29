@@ -888,8 +888,8 @@ class CloudCommandSpec extends FunSuite:
           Right(
             List(
               "The app is running, but it refused to make your account, ana@example.com, its " +
-                "administrator. It needs another administrator email, or a sign-in method that " +
-                "this account can use."
+                "administrator. That can happen when the email is already registered in the " +
+                "app, or when the app offers no sign-in method that this account can use."
             )
           )
         )

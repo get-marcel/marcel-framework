@@ -1,7 +1,6 @@
 package marcel.auth
 
 import cats.effect.IO
-import marcel.appaccess.BuilderBootstrap
 import marcel.auth.BootstrapFirstAdminCommand.ClaimRefusal
 import marcel.read.TypedDb
 import marcel.runtime.Runtime
@@ -28,8 +27,8 @@ private[auth] final class AdministratorLinks(
       case None =>
         runtime.currentDb.flatMap { currentDb =>
           given TypedDb[Any] = currentDb
-          BuilderBootstrap.builderEmail match
-            case Some(builderEmail) => afterBootstrap(builderEmail, email)
+          firstAdmin.administratorEmail(email) match
+            case Some(administratorEmail) => existingAdministrator(administratorEmail, email)
             case None if firstAdmin.hasFirstAdmin =>
               IO.pure(Right(AdministratorLinkResponse.NotNeeded))
             case None => bootstrap(email)
@@ -41,33 +40,36 @@ private[auth] final class AdministratorLinks(
       case None =>
         firstAdmin.grant(email, password = None).flatMap {
           case Right(()) =>
-            for
-              currentDb <- runtime.currentDb
-              link <- passwordResets.firstPasswordLink(email)(using currentDb)
-            yield Right(
-              link.fold(AdministratorLinkResponse.Added)(
-                AdministratorLinkResponse.AwaitingPassword(_)
-              )
-            )
+            runtime.currentDb.flatMap { currentDb =>
+              given TypedDb[Any] = currentDb
+              passwordResets.firstPasswordLink(email).map {
+                case Some(link) => Right(AdministratorLinkResponse.AwaitingPassword(link))
+                case None if firstAdmin.canAdministratorEnter(email) =>
+                  Right(AdministratorLinkResponse.Added)
+                case None => Left(FirstAdminRefusal.AdministratorCannotEnter)
+              }
+            }
           case Left(refusal) if refusal.isAlreadyBootstrapped =>
             // Another call won, and its commit may not be published yet.
             runtime.settledDb.flatMap { settledDb =>
               given TypedDb[Any] = settledDb
-              BuilderBootstrap.builderEmail
-                .fold(IO.pure(Left(refusal)))(afterBootstrap(_, email))
+              firstAdmin
+                .administratorEmail(email)
+                .fold(IO.pure(Left(refusal)))(existingAdministrator(_, email))
             }
           case Left(refusal) => IO.pure(Left(refusal))
         }
 
-  private def afterBootstrap(builderEmail: Email, email: Email)(using
+  private def existingAdministrator(administratorEmail: Email, email: Email)(using
       TypedDb[Any]
   ): IO[Answer] =
-    if firstAdmin.canAdministratorEnter(builderEmail) then
-      IO.pure(Right(AdministratorLinkResponse.NotNeeded))
+    if !firstAdmin.isActive(administratorEmail) ||
+      firstAdmin.canAdministratorEnter(administratorEmail)
+    then IO.pure(Right(AdministratorLinkResponse.NotNeeded))
     else
-      passwordResets.firstPasswordLink(builderEmail).map {
-        case None => Left(FirstAdminRefusal.NoEnabledSignIn)
-        case Some(_) if builderEmail != email =>
+      passwordResets.firstPasswordLink(administratorEmail).map {
+        case None => Left(FirstAdminRefusal.AdministratorCannotEnter)
+        case Some(_) if administratorEmail != email =>
           Left(FirstAdminRefusal.CommandRejected(List(ClaimRefusal.AlreadyBootstrapped.error)))
         case Some(link) => Right(AdministratorLinkResponse.AwaitingPassword(link))
       }

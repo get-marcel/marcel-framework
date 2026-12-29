@@ -165,7 +165,9 @@ file: after that, `marcel deploy` updates the app.
 
 Your account becomes the app's first administrator. As on your own Fly account, the deploy
 ends with a link where you choose the password for the app, and an app without sign-in shows
-none. The app's machine also sleeps when nobody uses it.
+none. Until you choose it, every deploy prints a working link, and whoever opens it first
+gets the account: choose the password before you deploy from CI, whose log others may read.
+The app's machine also sleeps when nobody uses it.
 
 ### Sign in to Marcel Cloud
 

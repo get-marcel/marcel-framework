@@ -510,7 +510,7 @@
         ],
         "properties" : {
           "administrator" : {
-            "description" : "not_needed when the app has no sign-in, or has an administrator who can already enter; added when this call made the person an administrator who can already enter; awaiting_password when they enter after choosing a password at the link.",
+            "description" : "not_needed when the app has no sign-in, or its administrator can already enter or left the app; added when this call made the person an administrator who can already enter; awaiting_password when they enter after choosing a password at the link.",
             "type" : "string",
             "enum" : [
               "not_needed",

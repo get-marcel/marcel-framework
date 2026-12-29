@@ -84,8 +84,8 @@ enum CloudResult:
     case AppPublished(_, account, Some(AdministratorOutcome.Refused)) =>
       List(
         s"The app is running, but it refused to make your account, ${account.email}, its " +
-          "administrator. It needs another administrator email, or a sign-in method that this " +
-          "account can use."
+          "administrator. That can happen when the email is already registered in the app, or " +
+          "when the app offers no sign-in method that this account can use."
       )
     case AppPublished(_, _, None) => Nil
 

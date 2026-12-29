@@ -145,7 +145,7 @@ final case class BootstrapStatusResponse(
 final case class AdministratorLinkRequest(token: String, email: Email) derives MarcelCodec, Schema
 
 enum AdministratorLinkResponse:
-  /** The app has no sign-in, or an administrator who can already enter. */
+  /** The app has no sign-in, or its administrator can already enter or left the app. */
   case NotNeeded
 
   /** This call made the person an administrator, and they can already enter. */
@@ -190,8 +190,8 @@ object AdministratorLinkResponse:
       field(
         "administrator",
         summon[Schema[Administrator]].description(
-          "not_needed when the app has no sign-in, or has an administrator who can already " +
-            "enter; added when this call made the person an administrator who can already " +
+          "not_needed when the app has no sign-in, or its administrator can already enter or " +
+            "left the app; added when this call made the person an administrator who can already " +
             "enter; awaiting_password when they enter after choosing a password at the link."
         ),
         toFields(_).administrator
