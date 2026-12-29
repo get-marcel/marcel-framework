@@ -8,17 +8,17 @@ import cats.syntax.all.*
 import java.nio.file.{Files, Path}
 import scala.concurrent.duration.*
 
-/** Uses the wait for another process that still writes the app: a machine without a database file
-  * builds one from the canonical log and keeps it at the end of the log. `prepareFile` leaves the
-  * file at a path ready to follow the log from the returned anchor, and `replay` brings the tables
-  * of a store to the end of its own log.
+/** Uses the wait for another process that still writes the app: a machine whose disk no other
+  * process uses brings its database file, or a new one, to the end of the canonical log and keeps
+  * it there. `prepareFile` leaves the file at `dbPath` ready to follow the log from the returned
+  * anchor, and `replay` brings the tables of a store to the end of its own log.
   */
 private[marcel] final class StandbyDatabase(
     appName: Option[String],
     appId: String,
     dbPath: Path,
     s3log: S3EventLog,
-    prepareFile: Path => IO[Option[LogAnchor]],
+    prepareFile: IO[Option[LogAnchor]],
     replay: EventStore => IO[ReplayedLog]
 ):
   private val LookEvery = 250.millis
@@ -26,41 +26,36 @@ private[marcel] final class StandbyDatabase(
   private val MaxLooksBetweenTries = 128
   private val MaxCatchUpRounds = 5
 
-  /** While another process holds the app's lease, prepares the file, and leaves it at `dbPath` once
-    * the lease is free. Returns at once when the lease is free already, when `dbPath` exists, since
-    * the holder may write that very file, or when the preparation fails, which is logged. A failure
-    * to follow the log is tried again until the lease is free.
+  /** While another process holds the app's lease, prepares the file at `dbPath` and closes it once
+    * the lease is free. `isDiskOurs` says whether this process holds the [[DatabaseLock]]. Returns
+    * at once when the lease is free already, when a process of this machine uses the file, or when
+    * the preparation fails, which is logged. A failure to follow the log is tried again until the
+    * lease is free.
     */
-  def prepareWhileLeaseHeld: IO[Unit] =
-    IO.blocking(Files.exists(dbPath))
-      .ifM(IO.unit, isLeaseHeld.ifM(prepareUntilFree, IO.unit))
+  def prepareWhileLeaseHeld(isDiskOurs: Boolean): IO[Unit] =
+    isLeaseHeld
+      .ifM(isFileInUse(isDiskOurs).ifM(IO.unit, prepareUntilFree), IO.unit)
       .handleErrorWith(error => line(s"standby: gave up, the boot starts over: $error"))
 
-  /** Deletes what a process that was killed while it prepared left beside `dbPath`. Call it only
-    * under the lease, since a process that waits on the same disk uses the same names.
-    */
-  def deleteLeftovers: IO[Unit] =
-    List("standby", "standby.restore").traverse_(DatabaseFile.deleteScratch(dbPath, _))
+  // A framework from before the lock can hold the lease on this same disk.
+  private def isFileInUse(isDiskOurs: Boolean): IO[Boolean] =
+    if !isDiskOurs then IO.pure(true)
+    else IO.blocking(Files.exists(dbPath)).ifM(DatabaseFile.isOpen(dbPath), IO.pure(false))
 
   private def prepareUntilFree: IO[Unit] =
-    DatabaseFile.scratch(dbPath, "standby").use { file =>
-      for
-        _ <- line("standby: another process writes the app; preparing the database meanwhile")
-        startedAt <- IO.monotonic
-        anchor <- prepareFile(file)
-        preparedSeq <- Ref.of[IO, Long](anchor.fold(0L)(_.seq))
-        _ <- EventStore.open(file).use { store =>
-          val logReady = (IO.monotonic, preparedSeq.get).flatMapN((now, seq) =>
-            line(s"standby: ready at seq $seq in ${(now - startedAt).toMillis}ms")
-          )
-          isDoneWhileHeld(catchUp(store, preparedSeq))
-            .ifM(logReady *> followUntilFree(store, preparedSeq), IO.unit)
-        }
-        _ <- IO
-          .blocking(Files.exists(dbPath))
-          .ifM(IO.unit, DatabaseFile.replace(dbPath, file))
-      yield ()
-    }
+    for
+      _ <- line("standby: another process writes the app; preparing the database meanwhile")
+      startedAt <- IO.monotonic
+      anchor <- prepareFile
+      preparedSeq <- Ref.of[IO, Long](anchor.fold(0L)(_.seq))
+      _ <- EventStore.open(dbPath).use { store =>
+        val logReady = (IO.monotonic, preparedSeq.get).flatMapN((now, seq) =>
+          line(s"standby: ready at seq $seq in ${(now - startedAt).toMillis}ms")
+        )
+        isDoneWhileHeld(catchUp(store, preparedSeq))
+          .ifM(logReady *> followUntilFree(store, preparedSeq), IO.unit)
+      }
+    yield ()
 
   private def followUntilFree(store: EventStore, preparedSeq: Ref[IO, Long]): IO[Unit] =
     val catchUpIfBehind = (preparedSeq.get, s3log.lastSeq(appId)).flatMapN((seq, last) =>

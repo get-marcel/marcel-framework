@@ -45,6 +45,7 @@ import marcel.runtime.store.{
   AwsS3Ops,
   CandidateEventStore,
   DatabaseFile,
+  DatabaseLock,
   EventStore,
   EventStoreLog,
   Head,
@@ -1647,18 +1648,20 @@ object Runtime:
       canonicalLog <- Resource.eval(canonicalLogOf(opts))
       // Without its own file, the store cannot be copied or replaced whole.
       copiedLog = canonicalLog.filter(_ => opts.eventStoreOverride.isEmpty)
-      standby = copiedLog.map(log =>
-        StandbyDatabase(
+      databaseCopies = copiedLog.map(databaseCopiesAt(opts.dbPath, opts.name, _))
+      standbyT0 <- Resource.eval(IO.monotonic)
+      _ <- (copiedLog, databaseCopies).tupled.traverse_ { (log, copies) =>
+        val standby = StandbyDatabase(
           opts.name,
           log.appId,
           opts.dbPath,
           log.s3log,
-          databaseCopiesAt(_, opts.name, log).prepareFile,
+          copies.prepareFile,
           replayInto
         )
-      )
-      standbyT0 <- Resource.eval(IO.monotonic)
-      _ <- Resource.eval(standby.traverse_(_.prepareWhileLeaseHeld))
+        // Before anything opens the file, and until after the store closes.
+        DatabaseLock.hold(opts.dbPath).evalMap(standby.prepareWhileLeaseHeld)
+      }
       // Acquire the S3 lease/epoch + start the renew fiber BEFORE replay, so the
       // lease stays alive across a long cold-boot replay. `None` when the durability flip is OFF.
       // Time lease acquisition, S3 materialization, and replay separately so slow wakes remain attributable.
@@ -1683,8 +1686,6 @@ object Runtime:
           s"boot-timing: S3 lease acquisition ${(leaseT1 - leaseT0).toMillis}ms"
         )
       )
-      _ <- Resource.eval(standby.traverse_(_.deleteLeftovers))
-      databaseCopies = copiedLog.map(databaseCopiesAt(opts.dbPath, opts.name, _))
       confirmedAnchor <- Resource.eval(databaseCopies.flatTraverse(_.prepareFile))
       fileT1 <- Resource.eval(IO.monotonic)
       _ <- Resource.eval(

@@ -297,8 +297,6 @@ class DatabaseCopySpec extends CatsEffectSuite:
       keys.update(deleted ++ _) *> s3.deleteAll(deleted)
     def until(deadline: RetryDeadline): S3Ops = WritesOf(s3.until(deadline), keys)
 
-  private def standbyOf(path: Path): Path = path.resolveSibling("app.db.standby")
-
   private def lastSeqIn(path: Path): IO[Option[Long]] =
     DatabaseFile.anchorOf(path).map(_.toOption.map(_.seq))
 
@@ -313,20 +311,17 @@ class DatabaseCopySpec extends CatsEffectSuite:
           .create(options(newPath, recorded, neverCopied).copy(buildFingerprint = build("b")))
           .use(namesIn)
           .start
-        _ <- eventually(lastSeqIn(standbyOf(newPath)).map(_.filter(_ == 5L)))
+        _ <- eventually(lastSeqIn(newPath).map(_.filter(_ == 5L)))
         _ <- old.append(added("later"))
-        _ <- eventually(lastSeqIn(standbyOf(newPath)).map(_.filter(_ == 6L)))
-        position <- DatabaseFile.copy(standbyOf(newPath), inspected, unpaced)
+        _ <- eventually(lastSeqIn(newPath).map(_.filter(_ == 6L)))
+        position <- DatabaseFile.copy(newPath, inspected, unpaced)
         keysBefore <- readKeys
         writtenBefore <- written.get
-        exists <- IO.blocking(JFiles.exists(newPath))
         _ <- stop
         names <- next.joinWithNever
         keys <- readKeys
         writtenAfter <- written.get
-        standbyExists <- IO.blocking(JFiles.exists(standbyOf(newPath)))
       yield
-        assert(!exists)
         assert(keysBefore.exists(_.contains(s"/${copy.id.name}/")), keysBefore)
         assert(segmentStarts(keysBefore).forall(_ >= copy.anchor.seq), keysBefore)
         assertEquals(position.flatMap(_.stamp).map(_.libraries), Some(Digest.of("b")))
@@ -334,7 +329,6 @@ class DatabaseCopySpec extends CatsEffectSuite:
         assert(writtenAfter.nonEmpty)
         assertEquals(names, firstNames + "later")
         assertEquals(segmentStarts(keys.dropRight(keysBefore.size)), List(6L))
-        assert(!standbyExists)
     }
 
   test("a machine that waits for the writer keeps what it prepared when S3 fails"):
@@ -357,28 +351,16 @@ class DatabaseCopySpec extends CatsEffectSuite:
           )
         }
         next <- booted(newPath, failing, neverCopied).use(namesIn).start
-        _ <- eventually(lastSeqIn(standbyOf(newPath)).map(_.filter(_ == 1L)))
+        _ <- eventually(lastSeqIn(newPath).map(_.filter(_ == 1L)))
         _ <- failuresLeft.set(10)
         _ <- old.append(added("b"))
-        _ <- eventually(lastSeqIn(standbyOf(newPath)).map(_.filter(_ == 2L)))
+        _ <- eventually(lastSeqIn(newPath).map(_.filter(_ == 2L)))
         readWhilePreparing <- segments.get
         _ <- stop
         names <- next.joinWithNever
       yield
         assertEquals(readWhilePreparing, List(2L, 2L, 1L, 1L))
         assertEquals(names, Set("a", "b"))
-    }
-
-  test("a boot deletes what a process killed while it prepared left"):
-    freshPath.use { path =>
-      for
-        (log, _) <- InMemoryS3Ops.fresh
-        leftovers = List("standby", "standby-wal", "standby.restore")
-          .map(suffix => path.resolveSibling(s"app.db.$suffix"))
-        _ <- IO.blocking(leftovers.foreach(JFiles.write(_, Array[Byte](1))))
-        left <- booted(path, log, neverCopied)
-          .surround(IO.blocking(leftovers.filter(JFiles.exists(_))))
-      yield assertEquals(left, Nil)
     }
 
   test("a replacement brings what still stands beside its main file"):
@@ -397,7 +379,30 @@ class DatabaseCopySpec extends CatsEffectSuite:
       yield assertEquals(stored.size, 1)
     }
 
-  test("only a machine without a database file prepares one, and a failure leaves none"):
+  test("a machine whose disk has a copy of the file follows the log from there"):
+    (freshPath, freshPath).tupled.use { (oldPath, newPath) =>
+      for
+        (log, s3) <- InMemoryS3Ops.fresh
+        (old, stop) <- booted(oldPath, log, neverCopied).allocated
+        _ <- List("a", "b").traverse_(name => old.append(added(name)))
+        _ <- IO.blocking(
+          List("app.db", "app.db-wal").foreach(name =>
+            JFiles.copy(oldPath.resolveSibling(name), newPath.resolveSibling(name))
+          )
+        )
+        _ <- old.append(added("later"))
+        (recorded, readKeys) <- readsOf(s3)
+        next <- booted(newPath, recorded, neverCopied).use(namesIn).start
+        _ <- eventually(lastSeqIn(newPath).map(_.filter(_ == 3L)))
+        keysBefore <- readKeys
+        _ <- stop
+        names <- next.joinWithNever
+      yield
+        assertEquals(segmentStarts(keysBefore).toSet, Set(2L, 3L))
+        assertEquals(names, Set("a", "b", "later"))
+    }
+
+  test("a machine prepares only when the lease is held and nobody here uses the file"):
     (freshPath, freshPath).tupled.use { (oldPath, newPath) =>
       for
         (log, _) <- InMemoryS3Ops.fresh
@@ -408,22 +413,23 @@ class DatabaseCopySpec extends CatsEffectSuite:
             uuid,
             path,
             log,
-            prepareFile = file =>
-              asked.update(_ :+ file) *> EventStore.open(file).use_ *>
-                IO.raiseError(RuntimeException("no database today")),
+            prepareFile = asked.update(_ :+ path) *>
+              IO.raiseError(RuntimeException("no database today")),
             replay = _ => IO.raiseError(IllegalStateException("nothing to replay"))
           )
-        _ <- standbyAt(newPath).prepareWhileLeaseHeld
+        _ <- standbyAt(newPath).prepareWhileLeaseHeld(isDiskOurs = true)
         askedWhileFree <- asked.getAndSet(Nil)
-        _ <- booted(oldPath, log, neverCopied).surround(
-          standbyAt(oldPath).prepareWhileLeaseHeld *> standbyAt(newPath).prepareWhileLeaseHeld
+        lockWhileHeld <- booted(oldPath, log, neverCopied).surround(
+          standbyAt(oldPath).prepareWhileLeaseHeld(isDiskOurs = true) *>
+            standbyAt(newPath).prepareWhileLeaseHeld(isDiskOurs = false) *>
+            standbyAt(newPath).prepareWhileLeaseHeld(isDiskOurs = true) *>
+            DatabaseLock.hold(oldPath).use(IO.pure)
         )
         askedWhileHeld <- asked.get
-        left <- IO.blocking(List(newPath, standbyOf(newPath)).filter(JFiles.exists(_)))
       yield
         assertEquals(askedWhileFree, Nil)
-        assertEquals(askedWhileHeld, List(standbyOf(newPath)))
-        assertEquals(left, Nil)
+        assertEquals(askedWhileHeld, List(newPath))
+        assert(!lockWhileHeld)
     }
 
   private val refreshedOften = neverCopied.copy(minEvents = 2L)

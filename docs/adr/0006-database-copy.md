@@ -54,9 +54,12 @@ of 3.
 lease goes on serving while the next machine restores the copy, computes tables
 for its own code and follows the log. So a release that computes every table again
 costs time before the switch, not during it. That work needs no lease, since it
-only reads S3. The file stands beside the app's path until the lease is free. A
-machine that already has a file does not prepare: on one disk, that file can be
-the one the writer has open. Whatever stops the old process, or asks it to
+only reads S3. It happens in the app's own file, so a disk that already has one,
+such as a copy of the old machine's volume, only reads the end of the log. On one
+disk, that file can be the one the writer has open. So each process locks
+`app.db.lock` from its boot until its store closes, and a machine prepares only
+if it got the lock and SQLite finds no other connection to the file, which covers
+a framework from before the lock. Whatever stops the old process, or asks it to
 release its lease, should do so after the boot log says `standby: ready`. A
 machine that does not prepare, or that gave up, logs `standby: another process
 holds the lease; waiting without preparing` instead, and `ready` never comes.
