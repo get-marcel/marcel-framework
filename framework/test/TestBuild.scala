@@ -1,8 +1,14 @@
 package marcel.test
 
-import marcel.runtime.db.{BuildFingerprint, Digest}
+import marcel.core.EntityName
+import marcel.runtime.db.{BuildFingerprint, Digest, FrameworkRows}
 
 object TestBuild:
-  /** The fingerprint of a build named `name`, whose classes tell nothing. */
-  def apply(name: String, libraries: String = "libraries"): BuildFingerprint =
-    BuildFingerprint(Digest.of(name), Digest.of(libraries))
+  /** The fingerprint of a build named `name`, whose classes tell nothing, with a framework that
+    * stores its only sample as `rows`.
+    */
+  def apply(name: String, rows: String = "rows"): BuildFingerprint =
+    BuildFingerprint(Digest.of(name), rowsOf(rows))
+
+  def rowsOf(stored: String): FrameworkRows =
+    FrameworkRows(25, Map(EntityName("sample") -> Digest.of(stored)))

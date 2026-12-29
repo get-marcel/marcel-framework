@@ -275,6 +275,12 @@ Application state has one canonical logical source: the append-only event histor
   an event whose row is gone.
   A failed write stops the writer. A runtime without S3 and with a short log compares its tables
   with the log on close, and clears them and fails when they differ.
+- **What the framework stores:** `marcel-rows/samples.json` has digests of what it stores for
+  `framework/test/resources/row-samples.ndjson`, and an app rebuilds its tables when one of them
+  changes. When a change to the framework alters a stored value or a table, show it in a sample that
+  exists. Add a new entity to `SampleSchema` only for what could not be stored before, since a new
+  one rebuilds nothing. Then run `./generate-row-samples.sh`
+  (`docs/adr/0008-framework-rows.md`).
 - **Rows out of memory:** a durable entity's rows in a runtime's `RawDb`, the framework's entities
   included, are a `TableRows`, which reads its table and holds in memory only what differs from it.
   `@ephemeral` rows, rows of entities removed from the schema and the job worker's queue of

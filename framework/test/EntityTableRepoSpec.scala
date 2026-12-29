@@ -183,7 +183,9 @@ class EntityTableRepoSpec extends CatsEffectSuite:
   private def rebuiltFor(reason: Unusable): ReplayedLog.Start =
     ReplayedLog.Start.AtLogStart(RebuildReason.Unusable(reason))
 
-  test("other libraries or an evolution of events rebuild, and a removed entity loses its table"):
+  test(
+    "other framework rows or an evolution of events rebuild, and a removed entity loses its table"
+  ):
     for
       path <- freshPath
       starts <- EventStore.open(path).use { store =>
@@ -206,7 +208,7 @@ class EntityTableRepoSpec extends CatsEffectSuite:
         List(
           rebuiltFor(Unusable.Missing),
           ReplayedLog.Start.AtTables(EventId("e1")),
-          rebuiltFor(Unusable.CannotAdopt(Obstacle.OtherLibraries)),
+          rebuiltFor(Unusable.CannotAdopt(Obstacle.OtherFrameworkRows)),
           ReplayedLog.Start.AtAdoptedTables(EventId("e1"), Nil),
           rebuiltFor(Unusable.CannotAdopt(Obstacle.EvolutionOfEvents(room, renamesLabel))),
           ReplayedLog.Start.AtTables(EventId("e1"))

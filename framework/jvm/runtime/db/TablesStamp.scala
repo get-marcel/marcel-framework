@@ -14,7 +14,7 @@ import io.circe.{Codec, Decoder, Encoder, Json}
   * `entities` every entity that the schema declares.
   */
 private[marcel] final case class TablesStamp(
-    libraries: Digest[Digest.Libraries],
+    rows: FrameworkRows,
     evolutions: Map[EntityName, List[List[TablesStamp.Step]]],
     entities: Map[EntityName, TablesStamp.Entity]
 ) derives Codec.AsObject:

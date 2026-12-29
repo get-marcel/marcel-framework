@@ -37,7 +37,7 @@ class TablesAdoptionSpec extends CatsEffectSuite:
       migrations: List[Migration[?]] = Nil,
       invariants: InvariantSet = InvariantSet.empty,
       build: String = "first",
-      libraries: String = "libraries",
+      rows: String = "rows",
       editedClasses: Set[Class[?]] = Set.empty
   ):
     private val classes = AppCode.reachedFrom(
@@ -51,7 +51,7 @@ class TablesAdoptionSpec extends CatsEffectSuite:
       migrations,
       invariants,
       Right(
-        TestBuild(build, libraries)
+        TestBuild(build, rows)
           .copy(code = classes ++ editedClasses.map(_ -> Digest.of[Digest.Code](build)))
       )
     )
@@ -139,9 +139,9 @@ class TablesAdoptionSpec extends CatsEffectSuite:
     startAfter(first, first.copy(build = "second"))
       .map(assertEquals(_, Start.AtTables(EventId("n5"))))
 
-  test("other libraries rebuild the tables"):
-    startAfter(first, first.copy(libraries = "others"))
-      .map(assertEquals(_, rebuilt(Obstacle.OtherLibraries)))
+  test("a framework that stores other rows rebuilds the tables"):
+    startAfter(first, first.copy(rows = "others"))
+      .map(assertEquals(_, rebuilt(Obstacle.OtherFrameworkRows)))
 
   test("a new schema evolution reshapes the stored rows, and then the events since"):
     val next = Release(List(after), List(NotesToAfter), build = "second")

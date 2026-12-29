@@ -67,19 +67,6 @@ class BuildFingerprintSpec extends FunSuite:
     assertEquals(builds.head, builds(1))
     assertEquals(builds.distinct.size, 3)
 
-  test("the libraries of two builds are equal until one of their files changes"):
-    List[Seq[(String, String)] => Path](directory(_*), jar(day, _*)).foreach { packed =>
-      val builds = List(
-        List("app/A.class" -> "1", "marcel/M.class" -> "1"),
-        List("app/A.class" -> "2", "marcel/M.class" -> "1"),
-        List("app/A.class" -> "1", "marcel/M.class" -> "2"),
-        List("app/A.class" -> "1", "cats/M.class" -> "1")
-      ).map(files => BuildFingerprint.of(List(packed(files))))
-      assertEquals(builds.map(_.build).distinct.size, 4)
-      assertEquals(builds(1).libraries, builds(0).libraries)
-      assertEquals(builds.map(_.libraries).distinct.size, 3)
-    }
-
   test("a jar brings the entries its manifest names"):
     val folder = directory("lib/one.txt" -> "1")
     val jar = jarNaming(folder, "lib/one.txt lib/missing.jar")

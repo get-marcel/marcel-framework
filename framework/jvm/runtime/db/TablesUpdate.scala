@@ -32,7 +32,8 @@ private[marcel] final case class TablesUpdate(
 private[marcel] object TablesUpdate:
   /** Why only the log can tell the rows of the new code. */
   enum Obstacle:
-    case OtherLibraries
+    /** The framework or its JVM can store other values for the same events. */
+    case OtherFrameworkRows
 
     /** An evolution that the stored rows went through was edited, or one now precedes it. */
     case EditedEvolution(entity: EntityName)

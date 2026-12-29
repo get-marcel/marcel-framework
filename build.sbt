@@ -35,7 +35,8 @@ lazy val frameworkTests = project
       main = Nil,
       test = Seq("framework/test", "framework/test-shared", "framework/test-support")
     ),
-    jvmSpecSettings
+    jvmSpecSettings,
+    Test / run / fork := true
   )
 
 lazy val marcelCli = project.in(file("marcel-cli")).settings(marcelCliSettings)

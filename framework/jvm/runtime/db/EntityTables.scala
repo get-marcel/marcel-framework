@@ -40,7 +40,11 @@ private[marcel] final case class EntityTables private (
     val (kept, added) = tables.partition(table => stored.hasTable(table.entity))
     val withoutRows = onlyWithoutRows(stored, current)
     for
-      _ <- Either.cond(stored.libraries == current.libraries, (), Obstacle.OtherLibraries)
+      _ <- Either.cond(
+        current.rows.canGoOnFrom(stored.rows),
+        (),
+        Obstacle.OtherFrameworkRows
+      )
       _ <- withoutRows.keys.toList.traverse_(checkEventsAlone(_, stored, current))
       changes <- kept.flatTraverse(table => changeOf(table, stored, current).map(_.toList))
     yield TablesUpdate(
@@ -175,7 +179,7 @@ private[marcel] object EntityTables:
       durable(entities).map(tableFor(_, groupings)),
       build.map(fingerprint =>
         TablesStamp(
-          fingerprint.libraries,
+          fingerprint.rows,
           evolutionStamps(migrations, fingerprint),
           entities
             .map(entity =>

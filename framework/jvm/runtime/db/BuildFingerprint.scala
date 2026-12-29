@@ -15,13 +15,12 @@ import scala.jdk.CollectionConverters.*
 import scala.util.Using
 
 /** `build` differs between two builds of an app when the directories and jars on their class path,
-  * in order, hold different files. `libraries` differs when the JVM or the code of
-  * [[BuildFingerprint.LibraryPackages]] does, and `code` holds what [[AppCode.reachedFrom]] tells
-  * of some classes.
+  * in order, hold different files. `rows` tells what the framework in it stores, and `code` holds
+  * what [[AppCode.reachedFrom]] tells of some classes.
   */
 private[marcel] final case class BuildFingerprint(
     build: Digest[Digest.Code],
-    libraries: Digest[Digest.Libraries],
+    rows: FrameworkRows,
     code: Map[Class[?], Digest[Digest.Code]] = Map.empty
 ):
   /** Differs when an instance of `root` can do something else. Where its code does not tell, any
@@ -30,7 +29,9 @@ private[marcel] final case class BuildFingerprint(
   def codeFrom(root: Class[?]): Digest[Digest.Code] = code.getOrElse(root, build)
 
 private[marcel] object BuildFingerprint:
-  /** The framework and the libraries that read and write rows with it. */
+  /** The framework and the libraries that read and write rows with it. [[FrameworkRows]] stands for
+    * their code.
+    */
   val LibraryPackages: List[String] = List("marcel/", "scala/", "cats/", "io/circe/")
 
   /** Why nothing tells one build of the running app from another. */
@@ -102,7 +103,7 @@ private[marcel] object BuildFingerprint:
     val files = entries.map(checksumsIn)
     BuildFingerprint(
       digestOf(files.flatMap(ofEntry => ofEntry.size.toString :: partsOf(ofEntry))),
-      digestOf(partsOf(files.flatten.filter(file => isLibrary(file.name))))
+      FrameworkRows.ofThisJvm
     )
 
   private final case class FileChecksum(name: String, checksum: String)
