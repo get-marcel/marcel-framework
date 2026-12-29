@@ -229,8 +229,8 @@ class DatabaseCopySpec extends CatsEffectSuite:
         .use(_ => eventually(latestCopy(log).map(_.filter(_.id != earlier.id))))
     yield
       assertEquals(later.anchor, earlier.anchor)
-      assertEquals(earlier.stamp.map(_.rows), Some(TestBuild.rowsOf("a")))
-      assertEquals(later.stamp.map(_.rows), Some(TestBuild.rowsOf("b")))
+      assertEquals(earlier.stamp.map(_.frameworkRows), Some(TestBuild.rowsOf("a")))
+      assertEquals(later.stamp.map(_.frameworkRows), Some(TestBuild.rowsOf("b")))
 
   test("a copy that is replaced during its download gives way to the newer one"):
     (freshPath, freshPath, freshPath).tupled.use { (source, file, restored) =>
@@ -326,7 +326,7 @@ class DatabaseCopySpec extends CatsEffectSuite:
       yield
         assert(keysBefore.exists(_.contains(s"/${copy.id.name}/")), keysBefore)
         assert(segmentStarts(keysBefore).forall(_ >= copy.anchor.seq), keysBefore)
-        assertEquals(position.flatMap(_.stamp).map(_.rows), Some(TestBuild.rowsOf("b")))
+        assertEquals(position.flatMap(_.stamp).map(_.frameworkRows), Some(TestBuild.rowsOf("b")))
         assertEquals(writtenBefore, Nil)
         assert(writtenAfter.nonEmpty)
         assertEquals(names, firstNames + "later")

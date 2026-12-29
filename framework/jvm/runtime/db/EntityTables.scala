@@ -42,7 +42,7 @@ private[marcel] final case class EntityTables private (
     val withoutRows = onlyWithoutRows(stored, current)
     for
       _ <- Either.cond(
-        current.rows.canGoOnFrom(stored.rows),
+        current.frameworkRows.canGoOnFrom(stored.frameworkRows),
         (),
         Obstacle.OtherFrameworkRows
       )
@@ -180,7 +180,7 @@ private[marcel] object EntityTables:
       durable(entities).map(tableFor(_, groupings)),
       build.map(fingerprint =>
         TablesStamp(
-          fingerprint.rows,
+          fingerprint.frameworkRows,
           evolutionStamps(migrations, fingerprint),
           entities
             .map(entity =>

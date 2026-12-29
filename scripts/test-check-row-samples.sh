@@ -11,6 +11,8 @@ git ls-files -- framework/jvm framework/shared | while read -r file; do
   echo base > "$fixture_root/$file"
 done
 cp check-row-samples.sh "$fixture_root/"
+samples=framework/jvm/resources/marcel-rows/samples.json
+echo '{"text":{"first":"1","current":"2"}}' > "$fixture_root/$samples"
 
 cd "$fixture_root"
 git init -q
@@ -22,17 +24,17 @@ git commit -qm base
 git branch base
 
 row_code=framework/shared/write/Projection.scala
-samples=framework/jvm/resources/marcel-rows/samples.json
 
 fail() {
   printf 'FAIL: %s\n' "$1" >&2
   exit 1
 }
 
-# warning_after <changed files>: what the check says of one commit on the base.
+# warning_after <changed file> [<samples>]: what the check says of one commit.
 warning_after() {
   git checkout -q -B change base
-  for file in "$@"; do echo changed > "$file"; done
+  echo changed > "$1"
+  [ "$#" -eq 1 ] || echo "$2" > "$samples"
   git add -A
   git commit -qm change
   GITHUB_ACTIONS=true ./check-row-samples.sh base
@@ -42,7 +44,12 @@ warning_after() {
   fail "code that decides no stored value gave a warning"
 [[ "$(warning_after "$row_code")" == "::warning file=$row_code,"* ]] ||
   fail "row code without a changed sample gave no warning"
-[ -z "$(warning_after "$row_code" "$samples")" ] ||
+text='"text":{"first":"1","current":"2"}'
+[[ "$(warning_after "$row_code" "{$text,\"new\":{\"first\":\"1\",\"current\":\"1\"}}")" == "::warning "* ]] ||
+  fail "row code with only a new sample gave no warning"
+[ -z "$(warning_after "$row_code" "{$text,\"new\":{\"first\":\"1\",\"current\":\"2\"}}")" ] ||
+  fail "row code with a new sample that changed since gave a warning"
+[ -z "$(warning_after "$row_code" '{"text":{"first":"1","current":"3"}}')" ] ||
   fail "row code with a changed sample gave a warning"
 
 git checkout -q -B change base

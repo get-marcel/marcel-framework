@@ -11,11 +11,10 @@ import marcel.values.*
 import io.circe.syntax.*
 import io.circe.{Decoder, Encoder, Json}
 
-import java.time.{Instant, LocalDate, LocalTime}
+import java.time.{Instant, LocalDate, LocalTime, YearMonth}
 
-/** The entities and migrations of an app that [[RowSamples]] logs, one of each kind that the
-  * framework stores differently. An edit of one makes every app compute its tables again, and a new
-  * one does not.
+/** The entities of an app that [[RowSamples]] logs, with each kind of field that the framework
+  * stores differently.
   */
 final case class SampleSchema(
     texts: SampleText,
@@ -37,6 +36,7 @@ enum SampleShape derives MarcelCodec:
 
 @uniqueKeysNormalized("name")
 @uniqueKeys("email", "level")
+@uniqueKeys("week", "month", "opensAt")
 final case class SampleText(
     id: RefTo[SampleText],
     createdAt: Instant,
@@ -44,6 +44,8 @@ final case class SampleText(
     name: String,
     note: Option[String],
     title: NonEmptyString,
+    alias: MinLengthString[2],
+    summary: MaxLengthString[20],
     code: LengthString[2, 8],
     email: Email,
     site: UrlString,
@@ -51,6 +53,7 @@ final case class SampleText(
     slug: Slug,
     phone: PhoneNumber,
     week: YearWeek,
+    month: YearMonth,
     opensAt: LocalTime,
     photo: Option[StoredFileRef],
     level: SampleLevel,
@@ -67,8 +70,13 @@ final case class SampleNumber(
     ratio: Double,
     optional: Option[Double],
     positive: PositiveInt,
+    seats: NonNegativeInt,
+    stars: BoundedInt[1, 5],
+    views: PositiveLong,
+    likes: NonNegativeLong,
     price: MoneyCents["BRL"],
     lasts: NonNegativeDuration,
+    pause: PositiveDuration,
     isOpen: Boolean,
     isPaid: Option[Boolean]
 ) extends Entity[SampleNumber] derives MarcelCodec, MarcelEntity
@@ -112,7 +120,7 @@ final case class SampleEvolved(
 ) extends Entity[SampleEvolved] derives MarcelCodec, MarcelEntity
 
 object SampleSchema:
-  /** Has each default that a definition can give, and none of the framework's fields. */
+  /** Has a default of each kind, and none of the framework's fields. */
   private val defaults: EntityDef[Json] = EntityDef[Json](
     EntityName("sampleDefaults"),
     Map(
@@ -128,6 +136,20 @@ object SampleSchema:
         required = false,
         DateTimeInterval.exclusive(Instant.ofEpochMilli(0L), Instant.ofEpochMilli(1_000L)).toOption
       ),
+      "stay" -> FieldDef.DateInterval(
+        required = false,
+        IntervalEnd.Inclusive,
+        DateInterval.Inclusive.of(LocalDate.of(2026, 12, 30), LocalDate.of(2027, 1, 1)).toOption
+      ),
+      "term" -> FieldDef.MonthInterval(
+        required = false,
+        IntervalEnd.Exclusive,
+        MonthInterval.Exclusive.of(YearMonth.of(2026, 11), YearMonth.of(2027, 2)).toOption
+      ),
+      "shift" -> FieldDef.TimeOfDayInterval(
+        required = false,
+        TimeOfDayInterval.exclusive(LocalTime.of(22, 0), LocalTime.of(6, 0)).toOption
+      ),
       "level" -> FieldDef.Enum(
         required = false,
         EnumName("SampleLevel"),
@@ -137,7 +159,6 @@ object SampleSchema:
     )
   )
 
-  /** Its rows are kept without a table. */
   private val ephemeral: EntityDef[Json] = EntityDef[Json](
     EntityName("sampleEphemeral"),
     Map("text" -> FieldDef.Str(required = false)),
@@ -148,7 +169,7 @@ object SampleSchema:
 
   val invariants: InvariantSet = Invariants.exhaustive[SampleSchema](
     Invariant.sum[SampleNumber](_.isOpen, _.total).atMost(Long.MaxValue),
-    // Throws for a name of three characters, which marks its row.
+    // Throws for a name under four characters, which marks its row.
     Invariant.count[SampleText](_.level).where(_.name.charAt(3) != '-').atMost(1_000),
     Invariant.noOverlap[SampleTime](_.room).range(_.booked),
     Invariant.none[SampleDocument],

@@ -1,16 +1,22 @@
 package marcel.test
 
+import marcel.runtime.db.FrameworkRows
+
 import cats.effect.{ExitCode, IO, IOApp}
 import io.circe.syntax.*
 
 import java.nio.file.{Files, Path}
 
-/** Writes the digests of the [[RowSamples]] to the file that the only argument names. */
+/** Updates the digests in the file that the only argument names to what [[RowSamples]] stores. */
 object GenerateRowSamples extends IOApp:
   def run(arguments: List[String]): IO[ExitCode] = arguments match
     case List(file) =>
-      RowSamples.contents
-        .map(RowSamples.digests(_).asJson.spaces2SortKeys + "\n")
-        .flatMap(text => IO.blocking(Files.writeString(Path.of(file), text)))
-        .as(ExitCode.Success)
+      val path = Path.of(file)
+      for
+        text <- IO.blocking(Files.readString(path))
+        before <- IO.fromEither(FrameworkRows.digestsIn(text))
+        contents <- RowSamples.contents
+        samples = RowSamples.updated(before, RowSamples.digests(contents))
+        _ <- IO.blocking(Files.writeString(path, samples.asJson.spaces2SortKeys + "\n"))
+      yield ExitCode.Success
     case _ => IO.raiseError(IllegalArgumentException("usage: GenerateRowSamples <file>"))

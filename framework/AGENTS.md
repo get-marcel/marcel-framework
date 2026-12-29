@@ -279,10 +279,10 @@ Application state has one canonical logical source: the append-only event histor
   with the log on close, and clears them and fails when they differ.
 - **What the framework stores:** `marcel-rows/samples.json` has digests of what it stores for
   `framework/test/resources/row-samples.ndjson`, and an app rebuilds its tables when one of them
-  changes. When a change to the framework alters a stored value or a table, show it in a sample that
-  exists. Add a new entity to `SampleSchema` only for what could not be stored before, since a new
-  one rebuilds nothing. Then run `./generate-row-samples.sh`
-  (`docs/adr/0008-framework-rows.md`).
+  changes. A new entity in `SampleSchema` rebuilds nothing, so add one at any time to cover more.
+  When a change to the framework alters a stored value or a table, a sample from before the change
+  must show it: if none does, add it and run `./generate-row-samples.sh` before the change. Run it
+  again after (`docs/adr/0008-framework-rows.md`).
 - **Rows out of memory:** a durable entity's rows in a runtime's `RawDb`, the framework's entities
   included, are a `TableRows`, which reads its table and holds in memory only what differs from it.
   `@ephemeral` rows, rows of entities removed from the schema and the job worker's queue of

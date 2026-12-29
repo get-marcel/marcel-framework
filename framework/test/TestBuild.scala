@@ -11,4 +11,5 @@ object TestBuild:
     BuildFingerprint(Digest.of(name), rowsOf(rows))
 
   def rowsOf(stored: String): FrameworkRows =
-    FrameworkRows(25, Map(EntityName("sample") -> Digest.of(stored)))
+    val digest = Digest.of[Digest.Rows](stored)
+    FrameworkRows(25, Map(EntityName("sample") -> FrameworkRows.SampleDigests(digest, digest)))
