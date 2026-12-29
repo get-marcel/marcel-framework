@@ -714,7 +714,8 @@ class SimulatorStorageIsolationSpec extends SalonScenarioSuite:
     private[marcel] def eventCount: IO[Long] = reached("an injected event store")
     private[marcel] def readPage(afterSeq: Long, limit: Int): IO[List[(Long, Event)]] =
       reached("an injected event store")
-    def replaceAllWith(events: Stream[IO, Event]): IO[Unit] = reached("an injected event store")
+    def replaceAfter(seq: Long, events: Stream[IO, Event]): IO[Unit] =
+      reached("an injected event store")
     private[marcel] def entityTables(tables: EntityTables): EntityTableRepo =
       throw AssertionError("an injected event store is forbidden")
     private[marcel] def tableReads: TableReads =

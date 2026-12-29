@@ -220,11 +220,17 @@ reset link it carries expires after one hour.
 Application state has one canonical logical source: the append-only event history.
 
 - **Production:** S3 is canonical. It stores a fenced HEAD and write-once event segments per app.
-  A lease epoch enforces one active writer. SQLite is a disposable local materialization rebuilt
-  from S3 during boot. A segment is canonical only once HEAD covers it: writers PUT the segment,
+  A lease epoch enforces one active writer. SQLite is a disposable local materialization that boot
+  brings to the end of the S3 log. A segment is canonical only once HEAD covers it: writers PUT the segment,
   then CAS HEAD over it, and readers and compaction stop at HEAD. A writer repeats the same ship
   for up to five minutes while S3 does not answer, then stops; it stops at once when HEAD belongs
   to another writer or S3 refuses the request.
+- **Database copy:** the writer keeps a copy of its SQLite file in S3, a cache of the log up to one
+  event, its anchor. Boot trusts a database file, the local one or the copy, only up to its anchor
+  and only when the canonical log has that event at that seq; it reads the rest from the log, and
+  the whole log when neither file is usable. Boot does not encode the events of such a file again,
+  so `EventStore.FormatVersion` covers their encoding too. Copy only after promotion: before it, the
+  file holds boot events that S3 lacks. See `docs/adr/0006-database-copy.md`.
 - **Commits in flight:** commits that arrive during a ship leave together in the next one, so the
   number of writes per second does not stop at one per ship. A command reads the writer's newest
   state, which may hold commits that S3 can still refuse. Its own commit ships after them, and a

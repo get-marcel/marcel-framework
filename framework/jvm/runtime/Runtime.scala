@@ -44,11 +44,13 @@ import marcel.runtime.store.{
   AcquireOutcome,
   AwsS3Ops,
   CandidateEventStore,
+  DatabaseFile,
   EventStore,
   EventStoreLog,
   Head,
   Lease,
   LeaseWrite,
+  LogAnchor,
   LoggedEvents,
   RetryDeadline,
   RuntimeWritePoison,
@@ -1340,11 +1342,33 @@ object Runtime:
       logEffectiveVisibility(opts, entities) *>
       validateScopeCatalog(opts)
 
+  // Without its own file, the store cannot be copied or replaced whole.
+  private def databaseCopiesOf(
+      opts: RuntimeOptions[?, ?, ?],
+      s3State: Option[S3LeaseState]
+  ): Option[DatabaseCopies] =
+    s3State
+      .filter(_ => opts.eventStoreOverride.isEmpty)
+      .map(lease =>
+        DatabaseCopies(
+          opts.name,
+          lease.appId,
+          opts.dbPath,
+          lease.cfg.copySchedule,
+          DatabaseFile.usableBytesBeside(opts.dbPath),
+          lease.s3log
+        )
+      )
+
   private def materializeCanonicalTail(
       s3State: Option[S3LeaseState],
+      confirmedAnchor: Option[LogAnchor],
       store: EventStore
   ): IO[Unit] =
-    s3State.fold(IO.unit)(state => store.replaceAllWith(state.s3log.canonicalEvents(state.appId)))
+    val confirmedSeq = confirmedAnchor.fold(0L)(_.seq)
+    s3State.traverse_(state =>
+      store.replaceAfter(confirmedSeq, state.s3log.canonicalEvents(state.appId, confirmedSeq))
+    )
 
   private def warnAboutOrphanedScopes(
       appName: Option[String],
@@ -1624,6 +1648,15 @@ object Runtime:
           s"boot-timing: S3 lease acquisition ${(leaseT1 - leaseT0).toMillis}ms"
         )
       )
+      databaseCopies = databaseCopiesOf(opts, s3State)
+      confirmedAnchor <- Resource.eval(databaseCopies.flatTraverse(_.prepareFile))
+      fileT1 <- Resource.eval(IO.monotonic)
+      _ <- Resource.eval(
+        MarcelLog.line(
+          opts.name,
+          s"boot-timing: phase=database-file duration_ms=${(fileT1 - leaseT1).toMillis}"
+        )
+      )
       storeT0 <- Resource.eval(IO.monotonic)
       (store, bootCommit) <- openBootStore(opts, promotion, s3State)
       storeT1 <- Resource.eval(IO.monotonic)
@@ -1635,7 +1668,7 @@ object Runtime:
       )
       // With S3, drop any local-only tail so replay folds the canonical log.
       tailT0 <- Resource.eval(IO.monotonic)
-      _ <- Resource.eval(materializeCanonicalTail(s3State, store))
+      _ <- Resource.eval(materializeCanonicalTail(s3State, confirmedAnchor, store))
       headAtBoot <- Resource.eval(s3State.traverse(_.head.get))
       tailT1 <- Resource.eval(IO.monotonic)
       _ <- Resource.eval(
@@ -1897,7 +1930,19 @@ object Runtime:
         promoted,
         writePoison,
         startJobWorker(opts, runtimeImpl, work.jobHandlers, jobDrainGate) *>
-          maybeCompactInBackground(opts.name, s3State).background.void
+          maybeCompactInBackground(opts.name, s3State).background.void *>
+          (databaseCopies, s3State).tupled.traverse_((copies, lease) =>
+            copies
+              .keepRecent(
+                tables.stamp.toOption,
+                isWriter = writerState.get.map(_ == WriterState.Writer),
+                writerEpoch = lease.head.get.map(_.epoch),
+                eventCount = eventCountRef.get,
+                seqOf = store.positionOf
+              )
+              .background
+              .void
+          )
       )
       _ <- StoredFileSweep.inBackground(
         opts,

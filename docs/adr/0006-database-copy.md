@@ -1,0 +1,61 @@
+---
+status: accepted
+---
+
+# A copy of the database file in S3 is where a boot starts
+
+The writer keeps a copy of its SQLite file in the bucket, beside the canonical
+log. A machine with an empty disk downloads that file and reads only the events
+after it. Before, each boot downloaded the whole log, wrote it to disk again, and
+computed every table from it.
+
+Recorded for FEL-752.
+
+## Why
+
+On December 28, 2026, with 1,022,000 events, a boot on an empty disk took 45.5 s
+with 256 MB of heap: 16.7 s to write the log and 27.3 s to compute the tables.
+From the copy it took 4.0 s. S3 was a local folder in both cases, so neither
+number has network time.
+
+**The log stays the source of truth.** The copy is a cache of the log up to one
+event, its anchor. Before using it, boot checks that the canonical log has that
+event at that seq. Two logs that share an event share everything before it, so
+this also refuses a copy left from a log that was wiped. A copy that is missing,
+altered, or written by another store format is ignored, and boot reads the log.
+The store format covers the encoding of events too, since boot no longer encodes
+them again.
+
+**The copy holds the whole file, with the events.** Record history, the check for
+a repeated command and the numbering of new events all read the local log.
+Without it, a command sent again could run twice.
+
+**The copy ends where the tables stand.** A commit reaches the local log first,
+then S3, and only then the tables, which move together with their position. SQLite
+copies the file in one read transaction while writes go on, and the events after
+that position are deleted from the copy. What is left agrees with itself and was
+confirmed by S3. This holds only after promotion: boot moves the tables over the
+events it wrote itself, and S3 gets those at promotion. So no copy is made
+before it.
+
+**The object that names the copy is written last**, on the condition that nobody
+replaced it meanwhile. Until then readers find the previous copy. The file
+travels in parts of 4 MB, each with its digest, so neither side holds it in
+memory. A writer that is stopping can still replace the copy that a new one is
+downloading, so a download that fails looks once for a newer copy.
+
+**The file is written and sent slowly.** On a Fly `shared-cpu-1x` Machine, whose
+disk takes 16 MiB/s, a copy of 1 GB at full speed held each write of the app for
+180 to 800 ms, against 70 ms without it. At 4 MiB/s, writes took their normal
+time while the machine had CPU credit left, and the copy took 8 minutes instead
+of 3.
+
+**A copy is renewed when replaying what came after it starts to cost.** That is
+5,000 events and a 20th of what the copy holds. A smaller app has no copy, since
+reading its log is as fast. The copy also names the code that computed its
+tables, and a writer with other code replaces it.
+
+**A local file is used the same way.** When the disk survived, boot checks the
+anchor of the file it has, and downloads nothing but the events after it. When
+the copy is ahead of that file by as much as would renew a copy, boot takes the
+copy instead.

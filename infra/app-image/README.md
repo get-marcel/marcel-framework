@@ -74,6 +74,12 @@ disk is disposable. The bucket must support conditional writes (`If-Match`,
 | `AWS_ENDPOINT_URL_S3`                | Endpoint, unless the bucket is on AWS      |
 | `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_REGION` | Credentials and region |
 
+Once the log has 5,000 events, the app also keeps a compressed copy of its
+database file in the bucket and renews it as the log grows. A machine with an
+empty disk starts from that copy and reads only the events after it. The copy is
+a cache: delete `<app id>/COPY` and `<app id>/copies/` and the next start reads
+the whole log. Making one needs free disk space of twice the database file.
+
 ## Rules for any host
 
 - Run exactly one container per app. With a bucket, a second one waits, without

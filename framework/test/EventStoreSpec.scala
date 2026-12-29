@@ -178,14 +178,17 @@ class EventStoreSpec extends CatsEffectSuite:
       assertEquals(result._3, Some((3L, 3L)), "a rolled-back batch consumes no seq")
   }
 
-  // replaceAllWith (rebuild the local cache from the S3 tail)
+  // replaceAfter (rebuild the local cache from the S3 tail)
 
-  test("replaceAllWith discards the stale local-only tail and re-seeds from the given events") {
+  test(
+    "replaceAfter the start discards the stale local-only tail and re-seeds from the given events"
+  ) {
     for
       p <- freshPath
       back <- EventStore.open(p).use { store =>
         store.append(List(created("stale-1"), created("stale-2"))) *> // a crashed box's local tail
-          store.replaceAllWith(
+          store.replaceAfter(
+            0L,
             Stream(created("s3-a"), created("s3-b"), created("s3-c"))
           ) *>
           store.readAll
@@ -193,13 +196,15 @@ class EventStoreSpec extends CatsEffectSuite:
     yield assertEquals(back.map(_.envelope.id.value), List("s3-a", "s3-b", "s3-c"))
   }
 
-  test("replaceAllWith re-seeds seq from 1 so the next live append continues the global seq") {
+  test(
+    "replaceAfter the start re-seeds seq from 1 so the next live append continues the global seq"
+  ) {
     for
       p <- freshPath
       result <- EventStore.open(p).use { store =>
         for
           _ <- store.append(List(created("old-1"), created("old-2"), created("old-3"))) // seq 1..3
-          _ <- store.replaceAllWith(Stream(created("t1"), created("t2")))
+          _ <- store.replaceAfter(0L, Stream(created("t1"), created("t2")))
           next <- store.append(List(created("live"))) // must be seq 3, not 6
         yield next
       }
@@ -211,17 +216,35 @@ class EventStoreSpec extends CatsEffectSuite:
   }
 
   test(
-    "replaceAllWith with an empty tail clears the store (fresh-box materialize of an empty app)"
+    "replaceAfter the start with an empty tail clears the store (fresh-box materialize of an empty app)"
   ) {
     for
       p <- freshPath
       back <- EventStore.open(p).use { store =>
-        store.append(List(created("a"))) *> store.replaceAllWith(Stream.empty) *> store.readAll
+        store.append(List(created("a"))) *> store.replaceAfter(0L, Stream.empty) *> store.readAll
       }
     yield assertEquals(back, Nil)
   }
 
-  test("a failed replaceAllWith leaves nothing for the next append to commit") {
+  test("replaceAfter keeps the events up to its seq, and the next append continues from the end") {
+    for
+      p <- freshPath
+      (appended, contents) <- EventStore.open(p).use { store =>
+        for
+          _ <- store.append(
+            List(created("a"), created("b"), created("stale-1"), created("stale-2"))
+          )
+          _ <- store.replaceAfter(2L, Stream(created("c")))
+          appended <- store.append(List(created("live")))
+          contents <- store.readAll
+        yield (appended, contents)
+      }
+    yield
+      assertEquals(appended, Some((4L, 4L)))
+      assertEquals(contents, List("a", "b", "c", "live").map(created))
+  }
+
+  test("a failed replaceAfter leaves nothing for the next append to commit") {
     val failing =
       Stream(created("s3-a")) ++ Stream.raiseError[IO](RuntimeException("S3 is down"))
     for
@@ -229,7 +252,7 @@ class EventStoreSpec extends CatsEffectSuite:
       (failure, appended, contents) <- EventStore.open(p).use { store =>
         for
           _ <- store.append(List(created("old-1"), created("old-2")))
-          failure <- store.replaceAllWith(failing).attempt
+          failure <- store.replaceAfter(0L, failing).attempt
           appended <- store.append(List(created("live")))
           contents <- store.readAll
         yield (failure, appended, contents)
@@ -240,7 +263,7 @@ class EventStoreSpec extends CatsEffectSuite:
       assertEquals(contents, List(created("old-1"), created("old-2"), created("live")))
   }
 
-  test("a canceled replaceAllWith leaves nothing for the next append to commit") {
+  test("a canceled replaceAfter leaves nothing for the next append to commit") {
     for
       p <- freshPath
       (appended, contents) <- EventStore.open(p).use { store =>
@@ -248,7 +271,8 @@ class EventStoreSpec extends CatsEffectSuite:
           _ <- store.append(List(created("old-1"), created("old-2")))
           isInserted <- Deferred[IO, Unit]
           replacing <- store
-            .replaceAllWith(
+            .replaceAfter(
+              0L,
               Stream(created("s3-a")) ++ Stream.exec(isInserted.complete(()) *> IO.never)
             )
             .start

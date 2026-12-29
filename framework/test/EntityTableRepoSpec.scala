@@ -232,7 +232,7 @@ class EntityTableRepoSpec extends CatsEffectSuite:
       (replayed, compared) <- EventStore.open(path).use { store =>
         fillTables(store.entityTables(tables), start) *>
           appendAndRecord(store, start, createdRoom("local", "lost")) *>
-          store.replaceAllWith(fs2.Stream.emit(createdRoom("e1", "r1"))) *>
+          store.replaceAfter(0L, fs2.Stream.emit(createdRoom("e1", "r1"))) *>
           replay(store, tables)
       }
     yield assertEquals(
