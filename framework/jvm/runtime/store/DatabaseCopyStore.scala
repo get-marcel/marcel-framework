@@ -70,11 +70,12 @@ private[marcel] final class DatabaseCopyStore(appPrefix: String, reads: S3Ops, w
       position: TablesPosition,
       writerEpoch: Long,
       previous: Option[Published],
-      isWriter: IO[Boolean]
+      isWriter: IO[Boolean],
+      bytesPerSecond: Long
   ): IO[DatabaseCopy] =
     IO.randomUUID.flatMap { name =>
       val id = DatabaseCopy.Id(writerEpoch, name.toString)
-      val uploaded = upload(file, id, position) <*
+      val uploaded = upload(file, id, position, bytesPerSecond) <*
         isWriter.flatMap(IO.raiseUnless(_)(IllegalStateException("this runtime stopped writing")))
       IO.uncancelable { poll =>
         poll(uploaded)
@@ -90,7 +91,8 @@ private[marcel] final class DatabaseCopyStore(appPrefix: String, reads: S3Ops, w
   private def upload(
       file: Path,
       id: DatabaseCopy.Id,
-      position: TablesPosition
+      position: TablesPosition,
+      bytesPerSecond: Long
   ): IO[DatabaseCopy] =
     channelOf(file, StandardOpenOption.READ).use { channel =>
       for
@@ -98,6 +100,7 @@ private[marcel] final class DatabaseCopyStore(appPrefix: String, reads: S3Ops, w
         digests <- Stream
           .emits(partIndexes(fileBytes))
           .covary[IO]
+          .meteredStartImmediately((PartBytes.toDouble / bytesPerSecond).seconds)
           .parEvalMap(Parallelism)(index => uploadPart(channel, partKey(id, index), index))
           .compile
           .toList

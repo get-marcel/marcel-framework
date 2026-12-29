@@ -5,6 +5,8 @@ import marcel.runtime.db.{EntityTableRepo, EntityTables}
 
 import cats.effect.{IO, Resource}
 
+import org.sqlite.ProgressHandler
+
 import java.nio.channels.FileChannel
 import java.nio.file.{Files, Path, StandardCopyOption, StandardOpenOption}
 import java.sql.{Connection, DriverManager}
@@ -49,9 +51,10 @@ private[marcel] object DatabaseFile:
   /** Copies the store at `source`, whose writers go on, to the new file `target`. The copy ends
     * where the tables stand. Once the runtime is promoted, S3 confirmed all of that; before, the
     * tables also hold boot events that S3 lacks. None when the tables stand nowhere in the log.
+    * `bytesPerSecond` limits how fast `target` grows.
     */
-  def copy(source: Path, target: Path): IO[Option[TablesPosition]] =
-    connect(source).use(vacuumInto(_, target)) *>
+  def copy(source: Path, target: Path, bytesPerSecond: Long): IO[Option[TablesPosition]] =
+    connect(source).use(vacuumInto(_, target, bytesPerSecond)) *>
       connect(target).use(connection => IO.blocking(endAtTables(connection)))
 
   /** Puts the closed file `replacement` in the place of the store at `path`. */
@@ -98,15 +101,36 @@ private[marcel] object DatabaseFile:
     List("", "-wal", "-shm").map(suffix => path.resolveSibling(s"${path.getFileName}$suffix"))
 
   // A shutdown must not wait minutes for a large copy.
-  private def vacuumInto(source: Connection, target: Path): IO[Unit] =
+  private def vacuumInto(source: Connection, target: Path, bytesPerSecond: Long): IO[Unit] =
     Resource
       .fromAutoCloseable(IO.blocking(source.prepareStatement("VACUUM INTO ?")))
       .use { statement =>
         IO.blocking {
           statement.setString(1, target.toString)
+          val pace = Pace(target, bytesPerSecond, startNanos = System.nanoTime)
+          ProgressHandler.setHandler(source, Pace.OperationsPerCheck, pace)
           statement.execute(): Unit
         }.cancelable(IO.blocking(statement.cancel()))
       }
+
+  /** Holds SQLite back while the file it writes is ahead of `bytesPerSecond`. */
+  private final class Pace(file: Path, bytesPerSecond: Long, startNanos: Long)
+      extends ProgressHandler:
+    private var syncedBytes = 0L
+
+    override protected def progress(): Int =
+      val bytes = if Files.exists(file) then Files.size(file) else 0L
+      if bytes - syncedBytes >= Pace.BytesPerSync then
+        // Else the system writes it all at once later, and commits wait behind it.
+        Using.resource(FileChannel.open(file, StandardOpenOption.WRITE))(_.force(false))
+        syncedBytes = bytes
+        val dueNanos = startNanos + (bytes.toDouble / bytesPerSecond * 1e9).toLong
+        Thread.sleep(math.max(0L, dueNanos - System.nanoTime) / 1_000_000)
+      0
+
+  private object Pace:
+    val OperationsPerCheck = 100
+    val BytesPerSync: Long = 512L * 1024
 
   private def endAtTables(copy: Connection): Option[TablesPosition] =
     val position = positionIn(copy)

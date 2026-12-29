@@ -33,7 +33,8 @@ class DatabaseCopySpec extends CatsEffectSuite:
   private val memberDef =
     EntityDef[Json](name = member, fields = Map("name" -> FieldDef.Str(required = true)))
 
-  private val oftenCopied = DatabaseCopySchedule(4L, 10.millis, 10.millis)
+  private val unpaced = 1_000_000_000L
+  private val oftenCopied = DatabaseCopySchedule(4L, 10.millis, 10.millis, unpaced)
   private val neverCopied = DatabaseCopySchedule(minEvents = 4L, firstCheck = 1.hour)
 
   private val freshPath: Resource[IO, Path] =
@@ -216,14 +217,15 @@ class DatabaseCopySpec extends CatsEffectSuite:
         (log, s3) <- InMemoryS3Ops.fresh
         first <- writeAndCopy(source, log)
         copies = log.databaseCopies(uuid)
-        replaceCopy = (DatabaseFile.copy(source, file), copies.latest).flatMapN(
+        replaceCopy = (DatabaseFile.copy(source, file, unpaced), copies.latest).flatMapN(
           (position, latest) =>
             copies.publish(
               file,
               position.get,
               first.id.writerEpoch,
               latest,
-              isWriter = IO.pure(true)
+              isWriter = IO.pure(true),
+              unpaced
             )
         )
         isReplaced <- Ref.of[IO, Boolean](false)
@@ -351,7 +353,7 @@ class DatabaseCopySpec extends CatsEffectSuite:
         stored <- EventStore.readAll(path)
         ahead = neverShipped(stored.last)
         _ <- EventStore.appendTo(path)(List(ahead))
-        position <- DatabaseFile.copy(path, target)
+        position <- DatabaseFile.copy(path, target, unpaced)
         copied <- EventStore.readAll(target)
         source <- EventStore.readAll(path)
       yield
@@ -388,7 +390,7 @@ class DatabaseCopySpec extends CatsEffectSuite:
           runtime.append(added("first")) *> writes.background.surround(
             List.range(0, 8).traverse { index =>
               val file = path.resolveSibling(s"copy-$index.db")
-              IO.sleep(25.millis) *> DatabaseFile.copy(path, file).map(file -> _)
+              IO.sleep(25.millis) *> DatabaseFile.copy(path, file, unpaced).map(file -> _)
             }
           )
         }
@@ -489,7 +491,7 @@ class DatabaseCopySpec extends CatsEffectSuite:
       previous: Option[DatabaseCopyStore.Published] = None,
       isWriter: IO[Boolean] = IO.pure(true)
   ): IO[DatabaseCopy] =
-    log.databaseCopies(uuid).publish(file, position, writerEpoch, previous, isWriter)
+    log.databaseCopies(uuid).publish(file, position, writerEpoch, previous, isWriter, unpaced)
 
   private def partOf(copy: DatabaseCopy): String =
     s"$uuid/copies/${copy.id.writerEpoch}/${copy.id.name}/part-000000.gz"
@@ -642,6 +644,27 @@ class DatabaseCopySpec extends CatsEffectSuite:
       yield
         assertEquals(copy.partDigests.size, 3)
         assert(java.util.Arrays.equals(restored, bytes))
+    }
+
+  test("a file is written and sent no faster than the schedule allows"):
+    (freshPath, freshPath).tupled.use { (path, target) =>
+      for
+        (log, _) <- InMemoryS3Ops.fresh
+        _ <- booted(path, log, neverCopied).use(runtime =>
+          runtime.append(added("a")) *>
+            List.fill(4)(List.fill(500)(added("x" * 2048))).traverse_(runtime.appendBatch(_))
+        )
+        (written, _) <- DatabaseFile.copy(path, target, bytesPerSecond = 16L * 1024 * 1024).timed
+        size <- IO.blocking(JFiles.size(target))
+        position = TablesPosition(LogAnchor(1L, EventId("a")), None)
+        (sent, _) <- log
+          .databaseCopies(uuid)
+          .publish(target, position, 1L, None, IO.pure(true), bytesPerSecond = 16L * 1024 * 1024)
+          .timed
+      yield
+        assert(size > 8L * 1024 * 1024, size)
+        assert(written > 400.millis, written)
+        assert(sent > 400.millis, sent)
     }
 
   test("a copy is due for a long log without one, for other code, and for many new events"):

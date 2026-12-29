@@ -141,8 +141,12 @@ private[marcel] final class DatabaseCopies(
   ): IO[Unit] =
     DatabaseFile.scratch(dbPath, "copy").use { file =>
       val publishCopy = DatabaseFile
-        .copy(dbPath, file)
-        .flatMap(_.traverse(copyStore.publish(file, _, writerEpoch, latest, isWriter)))
+        .copy(dbPath, file, schedule.bytesPerSecond)
+        .flatMap(
+          _.traverse(
+            copyStore.publish(file, _, writerEpoch, latest, isWriter, schedule.bytesPerSecond)
+          )
+        )
         .timed
         .flatMap {
           case (took, Some(copy)) =>

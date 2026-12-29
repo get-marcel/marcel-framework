@@ -44,6 +44,12 @@ travels in parts of 4 MB, each with its digest, so neither side holds it in
 memory. A writer that is stopping can still replace the copy that a new one is
 downloading, so a download that fails looks once for a newer copy.
 
+**The file is written and sent slowly.** On a Fly `shared-cpu-1x` Machine, whose
+disk takes 16 MiB/s, a copy of 1 GB at full speed held each write of the app for
+180 to 800 ms, against 70 ms without it. At 4 MiB/s, writes took their normal
+time while the machine had CPU credit left, and the copy took 8 minutes instead
+of 3.
+
 **A copy is renewed when replaying what came after it starts to cost.** That is
 5,000 events and a 20th of what the copy holds. A smaller app has no copy, since
 reading its log is as fast. The copy also names the code that computed its
