@@ -190,8 +190,9 @@ translate reconciles the catalogs and fills them through the translator.
 marcel login signs this machine in to Marcel Cloud: it opens the browser, where the
 person confirms a code. marcel token create makes a token for one app, or for every
 app of the account, to set as MARCEL_TOKEN where no browser opens. MARCEL_TOKEN wins
-over the sign-in, and MARCEL_CLOUD_URL says where Marcel Cloud is. These commands exit
-with 8 when they need a new sign-in or token."""
+over the sign-in. MARCEL_CLOUD_URL chooses another Marcel Cloud than
+${CloudAddress.Default.value}. These commands exit with 8 when they need a new
+sign-in or token."""
 
     private final case class Options(
         workspace: WorkspaceLayout = WorkspaceLayout(Paths.get(".")),

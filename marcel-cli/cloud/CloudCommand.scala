@@ -23,6 +23,7 @@ final class CloudCommandRunner(
   import CloudCommandRunner.*
 
   private val credentials = CloudCredentialStore(settings.credentialFile)
+  private val addressWithoutSignIn = settings.address.getOrElse(CloudAddress.Default)
 
   def run(command: CloudCommand): Either[CloudFailure, CloudResult] = command match
     case CloudCommand.Login => login()
@@ -138,8 +139,8 @@ final class CloudCommandRunner(
     poll()
 
   private def login(): Either[CloudFailure, CloudResult] =
+    val address = addressWithoutSignIn
     for
-      address <- settings.address.toRight(CloudFailure.NoAddress)
       _ <- credentials.checkWritable()
       client = clientFor(address)
       login <- client.startLogin(terminal.deviceName)
@@ -210,9 +211,8 @@ final class CloudCommandRunner(
   private def session(): Either[CloudFailure, Session] =
     settings.token match
       case Some(token) =>
-        settings.address
-          .toRight(CloudFailure.NoAddress)
-          .map(address => Session(clientFor(address), BearerToken(token, TokenSource.Environment)))
+        val bearer = BearerToken(token, TokenSource.Environment)
+        Right(Session(clientFor(addressWithoutSignIn), bearer))
       case None =>
         for
           saved <- credentials.read()

@@ -11,7 +11,7 @@ log is the source of truth.
 > [!WARNING]
 > **Marcel is pre-alpha.** Any release can break apps made with an earlier one,
 > and there may be no upgrade path. Do not use it in production or for data you
-> cannot lose. The current release is **0.1.0**.
+> cannot lose. The current release is **0.0.1**.
 
 ## Make an app
 

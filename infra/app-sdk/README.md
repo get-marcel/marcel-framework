@@ -146,7 +146,6 @@ with the names in `fly.toml`, then delete that file.
 ### Host it on Marcel Cloud
 
 ```bash
-export MARCEL_CLOUD_URL=https://cloud.example.com
 marcel login
 marcel deploy --to cloud --name my-app
 ```
@@ -162,13 +161,6 @@ uses it, as on your own Fly account.
 
 ### Sign in to Marcel Cloud
 
-`MARCEL_CLOUD_URL` says where Marcel Cloud is:
-
-```bash
-export MARCEL_CLOUD_URL=https://cloud.example.com
-marcel login
-```
-
 `marcel login` opens the browser, where you confirm that the code matches the one in
 the terminal. Over SSH, open the printed address on any device. The sign-in lasts 90
 days and stays in `cloud-credential.json`, which only you can read, in `~/.marcel` or
@@ -181,15 +173,17 @@ Where no browser opens, such as in CI or for a coding agent, use a token:
 marcel token create --account --name github-actions --expires 30d
 ```
 
-It prints the token once, alone on standard output. Set it as `MARCEL_TOKEN`, together
-with `MARCEL_CLOUD_URL`; it wins over the sign-in. A token lasts 90 days unless
-`--expires` says otherwise.
+It prints the token once, alone on standard output. Set it as `MARCEL_TOKEN`, which
+wins over the sign-in. A token lasts 90 days unless `--expires` says otherwise.
 
 `--account` makes a token for every app. `--app NAME` makes one that can read and
 publish a single app, which must have had its first deploy.
 
 `marcel token list` shows your tokens and `marcel token revoke ID` ends one. Both, and
 `create`, need the browser sign-in: a token cannot make other tokens.
+
+To use another Marcel Cloud than <https://marcel-cloud.fly.dev>, set `MARCEL_CLOUD_URL`
+to its address.
 
 These commands exit with 8 when they need a new sign-in or token, 4 for a wrong option
 or setting, and 1 when they fail for another reason.

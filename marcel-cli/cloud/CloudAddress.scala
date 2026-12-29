@@ -11,6 +11,9 @@ object CloudAddress:
   private val DefaultPorts = Map("https" -> 443, "http" -> 80)
   private val NoPort = -1
 
+  /** The Marcel Cloud that the makers of Marcel run. */
+  val Default: CloudAddress = "https://marcel-cloud.fly.dev"
+
   /** Accepts plain `http` only on this machine, because every request carries a token. Two
     * spellings of one origin give equal addresses.
     */

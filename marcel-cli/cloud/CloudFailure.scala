@@ -6,7 +6,6 @@ import java.nio.file.Path
   * wrong, and 1 otherwise.
   */
 enum CloudFailure(val exitCode: Int, message: String):
-  case NoAddress extends CloudFailure(4, "Set MARCEL_CLOUD_URL to the address of Marcel Cloud.")
   case BadAddress(text: String)
       extends CloudFailure(
         4,
