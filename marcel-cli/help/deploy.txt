@@ -21,3 +21,6 @@ Examples:
 
 The first deploy writes fly.toml or marcel-cloud.json in the app's folder.
 Commit that file: after that, 'marcel deploy' alone updates the app.
+
+The administrator gets a link to choose a password. It lasts one hour and works
+once. Until it is used, another deploy gives a new one. On Fly.io, repeat --admin.
