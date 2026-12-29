@@ -93,6 +93,9 @@ the whole log. Making one needs free disk space of twice the database file.
   it is ready, and requests keep being answered meanwhile. Stop the old Machine
   after the new one answers, as `fly deploy --strategy bluegreen` does. Writes
   wait until Fly routes to the new Machine, so check its health every 2 seconds.
+  A running job delays the switch, and one that never ends prevents it. If the
+  new Machine dies after it wrote, the old one exits with a failure and must be
+  restarted, which is what Fly does by default.
 - The new disk may be empty or a copy of the old one's. Make the copy with a
   snapshot of the whole volume at one instant, which is safe while the app runs.
   `cp` or `rsync` on the files of a running app is not safe: they can copy a

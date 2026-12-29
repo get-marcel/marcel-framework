@@ -3050,14 +3050,17 @@ object MarcelServer:
           case Some(views) => ServerPages.of(opts.name, views, anonymousReads).map(Some(_))
           case None => ServerPages.packaged(opts.name, anonymousReads)
         }
-      handoff <- opts.machine.traverse(_ =>
+      handoff <- opts.machine.traverse(machine =>
         WriterHandoff.create(
           opts.name,
+          machine,
           WriterHandoff.Writer(
-            runtime.quiesce,
-            runtime.unquiesce,
-            runtime.isLeaseFree,
-            OtherMachine(_, opts.authConfig.secret).isWriter
+            pauseJobs = runtime.pauseJobs,
+            quiesce = runtime.quiesce,
+            takeBack = runtime.takeBack,
+            liveLease = runtime.liveLease,
+            isServedBy = OtherMachine(_, opts.authConfig.secret).isWriter,
+            endProcess = cause => opts.fatalWriteSignal.traverse_(_.complete(cause))
           ),
           opts.authConfig.secret
         )

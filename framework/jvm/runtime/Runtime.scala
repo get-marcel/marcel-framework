@@ -50,6 +50,7 @@ import marcel.runtime.store.{
   EventStoreLog,
   Head,
   Lease,
+  LeaseBody,
   LeaseWrite,
   LogAnchor,
   LoggedEvents,
@@ -354,8 +355,16 @@ trait Runtime[F[_], AuthContext, CPorts, EPorts]:
     */
   def unquiesce: F[Boolean]
 
-  /** Whether no process holds the app's S3 lease. Always `false` without S3. */
-  private[marcel] def isLeaseFree: F[Boolean]
+  /** Like [[unquiesce]], but tries only once and does not wait for a lease that is held. */
+  private[marcel] def takeBack: F[WriterResumption]
+
+  /** Holds new jobs back while the resource is in use, and writes go on. Its value is whether the
+    * running jobs finished within `waitFor`.
+    */
+  private[marcel] def pauseJobs(waitFor: FiniteDuration): Resource[F, Boolean]
+
+  /** The app's S3 lease, while a process holds it. */
+  private[marcel] def liveLease: F[Option[LeaseBody]]
 
   /** Make this runtime the app's writer: write its boot state to the canonical log, admit writes,
     * reconcile app access, and start jobs, crons and effect delivery. Writes stay refused until it
@@ -612,7 +621,8 @@ object Runtime:
     s"$appId@pid${ProcessHandle.current().pid()}"
 
   /** Acquire the per-app lease, waiting out a live holder's TTL (a crashed holder's lease expires;
-    * a graceful stop releases it early). `>>` (by-name) keeps the spin stack-safe.
+    * a graceful stop releases it early), and asking a holder that can be asked to give it up. `>>`
+    * (by-name) keeps the spin stack-safe.
     */
   private def acquireLeaseLoop(
       appName: Option[String],
@@ -620,23 +630,30 @@ object Runtime:
       appId: String,
       holder: String,
       cfg: S3EventLogConfig,
-      machine: Option[MachineAddress]
+      machine: Option[MachineAddress],
+      leaseRequest: Option[LeaseRequest]
   ): IO[Lease] =
-    IO.realTime.map(_.toMillis).flatMap { now =>
-      acquireLeaseOrRaise(s3log, appId, holder, now, cfg, machine).flatMap {
-        case AcquireOutcome.Acquired(l) => IO.pure(l)
-        case AcquireOutcome.Held(untilMs) =>
-          MarcelLog.line(
-            appName,
-            "standby: another process holds the lease; waiting without preparing"
-          ) *> IO.realTime
-            .map(_.toMillis)
-            .flatMap(t => IO.sleep((math.max(untilMs - t, 0L) + 50L).millis)) >>
-            acquireLeaseLoop(appName, s3log, appId, holder, cfg, machine)
-        case AcquireOutcome.Contended =>
-          IO.sleep(50.millis) >> acquireLeaseLoop(appName, s3log, appId, holder, cfg, machine)
+    val logWait = MarcelLog.line(
+      appName,
+      "standby: another process holds the lease; waiting without preparing"
+    )
+    def acquire(isWaitLogged: Boolean): IO[Lease] =
+      IO.realTime.map(_.toMillis).flatMap { now =>
+        acquireLeaseOrRaise(s3log, appId, holder, now, cfg, machine).flatMap {
+          case AcquireOutcome.Acquired(l) => IO.pure(l)
+          case AcquireOutcome.Held(held) =>
+            val untilExpiry =
+              IO.realTime.map(t => (math.max(held.expEpochMs - t.toMillis, 0L) + 50L).millis)
+            IO.unlessA(isWaitLogged)(logWait) *> (leaseRequest match
+              case None => untilExpiry.flatMap(IO.sleep) >> acquire(isWaitLogged = false)
+              case Some(request) =>
+                request.ask(held) *>
+                  untilExpiry.flatMap(wait => IO.sleep(wait.min(LeaseRequest.AskEvery))) >>
+                  acquire(isWaitLogged = true))
+          case AcquireOutcome.Contended => IO.sleep(50.millis) >> acquire(isWaitLogged)
+        }
       }
-    }
+    acquire(isWaitLogged = false)
 
   private def acquireLeaseOrRaise(
       s3log: S3EventLog,
@@ -667,10 +684,10 @@ object Runtime:
         IO.realTime.map(_.toMillis).flatMap { now =>
           acquireLeaseOrRaise(s3log, appId, holder, now, cfg, machine).flatMap {
             case AcquireOutcome.Acquired(l) => IO.pure(Some(l))
-            case AcquireOutcome.Held(untilMs) =>
+            case AcquireOutcome.Held(held) =>
               remaining.flatMap { rem =>
                 if rem <= Duration.Zero then IO.pure(None)
-                else sleepCapped((math.max(untilMs - now, 0L) + 50L).millis) >> go
+                else sleepCapped((math.max(held.expEpochMs - now, 0L) + 50L).millis) >> go
               }
             case AcquireOutcome.Contended =>
               remaining.flatMap { rem =>
@@ -734,22 +751,6 @@ object Runtime:
       machine: Option[MachineAddress]
   )
 
-  private def askForLease(
-      appName: Option[String],
-      log: CanonicalLog,
-      secret: Array[Byte]
-  ): IO[Unit] =
-    log.machine.traverse_ { next =>
-      IO.realTime
-        .flatMap(now => log.s3log.liveLease(log.appId, now.toMillis))
-        .flatMap(_.flatMap(OtherMachine.toAsk(_, next)).traverse_ { holder =>
-          MarcelLog.line(
-            appName,
-            s"standby: asking machine ${holder.flyMachineId} to hand the app over"
-          ) *> OtherMachine(holder, secret).handOverTo(next)
-        })
-    }
-
   private def canonicalLogOf(opts: RuntimeOptions[?, ?, ?]): IO[Option[CanonicalLog]] =
     opts.s3EventLog.traverse(s3log =>
       IO.fromOption(opts.appId.map(_.trim).filter(_.nonEmpty))(
@@ -765,6 +766,7 @@ object Runtime:
   private def acquireS3Lease(
       appName: Option[String],
       canonicalLog: Option[CanonicalLog],
+      leaseRequest: Option[LeaseRequest],
       currentLease: AtomicCell[IO, Option[Lease]],
       shouldRenewLease: IO[Boolean],
       promoted: Deferred[IO, Unit]
@@ -775,9 +777,9 @@ object Runtime:
         val holder = s3HolderId(appId)
         for
           // Renewal or reacquisition can rotate the lease ETag.
-          lease <- Resource.make(acquireLeaseLoop(appName, s3log, appId, holder, cfg, machine))(l =>
-            currentLease.get.flatMap(cur => s3log.releaseLease(appId, cur.getOrElse(l)))
-          )
+          lease <- Resource.make(
+            acquireLeaseLoop(appName, s3log, appId, holder, cfg, machine, leaseRequest)
+          )(l => currentLease.get.flatMap(cur => s3log.releaseLease(appId, cur.getOrElse(l))))
           head0 <- Resource.eval(
             s3log
               .claimHead(appId, lease.epoch, durableTailSeq = 0L)
@@ -1676,6 +1678,7 @@ object Runtime:
       canonicalLog <- Resource.eval(canonicalLogOf(opts))
       // Without its own file, the store cannot be copied or replaced whole.
       copiedLog = canonicalLog.filter(_ => opts.eventStoreOverride.isEmpty)
+      leaseRequest = opts.machine.map(LeaseRequest(opts.name, _, opts.authConfig.secret))
       standbyT0 <- Resource.eval(IO.monotonic)
       // Before the lease, or its new holder opens a file that another one prepares.
       lockedDatabase <- copiedLog.traverse { log =>
@@ -1690,7 +1693,7 @@ object Runtime:
               log.s3log,
               copies.prepareFile,
               replayInto,
-              askForLease(opts.name, log, opts.authConfig.secret)
+              leaseRequest
             ).prepareWhileLeaseHeld
           )
           .map(_ -> copies)
@@ -1709,6 +1712,7 @@ object Runtime:
       s3State <- acquireS3Lease(
         opts.name,
         canonicalLog,
+        leaseRequest,
         currentLease,
         (writerState.get, isQuiesceDraining.get).mapN(_.shouldRenewLease(_)),
         promoted
@@ -2279,22 +2283,42 @@ object Runtime:
           }.guarantee(isQuiesceDraining.set(false))
         }
 
-      def isLeaseFree: IO[Boolean] =
-        s3State.existsM(state =>
-          IO.realTime
-            .flatMap(now => state.s3log.isLeaseHeld(state.appId, now.toMillis))
-            .map(!_)
+      def liveLease: IO[Option[LeaseBody]] =
+        s3State.flatTraverse(state =>
+          IO.realTime.flatMap(now => state.s3log.liveLease(state.appId, now.toMillis))
         )
+
+      def pauseJobs(waitFor: FiniteDuration): Resource[IO, Boolean] =
+        // Outlasts the wait, so that no job starts before writes close.
+        val hold = WallClock.now.flatMap(now =>
+          lock.permit.use(_ =>
+            jobDrainGate.beginTemporary(
+              EpochMillis.plusSaturating(now, waitFor * 2),
+              admitsWrites = true
+            )
+          )
+        )
+        Resource
+          .make(hold)(_.traverse_(jobDrainGate.releaseTemporary))
+          .evalMap(_.existsM(_.empty.get.as(true).timeoutTo(waitFor, IO.pure(false))))
+
+      def unquiesce: IO[Boolean] = resumeWrites(maxResumption).map(_ == WriterResumption.Resumed)
+
+      def takeBack: IO[WriterResumption] = resumeWrites(waitForLease = Duration.Zero)
+
+      private val maxResumption: FiniteDuration =
+        s3State.fold(Duration.Zero)(st => (st.cfg.ttlMs.millis + 15.seconds).min(45.seconds))
 
       // Set Writer last, so no write ships before `head` holds the new epoch.
       // Refuse when HEAD passed our last seq: resuming would fork the log.
       // Re-check the deadline before mutating: a late unquiesce must not resume.
-      def unquiesce: IO[Boolean] =
+      private def resumeWrites(waitForLease: FiniteDuration): IO[WriterResumption] =
         handoffMutex.lock.surround {
           writerState.get.flatMap {
-            case WriterState.Writer => IO.pure(true)
+            case WriterState.Writer => IO.pure(WriterResumption.Resumed)
             case WriterState.AwaitingPromotion | WriterState.QuiescedBeforePromotion =>
-              log("unquiesce: never promoted, so it does not accept writes").as(false)
+              log("unquiesce: never promoted, so it does not accept writes")
+                .as(WriterResumption.NotYet)
             case WriterState.Quiesced =>
               s3State match
                 case None =>
@@ -2303,16 +2327,14 @@ object Runtime:
                       writerState.set(WriterState.Writer)
                   } *>
                     log("unquiesce: writes resumed (durability flip off — no lease to re-acquire)")
-                      .as(true)
+                      .as(WriterResumption.Resumed)
                 case Some(st) =>
-                  val bound = (st.cfg.ttlMs.millis + 15.seconds).min(45.seconds)
-                  def refuse(lease: Lease, why: String): IO[Boolean] =
+                  def refuse(lease: Lease, why: String): IO[Unit] =
                     st.s3log.releaseLease(st.appId, lease) *>
                       log(s"unquiesce: $why — released the lease, staying quiesced (reads only)")
-                        .as(false)
                   for
                     t0 <- IO.monotonic
-                    pastDeadline = IO.monotonic.map(t => t - t0 > bound)
+                    pastDeadline = IO.monotonic.map(t => t - t0 > maxResumption)
                     // The last HEAD this runtime shipped/claimed — the divergence baseline.
                     prevHead <- st.head.get
                     leaseOpt <- acquireLeaseBounded(
@@ -2321,25 +2343,26 @@ object Runtime:
                       st.holder,
                       st.cfg,
                       st.machine,
-                      bound
+                      waitForLease
                     )
                     out <- leaseOpt match
                       case None =>
                         log(
                           s"unquiesce: could NOT re-acquire the S3 lease for ${st.appId} within " +
-                            s"${bound.toSeconds}s — staying quiesced (reads only)"
-                        ).as(false)
+                            s"${waitForLease.toSeconds}s — staying quiesced (reads only)"
+                        ).as(WriterResumption.NotYet)
                       case Some(lease) =>
                         pastDeadline.flatMap {
                           case true =>
                             refuse(
                               lease,
-                              s"lease re-acquire overshot the ${bound.toSeconds}s bound"
-                            )
+                              s"lease re-acquire overshot the ${maxResumption.toSeconds}s bound"
+                            ).as(WriterResumption.NotYet)
                           case false =>
                             st.s3log.claimHead(st.appId, lease.epoch, durableTailSeq = 0L).flatMap {
                               case Left(f) if f.isConditionLost =>
                                 refuse(lease, s"claimHead failed under epoch ${lease.epoch} ($f)")
+                                  .as(WriterResumption.NotYet)
                               case Left(failure) =>
                                 IO.raiseError(
                                   failure.raised(
@@ -2353,14 +2376,14 @@ object Runtime:
                                   s"canonical tail advanced beyond this runtime (HEAD lastSeq " +
                                     s"${h.lastSeq} > local ${prevHead.lastSeq}) — the failed " +
                                     "replacement shipped events; resuming would fork the log"
-                                )
+                                ).as(WriterResumption.LogMovedOn)
                               case Right(h) =>
                                 pastDeadline.flatMap {
                                   case true =>
                                     refuse(
                                       lease,
-                                      s"HEAD re-claim overshot the ${bound.toSeconds}s bound"
-                                    )
+                                      s"HEAD re-claim overshot the ${maxResumption.toSeconds}s bound"
+                                    ).as(WriterResumption.NotYet)
                                   case false =>
                                     lock.permit.use { _ =>
                                       st.head.set(h) *>
@@ -2371,7 +2394,7 @@ object Runtime:
                                       log(
                                         s"unquiesce: re-acquired S3 lease epoch ${lease.epoch} " +
                                           s"for ${st.appId} — writes resumed"
-                                      ).as(true)
+                                      ).as(WriterResumption.Resumed)
                                 }
                             }
                         }
@@ -3853,9 +3876,9 @@ object Runtime:
 
       private def withJobStopAdmission[A](body: IO[A]): IO[A] =
         IO.uncancelable { poll =>
-          jobDrainGate.tryEnterDetailed.flatMap {
+          jobDrainGate.tryEnterWrite.flatMap {
             case marcel.jobs.JobDrainGate.Admission.Accepted =>
-              poll(body).guarantee(jobDrainGate.leave)
+              poll(body).guarantee(jobDrainGate.leaveWrite)
             case marcel.jobs.JobDrainGate.Admission.TemporarilyClosed =>
               IO.raiseError(Runtime.StopDrainingException)
             case marcel.jobs.JobDrainGate.Admission.PermanentlyClosed =>

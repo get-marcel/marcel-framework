@@ -39,6 +39,16 @@ enum PromotionFailure:
     case WriterFailed(cause) =>
       s"the boot state is canonical, but the writer failed: ${cause.getMessage}"
 
+/** What a quiesced runtime gets when it tries to write again. */
+private[marcel] enum WriterResumption:
+  case Resumed
+
+  /** It still refuses writes, and a later attempt can succeed. */
+  case NotYet
+
+  /** The canonical log holds events of another writer, which only a new boot can read. */
+  case LogMovedOn
+
 private[marcel] enum WriterState:
   case AwaitingPromotion, Writer, Quiesced, QuiescedBeforePromotion
 

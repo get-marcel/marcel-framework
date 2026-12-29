@@ -27,7 +27,9 @@ import java.time.Instant
 import scala.util.Try
 import scala.util.control.NonFatal
 
-/** The app runtime env boundary: variables are parsed here, once, at boot. */
+/** The app runtime env boundary: variables are parsed here, once, at boot. `machine` is set where
+  * the app's machines hand it over among themselves: on Fly, with a log in S3 and no supervisor.
+  */
 final case class AppEnv(
     host: Host,
     port: Port,
@@ -72,8 +74,6 @@ object AppEnv:
   def parse(env: Map[String, String]): Either[String, AppEnv] =
     for
       port <- parsePort(env)
-      machine = parseMachine(env, port)
-      host <- parseHost(env, machine)
       dbPath <- EnvParsing.required(env, EnvDbPath).map(Paths.get(_))
       appName <- EnvParsing.required(env, EnvAppName)
       webDir <- EnvParsing.required(env, EnvWebDir)
@@ -87,6 +87,11 @@ object AppEnv:
         .map(message => s"failed to parse ${SecretsEnv.EnvSecrets}: $message")
       auth <- AuthEnv.parse(env)
       promotion <- parsePromotion(env, auth.secretSource)
+      s3EventLog = S3EventLogEnv.parse(env)
+      machine = s3EventLog
+        .filter(_ => promotion == Promotion.AtBoot)
+        .flatMap(_ => parseMachine(env, port))
+      host <- parseHost(env, machine)
     yield AppEnv(
       host = host,
       port = port,
@@ -101,15 +106,14 @@ object AppEnv:
       appId = EnvParsing.trimmed(env, EnvAppId),
       secrets = secrets,
       fileStorage = FileStorageEnv.parse(env),
-      s3EventLog = S3EventLogEnv.parse(env),
+      s3EventLog = s3EventLog,
       httpSecurity = HttpSecurityEnv.parse(env),
       localeOverride = localeOverride,
       platformEmail = platformEmail,
       auth = auth
     )
 
-  // Unset listens on every interface, which a container needs. Fly's private
-  // network is IPv6, and `::` also takes IPv4.
+  // Unset listens everywhere; Fly's private network needs the IPv6 of "::".
   private def parseHost(
       env: Map[String, String],
       machine: Option[MachineAddress]

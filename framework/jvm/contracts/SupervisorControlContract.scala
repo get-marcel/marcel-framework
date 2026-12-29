@@ -168,6 +168,18 @@ object SupervisorControlContract:
           "and start jobs. Repeating it after success writes nothing."
       )
 
+  /** Served only to another machine of the app, so the document for supervisors leaves it out. The
+    * two machines can run different framework releases.
+    */
+  val handoff: Endpoint[String, Unit, Unit, Unit, Any] =
+    endpoint.post
+      .securityIn(auth.bearer[String]())
+      .in(stringToPath("__marcel") / "admin" / "handoff")
+      .errorOut(statusCode(StatusCode.Unauthorized))
+      .out(statusCode(StatusCode.Accepted))
+      .name("handoff")
+      .description("Hand the app over to the machine that takes its lease next.")
+
   val endpoints: List[AnyEndpoint] =
     List(
       nextWake,

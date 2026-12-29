@@ -27,19 +27,23 @@ final class JobDrainGate private (
   def registerWake(wake: IO[Unit]): Resource[IO, Unit] =
     Resource.make(wakeWorker.getAndSet(wake))(wakeWorker.set).void
 
-  /** Enter a job lane or an external durable-write operation. `false` means a stop drain or reload
-    * quiesce owns admission. Expired temporary holds reopen lazily and notify the coordinator.
+  /** Enter a job lane. `false` means a hold or reload quiesce owns admission. Expired temporary
+    * holds reopen lazily and notify the coordinator.
     */
-  def tryEnter: IO[Boolean] = tryEnterDetailed.map(_ == Admission.Accepted)
+  def tryEnter: IO[Boolean] = tryEnter(Work.Job).map(_ == Admission.Accepted)
 
-  private[marcel] def tryEnterDetailed: IO[Admission] =
+  /** Enter an external durable-write operation, which a hold of the jobs alone admits. */
+  private[marcel] def tryEnterWrite: IO[Admission] = tryEnter(Work.Write)
+
+  private def tryEnter(work: Work): IO[Admission] =
     clock.flatMap { now =>
       state
         .modify { current =>
           val (live, reopened) = reopenExpired(current, now)
           live.mode match
-            case Mode.Open =>
-              (live.copy(activeWork = live.activeWork + 1), (Admission.Accepted, reopened))
+            case Mode.Open => (live.entered(work), (Admission.Accepted, reopened))
+            case hold: Mode.Temporary if work == Work.Write && hold.admitsWrites =>
+              (live.entered(work), (Admission.Accepted, reopened))
             case _: Mode.Temporary => (live, (Admission.TemporarilyClosed, reopened))
             case Mode.Permanent => (live, (Admission.PermanentlyClosed, reopened))
         }
@@ -47,21 +51,22 @@ final class JobDrainGate private (
         .map(_._1)
     }
 
-  /** Release exactly one admitted operation. All waiters complete when the count reaches zero.
+  /** Release exactly one admitted job lane. A waiter completes when the work it waits for is done.
     */
-  def leave: IO[Unit] =
+  def leave: IO[Unit] = leave(Work.Job)
+
+  /** Release exactly one admitted write. */
+  private[marcel] def leaveWrite: IO[Unit] = leave(Work.Write)
+
+  private def leave(work: Work): IO[Unit] =
     state
       .modify { current =>
-        if current.activeWork <= 0 then
+        if current.countOf(work) <= 0 then
           (current, Left(new IllegalStateException("job drain work count underflow")))
         else
-          val nextCount = current.activeWork - 1
-          val signals = if nextCount == 0 then current.waiters.values.toList else Nil
-          val next = current.copy(
-            activeWork = nextCount,
-            waiters = if nextCount == 0 then Map.empty else current.waiters
-          )
-          (next, Right(signals))
+          val left = current.left(work)
+          val (done, waiting) = left.waiters.partition((_, waiter) => left.isDone(waiter.awaited))
+          (left.copy(waiters = waiting), Right(done.values.map(_.empty).toList))
       }
       .flatMap {
         case Left(error) => IO.raiseError(error)
@@ -69,9 +74,11 @@ final class JobDrainGate private (
       }
 
   /** Install a bounded stop hold. The runtime calls this while holding the durable writer
-    * semaphore, establishing a total order with every conditional `JobAttempted` append.
+    * semaphore, establishing a total order with every conditional `JobAttempted` append. With
+    * `admitsWrites` it holds and awaits the jobs alone.
     */
-  def beginTemporary(holdUntil: Instant): IO[Option[Ticket]] =
+  def beginTemporary(holdUntil: Instant, admitsWrites: Boolean = false): IO[Option[Ticket]] =
+    val awaited = if admitsWrites then Set(Work.Job) else Work.values.toSet
     clock.flatMap { now =>
       Deferred[IO, Unit].flatMap { empty =>
         state
@@ -86,14 +93,14 @@ final class JobDrainGate private (
                 val id = live.generation + 1L
                 val ticket = Ticket(id, holdUntil, empty)
                 val waiters =
-                  if live.activeWork == 0 then live.waiters
-                  else live.waiters.updated(id, empty)
+                  if live.isDone(awaited) then live.waiters
+                  else live.waiters.updated(id, Waiter(empty, awaited))
                 val next = live.copy(
-                  mode = Mode.Temporary(id, holdUntil),
+                  mode = Mode.Temporary(id, holdUntil, admitsWrites),
                   generation = id,
                   waiters = waiters
                 )
-                (next, Some(ticket -> (live.activeWork == 0)))
+                (next, Some(ticket -> live.isDone(awaited)))
           }
           .flatMap {
             case None => IO.pure(None)
@@ -110,7 +117,7 @@ final class JobDrainGate private (
     state
       .modify { current =>
         current.mode match
-          case Mode.Temporary(id, _) if id == ticket.id =>
+          case Mode.Temporary(id, _, _) if id == ticket.id =>
             (
               current.copy(mode = Mode.Open, waiters = current.waiters - id),
               true
@@ -129,7 +136,7 @@ final class JobDrainGate private (
           val id = current.generation + 1L
           val waiters =
             if current.activeWork == 0 then current.waiters
-            else current.waiters.updated(id, empty)
+            else current.waiters.updated(id, Waiter(empty, Work.values.toSet))
           (
             current.copy(mode = Mode.Permanent, generation = id, waiters = waiters),
             current.activeWork == 0
@@ -159,7 +166,7 @@ final class JobDrainGate private (
         .modify { current =>
           val (live, reopened) = reopenExpired(current, now)
           val deadline = live.mode match
-            case Mode.Temporary(_, until) => Some(until)
+            case Mode.Temporary(_, until, _) => Some(until)
             case _ => None
           (live, (deadline, reopened))
         }
@@ -171,7 +178,7 @@ final class JobDrainGate private (
 
   def ownsTemporary(ticket: Ticket): IO[Boolean] = state.get.map { current =>
     current.mode match
-      case Mode.Temporary(id, _) => id == ticket.id
+      case Mode.Temporary(id, _, _) => id == ticket.id
       case _ => false
   }
 
@@ -180,7 +187,7 @@ final class JobDrainGate private (
     state
       .modify { current =>
         current.mode match
-          case Mode.Temporary(id, _) =>
+          case Mode.Temporary(id, _, _) =>
             (current.copy(mode = Mode.Open, waiters = current.waiters - id), true)
           case _ => (current, false)
       }
@@ -212,7 +219,7 @@ final class JobDrainGate private (
   private def signalWorker: IO[Unit] = wakeWorker.get.flatten
 
   private def reopenExpired(current: State, now: Instant): (State, Boolean) = current.mode match
-    case Mode.Temporary(id, until) if until <= now =>
+    case Mode.Temporary(id, until, _) if until <= now =>
       (current.copy(mode = Mode.Open, waiters = current.waiters - id), true)
     case _ => (current, false)
 
@@ -222,29 +229,42 @@ object JobDrainGate:
     case TemporarilyClosed
     case PermanentlyClosed
 
+  private enum Work:
+    case Job, Write
+
   private enum Mode:
     case Open
-    case Temporary(id: Long, holdUntil: Instant)
+    case Temporary(id: Long, holdUntil: Instant, admitsWrites: Boolean)
     case Permanent
+
+  private final case class Waiter(empty: Deferred[IO, Unit], awaited: Set[Work])
 
   private final case class State(
       mode: Mode,
-      activeWork: Int,
+      active: Map[Work, Int],
       generation: Long,
-      waiters: Map[Long, Deferred[IO, Unit]]
-  )
+      waiters: Map[Long, Waiter]
+  ):
+    def countOf(work: Work): Int = active.getOrElse(work, 0)
+    def activeWork: Int = active.values.sum
+    def isDone(awaited: Set[Work]): Boolean = awaited.forall(countOf(_) == 0)
+    def entered(work: Work): State = copy(active = active.updated(work, countOf(work) + 1))
+    def left(work: Work): State = copy(active = active.updated(work, countOf(work) - 1))
+
+  private object State:
+    val initial: State = State(Mode.Open, Map.empty, 0L, Map.empty)
 
   final case class Ticket(id: Long, holdUntil: Instant, empty: Deferred[IO, Unit])
 
   private[marcel] def create(clock: IO[Instant] = WallClock.now): IO[JobDrainGate] =
     for
-      state <- CatsRef.of[IO, State](State(Mode.Open, 0, 0L, Map.empty))
+      state <- CatsRef.of[IO, State](State.initial)
       wake <- CatsRef.of[IO, IO[Unit]](IO.unit)
     yield new JobDrainGate(state, wake, clock)
 
   private[marcel] def unsafe(clock: IO[Instant] = WallClock.now): JobDrainGate =
     new JobDrainGate(
-      CatsRef.unsafe[IO, State](State(Mode.Open, 0, 0L, Map.empty)),
+      CatsRef.unsafe[IO, State](State.initial),
       CatsRef.unsafe[IO, IO[Unit]](IO.unit),
       clock
     )

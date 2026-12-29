@@ -10,8 +10,8 @@ import scala.concurrent.duration.*
 /** Uses the wait for another process that still writes the app: once no other process has the
   * locked database open, brings its file, or a new one, to the end of the canonical log and keeps
   * it there. `prepareFile` leaves that file ready to follow the log from the returned anchor, and
-  * `replay` brings the tables of a store to the end of its own log. `askForLease` asks the holder,
-  * if it can be asked, to give the lease up.
+  * `replay` brings the tables of a store to the end of its own log. Once ready, it asks the holder
+  * for the lease with `leaseRequest`.
   */
 private[marcel] final class StandbyDatabase(
     appName: Option[String],
@@ -20,10 +20,9 @@ private[marcel] final class StandbyDatabase(
     s3log: S3EventLog,
     prepareFile: IO[Option[LogAnchor]],
     replay: EventStore => IO[ReplayedLog],
-    askForLease: IO[Unit]
+    leaseRequest: Option[LeaseRequest]
 ):
   private val LookEvery = 250.millis
-  private val AskEvery = 2.seconds
   private val LooksPerCatchUp = 8
   private val MaxLooksBetweenTries = 128
   private val MaxCatchUpRounds = 5
@@ -59,17 +58,21 @@ private[marcel] final class StandbyDatabase(
         )
         isDoneWhileHeld(catchUp(store, preparedSeq))
           .ifM(
-            logReady *> askUntilCanceled.background.surround(followUntilFree(store, preparedSeq)),
+            logReady *> leaseRequest
+              .fold(IO.unit)(askUntilCanceled)
+              .background
+              .surround(followUntilFree(store, preparedSeq)),
             IO.unit
           )
       }
     yield ()
 
-  private def askUntilCanceled: IO[Nothing] =
-    val ask = askForLease.handleErrorWith(error =>
-      line(s"standby: could not ask the other machine for the app: $error")
-    )
-    (ask *> IO.sleep(AskEvery)).foreverM
+  private def askUntilCanceled(request: LeaseRequest): IO[Unit] =
+    val ask = IO.realTime
+      .flatMap(now => s3log.liveLease(appId, now.toMillis))
+      .flatMap(_.traverse_(request.ask))
+      .handleErrorWith(error => line(s"standby: could not read the lease: $error"))
+    (ask *> IO.sleep(LeaseRequest.AskEvery)).foreverM
 
   private def followUntilFree(store: EventStore, preparedSeq: Ref[IO, Long]): IO[Unit] =
     val catchUpIfBehind = (preparedSeq.get, s3log.lastSeq(appId)).flatMapN((seq, last) =>

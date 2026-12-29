@@ -1,14 +1,14 @@
 package marcel.runtime
 
 import marcel.auth.{AuthMiddleware, JwtCodec}
-import marcel.contracts.{PromotionResponse, PromotionStatus}
+import marcel.contracts.{PromotionResponse, PromotionStatus, SupervisorControlContract}
 import marcel.core.RefTo
 import marcel.entity.User
 import marcel.runtime.store.{LeaseBody, MachineAddress}
 
 import cats.effect.IO
+import cats.syntax.all.*
 import io.circe.parser.decode
-import io.circe.syntax.*
 
 import java.net.{HttpURLConnection, URI}
 import java.nio.charset.StandardCharsets.UTF_8
@@ -22,23 +22,22 @@ import scala.util.Using
 private[marcel] final class OtherMachine(address: MachineAddress, secret: Array[Byte]):
   import OtherMachine.*
 
-  /** Asks the machine, which has the app's lease, to hand the app over to `next`. It answers before
+  /** Asks the machine to hand the app over to the one that takes its lease next. It answers before
     * it gives the lease up. Asking again changes nothing.
     */
-  def handOverTo(next: MachineAddress): IO[Unit] =
+  def requestHandoff: IO[Unit] =
     call(HandoffPath) { connection =>
       connection.setRequestMethod("POST")
-      connection.setDoOutput(true)
-      connection.setRequestProperty("Content-Type", "application/json")
-      Using.resource(connection.getOutputStream)(_.write(next.asJson.noSpaces.getBytes(UTF_8)))
       connection.getResponseCode
     }.flatMap(status =>
-      IO.raiseUnless(status == 202)(IllegalStateException(s"it answered $status to $HandoffPath"))
+      IO.raiseUnless(status == HttpURLConnection.HTTP_ACCEPTED)(
+        IllegalStateException(s"it answered $status to $HandoffPath")
+      )
     )
 
-  /** Whether the machine answers requests as the app's writer. */
+  /** False also when the machine does not answer. */
   def isWriter: IO[Boolean] =
-    call("/__marcel/admin/promotion")(connection =>
+    call(PromotionPath)(connection =>
       Using.resource(connection.getInputStream)(body => String(body.readAllBytes, UTF_8))
     ).attempt.map(
       _.toOption
@@ -68,17 +67,39 @@ private[marcel] final class OtherMachine(address: MachineAddress, secret: Array[
     }
 
 private[marcel] object OtherMachine:
-  val HandoffPath: String = "/__marcel/admin/handoff"
+  private val HandoffPath = SupervisorControlContract.handoff.showPathTemplate()
+  private val PromotionPath = SupervisorControlContract.promotionStatus.showPathTemplate()
 
   private val TokenLifetime = 1.minute
   private val ConnectTimeout = 3.seconds
   private val ReadTimeout = 5.seconds
 
-  /** The machine that `next` asks for the app: the one with the `lease`, if both have an address. A
-    * machine that restarts after it handed the app over must not take it back.
+/** How `machine`, which waits for the app's lease, asks the lease's holder to hand the app over. */
+private[marcel] final class LeaseRequest(
+    appName: Option[String],
+    machine: MachineAddress,
+    secret: Array[Byte]
+):
+  /** Asks the holder of `lease`, if it can be asked. A failure is logged. */
+  def ask(lease: LeaseBody): IO[Unit] =
+    LeaseRequest.holderToAsk(lease, machine).traverse_ { holder =>
+      line(s"standby: asking machine ${holder.flyMachineId} to hand the app over") *>
+        OtherMachine(holder, secret).requestHandoff.handleErrorWith(error =>
+          line(s"standby: could not ask machine ${holder.flyMachineId} for the app: $error")
+        )
+    }
+
+  private def line(text: String): IO[Unit] = MarcelLog.line(appName, text)
+
+private[marcel] object LeaseRequest:
+  /** The pause between two requests, since a holder can refuse one or take the app back. */
+  val AskEvery: FiniteDuration = 2.seconds
+
+  /** The machine with the `lease`, if it has an address. The machine that had the app just before
+    * does not ask for it back.
     */
-  def toAsk(lease: LeaseBody, next: MachineAddress): Option[MachineAddress] =
+  def holderToAsk(lease: LeaseBody, machine: MachineAddress): Option[MachineAddress] =
     lease.machine.filter(holder =>
-      holder.flyMachineId != next.flyMachineId &&
-        !lease.previousMachine.contains(next.flyMachineId)
+      holder.flyMachineId != machine.flyMachineId &&
+        !lease.previousMachine.contains(machine.flyMachineId)
     )

@@ -546,6 +546,8 @@ object AuthRoutes:
           else signedInUser(runtime, cfg, isSecureRequest, email)
         case Left(err: CommandRejectedError) =>
           IO.pure(Left(OperationRejectedBody.of(err.errors, messages)))
+        // The outermost route layer answers it, since it is not a bootstrap outcome.
+        case Left(refusal @ WriteRefusal(_)) => IO.raiseError(refusal)
         case Left(other) =>
           logInternalError(runtime, "POST /__marcel/auth/bootstrap", other)
             .as(Left(internalErrorBody(messages)))

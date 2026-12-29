@@ -217,7 +217,7 @@ object S3EventLogConfig:
 
 enum AcquireOutcome:
   case Acquired(lease: Lease)
-  case Held(untilMs: Long)
+  case Held(lease: LeaseBody)
   case Contended
 
 object S3EventLog:
@@ -476,7 +476,7 @@ final class S3EventLog private (
           .map(outcome(_, body))
       case Right(Some((bytes, etag))) =>
         decodeJson[LeaseBody](bytes).flatMap { prev =>
-          if prev.isHeldAt(nowMs) then IO.pure(Right(AcquireOutcome.Held(prev.expEpochMs)))
+          if prev.isHeldAt(nowMs) then IO.pure(Right(AcquireOutcome.Held(prev)))
           else
             val previousMachine = prev.machine
               .map(_.flyMachineId)
@@ -759,10 +759,10 @@ final class S3EventLog private (
               case Left(failure) =>
                 IO.raiseError(failure.raised(s"[s3-event-log] claim ${headKey(uuid)}"))
             }
-          case AcquireOutcome.Held(untilMs) =>
+          case AcquireOutcome.Held(held) =>
             IO.realTime
               .map(_.toMillis)
-              .flatMap(t => IO.sleep((math.max(untilMs - t, 0L) + 50L).millis)) >> fence
+              .flatMap(t => IO.sleep((math.max(held.expEpochMs - t, 0L) + 50L).millis)) >> fence
           case AcquireOutcome.Contended =>
             IO.sleep(50.millis) >> fence
         }

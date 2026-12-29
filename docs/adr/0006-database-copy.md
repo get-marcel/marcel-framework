@@ -62,13 +62,17 @@ waiting without preparing` instead, and `ready` never comes.
 
 **On Fly, the prepared machine asks for the app itself.** The lease names the
 address of the machine that holds it, on the app's private network. A machine
-that is ready asks the holder to hand the app over, in a call signed with the
-app's auth secret. The holder stops writing and gives its lease up, but goes on
-answering reads. It holds each new write until the other machine serves the app,
-and then answers every request with `fly-replay`, so the Fly proxy sends it to
-the other machine. Open screens are disconnected and connect again there. Nobody
-gets a refusal, except for a request body over 1 MB that arrives after the old
-machine stopped writing, which the proxy cannot send again.
+that is ready, or that could not prepare, asks the holder to hand the app over,
+in a call signed with the app's auth secret. The holder first starts no more jobs
+and lets the running ones finish, for at most a minute, while it still writes. If
+one takes longer, the app stays where it is, and the next machine asks again. Then
+the holder stops writing and gives its lease up, but goes on answering reads. It
+holds each new write until the machine that has the lease serves the app, and then
+answers every request with `fly-replay`, so the Fly proxy sends it to that
+machine. Open screens are disconnected and connect again there. Nobody gets a
+refusal, except for a write that waits longer than 45 seconds, and for a request
+body over 1 MB that arrives after the old machine stopped writing, which the proxy
+cannot send again.
 
 A replayed request reached the new machine only after its Fly health check had
 passed. On December 29, 2026, with `shared-cpu-1x` machines of 1 GB, a small app
@@ -76,12 +80,21 @@ and `fly deploy --strategy bluegreen`, three releases answered every write and
 read sent during them, 6,286 in all, with no error. The slowest write took 22.8 s
 with a check every 15 seconds, and 7.3 and 9.3 s with one every 2 seconds.
 
-If the other machine dies before it serves, its lease expires within 30 seconds.
-The holder then takes the lease back and runs the writes that wait. A machine that
-gave the app away never asks for it back, or two machines would exchange it
-forever. That includes one that died before it served and then restarted: it waits
-until the lease is free. Outside Fly no machine has an address, and whoever runs
-the release stops the old process.
+The machine that gave the app away watches the lease for as long as it lives. If
+the other machine dies, its lease expires within 30 seconds. When the lease stays
+free for 5 seconds, the old machine takes it back and runs the writes that wait.
+It cannot do that once the other machine wrote to the log, because its own state
+lacks those events. It then ends with a failure, so that the host starts it again
+and it boots from the log. As with any return to an older release, that boot fails
+if the log holds a migration that the release does not know.
+
+The machine that had the app just before does not ask for it back, or two machines
+would exchange it forever. That includes one that died before it served and then
+restarted: it waits until the lease is free. The lease remembers one machine only,
+so with three, the oldest can ask again.
+
+All this needs Fly, S3 and `MARCEL_PROMOTION=at-boot`. Elsewhere no machine has an
+address, and whoever runs the release stops the old process.
 
 **The disk can be a copy of the old machine's.** The copy must be a snapshot of
 the whole volume at one instant. `cp` or `rsync` on the files of a running app is

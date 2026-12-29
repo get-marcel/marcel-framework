@@ -54,12 +54,17 @@ class AppEnvSpec extends FunSuite:
 
   private val onFly = List("FLY_MACHINE_ID" -> "148e21f", "FLY_PRIVATE_IP" -> "fdaa:0:1::3")
 
-  test("an app on Fly knows the address of its machine"):
+  private val withS3 = "MARCEL_S3_EVENT_LOG_BUCKET" -> "log"
+  private val atBoot = List("MARCEL_PROMOTION" -> "at-boot", "MARCEL_AUTH_SECRET" -> "c2VjcmV0")
+
+  test("an app on Fly knows its machine only where the machines hand the app over"):
     def machine(env: (String, String)*): Either[String, Option[MachineAddress]] =
       AppEnv.parse(serveEnv ++ env).map(_.machine)
-    assertEquals(machine(), Right(None))
+    assertEquals(machine(withS3 :: atBoot*), Right(None))
+    assertEquals(machine(atBoot ++ onFly*), Right(None))
+    assertEquals(machine(withS3 :: onFly*), Right(None))
     assertEquals(
-      machine(onFly*),
+      machine(withS3 :: atBoot ++ onFly*),
       Right(Some(MachineAddress("148e21f", "http://[fdaa:0:1::3]:9001")))
     )
 
@@ -69,8 +74,12 @@ class AppEnvSpec extends FunSuite:
     assertEquals(host(), Right("0.0.0.0"))
     assertEquals(host("MARCEL_HOST" -> " "), Right("0.0.0.0"))
     assertEquals(host("MARCEL_HOST" -> "127.0.0.1"), Right("127.0.0.1"))
-    assertEquals(host(onFly*), Right("::"))
-    assertEquals(host(("MARCEL_HOST" -> "0.0.0.0") :: onFly*), Right("0.0.0.0"))
+    assertEquals(host(onFly*), Right("0.0.0.0"))
+    assertEquals(host(withS3 :: atBoot ++ onFly*), Right("::"))
+    assertEquals(
+      host(("MARCEL_HOST" -> "0.0.0.0") :: withS3 :: atBoot ++ onFly*),
+      Right("0.0.0.0")
+    )
     assertEquals(
       host("MARCEL_HOST" -> "not a host"),
       Left("MARCEL_HOST is not a host or IP address: 'not a host'")

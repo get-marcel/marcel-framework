@@ -237,10 +237,13 @@ Application state has one canonical logical source: the append-only event histor
   the file: it holds `DatabaseLock` from before its first look at the lease until its store is open.
   From then on `DatabaseFile.isOpen` tells the others, which prepare only once the file is closed.
   Do not hold the lock longer, since a quiesced process stays alive beside its replacement.
-- **Handoff:** on Fly, a prepared machine asks the lease's holder for the app (`OtherMachine`). The
-  holder quiesces, goes on with reads, holds writes, and once the other machine is promoted has the
-  Fly proxy send every request there (`WriterHandoff`). A machine that gave the app away must not
-  ask for it back: `LeaseBody.previousMachine` names it.
+- **Handoff:** on Fly, a machine that waits for the lease asks its holder for the app
+  (`LeaseRequest`). The holder lets running jobs finish, quiesces, goes on with reads, holds writes,
+  and once the machine with the lease is promoted has the Fly proxy send every request there
+  (`WriterHandoff`). It watches the lease from then on: when the lease is free it writes again, or
+  ends the process if the log moved past it. The machine that had the app just before must not ask
+  for it back: `LeaseBody.previousMachine` names it. Two releases speak this protocol, so
+  `SupervisorControlContract.handoff` and the JSON of `LeaseBody` must stay readable by both.
 - **Commits in flight:** commits that arrive during a ship leave together in the next one, so the
   number of writes per second does not stop at one per ship. A command reads the writer's newest
   state, which may hold commits that S3 can still refuse. Its own commit ships after them, and a

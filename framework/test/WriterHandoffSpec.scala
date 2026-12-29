@@ -1,16 +1,19 @@
 package marcel.test
 
-import cats.effect.{IO, Ref, Resource}
+import cats.effect.testkit.TestControl
+import cats.effect.{Deferred, IO, Ref, Resource}
 import cats.syntax.all.*
 import com.comcast.ip4s.{Port, host}
 import io.circe.syntax.*
 import io.circe.{Codec, Json}
 import marcel.auth.{AuthConfig, AuthMiddleware, JwtCodec}
 import marcel.boot.*
+import marcel.codec.*
 import marcel.core.*
 import marcel.effects.{Clock, CommandPortRegistry}
 import marcel.entity.*
 import marcel.handlers.*
+import marcel.jobs.*
 import marcel.policy.*
 import marcel.read.*
 import marcel.runtime.*
@@ -25,9 +28,10 @@ import org.typelevel.ci.CIString
 
 import java.net.http.{HttpClient, HttpRequest, HttpResponse, WebSocket}
 import java.net.{ServerSocket, URI}
-import java.nio.file.Files as JFiles
+import java.nio.file.{Files as JFiles, Path}
 import java.time.Instant
-import java.util.concurrent.{CompletableFuture, CompletionStage}
+import java.util.concurrent.atomic.AtomicReference
+import java.util.concurrent.{CompletableFuture, CompletionStage, CountDownLatch, TimeUnit}
 import scala.concurrent.duration.*
 
 class WriterHandoffSpec extends CatsEffectSuite:
@@ -88,7 +92,8 @@ class WriterHandoffSpec extends CatsEffectSuite:
           appId = Some(uuid),
           s3EventLog = Some(s3log),
           machine = Some(machine),
-          authConfig = AuthConfig(secret)
+          access = AppAccessFixtures.openSignUpAccess,
+          authConfig = AuthConfig(secret, allowPublicRegistration = true)
         ),
         fs2.io.file.Path.fromNioPath(dir),
         host"127.0.0.1",
@@ -117,7 +122,7 @@ class WriterHandoffSpec extends CatsEffectSuite:
       clientReqId = ClientReqId.fresh().value
     ).asJson.noSpaces
 
-  /** Sends to `first`, and again to the machine it names, as the Fly proxy does. */
+  // Follows fly-replay as the Fly proxy does.
   private def throughProxy(
       client: HttpClient,
       first: MachineAddress,
@@ -172,14 +177,27 @@ class WriterHandoffSpec extends CatsEffectSuite:
             if status == 200 then written.update(_ :+ s"m$number")
             else refused.update(_ :+ status)
           )
+        def register(number: Int): IO[Unit] =
+          val account = Json.obj(
+            "email" -> s"m$number@example.com".asJson,
+            "password" -> "hunter2hunter2".asJson
+          )
+          request("/__marcel/auth/register", Some(account.noSpaces)).flatMap(status =>
+            IO.whenA(status != 200)(refused.update(_ :+ status))
+          )
         def writeFrom(number: Int): IO[Nothing] =
           write(number) >> IO.sleep(5.millis) >> writeFrom(number + 1)
+        def registerFrom(number: Int): IO[Nothing] = register(number) >> registerFrom(number + 1)
         val read = request("/__marcel/auth/config", None).flatMap(status =>
           IO.whenA(status != 200)(refused.update(_ :+ status))
         )
         write(0) *> closedSocket(client, old).flatMap { socketClosed =>
           serve(next, nextPort, s3log).surround(
-            (writeFrom(1).background, (read >> IO.sleep(5.millis)).foreverM.background).tupled
+            (
+              writeFrom(1).background,
+              registerFrom(1).background,
+              (read >> IO.sleep(5.millis)).foreverM.background
+            ).tupled
               .surround(socketClosed.timeout(10.seconds) *> IO.sleep(300.millis))
               // A server waits for idle connections before it stops.
               .guarantee(IO.blocking(client.shutdownNow()))
@@ -200,35 +218,48 @@ class WriterHandoffSpec extends CatsEffectSuite:
       assertEquals(logged.take(names.size).toVector, names)
       assertEquals(logged.distinct, logged)
 
+  private val self = MachineAddress("old", "http://127.0.0.1:1")
   private val nextMachine = MachineAddress("next", "http://127.0.0.1:1")
 
   private def handoffRequest(token: String): Request[IO] =
     Request[IO](Method.POST, uri"/__marcel/admin/handoff")
-      .withEntity(nextMachine.asJson.noSpaces)
       .putHeaders(Header.Raw(CIString("Authorization"), s"Bearer $token"))
 
   private val supervisorToken: String =
     JwtCodec.sign(secret, RefTo[User](AuthMiddleware.InternalAdminSubject), Instant.now, 1.hour)
 
-  /** An app that refuses writes while its writer is stopped, and what the handoff did to it. */
+  private def leaseOf(machine: MachineAddress): LeaseBody =
+    LeaseBody(2L, "holder", Long.MaxValue, Some(machine))
+
+  /** An app that refuses writes while its writer is stopped. */
   private final class FakeWriter(
       val stopped: Ref[IO, Boolean],
       val stops: Ref[IO, Int],
-      val nextServes: Ref[IO, Boolean],
-      val leaseIsFree: Ref[IO, Boolean],
-      val bodies: Ref[IO, List[String]]
+      val areJobsDone: Ref[IO, Boolean],
+      val lease: Ref[IO, Option[LeaseBody]],
+      val serving: Ref[IO, Option[MachineAddress]],
+      val answered: Ref[IO, List[String]],
+      val writeTime: Ref[IO, FiniteDuration]
   ):
     val writer: WriterHandoff.Writer = WriterHandoff.Writer(
+      pauseJobs = _ => Resource.eval(areJobsDone.get),
       quiesce = stops.update(_ + 1) *> stopped.set(true),
-      unquiesce = stopped.set(false).as(true),
-      isLeaseFree = leaseIsFree.get,
-      isOtherWriter = _ => nextServes.get
+      takeBack = stopped.set(false).as(WriterResumption.Resumed),
+      liveLease = lease.get,
+      isServedBy = machine => serving.get.map(_.contains(machine)),
+      endProcess = _ => IO.unit
     )
     val app: HttpApp[IO] = HttpApp(request =>
       if request.method == Method.GET then IO.pure(Response[IO](Status.Ok))
       else
-        request.as[String].flatMap(body => bodies.update(body :: _)) *>
-          stopped.get.map(if _ then WriteRefusal.reloading else Response[IO](Status.Ok))
+        request
+          .as[String]
+          .flatMap(body =>
+            stopped.get.ifM(
+              IO.pure(WriteRefusal.reloading),
+              writeTime.get.flatMap(IO.sleep) *> answered.update(body :: _).as(Response[IO]())
+            )
+          )
     )
 
   private def withHandoff[A](
@@ -237,13 +268,15 @@ class WriterHandoffSpec extends CatsEffectSuite:
     (
       Ref.of[IO, Boolean](false),
       Ref.of[IO, Int](0),
-      Ref.of[IO, Boolean](false),
-      Ref.of[IO, Boolean](false),
-      Ref.of[IO, List[String]](Nil)
-    ).mapN(FakeWriter(_, _, _, _, _))
+      Ref.of[IO, Boolean](true),
+      Ref.of[IO, Option[LeaseBody]](Some(leaseOf(nextMachine))),
+      Ref.of[IO, Option[MachineAddress]](None),
+      Ref.of[IO, List[String]](Nil),
+      Ref.of[IO, FiniteDuration](Duration.Zero)
+    ).mapN(FakeWriter(_, _, _, _, _, _, _))
       .flatMap(fake =>
         WriterHandoff
-          .create(None, fake.writer, secret, leaseLookEvery = 20.millis)
+          .create(None, self, fake.writer, secret, WriterHandoff.Timing(20.millis, 20.millis))
           .use(handoff => use(fake, handoff(fake.app)))
       )
 
@@ -253,46 +286,90 @@ class WriterHandoffSpec extends CatsEffectSuite:
   private def replayOf(response: Response[IO]): Option[String] =
     response.headers.get(CIString("fly-replay")).map(_.head.value)
 
+  private def chunked(bytes: Int): Request[IO] =
+    write
+      .withBodyStream(fs2.Stream.constant[IO, Byte](1).take(bytes))
+      .putHeaders(Header.Raw(CIString("Transfer-Encoding"), "chunked"))
+
   test("a write waits for the next machine while reads are answered here"):
     withHandoff { (fake, app) =>
       for
         accepted <- app.run(handoffRequest(supervisorToken))
         _ <- fake.stopped.get.iterateUntil(identity)
-        waiting <- app.run(write).start
+        waiting <- List(write, chunked(1_000_000)).traverse(app.run(_).start)
+        largeWhileWaiting <- app.run(chunked(1_000_001))
         duringRead <- app.run(read)
         repeated <- app.run(handoffRequest(supervisorToken))
-        _ <- fake.nextServes.set(true)
-        waited <- waiting.joinWithNever
+        _ <- fake.serving.set(Some(nextMachine))
+        waited <- waiting.traverse(_.joinWithNever)
         afterRead <- app.run(read)
-        large <- app.run(write.withEntity(Array.fill[Byte](1_000_001)(1)))
+        small <- app.run(chunked(1_000_000))
+        large <- List(chunked(1_000_001), write.withEntity(Array.fill[Byte](1_000_001)(1)))
+          .traverse(app.run)
         stops <- fake.stops.get
       yield
         assertEquals(accepted.status, Status.Accepted)
         assertEquals(repeated.status, Status.Accepted)
         assertEquals(stops, 1)
         assertEquals((duringRead.status, replayOf(duringRead)), (Status.Ok, None))
-        assertEquals(replayOf(waited), Some("instance=next"))
+        assertEquals(waited.map(replayOf), List.fill(2)(Some("instance=next")))
         assertEquals(replayOf(afterRead), Some("instance=next"))
-        assertEquals((large.status, replayOf(large)), (Status.ServiceUnavailable, None))
+        assertEquals(replayOf(small), Some("instance=next"))
+        assertEquals(
+          (largeWhileWaiting :: large).map(answer => (answer.status, replayOf(answer))),
+          List.fill(3)((Status.ServiceUnavailable, None))
+        )
     }
 
-  test("the waiting writes run here once the next machine lost its lease"):
+  test("writes follow the machine that has the lease, not the one that asked"):
     withHandoff { (fake, app) =>
+      val third = MachineAddress("third", "http://127.0.0.1:2")
       for
         _ <- app.run(handoffRequest(supervisorToken))
         _ <- fake.stopped.get.iterateUntil(identity)
-        _ <- IO.sleep(100.millis)
-        stoppedWhileLeaseIsHeld <- fake.stopped.get
-        waiting <- app.run(write.withEntity("a row")).start
-        _ <- IO.sleep(50.millis)
-        _ <- fake.leaseIsFree.set(true)
-        written <- waiting.joinWithNever
-        bodies <- fake.bodies.get
+        waiting <- app.run(write).start
+        _ <- fake.serving.set(Some(third))
+        _ <- fake.lease.set(Some(leaseOf(third)))
+        waited <- waiting.joinWithNever
+        _ <- fake.serving.set(Some(nextMachine))
+        _ <- fake.lease.set(Some(leaseOf(nextMachine)))
+        moved <- app.run(read).iterateUntil(replayOf(_).contains("instance=next"))
       yield
-        assert(stoppedWhileLeaseIsHeld)
-        assertEquals(bodies, List("a row", "a row"))
-        assertEquals((written.status, replayOf(written)), (Status.Ok, None))
+        assertEquals(replayOf(waited), Some("instance=third"))
+        assertEquals(moved.status, Status.Ok)
     }
+
+  test("no write is refused while running jobs keep the app here, and a later request moves it"):
+    withHandoff { (fake, app) =>
+      for
+        _ <- fake.areJobsDone.set(false)
+        _ <- app.run(handoffRequest(supervisorToken))
+        written <- app.run(write)
+        _ <- IO.sleep(100.millis)
+        stopsWhileJobsRun <- fake.stops.get
+        _ <- fake.areJobsDone.set(true)
+        _ <- app.run(handoffRequest(supervisorToken))
+        _ <- fake.stopped.get.iterateUntil(identity)
+      yield
+        assertEquals((written.status, replayOf(written)), (Status.Ok, None))
+        assertEquals(stopsWhileJobsRun, 0)
+    }
+
+  test("a write that waited runs here to its end once this machine took the app back"):
+    TestControl.executeEmbed(withHandoff { (fake, app) =>
+      for
+        _ <- fake.writeTime.set(10.seconds)
+        _ <- app.run(handoffRequest(supervisorToken))
+        _ <- (IO.sleep(1.milli) *> fake.stopped.get).iterateUntil(identity)
+        waiting <- app.run(write.withEntity("a row")).start
+        _ <- IO.sleep(40.seconds)
+        _ <- fake.lease.set(None)
+        written <- waiting.joinWithNever
+        answered <- fake.answered.get
+      yield
+        assertEquals(answered, List("a row"))
+        assertEquals((written.status, replayOf(written)), (Status.Ok, None))
+    })
 
   test("only a machine with the app's secret may ask for the app"):
     withHandoff { (fake, app) =>
@@ -312,11 +389,270 @@ class WriterHandoffSpec extends CatsEffectSuite:
         assertEquals(stops, 0)
     }
 
-  test("a machine asks the holder, but not after it handed the app over itself"):
+  test("a machine asks the holder, but not right after it had the app itself"):
     val holder = MachineAddress("old", "http://old")
     val lease =
       LeaseBody(3L, "holder", Long.MaxValue, Some(holder), previousMachine = Some("older"))
-    assertEquals(OtherMachine.toAsk(lease, nextMachine), Some(holder))
-    assertEquals(OtherMachine.toAsk(lease, holder), None)
-    assertEquals(OtherMachine.toAsk(lease, MachineAddress("older", "http://older")), None)
-    assertEquals(OtherMachine.toAsk(lease.copy(machine = None), nextMachine), None)
+    assertEquals(LeaseRequest.holderToAsk(lease, nextMachine), Some(holder))
+    assertEquals(LeaseRequest.holderToAsk(lease, holder), None)
+    assertEquals(LeaseRequest.holderToAsk(lease, MachineAddress("older", "http://older")), None)
+    assertEquals(LeaseRequest.holderToAsk(lease.copy(machine = None), nextMachine), None)
+
+  private final case class ReportJob(reportId: String) derives MarcelCodec
+
+  private def requestReport(id: String): EventDraft =
+    EventDraft.JobRequested(
+      jobType = "ReportJob",
+      payload = ReportJob(id).asJson,
+      context = Nil,
+      runAt = Instant.EPOCH,
+      groupKey = id
+    )
+
+  /** Runs each job until `release`; `started` has the ids of those that ran. */
+  private final class ReportHandler(release: CountDownLatch)
+      extends SingleStepJobHandler[Any, Unit, ReportJob]("ReportJob"):
+    val started = AtomicReference(Vector.empty[String])
+
+    def handle(job: ReportJob, ctx: JobCtx, ports: Unit)(using
+        db: TypedDb[Any],
+        cap: marcel.effects.IdempotentWriteEffect
+    ): Either[JobError, List[EventDraft]] =
+      started.updateAndGet(_ :+ job.reportId): Unit
+      if release.await(10L, TimeUnit.SECONDS) then Right(List(member(s"report ${job.reportId}")))
+      else Left(JobError.Permanent("never released"))
+
+  private def member(name: String): EventDraft =
+    EventDraft.EntityCreated(memberDef.name, Map("name" -> Json.fromString(name)))
+
+  private val freshDatabase: IO[Path] =
+    IO.blocking(JFiles.createTempDirectory("writer-handoff-spec-").resolve("app.db"))
+
+  private def options(
+      machine: MachineAddress,
+      dbPath: Path,
+      s3log: S3EventLog,
+      jobHandlers: List[JobHandler[?, Unit, ?]]
+  ): RuntimeOptions[Unit, Unit, Unit] =
+    RuntimeOptions[Unit, Unit, Unit](
+      appPublicUrl = AppPublicUrl.forScenarios,
+      commandPorts = CommandPortRegistry(()),
+      readPolicy = ReadPolicy.denyAll,
+      authContextEncoder = io.circe.Encoder.encodeUnit,
+      dbPath = dbPath,
+      entities = List(memberDef),
+      ports = (),
+      jobHandlers = jobHandlers,
+      appId = Some(uuid),
+      s3EventLog = Some(s3log),
+      s3LeaseConfig = Some(S3EventLogConfig(ttlMs = 1000L, renewMs = 200L)),
+      machine = Some(machine),
+      authConfig = AuthConfig(secret)
+    )
+
+  /** The machine that has the app. Each request to `app` writes a member. */
+  private final class Holder(
+      val runtime: Runtime[IO, Unit, Unit, Unit],
+      val app: HttpApp[IO],
+      val ended: IO[Throwable]
+  ):
+    def ask: IO[Unit] = app.run(handoffRequest(supervisorToken)).void
+    def add(name: String): IO[Response[IO]] = app.run(write.withEntity(name))
+
+  private def holder(
+      dbPath: Path,
+      s3log: S3EventLog,
+      isNextServing: IO[Boolean] = IO.pure(false),
+      jobHandlers: List[JobHandler[?, Unit, ?]] = Nil,
+      maxJobWait: FiniteDuration = 5.seconds
+  ): Resource[IO, Holder] =
+    for
+      ended <- Resource.eval(Deferred[IO, Throwable])
+      runtime <- Runtime.create(options(self, dbPath, s3log, jobHandlers))
+      handoff <- WriterHandoff.create(
+        None,
+        self,
+        WriterHandoff.Writer(
+          pauseJobs = runtime.pauseJobs,
+          quiesce = runtime.quiesce,
+          takeBack = runtime.takeBack,
+          liveLease = runtime.liveLease,
+          isServedBy = _ => isNextServing,
+          endProcess = ended.complete(_).void
+        ),
+        secret,
+        WriterHandoff.Timing(leaseLookEvery = 300.millis, maxJobWait)
+      )
+      app = HttpApp[IO](
+        _.as[String]
+          .flatMap(name => runtime.append(member(name)).as(Response[IO](Status.Ok)))
+          .recover { case WriteRefusal(refusal) => refusal }
+      )
+    yield Holder(runtime, handoff(app), ended.get)
+
+  /** The next machine, which `die` cuts off from S3 as a crash does. */
+  private def nextRuntime(
+      s3: InMemoryS3Ops,
+      promotion: Promotion = Promotion.AtBoot,
+      jobHandlers: List[JobHandler[?, Unit, ?]] = Nil
+  ): Resource[IO, (Runtime[IO, Unit, Unit, Unit], IO[Unit])] =
+    for
+      isDead <- Resource.eval(Ref.of[IO, Boolean](false))
+      s3log = FaultyS3Ops.over(s3)(_ =>
+        isDead.get.map(
+          if _ then FaultyS3Ops.Fault.Fail(FaultyS3Ops.down) else FaultyS3Ops.Fault.Pass
+        )
+      )
+      dbPath <- Resource.eval(freshDatabase)
+      runtime <- Runtime.create(
+        options(nextMachine, dbPath, s3log, jobHandlers),
+        promotion
+      )
+    yield (runtime, isDead.set(true))
+
+  private def membersIn(s3log: S3EventLog): IO[List[String]] =
+    s3log
+      .readContiguousTail(uuid)
+      .map(_.collect {
+        case created: Event.EntityCreated if created.entity == memberDef.name =>
+          created.data("name").asString.get
+      })
+
+  test("the app comes back, and the writes that wait run, when the next machine dies early"):
+    for
+      (s3log, s3) <- InMemoryS3Ops.fresh
+      dbPath <- freshDatabase
+      statuses <- holder(dbPath, s3log).use { old =>
+        for
+          before <- old.add("before")
+          _ <- old.ask
+          _ <- old.runtime.isQuiesced.iterateUntil(identity)
+          waiting <- old.add("waited").start
+          waited <- nextRuntime(s3, Promotion.BySupervisor).use((_, die) =>
+            die *> waiting.joinWithNever
+          )
+          after <- old.add("after")
+        yield List(before, waited, after).map(_.status)
+      }
+      members <- membersIn(s3log)
+    yield
+      assertEquals(statuses, List.fill(3)(Status.Ok))
+      assertEquals(members, List("before", "waited", "after"))
+
+  test("the process ends, and its next boot goes on, when the next machine dies after its boot"):
+    for
+      (s3log, s3) <- InMemoryS3Ops.fresh
+      dbPath <- freshDatabase
+      waited <- holder(dbPath, s3log).use { old =>
+        for
+          _ <- old.add("before")
+          _ <- old.ask
+          _ <- old.runtime.isQuiesced.iterateUntil(identity)
+          waiting <- old.add("waited").start
+          waited <- nextRuntime(s3).use((next, die) =>
+            next.append(member("from its boot")) *> die *> old.ended *> waiting.joinWithNever
+          )
+        yield waited
+      }
+      again <- holder(dbPath, s3log).use(_.add("after"))
+      members <- membersIn(s3log)
+    yield
+      assertEquals(waited.status, Status.ServiceUnavailable)
+      assertEquals(again.status, Status.Ok)
+      assertEquals(members, List("before", "from its boot", "after"))
+
+  test("the process ends, and its next boot goes on, when the next machine dies while it serves"):
+    for
+      (s3log, s3) <- InMemoryS3Ops.fresh
+      dbPath <- freshDatabase
+      isNextServing <- Ref.of[IO, Boolean](false)
+      (moved, afterEnd) <- holder(dbPath, s3log, isNextServing.get).use { old =>
+        old.ask *> nextRuntime(s3).use { (next, die) =>
+          for
+            _ <- isNextServing.set(true)
+            moved <- old.add("sent on")
+            _ <- next.append(member("written there"))
+            _ <- isNextServing.set(false) *> die *> old.ended
+            afterEnd <- old.add("too late")
+          yield (moved, afterEnd)
+        }
+      }
+      again <- holder(dbPath, s3log).use(_.add("after"))
+      members <- membersIn(s3log)
+    yield
+      assertEquals(replayOf(moved), Some("instance=next"))
+      assertEquals((afterEnd.status, replayOf(afterEnd)), (Status.ServiceUnavailable, None))
+      assertEquals(again.status, Status.Ok)
+      assertEquals(members, List("written there", "after"))
+
+  test("a machine that waits without preparing asks for the app too"):
+    for
+      (s3log, _) <- InMemoryS3Ops.fresh
+      port <- freePort
+      dbPath <- freshDatabase
+      _ <- serve(MachineAddress("old", s"http://127.0.0.1:$port"), port, s3log).surround(
+        EventStore
+          .open(dbPath)
+          .flatMap(store =>
+            Runtime.create(
+              options(nextMachine, dbPath, s3log, Nil).copy(eventStoreOverride = Some(store))
+            )
+          )
+          .use(_.append(member("written there")))
+          .timeout(10.seconds)
+      )
+      members <- membersIn(s3log)
+    yield assertEquals(members, List("written there"))
+
+  test("a running job finishes here, writes go on meanwhile, and the next job runs there"):
+    for
+      (s3log, s3) <- InMemoryS3Ops.fresh
+      dbPath <- freshDatabase
+      release = CountDownLatch(1)
+      here = ReportHandler(release)
+      there = ReportHandler(release)
+      written <- holder(dbPath, s3log, jobHandlers = List(here)).use { old =>
+        for
+          _ <- old.runtime.append(requestReport("first"))
+          _ <- IO(here.started.get).iterateUntil(_.nonEmpty)
+          _ <- old.ask
+          _ <- IO.sleep(50.millis)
+          _ <- old.runtime.append(requestReport("second"))
+          written <- old.add("meanwhile")
+          _ <- IO.sleep(100.millis)
+          _ <- IO(release.countDown())
+          _ <- nextRuntime(s3, jobHandlers = List(there))
+            .use(_ =>
+              IO.sleep(20.millis).untilM_(membersIn(s3log).map(_.contains("report second")))
+            )
+        yield written
+      }
+      members <- membersIn(s3log)
+    yield
+      assertEquals(written.status, Status.Ok)
+      assertEquals((here.started.get, there.started.get), (Vector("first"), Vector("second")))
+      assertEquals(members, List("meanwhile", "report first", "report second"))
+
+  test("a job that runs too long keeps the app here, and other jobs run again"):
+    for
+      (s3log, _) <- InMemoryS3Ops.fresh
+      dbPath <- freshDatabase
+      release = CountDownLatch(1)
+      handler = ReportHandler(release)
+      _ <- holder(dbPath, s3log, jobHandlers = List(handler), maxJobWait = 200.millis).use { old =>
+        for
+          _ <- old.runtime.append(requestReport("long"))
+          _ <- IO(handler.started.get).iterateUntil(_.nonEmpty)
+          _ <- old.ask
+          _ <- IO.sleep(50.millis)
+          _ <- old.runtime.append(requestReport("other"))
+          duringHold <- IO(handler.started.get)
+          _ <- IO.sleep(20.millis).untilM_(IO(handler.started.get.size == 2))
+          isQuiesced <- old.runtime.isQuiesced
+          _ <- IO(release.countDown())
+        yield
+          assertEquals(duringHold, Vector("long"))
+          assertEquals(handler.started.get, Vector("long", "other"))
+          assert(!isQuiesced)
+      }
+    yield ()

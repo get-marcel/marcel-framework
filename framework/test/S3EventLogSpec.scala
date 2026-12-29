@@ -4,6 +4,7 @@ import cats.data.NonEmptyList
 import cats.effect.{IO, Ref}
 import cats.syntax.all.*
 import io.circe.parser.decode
+import io.circe.syntax.*
 import marcel.core.*
 import marcel.runtime.*
 import marcel.codec.Codecs.given
@@ -182,6 +183,47 @@ class S3EventLogSpec extends CatsEffectSuite:
   test("a lease is held up to and at its expiry"):
     val lease = LeaseBody(epoch = 1L, holder = "A", expEpochMs = 100L)
     assertEquals(List(99L, 100L, 101L).map(lease.isHeldAt), List(true, true, false))
+
+  private val address = MachineAddress("148e21f", "http://[fdaa:0:1::3]:9001")
+
+  // Machines on two framework releases read each other's lease.
+  test("the lease's JSON is fixed, and a lease of the release before is read"):
+    val json = """{"epoch":2,"holder":"A","expEpochMs":100,""" +
+      """"machine":{"flyMachineId":"148e21f","url":"http://[fdaa:0:1::3]:9001"},""" +
+      """"previousMachine":"0815"}"""
+    val lease = LeaseBody(2L, "A", 100L, Some(address), Some("0815"))
+    assertEquals(lease.asJson.noSpaces, json)
+    assertEquals(decode[LeaseBody](json), Right(lease))
+    assertEquals(
+      decode[LeaseBody]("""{"epoch":2,"holder":"A","expEpochMs":100}"""),
+      Right(LeaseBody(2L, "A", 100L, machine = None, previousMachine = None))
+    )
+
+  test("a lease names its holder's machine and the one before, through renewal and release"):
+    def acquire(log: S3EventLog, machine: MachineAddress, now: Long): IO[Lease] =
+      log.acquireLease(uuid, machine.flyMachineId, now, ttlMs = 100L, Some(machine)).map {
+        case Right(AcquireOutcome.Acquired(lease)) => lease
+        case other => fail(s"expected Acquired, got $other")
+      }
+    val next = MachineAddress("next", "http://next")
+    for
+      (log, _) <- freshLog
+      first <- acquire(log, address, now = 1000L)
+      renewed <- log.renewLease(uuid, first, nowMs = 1050L, ttlMs = 100L).map {
+        case LeaseWrite.Written(lease) => lease
+        case other => fail(s"expected Written, got $other")
+      }
+      whileHeld <- log.liveLease(uuid, 1120L)
+      _ <- log.releaseLease(uuid, renewed)
+      afterRelease <- log.liveLease(uuid, 1060L)
+      again <- acquire(log, address, now = 1070L)
+      _ <- log.releaseLease(uuid, again)
+      second <- acquire(log, next, now = 1080L)
+    yield
+      assertEquals(whileHeld.map(_.machine), Some(Some(address)))
+      assertEquals(afterRelease, None)
+      assertEquals((again.machine, again.previousMachine), (Some(address), None))
+      assertEquals((second.machine, second.previousMachine), (Some(next), Some("148e21f")))
 
   private def segment(epoch: Long, firstSeq: Long, lastSeq: Long): S3EventLog.SegMeta =
     S3EventLog.SegMeta(epoch, firstSeq, lastSeq, s"a/$epoch/seg-$firstSeq-$lastSeq.ndjson")
