@@ -166,7 +166,8 @@ object EventStore:
         readMutex.lock.surround(
           IO.blocking {
             Using.resource(reader.createStatement())(
-              _.executeQuery("SELECT count(*) FROM events").getLong(1)
+              // Every seq up to the last holds an event, and counting reads a whole index.
+              _.executeQuery("SELECT coalesce(max(seq), 0) FROM events").getLong(1)
             )
           }
         )

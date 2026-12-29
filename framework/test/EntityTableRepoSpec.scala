@@ -893,6 +893,28 @@ class EntityTableRepoSpec extends CatsEffectSuite:
       List(List[Any]("entity_room"), List[Any]("entity_visit"))
     )
 
+  test("the planner gets new statistics once the log has doubled, or when an index is new"):
+    def analyzedAt(path: Path) =
+      query(path, "SELECT events FROM tables_analyzed").flatten.map(_.toString.toInt)
+    def addedTo(path: Path, count: Int): IO[List[Int]] =
+      EventStore
+        .open(path)
+        .use(store =>
+          store.eventCount.flatMap(last =>
+            store
+              .append((1 to count).toList.map(n => createdRoom(s"e${last + n}", s"r${last + n}")))
+          ) *> store.entityTables(tables).addIndexes
+        ) *> IO.blocking(analyzedAt(path))
+    for
+      path <- freshPath
+      _ <- EventStore.open(path).use(_.entityTables(tables).clear)
+      analyses <- List(2, 1, 1).traverse(addedTo(path, _))
+      _ <- IO.blocking(execute(path, "DROP INDEX \"entity_visit.startsOn\""))
+      withNewIndex <- addedTo(path, 1)
+    yield
+      assertEquals(analyses, List(List(2), List(2), List(4)))
+      assertEquals(withNewIndex, List(5))
+
   private def execute(path: Path, sql: String): Unit =
     Using.resource(DriverManager.getConnection(s"jdbc:sqlite:$path")) { connection =>
       Using.resource(connection.createStatement())(_.execute(sql): Unit)

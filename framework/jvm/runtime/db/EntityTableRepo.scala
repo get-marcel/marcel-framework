@@ -85,6 +85,9 @@ private[marcel] object EntityTableRepo:
   // Removed entities, and @ephemeral ones the log holds events of.
   private val WithoutTable = "rows_without_table"
 
+  // How many events the log had when the planner last got statistics.
+  private val AnalyzedTable = "tables_analyzed"
+
   private val ReplacedTablePrefix = "replaced_"
 
   private val RowsPerAdoptedBatch = 5_000
@@ -186,6 +189,7 @@ private[marcel] object EntityTableRepo:
 
     private def startAdoption(update: TablesUpdate): Unit =
       execute(s"DELETE FROM $PositionTable")
+      execute(s"DROP TABLE IF EXISTS $AnalyzedTable")
       update.removedEntities.foreach(entity => dropTable(EntityTable.nameOf(entity)))
       update.addedTables.foreach(createTables)
       update.changes.filterNot(_.isSameShape).foreach { change =>
@@ -312,6 +316,7 @@ private[marcel] object EntityTableRepo:
       transaction {
         execute(s"DROP TABLE IF EXISTS $PositionTable")
         execute(s"DROP TABLE IF EXISTS $WithoutTable")
+        execute(s"DROP TABLE IF EXISTS $AnalyzedTable")
         tableNames()
           .filter(name =>
             List(EntityTable.NamePrefix, KeyTable.NamePrefix, ReplacedTablePrefix)
@@ -338,10 +343,25 @@ private[marcel] object EntityTableRepo:
     // PRAGMA optimize would also change the query plans of the event log.
     def addIndexes: IO[Unit] =
       transaction {
+        val before = indexNames()
         (tables.tables.flatMap(_.createIndexes) ++ keyTables.map(_.createIndex)).foreach(execute)
-        execute("PRAGMA analysis_limit=1000")
-        (tables.tables.map(_.analyze) ++ keyTables.map(_.analyze)).foreach(execute)
+        val events = select(connection, "SELECT coalesce(max(seq), 0) FROM events")(
+          _.map(_.getLong(1)).next()
+        )
+        if indexNames() != before || !analyzedAt().exists(events < _ * 2) then analyze(events)
       }
+
+    // It reads parts of each index, so not at each boot.
+    private def analyze(events: Long): Unit =
+      execute("PRAGMA analysis_limit=1000")
+      (tables.tables.map(_.analyze) ++ keyTables.map(_.analyze)).foreach(execute)
+      execute(s"DROP TABLE IF EXISTS $AnalyzedTable")
+      execute(s"CREATE TABLE $AnalyzedTable AS SELECT $events AS events")
+
+    private def analyzedAt(): Option[Long] =
+      if tableNames().contains(AnalyzedTable) then
+        select(connection, s"SELECT events FROM $AnalyzedTable")(_.map(_.getLong(1)).nextOption())
+      else None
 
     // A live commit logs no change to a row that has no table.
     def record(commit: Commit): IO[Unit] =
@@ -492,8 +512,12 @@ private[marcel] object EntityTableRepo:
           }
         }
 
-    private def tableNames(): List[String] =
-      select(connection, "SELECT name FROM sqlite_schema WHERE type = 'table'")(
+    private def tableNames(): List[String] = namesOf("table")
+
+    private def indexNames(): Set[String] = namesOf("index").toSet
+
+    private def namesOf(kind: "table" | "index"): List[String] =
+      select(connection, s"SELECT name FROM sqlite_schema WHERE type = '$kind'")(
         _.map(_.getString(1)).toList
       )
 
