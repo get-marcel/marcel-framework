@@ -50,6 +50,17 @@ disk takes 16 MiB/s, a copy of 1 GB at full speed held each write of the app for
 time while the machine had CPU credit left, and the copy took 8 minutes instead
 of 3.
 
+**A machine that waits for the writer prepares meanwhile.** Whoever holds the
+lease goes on serving while the next machine restores the copy, computes tables
+for its own code and follows the log. So a release that computes every table again
+costs time before the switch, not during it. That work needs no lease, since it
+only reads S3. The file stands beside the app's path until the lease is free. A
+machine that already has a file does not prepare: on one disk, that file can be
+the one the writer has open. Whatever stops the old process, or asks it to
+release its lease, should do so after the boot log says `standby: ready`. A
+machine that does not prepare, or that gave up, logs `standby: another process
+holds the lease; waiting without preparing` instead, and `ready` never comes.
+
 **A copy is renewed when replaying what came after it starts to cost.** That is
 5,000 events and a 20th of what the copy holds. A smaller app has no copy, since
 reading its log is as fast. The copy also names the code that computed its

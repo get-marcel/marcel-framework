@@ -138,7 +138,8 @@ trait S3Ops:
     */
   def until(deadline: RetryDeadline): S3Ops
 
-final case class LeaseBody(epoch: Long, holder: String, expEpochMs: Long) derives Codec.AsObject
+final case class LeaseBody(epoch: Long, holder: String, expEpochMs: Long) derives Codec.AsObject:
+  def isHeldAt(nowMs: Long): Boolean = nowMs <= expEpochMs
 
 final case class Lease(epoch: Long, holder: String, expEpochMs: Long, etag: String):
   def isSameTenure(other: Lease): Boolean = holder == other.holder && epoch == other.epoch
@@ -453,7 +454,7 @@ final class S3EventLog private (
           .map(outcome(_, etag => Lease(body.epoch, holder, body.expEpochMs, etag)))
       case Right(Some((bytes, etag))) =>
         decodeJson[LeaseBody](bytes).flatMap { prev =>
-          if nowMs <= prev.expEpochMs then IO.pure(Right(AcquireOutcome.Held(prev.expEpochMs)))
+          if prev.isHeldAt(nowMs) then IO.pure(Right(AcquireOutcome.Held(prev.expEpochMs)))
           else
             val next = LeaseBody(prev.epoch + 1, holder, nowMs + ttlMs)
             calls.control
@@ -461,6 +462,17 @@ final class S3EventLog private (
               .map(outcome(_, newEtag => Lease(next.epoch, holder, next.expEpochMs, newEtag)))
         }
     }
+
+  private[marcel] def isLeaseHeld(uuid: String, nowMs: Long): IO[Boolean] =
+    val key = leaseKey(uuid)
+    calls.control
+      .get(key)
+      .flatMap(orRaise("GET", key))
+      .flatMap(_.existsM((bytes, _) => decodeJson[LeaseBody](bytes).map(_.isHeldAt(nowMs))))
+
+  /** The seq of the last event in the canonical log, 0 for an app without one. */
+  private[marcel] def lastSeq(uuid: String): IO[Long] =
+    readCanonicalHead(uuid).map(_.fold(0L)(_.lastSeq))
 
   /** Each S3 call is made once, with no SDK retry. */
   def renewLease(
