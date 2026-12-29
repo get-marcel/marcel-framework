@@ -299,6 +299,25 @@ class EventStoreSpec extends CatsEffectSuite:
       assertEquals(folded, events)
   }
 
+  test("foldRange visits the events of its range alone, and fails when the log ends before it") {
+    val size = 2 * EventStore.ReplayPageSize
+    val events = List.tabulate(size)(index => created(s"e-$index"))
+    for
+      p <- freshPath
+      (inside, none, beyond) <- EventStore.open(p).use { store =>
+        def range(afterSeq: Long, lastSeq: Long) =
+          store
+            .foldRange(afterSeq, lastSeq, List.empty[Event])((seen, event) => event :: seen)
+            .map(_.reverse)
+        store.append(events) *>
+          (range(1L, size - 1L), range(5L, 5L), range(1L, size + 1L).attempt).tupled
+      }
+    yield
+      assertEquals(inside, events.slice(1, size - 1))
+      assertEquals(none, Nil)
+      assert(beyond.left.exists(_.isInstanceOf[IllegalStateException]), beyond)
+  }
+
   // Atomicity & integrity
 
   test("a batch with a duplicate id inside is rejected atomically — zero rows persisted") {

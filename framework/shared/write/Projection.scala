@@ -717,6 +717,12 @@ object Projection:
           Event.JobSucceeded | Event.JobFailed | Event.JobCancelled) =>
       List(RowKey(TrackedJobEntity, event.refOf))
 
+  /** The rows of `event` that a later `applyEvent` can read to write another row: an effect's row
+    * depends on the jobs requested for it. A replay of only some rows keeps them too.
+    */
+  private[marcel] def rowsReadByOthers(event: Event): List[RowKey] =
+    changedRows(event).filter(_.entity == TrackedJobEntity)
+
   def projectAll(
       events: List[Event],
       defs: Map[EntityName, EntityDef[?]],

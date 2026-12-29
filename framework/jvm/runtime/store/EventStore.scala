@@ -41,15 +41,29 @@ trait EventStore:
 
   /** Folds the log in commit order, with one page in memory at a time. */
   private[marcel] final def foldAll[S](initial: S)(step: (S, Event) => S): IO[S] =
-    def foldAfter(seq: Long, state: S): IO[S] =
-      readPage(seq, EventStore.ReplayPageSize).flatMap { page =>
+    eventCount.flatMap(foldRange(0L, _, initial)(step))
+
+  /** [[foldAll]] over the events after `afterSeq`, up to and including `lastSeq`. Raises when the
+    * log ends before `lastSeq`.
+    */
+  private[marcel] final def foldRange[S](afterSeq: Long, lastSeq: Long, initial: S)(
+      step: (S, Event) => S
+  ): IO[S] =
+    if afterSeq >= lastSeq then IO.pure(initial)
+    else
+      readPage(afterSeq, EventStore.ReplayPageSize).flatMap { page =>
         page.lastOption match
-          case None => IO.pure(state)
-          case Some((lastSeq, _)) =>
-            IO(page.foldLeft(state) { case (current, (_, event)) => step(current, event) })
-              .flatMap(foldAfter(lastSeq, _))
+          case None =>
+            IO.raiseError(
+              new IllegalStateException(s"the log ends at seq $afterSeq, before seq $lastSeq")
+            )
+          case Some((pageEnd, _)) =>
+            IO.blocking(
+              page.takeWhile(_._1 <= lastSeq).foldLeft(initial) { case (state, (_, event)) =>
+                step(state, event)
+              }
+            ).flatMap(foldRange(pageEnd, lastSeq, _)(step))
       }
-    foldAfter(0L, initial)
 
   /** Append a batch atomically. Durable (fsynced) when the IO completes. Returns the contiguous
     * `seq` range assigned to the batch — `Some((firstSeq, lastSeq))` — or `None` for an empty
