@@ -22,6 +22,20 @@ class BuildFingerprintSpec extends FunSuite:
     }
     root
 
+  private val day = 86_400_000L
+
+  private def jar(modifiedAt: Long, files: (String, String)*): Path =
+    val file = directory().resolve("app.jar")
+    Using.resource(JarOutputStream(Files.newOutputStream(file))) { out =>
+      files.foreach { (name, content) =>
+        val entry = JarEntry(name)
+        entry.setTime(modifiedAt)
+        out.putNextEntry(entry)
+        out.write(content.getBytes("UTF-8"))
+      }
+    }
+    file
+
   private def jarNaming(folder: Path, classPath: String): Path =
     val manifest = Manifest()
     manifest.getMainAttributes.put(Attributes.Name.MANIFEST_VERSION, "1.0")
@@ -44,18 +58,6 @@ class BuildFingerprintSpec extends FunSuite:
     assertEquals((original :: others).distinct.size, 6)
 
   test("a jar counts with its files, not with the time they were packed"):
-    def jar(modifiedAt: Long, files: (String, String)*): Path =
-      val file = directory().resolve("app.jar")
-      Using.resource(JarOutputStream(Files.newOutputStream(file))) { out =>
-        files.foreach { (name, content) =>
-          val entry = JarEntry(name)
-          entry.setTime(modifiedAt)
-          out.putNextEntry(entry)
-          out.write(content.getBytes("UTF-8"))
-        }
-      }
-      file
-    val day = 86_400_000L
     val builds = List(
       jar(day, "app/A.class" -> "1", "app/B.class" -> "1"),
       jar(9 * day, "app/B.class" -> "1", "app/A.class" -> "1"),
@@ -66,16 +68,7 @@ class BuildFingerprintSpec extends FunSuite:
     assertEquals(builds.distinct.size, 3)
 
   test("the libraries of two builds are equal until one of their files changes"):
-    def jar(files: (String, String)*): Path =
-      val file = directory().resolve("app.jar")
-      Using.resource(JarOutputStream(Files.newOutputStream(file))) { out =>
-        files.foreach { (name, content) =>
-          out.putNextEntry(JarEntry(name))
-          out.write(content.getBytes("UTF-8"))
-        }
-      }
-      file
-    List[Seq[(String, String)] => Path](directory(_*), jar(_*)).foreach { packed =>
+    List[Seq[(String, String)] => Path](directory(_*), jar(day, _*)).foreach { packed =>
       val builds = List(
         List("app/A.class" -> "1", "marcel/M.class" -> "1"),
         List("app/A.class" -> "2", "marcel/M.class" -> "1"),

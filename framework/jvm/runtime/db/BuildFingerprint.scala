@@ -14,9 +14,10 @@ import java.util.zip.ZipException
 import scala.jdk.CollectionConverters.*
 import scala.util.Using
 
-/** `build` differs between two builds of an app when anything on their class path differs.
-  * `libraries` differs when the JVM or the code of [[BuildFingerprint.LibraryPackages]] does, and
-  * `code` holds what [[AppCode.reachedFrom]] tells of some classes.
+/** `build` differs between two builds of an app when the directories and jars on their class path,
+  * in order, hold different files. `libraries` differs when the JVM or the code of
+  * [[BuildFingerprint.LibraryPackages]] does, and `code` holds what [[AppCode.reachedFrom]] tells
+  * of some classes.
   */
 private[marcel] final case class BuildFingerprint(
     build: Digest[Digest.Code],
@@ -94,21 +95,23 @@ private[marcel] object BuildFingerprint:
   private def orUnreadable[A](read: => Either[Unavailable, A]): Either[Unavailable, A] =
     Either.catchNonFatal(read).leftMap(Unavailable.Unreadable(_)).flatten
 
-  /** Equal for equal files in equal order, wherever they are and whenever they were written. A jar
-    * counts with the checksums it holds of its files, so its bytes are not read.
+  /** Equal when the entries, in order, hold equal files, wherever they are and whenever they were
+    * written. A file in a jar counts by its name, size and CRC-32.
     */
   def of(entries: List[Path]): BuildFingerprint =
     val files = entries.map(checksumsIn)
     BuildFingerprint(
-      digestOf(files.flatMap("entry" :: _.map(_.text))),
-      digestOf(files.flatten.filter(file => isLibrary(file.name)).map(_.text))
+      digestOf(files.flatMap(ofEntry => ofEntry.size.toString :: partsOf(ofEntry))),
+      digestOf(partsOf(files.flatten.filter(file => isLibrary(file.name))))
     )
 
-  private final case class FileChecksum(name: String, content: String):
-    def text: String = s"$name $content"
+  private final case class FileChecksum(name: String, checksum: String)
 
-  private def digestOf[Of](texts: List[String]): Digest[Of] =
-    Digest.of((Runtime.version.toString :: texts)*)
+  private def partsOf(files: List[FileChecksum]): List[String] =
+    files.flatMap(file => List(file.name, file.checksum))
+
+  private def digestOf[Subject](parts: List[String]): Digest[Subject] =
+    Digest.of((Runtime.version.toString :: parts)*)
 
   private def checksumsIn(entry: Path): List[FileChecksum] =
     if Files.isDirectory(entry) then

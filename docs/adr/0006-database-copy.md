@@ -75,13 +75,15 @@ class by name.
 
 **What a stamp does not see.** Code that reads the environment, a system property
 or a file outside the class path can compute other values with an equal stamp.
-That was so when a stamp named the whole class path. Two cases were seen then and
-are not now:
+That was so when a stamp named the whole class path. Three cases were seen then
+and are not now:
 
 - An object that computes a row holds mutable state, and code that it does not
   reach sets it. Only an edit of that other code goes unseen.
 - A library of `BuildFingerprint.LibraryPackages` reads a resource of the app on
   its behalf. None does when it computes a row.
+- A file in a jar is replaced by one with the same name, size and CRC-32, the
+  checksum that the jar holds of it.
 
 **The log decides whenever a row might not.** A schema evolution runs on each
 event of a replay. Adding or removing a field gives one result on the events and

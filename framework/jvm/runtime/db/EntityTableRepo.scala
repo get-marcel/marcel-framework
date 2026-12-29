@@ -45,7 +45,10 @@ private[marcel] trait EntityTableRepo:
     */
   def save(base: EventId, state: CommittedState, changed: Set[RowKey]): IO[Unit]
 
-  /** Adds the indexes that [[clear]] left out. Lookups work without them, but visit every row. */
+  /** Adds the indexes that [[clear]] left out. Lookups work without them, but visit every row. The
+    * query planner gets new statistics when an index is new, or when the log has at least twice the
+    * events it had at the last ones.
+    */
   def addIndexes: IO[Unit]
 
   /** Moves the tables from a commit's base state to the state after it, and raises when they are at
@@ -85,8 +88,7 @@ private[marcel] object EntityTableRepo:
   // Removed entities, and @ephemeral ones the log holds events of.
   private val WithoutTable = "rows_without_table"
 
-  // How many events the log had when the planner last got statistics.
-  private val AnalyzedTable = "tables_analyzed"
+  private val EventCountAtAnalysisTable = "event_count_at_analysis"
 
   private val ReplacedTablePrefix = "replaced_"
 
@@ -123,6 +125,10 @@ private[marcel] object EntityTableRepo:
         ).nextOption()
       )
     else None
+
+  // Every seq up to the last holds an event.
+  private[runtime] def eventCount(connection: Connection): Long =
+    select(connection, "SELECT coalesce(max(seq), 0) FROM events")(_.map(_.getLong(1)).next())
 
   private def select[A](connection: Connection, sql: String)(
       read: Iterator[ResultSet] => A
@@ -189,7 +195,6 @@ private[marcel] object EntityTableRepo:
 
     private def startAdoption(update: TablesUpdate): Unit =
       execute(s"DELETE FROM $PositionTable")
-      execute(s"DROP TABLE IF EXISTS $AnalyzedTable")
       update.removedEntities.foreach(entity => dropTable(EntityTable.nameOf(entity)))
       update.addedTables.foreach(createTables)
       update.changes.filterNot(_.isSameShape).foreach { change =>
@@ -316,7 +321,6 @@ private[marcel] object EntityTableRepo:
       transaction {
         execute(s"DROP TABLE IF EXISTS $PositionTable")
         execute(s"DROP TABLE IF EXISTS $WithoutTable")
-        execute(s"DROP TABLE IF EXISTS $AnalyzedTable")
         tableNames()
           .filter(name =>
             List(EntityTable.NamePrefix, KeyTable.NamePrefix, ReplacedTablePrefix)
@@ -340,27 +344,27 @@ private[marcel] object EntityTableRepo:
 
     def rowsWithoutTable: IO[RawDb] = transaction(storedRowsWithoutTable())
 
-    // PRAGMA optimize would also change the query plans of the event log.
     def addIndexes: IO[Unit] =
       transaction {
-        val before = indexNames()
+        val indexNamesBefore = indexNames()
         (tables.tables.flatMap(_.createIndexes) ++ keyTables.map(_.createIndex)).foreach(execute)
-        val events = select(connection, "SELECT coalesce(max(seq), 0) FROM events")(
-          _.map(_.getLong(1)).next()
-        )
-        if indexNames() != before || !analyzedAt().exists(events < _ * 2) then analyze(events)
+        val eventCount = EntityTableRepo.eventCount(connection)
+        if indexNames() != indexNamesBefore || !eventCountAtAnalysis().exists(eventCount < _ * 2)
+        then analyze(eventCount)
       }
 
-    // It reads parts of each index, so not at each boot.
-    private def analyze(events: Long): Unit =
+    // PRAGMA optimize would also change the query plans of the event log.
+    private def analyze(eventCount: Long): Unit =
       execute("PRAGMA analysis_limit=1000")
       (tables.tables.map(_.analyze) ++ keyTables.map(_.analyze)).foreach(execute)
-      execute(s"DROP TABLE IF EXISTS $AnalyzedTable")
-      execute(s"CREATE TABLE $AnalyzedTable AS SELECT $events AS events")
+      execute(s"DROP TABLE IF EXISTS $EventCountAtAnalysisTable")
+      execute(s"CREATE TABLE $EventCountAtAnalysisTable AS SELECT $eventCount AS event_count")
 
-    private def analyzedAt(): Option[Long] =
-      if tableNames().contains(AnalyzedTable) then
-        select(connection, s"SELECT events FROM $AnalyzedTable")(_.map(_.getLong(1)).nextOption())
+    private def eventCountAtAnalysis(): Option[Long] =
+      if tableNames().contains(EventCountAtAnalysisTable) then
+        select(connection, s"SELECT event_count FROM $EventCountAtAnalysisTable")(
+          _.map(_.getLong(1)).nextOption()
+        )
       else None
 
     // A live commit logs no change to a row that has no table.

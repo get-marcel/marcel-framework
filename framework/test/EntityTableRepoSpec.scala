@@ -894,26 +894,28 @@ class EntityTableRepoSpec extends CatsEffectSuite:
     )
 
   test("the planner gets new statistics once the log has doubled, or when an index is new"):
-    def analyzedAt(path: Path) =
-      query(path, "SELECT events FROM tables_analyzed").flatten.map(_.toString.toInt)
-    def addedTo(path: Path, count: Int): IO[List[Int]] =
-      EventStore
-        .open(path)
-        .use(store =>
-          store.eventCount.flatMap(last =>
-            store
-              .append((1 to count).toList.map(n => createdRoom(s"e${last + n}", s"r${last + n}")))
-          ) *> store.entityTables(tables).addIndexes
-        ) *> IO.blocking(analyzedAt(path))
+    val analyzedRowCount = "SELECT max(CAST(stat AS INTEGER)) FROM sqlite_stat1 " +
+      "WHERE tbl = 'entity_room'"
     for
       path <- freshPath
-      _ <- EventStore.open(path).use(_.entityTables(tables).clear)
-      analyses <- List(2, 1, 1).traverse(addedTo(path, _))
-      _ <- IO.blocking(execute(path, "DROP INDEX \"entity_visit.startsOn\""))
-      withNewIndex <- addedTo(path, 1)
-    yield
-      assertEquals(analyses, List(List(2), List(2), List(4)))
-      assertEquals(withNewIndex, List(5))
+      rowCounts <- EventStore.open(path).use { store =>
+        val repo = store.entityTables(tables)
+        def addRooms(state: CommittedState, ids: Int*): IO[(CommittedState, List[Any])] =
+          for
+            next <- appendAndRecord(store, state, ids.map(id => createdRoom(s"e$id", s"r$id"))*)
+            _ <- repo.addIndexes
+            rowCount <- IO.blocking(query(path, analyzedRowCount).flatten)
+          yield (next, rowCount)
+        for
+          _ <- fillTables(repo, start)
+          (two, atTwo) <- addRooms(start, 1, 2)
+          (three, atThree) <- addRooms(two, 3)
+          (four, atFour) <- addRooms(three, 4)
+          _ <- IO.blocking(execute(path, "DROP INDEX \"entity_visit.startsOn\""))
+          (_, withNewIndex) <- addRooms(four, 5)
+        yield List(atTwo, atThree, atFour, withNewIndex)
+      }
+    yield assertEquals(rowCounts, List(2, 2, 4, 5).map(List[Any](_)))
 
   private def execute(path: Path, sql: String): Unit =
     Using.resource(DriverManager.getConnection(s"jdbc:sqlite:$path")) { connection =>

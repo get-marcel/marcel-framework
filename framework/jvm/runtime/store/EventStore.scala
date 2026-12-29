@@ -163,14 +163,7 @@ object EventStore:
         else readMutex.lock.surround(IO.blocking(seqOf(reader, cursor)))
 
       private[marcel] def eventCount: IO[Long] =
-        readMutex.lock.surround(
-          IO.blocking {
-            Using.resource(reader.createStatement())(
-              // Every seq up to the last holds an event, and counting reads a whole index.
-              _.executeQuery("SELECT coalesce(max(seq), 0) FROM events").getLong(1)
-            )
-          }
-        )
+        readMutex.lock.surround(IO.blocking(EntityTableRepo.eventCount(reader)))
 
       def readAll: IO[List[Event]] =
         readMutex.lock
