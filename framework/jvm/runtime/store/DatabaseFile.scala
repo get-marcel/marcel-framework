@@ -5,7 +5,7 @@ import marcel.runtime.db.{EntityTableRepo, TablesStamp}
 
 import cats.effect.{IO, Resource}
 
-import org.sqlite.{ProgressHandler, SQLiteConfig, SQLiteOpenMode}
+import org.sqlite.{ProgressHandler, SQLiteConfig, SQLiteErrorCode, SQLiteException, SQLiteOpenMode}
 
 import java.nio.channels.FileChannel
 import java.nio.file.{Files, Path, StandardCopyOption, StandardOpenOption}
@@ -47,6 +47,39 @@ private[marcel] object DatabaseFile:
           .use(connection => IO.blocking(anchorIn(connection)))
           .handleError(error => Left(Unusable.Unreadable(error)))
     }
+
+  /** Whether any process of this machine has the store at `path` open. False when no store is
+    * there: the file is missing, damaged or something else. Hold its [[DatabaseLock]] to ask, or
+    * another process can open it right after the answer. Asking keeps others out for a moment.
+    */
+  def isOpen(path: Path): IO[Boolean] =
+    IO.blocking(Files.exists(path)).ifM(isExclusiveUseRefused(path), IO.pure(false))
+
+  private def isExclusiveUseRefused(path: Path): IO[Boolean] =
+    val config = SQLiteConfig()
+    config.setBusyTimeout(0)
+    // In WAL mode, this lock is refused while any other connection exists.
+    config.setLockingMode(SQLiteConfig.LockingMode.EXCLUSIVE)
+    Resource
+      .fromAutoCloseable(IO.blocking(config.createConnection(s"jdbc:sqlite:$path")))
+      .use(connection =>
+        IO.blocking(Using.resource(connection.createStatement()) { statement =>
+          statement.execute("BEGIN EXCLUSIVE"): Unit
+          statement.execute("ROLLBACK"): Unit
+        })
+      )
+      .as(false)
+      .recover {
+        case error: SQLiteException if primaryCode(error) == SQLiteErrorCode.SQLITE_BUSY.code =>
+          true
+        case error: SQLiteException if NotAStore.contains(primaryCode(error)) => false
+      }
+
+  private val NotAStore =
+    Set(SQLiteErrorCode.SQLITE_NOTADB.code, SQLiteErrorCode.SQLITE_CORRUPT.code)
+
+  // The low byte of an extended result code is its primary code.
+  private def primaryCode(error: SQLiteException): Int = error.getResultCode.code & 0xff
 
   /** Copies the store at `source`, whose writers go on, to the new file `target`. The copy ends
     * where the tables stand. Once the runtime is promoted, S3 confirmed all of that; before, the
@@ -90,15 +123,9 @@ private[marcel] object DatabaseFile:
     * the directory of `path`.
     */
   def scratch(path: Path, suffix: String): Resource[IO, Path] =
-    val file = scratchPath(path, suffix)
+    val file = path.resolveSibling(s"${path.getFileName}.$suffix")
     val directory = IO.blocking(Files.createDirectories(path.toAbsolutePath.getParent))
     Resource.make(directory *> delete(file).as(file))(_ => delete(file))
-
-  /** Deletes the [[scratch]] file that a killed process left, if any. */
-  def deleteScratch(path: Path, suffix: String): IO[Unit] = delete(scratchPath(path, suffix))
-
-  private def scratchPath(path: Path, suffix: String): Path =
-    path.resolveSibling(s"${path.getFileName}.$suffix")
 
   def usableBytesBeside(path: Path): IO[Long] =
     IO.blocking(Files.getFileStore(path.toAbsolutePath.getParent).getUsableSpace)

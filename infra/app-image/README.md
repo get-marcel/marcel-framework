@@ -86,10 +86,13 @@ the whole log. Making one needs free disk space of twice the database file.
   answering HTTP, until the first releases its lease.
 - Deploy by stopping the old container before starting the new one. Blue-green
   and canary deploys never become healthy.
-- With a bucket, a new container whose disk has no database file yet can start
-  first. It prepares the database while the old one serves and prints
-  `standby: ready` when it is done. Stop the old one then, and the new one
-  answers shortly after.
+- With a bucket, a new container with a disk of its own can start first. It
+  prepares the database while the old one serves and prints `standby: ready` when
+  it is done. Stop the old one then, and the new one answers shortly after.
+- The new disk may be empty or a copy of the old one's. Make the copy with a
+  snapshot of the whole volume at one instant, which is safe while the app runs.
+  `cp` or `rsync` on the files of a running app is not safe: they can copy a
+  broken database, and the app does not detect it.
 - Stop with SIGTERM, which releases the lease. After a crash the replacement
   waits up to 30 seconds for the lease to expire, so give health checks at
   least 60 seconds of grace.

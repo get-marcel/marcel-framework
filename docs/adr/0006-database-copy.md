@@ -54,12 +54,40 @@ of 3.
 lease goes on serving while the next machine restores the copy, computes tables
 for its own code and follows the log. So a release that computes every table again
 costs time before the switch, not during it. That work needs no lease, since it
-only reads S3. The file stands beside the app's path until the lease is free. A
-machine that already has a file does not prepare: on one disk, that file can be
-the one the writer has open. Whatever stops the old process, or asks it to
-release its lease, should do so after the boot log says `standby: ready`. A
-machine that does not prepare, or that gave up, logs `standby: another process
-holds the lease; waiting without preparing` instead, and `ready` never comes.
+only reads S3. It happens in the app's own file, so a machine whose disk already
+has one only reads the end of the log. Whatever stops the old process, or asks it
+to release its lease, should do so after the boot log says `standby: ready`. A
+machine whose preparation failed logs `standby: another process holds the lease;
+waiting without preparing` instead, and `ready` never comes.
+
+**The disk can be a copy of the old machine's.** The copy must be a snapshot of
+the whole volume at one instant. `cp` or `rsync` on the files of a running app is
+not safe: the main file and its `-wal` can come from different moments, and boot
+does not detect that.
+
+**On one disk, one process at a time prepares and opens the file.** With a bucket,
+a process locks `app.db.lock` before it looks at the lease, and waits for the
+lock if another one has it. It unlocks the file once its store is open. From then
+on SQLite tells the others that the file is open. A process that finds it open
+asks again every 2 seconds, since a shell or a backup can have it open for a
+moment, and prepares once the file is closed. It stops asking when the lease is
+free. The lock does not last until the process ends, since a process that gave its
+lease to a replacement stays alive with its store open.
+
+Each of the two waits is logged once, as `another process of this machine is
+preparing or opening the database` or `another process of this machine has the
+database open`. After a line with `another process of this machine`, `ready` does
+not come while that process goes on. If it is the app's old process, stop it
+without waiting for `ready`.
+
+**A framework from before the lock, such as release 0.0.1, is only partly
+covered.** On the same disk, it is seen only while its store is open. It is not
+seen while it waits for the lease, nor while it holds the lease and has not
+opened its store yet. Then both processes can use one file at the same time:
+either can fail, and the file can no longer be trusted. S3 still has every write
+that was acknowledged, so stop both processes, delete `app.db` with its `-wal`
+and `-shm`, and then start one. A new machine with its own disk never meets this
+case.
 
 **A copy is renewed when replaying what came after it starts to cost.** That is
 5,000 events and a 20th of what the copy holds. A smaller app has no copy, since
