@@ -893,6 +893,30 @@ class EntityTableRepoSpec extends CatsEffectSuite:
       List(List[Any]("entity_room"), List[Any]("entity_visit"))
     )
 
+  test("the planner gets new statistics once the log has doubled, or when an index is new"):
+    val analyzedRowCount = "SELECT max(CAST(stat AS INTEGER)) FROM sqlite_stat1 " +
+      "WHERE tbl = 'entity_room'"
+    for
+      path <- freshPath
+      rowCounts <- EventStore.open(path).use { store =>
+        val repo = store.entityTables(tables)
+        def addRooms(state: CommittedState, ids: Int*): IO[(CommittedState, List[Any])] =
+          for
+            next <- appendAndRecord(store, state, ids.map(id => createdRoom(s"e$id", s"r$id"))*)
+            _ <- repo.addIndexes
+            rowCount <- IO.blocking(query(path, analyzedRowCount).flatten)
+          yield (next, rowCount)
+        for
+          _ <- fillTables(repo, start)
+          (two, atTwo) <- addRooms(start, 1, 2)
+          (three, atThree) <- addRooms(two, 3)
+          (four, atFour) <- addRooms(three, 4)
+          _ <- IO.blocking(execute(path, "DROP INDEX \"entity_visit.startsOn\""))
+          (_, withNewIndex) <- addRooms(four, 5)
+        yield List(atTwo, atThree, atFour, withNewIndex)
+      }
+    yield assertEquals(rowCounts, List(2, 2, 4, 5).map(List[Any](_)))
+
   private def execute(path: Path, sql: String): Unit =
     Using.resource(DriverManager.getConnection(s"jdbc:sqlite:$path")) { connection =>
       Using.resource(connection.createStatement())(_.execute(sql): Unit)

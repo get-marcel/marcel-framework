@@ -91,6 +91,9 @@ class RowQuerySpec extends FunSuite:
     setup = _ =>
       val connection = DriverManager.getConnection("jdbc:sqlite::memory:")
       connection.setAutoCommit(false)
+      Using.resource(connection.createStatement())(
+        _.execute("CREATE TABLE events (seq INTEGER PRIMARY KEY)"): Unit
+      )
       val stored = storedRows.map { row =>
         Ref(row.hcursor.get[String]("id").fold(throw _, identity)) -> row.asObject.get.toMap
       }.toMap

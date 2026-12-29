@@ -254,6 +254,26 @@ class TablesAdoptionSpec extends CatsEffectSuite:
       )
     )
 
+  test("an adoption that adds no index leaves the planner its statistics"):
+    val both = Release(List(before, tag), build = "second")
+    val later = created("n6", note, "title" -> "six".asJson, "color" -> "red".asJson)
+    for
+      path <- freshPath
+      _ <- EventStore.appendTo(path)(notes)
+      _ <- bootLikeReplay(path, both)
+      _ <- EventStore.appendTo(path)(List(later))
+      start <- bootLikeReplay(path, first)
+    yield
+      assertEquals(start, adopted())
+      assertEquals(
+        query(
+          path,
+          "SELECT max(CAST(stat AS INTEGER)), (SELECT count(*) FROM entity_note) " +
+            "FROM sqlite_stat1 WHERE tbl = 'entity_note'"
+        ),
+        List(List[Any](2, 3))
+      )
+
   test("events of deleted rows still decide which evolutions an entity without a table can gain"):
     def withTagSteps(release: Release, steps: SchemaEvolutionStep*) =
       release.copy(migrations = List(HandWritten(1, SchemaEvolution(tag.name, steps.toList))))

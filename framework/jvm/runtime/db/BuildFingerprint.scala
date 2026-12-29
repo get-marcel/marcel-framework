@@ -3,21 +3,21 @@ package marcel.runtime.db
 import cats.effect.IO
 import cats.syntax.either.*
 
-import java.io.{File, OutputStream}
+import java.io.File
 import java.lang.management.ManagementFactory
 import java.net.URL
 import java.nio.file.attribute.FileTime
 import java.nio.file.{FileVisitOption, Files, LinkOption, Path}
-import java.security.{DigestInputStream, MessageDigest}
 import java.time.Instant
 import java.util.jar.JarFile
 import java.util.zip.ZipException
 import scala.jdk.CollectionConverters.*
 import scala.util.Using
 
-/** `build` differs between two builds of an app when anything on their class path differs.
-  * `libraries` differs when the JVM or the code of [[BuildFingerprint.LibraryPackages]] does, and
-  * `code` holds what [[AppCode.reachedFrom]] tells of some classes.
+/** `build` differs between two builds of an app when the directories and jars on their class path,
+  * in order, hold different files. `libraries` differs when the JVM or the code of
+  * [[BuildFingerprint.LibraryPackages]] does, and `code` holds what [[AppCode.reachedFrom]] tells
+  * of some classes.
   */
 private[marcel] final case class BuildFingerprint(
     build: Digest[Digest.Code],
@@ -42,7 +42,7 @@ private[marcel] object BuildFingerprint:
   def ofRunningApp(roots: Set[Class[?]]): IO[Either[Unavailable, BuildFingerprint]] =
     IO.blocking(thisClassPath.flatMap(withCode(_, roots)))
 
-  // Hashing the class path reads every file, so all runtimes share one result.
+  // Listing the class path takes a while, so all runtimes share one result.
   private lazy val thisClassPath: Either[Unavailable, (ClassPath, BuildFingerprint)] =
     val entries = System.getProperty("java.class.path").split(File.pathSeparator).toList
     val startedAt = Instant.ofEpochMilli(ManagementFactory.getRuntimeMXBean.getStartTime)
@@ -95,53 +95,43 @@ private[marcel] object BuildFingerprint:
   private def orUnreadable[A](read: => Either[Unavailable, A]): Either[Unavailable, A] =
     Either.catchNonFatal(read).leftMap(Unavailable.Unreadable(_)).flatten
 
-  /** Equal for equal files in equal order, wherever they are. */
+  /** Equal when the entries, in order, hold equal files, wherever they are and whenever they were
+    * written. A file in a jar counts by its name, size and CRC-32.
+    */
   def of(entries: List[Path]): BuildFingerprint =
-    val build = Digest.fedBy[Digest.Code] { digest =>
-      addText(digest, Runtime.version.toString)
-      entries.foreach { entry =>
-        addText(digest, "entry")
-        filesBelow(entry).foreach { file =>
-          addText(digest, entry.relativize(file).toString)
-          addText(digest, Files.size(file).toString)
-          Using.resource(DigestInputStream(Files.newInputStream(file), digest))(
-            _.transferTo(OutputStream.nullOutputStream()): Unit
-          )
-        }
-      }
-    }
-    BuildFingerprint(build, librariesIn(entries))
+    val files = entries.map(checksumsIn)
+    BuildFingerprint(
+      digestOf(files.flatMap(ofEntry => ofEntry.size.toString :: partsOf(ofEntry))),
+      digestOf(partsOf(files.flatten.filter(file => isLibrary(file.name))))
+    )
 
-  private def addText(digest: MessageDigest, text: String): Unit =
-    digest.update(s"$text\u0000".getBytes("UTF-8"))
+  private final case class FileChecksum(name: String, checksum: String)
 
-  private def librariesIn(entries: List[Path]): Digest[Digest.Libraries] =
-    Digest.fedBy { digest =>
-      addText(digest, Runtime.version.toString)
-      entries.foreach { entry =>
-        if Files.isDirectory(entry) then
-          filesBelow(entry)
-            .map(file => entry.relativize(file).toString.replace(File.separatorChar, '/') -> file)
-            .filter((name, _) => isLibrary(name))
-            .foreach { (name, file) =>
-              addText(digest, name)
-              digest.update(Files.readAllBytes(file))
-            }
-        else checksumsIn(entry).foreach((name, checksum) => addText(digest, s"$name $checksum"))
-      }
-    }
+  private def partsOf(files: List[FileChecksum]): List[String] =
+    files.flatMap(file => List(file.name, file.checksum))
+
+  private def digestOf[Subject](parts: List[String]): Digest[Subject] =
+    Digest.of((Runtime.version.toString :: parts)*)
+
+  private def checksumsIn(entry: Path): List[FileChecksum] =
+    if Files.isDirectory(entry) then
+      filesBelow(entry).map(file =>
+        FileChecksum(
+          entry.relativize(file).toString.replace(File.separatorChar, '/'),
+          Digest.fedBy(_.update(Files.readAllBytes(file))).text
+        )
+      )
+    else
+      orEmptyUnlessArchive(entry)(
+        _.entries.asScala
+          .filterNot(_.isDirectory)
+          .map(file => FileChecksum(file.getName, s"${file.getCrc} ${file.getSize}"))
+          .toList
+          .sortBy(_.name)
+      )
 
   /** Whether the code of `file`, a path on the class path, counts with the libraries. */
   def isLibrary(file: String): Boolean = LibraryPackages.exists(file.startsWith)
-
-  private def checksumsIn(archive: Path): List[(String, String)] =
-    orEmptyUnlessArchive(archive)(
-      _.entries.asScala
-        .filter(entry => !entry.isDirectory && isLibrary(entry.getName))
-        .map(entry => entry.getName -> s"${entry.getCrc} ${entry.getSize}")
-        .toList
-        .sorted
-    )
 
   private def orEmptyUnlessArchive[A](file: Path)(read: JarFile => List[A]): List[A] =
     if !Files.isRegularFile(file) then Nil

@@ -45,7 +45,10 @@ private[marcel] trait EntityTableRepo:
     */
   def save(base: EventId, state: CommittedState, changed: Set[RowKey]): IO[Unit]
 
-  /** Adds the indexes that [[clear]] left out. Lookups work without them, but visit every row. */
+  /** Adds the indexes that [[clear]] left out. Lookups work without them, but visit every row. The
+    * query planner gets new statistics when an index is new, or when the log has at least twice the
+    * events it had at the last ones.
+    */
   def addIndexes: IO[Unit]
 
   /** Moves the tables from a commit's base state to the state after it, and raises when they are at
@@ -85,6 +88,8 @@ private[marcel] object EntityTableRepo:
   // Removed entities, and @ephemeral ones the log holds events of.
   private val WithoutTable = "rows_without_table"
 
+  private val EventCountAtAnalysisTable = "event_count_at_analysis"
+
   private val ReplacedTablePrefix = "replaced_"
 
   private val RowsPerAdoptedBatch = 5_000
@@ -120,6 +125,10 @@ private[marcel] object EntityTableRepo:
         ).nextOption()
       )
     else None
+
+  // Every seq up to the last holds an event.
+  private[runtime] def eventCount(connection: Connection): Long =
+    select(connection, "SELECT coalesce(max(seq), 0) FROM events")(_.map(_.getLong(1)).next())
 
   private def select[A](connection: Connection, sql: String)(
       read: Iterator[ResultSet] => A
@@ -335,13 +344,28 @@ private[marcel] object EntityTableRepo:
 
     def rowsWithoutTable: IO[RawDb] = transaction(storedRowsWithoutTable())
 
-    // PRAGMA optimize would also change the query plans of the event log.
     def addIndexes: IO[Unit] =
       transaction {
+        val indexNamesBefore = indexNames()
         (tables.tables.flatMap(_.createIndexes) ++ keyTables.map(_.createIndex)).foreach(execute)
-        execute("PRAGMA analysis_limit=1000")
-        (tables.tables.map(_.analyze) ++ keyTables.map(_.analyze)).foreach(execute)
+        val eventCount = EntityTableRepo.eventCount(connection)
+        if indexNames() != indexNamesBefore || !eventCountAtAnalysis().exists(eventCount < _ * 2)
+        then analyze(eventCount)
       }
+
+    // PRAGMA optimize would also change the query plans of the event log.
+    private def analyze(eventCount: Long): Unit =
+      execute("PRAGMA analysis_limit=1000")
+      (tables.tables.map(_.analyze) ++ keyTables.map(_.analyze)).foreach(execute)
+      execute(s"DROP TABLE IF EXISTS $EventCountAtAnalysisTable")
+      execute(s"CREATE TABLE $EventCountAtAnalysisTable AS SELECT $eventCount AS event_count")
+
+    private def eventCountAtAnalysis(): Option[Long] =
+      if tableNames().contains(EventCountAtAnalysisTable) then
+        select(connection, s"SELECT event_count FROM $EventCountAtAnalysisTable")(
+          _.map(_.getLong(1)).nextOption()
+        )
+      else None
 
     // A live commit logs no change to a row that has no table.
     def record(commit: Commit): IO[Unit] =
@@ -492,8 +516,12 @@ private[marcel] object EntityTableRepo:
           }
         }
 
-    private def tableNames(): List[String] =
-      select(connection, "SELECT name FROM sqlite_schema WHERE type = 'table'")(
+    private def tableNames(): List[String] = namesOf("table")
+
+    private def indexNames(): Set[String] = namesOf("index").toSet
+
+    private def namesOf(kind: "table" | "index"): List[String] =
+      select(connection, s"SELECT name FROM sqlite_schema WHERE type = '$kind'")(
         _.map(_.getString(1)).toList
       )
 
