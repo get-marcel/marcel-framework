@@ -364,7 +364,11 @@ class CommandLogSpec extends CatsEffectSuite, ScalaCheckSuite:
       .as(state.copy(rows = StoredEntities(tables, store.tableReads).open()))
 
   private def states(commit: Commit): (RawDb, RawDb) =
-    (withoutEmpty(commit.before), withoutEmpty(commit.after))
+    (withoutNulls(commit.before), withoutNulls(commit.after))
+
+  // A row from its table has a null for each field without a value.
+  private def withoutNulls(rows: RawDb): RawDb =
+    withoutEmpty(rows).view.mapValues(_.view.mapValues(_.filterNot(_._2.isNull)).toMap).toMap
 
   private val rowTxnsGen: Gen[List[List[Event]]] =
     val changeGen: Gen[EventEnvelope => Event] =
