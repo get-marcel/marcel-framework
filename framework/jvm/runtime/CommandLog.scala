@@ -2,75 +2,114 @@ package marcel.runtime
 
 import marcel.core.*
 import marcel.evolution.MigrationRegistry
-import marcel.read.{CommittedLog, CommittedState}
+import marcel.policy.RowKey
+import marcel.read.CommittedState
 import marcel.runtime.store.EventStore
 import marcel.write.Projection
 
+import cats.data.NonEmptyList
 import cats.effect.IO
 import cats.effect.std.Mutex
+import cats.syntax.all.*
 
 /** Finds accepted commands in the event log and rebuilds their commits. */
 private[marcel] final class CommandLog private (
     store: EventStore,
     defs: Map[EntityName, EntityDef[?]],
     migrations: MigrationRegistry,
-    log: Option[CommittedLog],
     rebuildMutex: Mutex[IO]
 ):
+  import CommandLog.*
+
+  private val ephemeral: Set[EntityName] = defs.values.filter(_.ephemeral).map(_.name).toSet
+
   /** The events of the transaction that accepted `id`, in log order, even if not yet published. */
   def find(id: ClientReqId): IO[Option[List[Event]]] = store.readCommand(id)
 
   /** Each command's commit, with the whole state before and after it, in no particular order.
+    * `current` is a published state that includes them all.
     *
-    * Replays the log up to the latest command once, so it costs O(history) time and a second copy
-    * of the state; rebuilds run one at a time.
+    * Time grows with the log. Memory grows with the rows changed since the earliest command and the
+    * jobs of the effects among them. Rebuilds run one at a time.
     */
-  def rebuild(commands: List[List[Event]]): IO[List[Commit]] =
+  def rebuild(commands: List[List[Event]], current: CommittedState): IO[List[Commit]] =
     val byFirstEvent = commands.flatMap(events => events.headOption.map(_.envelope.id -> events))
-    if byFirstEvent.isEmpty then IO.pure(Nil)
-    else
+    NonEmptyList.fromList(byFirstEvent).fold(IO.pure(List.empty[Commit])) { wanted =>
       rebuildMutex.lock.surround(
-        replay(0L, CommandLog.Replay(CommittedState.start(log), byFirstEvent.toMap, Nil))
+        for
+          positions <- wanted.traverse((id, _) => positionOf(id))
+          beforeFirst = positions.minimum - 1
+          logEnd <- store.eventCount
+          changed <- store.foldRange(beforeFirst, logEnd, Set.empty[RowKey])((rows, event) =>
+            rows ++ Projection.changedRows(event)
+          )
+          start <- stateAt(beforeFirst, changed, current)
+          replay = Replay(start, byFirstEvent.toMap, Nil)
+          replayed <- store.foldRange(beforeFirst, positions.maximum, replay)(step)
+        yield replayed.rebuilt
+      )
+    }
+
+  private def positionOf(id: EventId): IO[Long] =
+    store
+      .positionOf(id)
+      .flatMap(
+        IO.fromOption(_)(
+          new IllegalStateException(s"a command is not in the event store: ${id.value}")
+        )
       )
 
-  private def replay(afterSeq: Long, progress: CommandLog.Replay): IO[List[Commit]] =
-    if progress.missing.isEmpty then IO.pure(progress.rebuilt)
-    else
-      store.readPage(afterSeq, CommandLog.PageSize).flatMap { page =>
-        page.lastOption match
-          case None =>
-            IO.raiseError(
-              new IllegalStateException(
-                s"commands are not in the event store: ${progress.missing.keys.mkString(", ")}"
-              )
-            )
-          case Some((lastSeq, _)) =>
-            IO(page.foldLeft(progress) { case (current, (_, event)) => step(current, event) })
-              .flatMap(replay(lastSeq, _))
-      }
-
-  private def step(progress: CommandLog.Replay, event: Event): CommandLog.Replay =
-    if progress.missing.isEmpty then progress
-    else
-      val id = event.envelope.id
-      val found = progress.missing.get(id).map { events =>
-        Commit.between(events, progress.state, advance(progress.state, events))
-      }
-      CommandLog.Replay(
-        advance(progress.state, List(event)),
-        progress.missing - id,
-        found.toList ++ progress.rebuilt
+  // `current` may differ only in `changed` rows and those of ephemeral entities.
+  private def stateAt(
+      seq: Long,
+      changed: Set[RowKey],
+      current: CommittedState
+  ): IO[CommittedState] =
+    store
+      .foldRange(0L, seq, PartialReplay(Map.empty, changed, EventId.logStart))(partialStep)
+      .flatMap(past =>
+        IO.blocking {
+          val seed = current.rows -- ephemeral ++ past.rows.view.filterKeys(ephemeral)
+          val rows = changed.foldLeft(seed) { (rows, key) =>
+            val entityRows = rows.getOrElse(key.entity, Map.empty)
+            val rewound = past.rows
+              .get(key.entity)
+              .flatMap(_.get(key.ref))
+              .fold(entityRows.removed(key.ref))(entityRows.updated(key.ref, _))
+            rows.updated(key.entity, rewound)
+          }
+          CommittedState(rows, past.cursor, current.log)
+        }
       )
 
-  private def advance(state: CommittedState, events: List[Event]): CommittedState =
-    state.advance(
-      events.foldLeft(state.rows)(Projection.applyEvent(_, _, defs, migrations)),
-      events
+  private def partialStep(progress: PartialReplay, event: Event): PartialReplay =
+    val cursor = event.envelope.id
+    val isKept = Projection
+      .changedRows(event)
+      .exists(row => progress.kept(row) || ephemeral(row.entity))
+    if isKept then
+      PartialReplay(
+        Projection.applyEvent(progress.rows, event, defs, migrations),
+        progress.kept ++ Projection.rowsReadByOthers(event),
+        cursor
+      )
+    else progress.copy(cursor = cursor)
+
+  private def step(progress: Replay, event: Event): Replay =
+    val id = event.envelope.id
+    val found = progress.missing.get(id).map { events =>
+      Commit.between(events, progress.state, advance(progress.state, events))
+    }
+    Replay(
+      advance(progress.state, List(event)),
+      progress.missing - id,
+      found.toList ++ progress.rebuilt
     )
 
-private[marcel] object CommandLog:
-  private val PageSize = 1_000
+  private def advance(state: CommittedState, events: List[Event]): CommittedState =
+    state.advance(Projection.projectFrom(state.rows, events, defs, migrations), events)
 
+private[marcel] object CommandLog:
   /** `missing` commands by the id of their first event. */
   private final case class Replay(
       state: CommittedState,
@@ -78,10 +117,12 @@ private[marcel] object CommandLog:
       rebuilt: List[Commit]
   )
 
+  // Only the rows of `kept` and of ephemeral entities are right.
+  private final case class PartialReplay(rows: RawDb, kept: Set[RowKey], cursor: EventId)
+
   def create(
       store: EventStore,
       defs: Map[EntityName, EntityDef[?]],
-      migrations: MigrationRegistry,
-      log: Option[CommittedLog]
+      migrations: MigrationRegistry
   ): IO[CommandLog] =
-    Mutex[IO].map(new CommandLog(store, defs, migrations, log, _))
+    Mutex[IO].map(new CommandLog(store, defs, migrations, _))

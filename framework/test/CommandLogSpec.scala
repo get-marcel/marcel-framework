@@ -4,11 +4,19 @@ import java.time.Instant
 
 import cats.effect.IO
 import cats.syntax.all.*
+import io.circe.syntax.*
 import io.circe.Json
+import marcel.async.*
 import marcel.core.*
+import marcel.effects.*
+import marcel.entity.*
 import marcel.evolution.MigrationRegistry
 import marcel.i18n.TestMessages
+import marcel.jobs.*
+import marcel.read.*
+import marcel.rules.InvariantSet
 import marcel.runtime.*
+import marcel.runtime.db.{EntityTables, StoredEntities}
 import marcel.runtime.store.EventStore
 import marcel.write.Projection
 import munit.{CatsEffectSuite, ScalaCheckSuite}
@@ -166,16 +174,17 @@ class CommandLogSpec extends CatsEffectSuite, ScalaCheckSuite:
       val wanted = List(1, 700, 1_200)
       for
         _ <- store.append(commands.flatten)
-        log <- CommandLog.create(store, Map.empty, MigrationRegistry.empty, None)
-        commits <- log.rebuild(wanted.map(n => commands(n - 1)))
-        none <- log.rebuild(Nil)
+        log <- CommandLog.create(store, Map.empty, MigrationRegistry.empty)
+        current = stateOf(commands.flatten)
+        commits <- log.rebuild(wanted.map(n => commands(n - 1)), current)
+        none <- log.rebuild(Nil, current)
       yield
         assertEquals(none, Nil)
         assertEquals(commits.size, wanted.size)
         wanted.foreach { n =>
           val commit = commits.find(_.events == commands(n - 1)).get
           assertEquals(
-            commit.before,
+            withoutEmpty(commit.before),
             Projection.projectAll(commands.take(n - 1).flatten, Map.empty)
           )
           assertEquals(commit.after, Projection.projectAll(commands.take(n).flatten, Map.empty))
@@ -191,10 +200,200 @@ class CommandLogSpec extends CatsEffectSuite, ScalaCheckSuite:
     withStore { store =>
       for
         _ <- store.append(things(1))
-        log <- CommandLog.create(store, Map.empty, MigrationRegistry.empty, None)
-        attempt <- log.rebuild(List(things(2))).attempt
+        log <- CommandLog.create(store, Map.empty, MigrationRegistry.empty)
+        attempt <- log.rebuild(List(things(2)), stateOf(things(1))).attempt
       yield assert(attempt.left.exists(_.isInstanceOf[IllegalStateException]), attempt)
     }
+
+  property("rebuild over stored rows gives the states of a whole replay, in any order"):
+    val defs = List("thing", "other")
+      .map(EntityName(_))
+      .map(name =>
+        name -> EntityDef[Json](
+          name,
+          List("a", "b").map(_ -> FieldDef.Num(false, NumberKind.Integer)).toMap
+        )
+      )
+      .toMap
+    forAll(rowTxnsGen) { txns =>
+      withStore { store =>
+        val events = txns.flatten
+        for
+          _ <- store.append(events)
+          current <- stored(store, defs, stateOf(events, defs))
+          log <- CommandLog.create(store, defs, MigrationRegistry.empty)
+          together <- log.rebuild(txns, current)
+          alone <- txns.traverse(txn => log.rebuild(List(txn), current))
+        yield
+          val expected = txns.inits.toList.reverse.zip(txns).map { (earlier, txn) =>
+            (
+              withoutEmpty(stateOf(earlier.flatten, defs).rows),
+              withoutEmpty(stateOf((earlier :+ txn).flatten, defs).rows)
+            )
+          }
+          assertEquals(
+            txns.map(txn => together.find(_.events == txn).map(states)),
+            expected.map(Some(_))
+          )
+          assertEquals(alone.map(_.map(states)), expected.map(List(_)))
+      }.unsafeRunSync()
+    }
+
+  test("rebuild keeps the rows that did not change as the current state holds them"):
+    withStore { store =>
+      val commands = (1 to 3).toList.map(things)
+      val current = stateOf(commands.flatten)
+      val thing = EntityName("thing")
+      for
+        _ <- store.append(commands.flatten)
+        log <- CommandLog.create(store, Map.empty, MigrationRegistry.empty)
+        commits <- log.rebuild(List(commands(1)), current)
+      yield
+        val before = commits.head.before(thing)
+        assertEquals(before.keySet, Set(Ref("thing-1")))
+        assert(before(Ref("thing-1")) eq current.rows(thing)(Ref("thing-1")))
+    }
+
+  test("rebuild restores an effect that was refired before the command and changed after it"):
+    withStore { store =>
+      val effect = RefTo[TrackedEffect]("effect")
+      val at = Instant.ofEpochMilli(1L)
+      def envelope(id: String) = EventEnvelope(EventId(id), at, TxnId(id))
+      def carrier(id: String) = Event.JobRequested(
+        envelope(id),
+        RefTo[TrackedJob](s"job-$id"),
+        BuiltInJobTypes.EffectExecution,
+        Json.obj("trackedEffectId" -> effect.asJson),
+        Nil,
+        runAt = at,
+        groupKey = "",
+        priority = 0,
+        principal = JobPrincipal.anonymous
+      )
+      def refire(id: String) = Event.EffectReconciliationResolved(
+        envelope(id),
+        effect,
+        EffectReconciliationResolution.Refire,
+        "",
+        RefTo[User]("alice"),
+        at
+      )
+      val history = List[Event](
+        Event.EffectRequested(
+          envelope("1"),
+          effect,
+          "Notify",
+          EffectDeliveryMode.AtMostOnce,
+          None,
+          Json.obj(),
+          Nil,
+          JobPrincipal.anonymous
+        ),
+        Event.EffectDispatchFailed(envelope("2"), effect, "", at),
+        carrier("3"),
+        Event.JobCancelled(envelope("4"), RefTo[TrackedJob]("job-3"), "", at),
+        carrier("5"),
+        refire("6")
+      )
+      val command = things(7)
+      val events = history ++ command :+
+        Event.EffectDispatchFailed(envelope("8"), effect, "again", at)
+      for
+        _ <- store.append(events)
+        log <- CommandLog.create(store, Map.empty, MigrationRegistry.empty)
+        commits <- log.rebuild(List(command), stateOf(events))
+      yield
+        val before = commits.head.before
+        assertEquals(
+          TrackedEffectCodec
+            .decodeFromMap(before(MarcelEntity.of[TrackedEffect].name)(effect.toRef))
+            .map(_.execution),
+          Right(ExecutionLink.Queued(RefTo[TrackedJob]("job-5")))
+        )
+        assertEquals(withoutEmpty(before), Projection.projectAll(history, Map.empty))
+    }
+
+  test("rebuild takes the rows of an ephemeral entity from the log, not from the current state"):
+    withStore { store =>
+      val seat = EntityName("seat")
+      val defs =
+        Map[EntityName, EntityDef[?]](seat -> EntityDef[Json](seat, Map.empty, ephemeral = true))
+      def seated(id: String, ref: String, row: Int) = Event.EntityCreated(
+        EventEnvelope(EventId(id), Instant.ofEpochMilli(1L), TxnId(id)),
+        seat,
+        Ref(ref),
+        Map("row" -> row.asJson),
+        Version(1)
+      )
+      val earlier = things(1) ++ List(seated("a", "seat-1", 1), seated("b", "seat-2", 1))
+      val command = things(2)
+      val events = earlier ++ command :+ seated("c", "seat-2", 2)
+      val logged = stateOf(events, defs)
+      val unlogged = List("seat-1", "seat-2", "seat-3").map(Ref(_) -> Map("row" -> 3.asJson)).toMap
+      for
+        _ <- store.append(events)
+        log <- CommandLog.create(store, defs, MigrationRegistry.empty)
+        commits <- log.rebuild(
+          List(command),
+          logged.copy(rows = logged.rows.updated(seat, unlogged))
+        )
+      yield
+        val before = commits.head.before
+        assertEquals(
+          before(seat).view.mapValues(_("row")).toMap,
+          Map(Ref("seat-1") -> 1.asJson, Ref("seat-2") -> 1.asJson)
+        )
+        assertEquals(before, stateOf(earlier, defs).rows)
+    }
+
+  private def stateOf(
+      events: List[Event],
+      defs: Map[EntityName, EntityDef[?]] = Map.empty
+  ): CommittedState =
+    CommittedState.start(None).advance(Projection.projectAll(events, defs), events)
+
+  /** `state` with its rows read from the entity tables, as in a runtime. */
+  private def stored(
+      store: EventStore,
+      defs: Map[EntityName, EntityDef[?]],
+      state: CommittedState
+  ): IO[CommittedState] =
+    val tables =
+      EntityTables.of(defs.values.toList, Nil, InvariantSet.empty, Right(TestBuild("test")))
+    fillTables(store.entityTables(tables), state)
+      .as(state.copy(rows = StoredEntities(tables, store.tableReads).open()))
+
+  private def states(commit: Commit): (RawDb, RawDb) =
+    (withoutEmpty(commit.before), withoutEmpty(commit.after))
+
+  private val rowTxnsGen: Gen[List[List[Event]]] =
+    val changeGen: Gen[EventEnvelope => Event] =
+      for
+        entity <- Gen.oneOf("thing", "other").map(EntityName(_))
+        ref <- Gen.choose(1, 4).map(n => Ref(s"ref-$n"))
+        value <- Gen.choose(0, 9).map(Json.fromInt)
+        change <- Gen.oneOf[EventEnvelope => Event](
+          Event.EntityCreated(_, entity, ref, Map("a" -> value, "b" -> value), Version(1)),
+          Event.FieldUpdated(_, entity, ref, Map("a" -> value), Version(1)),
+          Event.EntityDeleted(_, entity, ref, Version(1))
+        )
+      yield change
+    Gen
+      .choose(1, 12)
+      .flatMap(Gen.listOfN(_, Gen.choose(1, 3).flatMap(Gen.listOfN(_, changeGen))))
+      .map {
+        _.zipWithIndex.map { (changes, txn) =>
+          changes.zipWithIndex.map((change, index) =>
+            change(
+              EventEnvelope(
+                EventId(f"$txn%03d-$index"),
+                Instant.ofEpochMilli(txn.toLong),
+                TxnId(s"txn-$txn")
+              )
+            )
+          )
+        }
+      }
 
   /** Command `n`, which creates one thing. */
   private def things(n: Int): List[Event] =

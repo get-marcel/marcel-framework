@@ -1857,7 +1857,7 @@ object Runtime:
       recentCommands <- Resource.eval(
         CatsRef.of[IO, RecentCommands](RecentCommands.empty(opts.recentCommandCapacity))
       )
-      commandLog <- Resource.eval(CommandLog.create(writer, defs, registry, booted.log))
+      commandLog <- Resource.eval(CommandLog.create(writer, defs, registry))
       lock <- Resource.eval(Semaphore[IO](1))
       topic <- Resource.eval(Topic[IO, PublishedCommit])
       publishedRef <- Resource.eval(
@@ -3339,8 +3339,8 @@ object Runtime:
       private def wholeCommit(invoked: InvokedCommand): IO[Commit] = invoked match
         case InvokedCommand.Held(commit) => IO.pure(commit)
         case InvokedCommand.Logged(events) =>
-          commandLog
-            .rebuild(List(events))
+          publishedState
+            .flatMap(published => commandLog.rebuild(List(events), published.state))
             .flatMap(commits =>
               IO.fromOption(commits.headOption)(
                 new IllegalStateException("a logged command has no events")
@@ -4082,7 +4082,7 @@ object Runtime:
             }
           }
           .partitionMap(identity)
-        commandLog.rebuild(applied.map((_, events) => events)).map { commits =>
+        commandLog.rebuild(applied.map((_, events) => events), cutoff.state).map { commits =>
           val commitByEvents = commits.map(commit => commit.events -> commit).toMap
           decided.toMap ++ applied.flatMap((id, events) =>
             commitByEvents.get(events).map(id -> CommandRecoveryDecision.Applied(_))
