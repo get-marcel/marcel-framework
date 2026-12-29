@@ -90,7 +90,6 @@ class TableRowsSpec extends CatsEffectSuite:
       Option.when(random.nextBoolean())(s"note-${random.nextInt(3)}é")
     ) match
       case (ref, row) =>
-        // Before the epoch, at it and after it.
         ref -> createdAt((random.nextInt(3) - 1).asJson)(row)
 
   private def sliceOf(db: RawDb, ref: String, field: String = "parentId"): Slice[Note] =

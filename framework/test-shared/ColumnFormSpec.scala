@@ -28,11 +28,11 @@ class ColumnFormSpec extends FunSuite:
     }
 
   test("a negative zero becomes zero, as SQLite keeps it"):
-    val stored = Real.write((-0.0).asJson)
-    assertEquals(
-      stored.map(Real.read(_).noSpaces),
-      Some(Real.read(StoredScalar.Real(0.0)).noSpaces)
-    )
+    // The two zeros are equal, but not what one divided by them gives.
+    val reciprocals = List(0.0, -0.0)
+      .flatMap(zero => Real.write(zero.asJson))
+      .collect { case StoredScalar.Real(stored) => 1 / stored }
+    assertEquals(reciprocals, List.fill(2)(Double.PositiveInfinity))
 
   test("a column takes no value that it would change"):
     val refused = List(

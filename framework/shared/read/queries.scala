@@ -12,6 +12,25 @@ import marcel.i18n.{FrameworkCopy, Message}
 final case class QueryDecodeFailure(cause: DecodingFailure):
   override def toString: String = cause.getMessage
 
+/** Why the columns of its table cannot hold a record. */
+enum UnstorableRecord:
+  case Undecodable(cause: QueryDecodeFailure)
+  case CodecThrew(error: Throwable)
+  case EncodedToNoObject
+
+  /** The codec reads a value of `field` that it then leaves out, or writes as null. */
+  case ValueLost(field: String)
+
+  /** The codec writes `field` in a form that its column does not hold. */
+  case ValueUnheld(field: String)
+
+  override def toString: String = this match
+    case Undecodable(cause) => cause.toString
+    case CodecThrew(error) => s"the codec failed: $error"
+    case EncodedToNoObject => "the record encodes to no JSON object"
+    case ValueLost(field) => s"field $field has a value that its codec does not write back"
+    case ValueUnheld(field) => s"field $field encodes to a value that its column cannot hold"
+
 private[marcel] def readCreatedAt(inst: EntityInstance): Instant =
   EntityTimestamps.decodeOrThrow(inst).createdAt.getOrElse(Instant.EPOCH)
 

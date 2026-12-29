@@ -51,7 +51,8 @@ private[marcel] object EntityTableReader:
   final class Snapshot private[EntityTableReader] (table: EntityTable, connection: Connection):
     private val ref = EntityTable.quoted(table.refColumn)
     private val from = s"FROM ${EntityTable.quoted(table.name)}"
-    private val selectRows = s"SELECT ${table.selection} $from"
+    private val selection = s"SELECT ${table.records.columns.mkString(", ")}"
+    private val selectRows = s"$selection $from"
 
     def find(id: Ref): Option[EntityInstance] =
       rows(RowQuery(s"$selectRows WHERE $ref = ?", List(StoredScalar.Text(id.value)))).headOption
@@ -78,12 +79,12 @@ private[marcel] object EntityTableReader:
       )
       select(
         RowQuery(
-          s"SELECT ${table.selection}, $recency AS $NewestRecency $from$start " +
+          s"$selection, $recency AS $NewestRecency $from$start " +
             s"ORDER BY $recency, $ref LIMIT ?",
           bounds :+ StoredScalar.Integer(limit)
         )
       ) { row =>
-        val (id, instance) = table.recordIn(row)
+        val (id, instance) = table.records.read(row)
         id -> (row.getLong(NewestRecency) -> instance)
       }
 
@@ -95,7 +96,7 @@ private[marcel] object EntityTableReader:
 
     def meeting(condition: RowCondition[?]): List[(Ref, EntityInstance)] =
       // No column tells whether a record they do not hold meets it.
-      select(RowQuery.select(table, condition))(table.decodedIn).flatten
+      select(RowQuery.select(table, condition))(table.decodedRecords.read).flatten
 
     def referencing(field: String, target: Ref): List[(Ref, EntityInstance)] =
       rows(
@@ -200,7 +201,7 @@ private[marcel] object EntityTableReader:
       DateTimeInterval(Instant.ofEpochMilli(start), Instant.ofEpochMilli(end))()
 
     private def rows(query: RowQuery): List[(Ref, EntityInstance)] =
-      select(query)(table.recordIn)
+      select(query)(table.records.read)
 
     private def select[A](query: RowQuery)(read: ResultSet => A): List[A] =
       Using.resource(connection.prepareStatement(query.sql))(run(_, query.parameters, read))

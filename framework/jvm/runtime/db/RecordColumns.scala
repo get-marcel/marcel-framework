@@ -29,7 +29,8 @@ private[marcel] final case class RecordColumns(
       value: Option[StoredScalar]
   ): (String, Json) = name -> value.fold(Json.Null)(form.read)
 
-  /** The record that the columns give once they hold `fields`. */
+  /** `fields` with the ref, and with the timestamps under every name that a projection gives them.
+    */
   def withFramework(ref: Ref, fields: EntityInstance): EntityInstance = frameworkFields match
     case Some(own) =>
       fields ++ List(

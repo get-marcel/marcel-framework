@@ -75,9 +75,7 @@ class EpochMillisLogFixtureSpec extends CatsEffectSuite:
   private def withoutNulls(state: RawDb): RawDb =
     state.view.mapValues(_.view.mapValues(_.filterNot((_, value) => value.isNull)).toMap).toMap
 
-  /** `state` in the terms of 68.1.0: a field without a value was absent, and a job or an effect had
-    * no `_createdAt` and `_updatedAt`.
-    */
+  // 68.1.0 kept no field without a value, and no `_createdAt` on jobs or effects.
   private def as68(state: RawDb): RawDb =
     val tracked = Set("trackedJob", "trackedEffect").map(EntityName(_))
     withoutNulls(state).map { (entity, rows) =>

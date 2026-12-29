@@ -39,7 +39,3 @@ class RecordColumnsSpec extends FunSuite:
   test("only an entity that declares no timestamps has the projection's own"):
     assertEquals(RecordColumns.timestampsOf(None), List("_createdAt", "_updatedAt"))
     assertEquals(RecordColumns.timestampsOf(Some(own)), List("createdAt", "updatedAt"))
-
-  test("a number of more digits than a real holds does not fit its column"):
-    val number = Json.fromBigDecimal(BigDecimal("0.1000000000000000000001"))
-    assertEquals(ColumnForm.Real.write(number), None)

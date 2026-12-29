@@ -13,14 +13,14 @@ private[marcel] final case class RowQuery(sql: String, parameters: List[StoredSc
 private[marcel] object RowQuery:
   private val dialect = SqliteDialect()
 
-  /** The `markedColumns` of each row of `table` that meets `condition`. */
+  /** The columns of `decodedRecords` for each row of `table` that meets `condition`. */
   def select(table: EntityTable, condition: RowCondition[?]): RowQuery =
     val source = Sql.Table[Any, Any](
       columns = Record.empty.asInstanceOf[Record[Any]],
       alias = RowColumns.alias,
       schemaName = Maybe.empty,
       tableName = table.name,
-      columnNames = Chunk.from(table.markedColumns)
+      columnNames = Chunk.from(table.decodedRecords.columns)
     )
     val rendered = source.where(_ => condition.sql).render(dialect)
     RowQuery(

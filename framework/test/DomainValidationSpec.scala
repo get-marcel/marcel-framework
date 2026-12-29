@@ -576,7 +576,12 @@ class DomainValidationSpec extends FunSuite:
       Projection.applyEvent(Map.empty, created(validBookingData - "name"), bookingDefs)
     val guestsUpdate = updated("booking-1", Map("guests" -> Json.fromInt(3)))
     Writer.validateBatch(bookingDefs, TypedDb.detached(namelessBooking), List(guestsUpdate)) match
-      case Left(rejection @ WriterError.UndecodableCandidate(entity, failure)) =>
+      case Left(
+            rejection @ WriterError.UndecodableCandidate(
+              entity,
+              UnstorableRecord.Undecodable(failure)
+            )
+          ) =>
         assertEquals(entity, EntityName("booking"))
         assertEquals(failure.cause.history, List(CursorOp.DownField("name")))
         assertEquals(
@@ -606,7 +611,10 @@ class DomainValidationSpec extends FunSuite:
       Version(1)
     )
     Writer.validateBatch(Map(entity -> seat), TypedDb.detached(Map.empty), List(event)) match
-      case Left(WriterError.UndecodableCandidate(rejected, _)) => assertEquals(rejected, entity)
+      case Left(
+            WriterError.UndecodableCandidate(rejected, UnstorableRecord.ValueUnheld(field))
+          ) =>
+        assertEquals((rejected, field), (entity, "size"))
       case other => fail(s"expected UndecodableCandidate, got $other")
 
   test("command handler rejects primitive arg decode failures before handle runs"):

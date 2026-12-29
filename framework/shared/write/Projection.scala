@@ -539,9 +539,6 @@ object Projection:
       case List(carrier) => ExecutionLink.Queued(carrier.id)
       case _ => ExecutionLink.Idle
 
-  /** Write a TrackedEffect into RawDb under its system entity name. Used for the initial create
-    * (`EffectRequested`). The lifecycle update path uses [[updateTrackedEffect]] instead.
-    */
   private def writeTrackedEffect(state: RawDb, te: TrackedEffect): RawDb =
     val data = withRecordTimestamps(TrackedEffectCodec.encodeAsMap(te), te.createdAt, te.updatedAt)
     val inner = state.getOrElse(TrackedEffectEntity, Map.empty).updated(te.id.toRef, data)
@@ -608,14 +605,7 @@ object Projection:
         TrackedEffectCodec.decodeFromMap(rawInstance) match
           case Left(_) => state
           case Right(te) =>
-            val updated = f(te).copy(updatedAt = now)
-            val data = withRecordTimestamps(
-              TrackedEffectCodec.encodeAsMap(updated),
-              updated.createdAt,
-              updated.updatedAt
-            )
-            val inner = state.getOrElse(TrackedEffectEntity, Map.empty).updated(ref, data)
-            state.updated(TrackedEffectEntity, inner)
+            writeTrackedEffect(state, f(te).copy(updatedAt = now))
 
   /** Find the in-flight attempt with the given number and replace its `outcome`. If no matching
     * open attempt exists (couldn't happen on a well-formed event sequence), leaves the list
@@ -660,14 +650,7 @@ object Projection:
         TrackedJobCodec.decodeFromMap(rawInstance) match
           case Left(_) => state
           case Right(job) =>
-            val updated = f(job).copy(updatedAt = now)
-            val data = withRecordTimestamps(
-              TrackedJobCodec.encodeAsMap(updated),
-              updated.createdAt,
-              updated.updatedAt
-            )
-            val inner = state.getOrElse(entityName, Map.empty).updated(ref, data)
-            state.updated(entityName, inner)
+            writeTrackedJob(state, f(job).copy(updatedAt = now))
 
   private def closeJobAttempt(
       attempts: List[JobAttempt],

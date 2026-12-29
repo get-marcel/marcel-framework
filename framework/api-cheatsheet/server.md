@@ -443,6 +443,12 @@ _Typed query extensions on RawDb_
 package marcel.read
 
 final case class QueryDecodeFailure(cause: DecodingFailure)
+enum UnstorableRecord:
+  case Undecodable(cause: QueryDecodeFailure)
+  case CodecThrew(error: Throwable)
+  case EncodedToNoObject
+  case ValueLost(field: String)
+  case ValueUnheld(field: String)
 extension (db: RawDb)
   def all[A](ed: EntityDef[A]): List[EntityRecord[A]]
   def find[A](ed: EntityDef[A], ref: Ref): Option[A]

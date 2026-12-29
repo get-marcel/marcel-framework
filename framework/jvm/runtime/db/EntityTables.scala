@@ -109,13 +109,13 @@ private[marcel] final case class EntityTables private (
     val evolution = RowEvolution(
       entity,
       newSteps,
-      before.defaults,
-      after.defaults,
-      legacyFrameworkFields ++
+      previousDefaults = before.defaults,
+      defaults = after.defaults,
+      frameworkFields = legacyFrameworkFields ++
         after.frameworkFields.toList.flatMap(names =>
           List(names.id, names.createdAt, names.updatedAt)
         ),
-      table.requiredFields
+      requiredFields = table.requiredFields
     )
     val change = Change(
       table,

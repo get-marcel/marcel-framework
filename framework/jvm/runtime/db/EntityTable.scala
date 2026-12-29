@@ -13,10 +13,8 @@ import java.sql.ResultSet
 import java.time.Instant
 import java.util.Locale
 
-/** The table of one entity: a column per field, and one per unique key. The columns of the fields
-  * hold the encoded form of the decoded value: a stored `"09:00"` that reads as a `LocalTime` is
-  * `"09:00:00"`, an absent field is NULL and a Boolean is 1 or 0. A `FieldDef.Json` field holds its
-  * JSON as the log has it. A row whose record does not decode has it in [[UndecodedRows]].
+/** The table of one entity: a column per field in its [[ColumnForm]], and one per unique key. A
+  * record that does not decode is in [[WholeRecords.Undecoded]].
   */
 private[marcel] final class EntityTable(
     definition: EntityDef[?],
@@ -33,7 +31,7 @@ private[marcel] final class EntityTable(
 
   val refColumn: String = definition.frameworkFields.fold(UndeclaredRef)(_.id)
 
-  /** An optional field reads the same when it is null and when it is absent, unlike these. */
+  /** Fields whose decoder can tell null from absent. */
   val requiredFields: Set[String] = definition.fields.filter((_, field) => field.required).keySet
 
   private val declaresRef = definition.fields.contains(refColumn)
@@ -95,6 +93,10 @@ private[marcel] final class EntityTable(
       case Left(_) =>
         rowOf(ref, instance, referencesIn(instance).get)(Some(instance), isRestated = false)
 
+  /** The record that the table gives back for `instance`. */
+  def held(ref: Ref, instance: EntityInstance): EntityInstance =
+    StoredField.allOf(definition, instance).fold(_ => instance, heldRecord(ref, instance, _))
+
   private def heldRecord(
       ref: Ref,
       instance: EntityInstance,
@@ -130,7 +132,7 @@ private[marcel] final class EntityTable(
     val timestamps = timestampsIn(instance)
     val uniqueValues = uniqueColumns.map((key, _) =>
       Uniqueness
-        .valuesIn(definition, key, instance)
+        .valuesIn(key, instance)
         .map(values => StoredScalar.Text(uniqueValue(values)))
     )
     Row(
@@ -203,22 +205,27 @@ private[marcel] final class EntityTable(
 
   private val columnsInRecord = refColumn :: record.names
 
-  /** What [[recordIn]] reads. */
-  val selection: String =
-    columnsInRecord.map(quoted).mkString(", ") +
-      s", ${UndecodedRows.recordOf(entity, s"${quoted(name)}.${quoted(refColumn)}")} " +
-      s"AS $WholeRecord"
+  /** SQL for the whole record of a row of `table` that does not decode, and NULL for the others. */
+  def undecodedRecordIn(table: String): String =
+    s"CASE WHEN $UndecodedColumn = 1 THEN (SELECT instance FROM ${WholeRecords.Undecoded.name} " +
+      s"WHERE entity = ${quotedText(entity.value)} " +
+      s"AND ref = ${quoted(table)}.${quoted(refColumn)}) END"
 
-  def recordIn(row: ResultSet): (Ref, EntityInstance) =
-    Option(row.getString(columnsInRecord.size + 1))
-      .fold(recordInColumns(row))(whole => refIn(row) -> instanceOf(whole))
+  /** Every record, by columns in SQL. */
+  val records: Selection[(Ref, EntityInstance)] =
+    Selection(
+      columnsInRecord.map(quoted) :+ undecodedRecordIn(name),
+      row =>
+        Option(row.getString(columnsInRecord.size + 1))
+          .fold(recordInColumns(row))(whole => refIn(row) -> instanceOf(whole))
+    )
 
-  /** The columns that [[decodedIn]] reads. */
-  val markedColumns: List[String] = columnsInRecord :+ UndecodedColumn
-
-  /** None for a row whose record is in [[UndecodedRows]]. */
-  def decodedIn(row: ResultSet): Option[(Ref, EntityInstance)] =
-    Option.when(row.getObject(columnsInRecord.size + 1) == null)(recordInColumns(row))
+  /** The records that decode, and None for the others, by the names of columns. */
+  val decodedRecords: Selection[Option[(Ref, EntityInstance)]] =
+    Selection(
+      columnsInRecord :+ UndecodedColumn,
+      row => Option.when(row.getObject(columnsInRecord.size + 1) == null)(recordInColumns(row))
+    )
 
   private def recordInColumns(row: ResultSet): (Ref, EntityInstance) =
     val ref = refIn(row)
@@ -237,9 +244,8 @@ private[marcel] object EntityTable:
 
   private val UndeclaredRef = "_ref"
   private val UniqueColumnPrefix = "_unique_"
-  private val WholeRecord = "_record"
 
-  /** 1 for a row whose record is in [[UndecodedRows]], and NULL for the others. */
+  /** 1 for a row whose record is in [[WholeRecords.Undecoded]], and NULL for the others. */
   val UndecodedColumn = "_undecoded"
 
   /** 1 when the log may write a field of the record otherwise than its column does, else NULL.
@@ -248,6 +254,9 @@ private[marcel] object EntityTable:
   val RestatedColumn = "_restated"
 
   private val Mark = StoredScalar.Integer(1)
+
+  /** `read` takes a row of a query that selects `columns` first. */
+  final case class Selection[A](columns: List[String], read: ResultSet => A)
 
   /** `values` has one per column, in the order of `columns`, and `undecoded` a record that they do
     * not hold.

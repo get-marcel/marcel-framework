@@ -4,11 +4,16 @@ import java.time.Instant
 import java.util.concurrent.atomic.AtomicInteger
 import scala.collection.immutable.AbstractMap
 
-import io.circe.Json
+import io.circe.{Decoder, Encoder, Json}
 import io.circe.syntax.*
+import marcel.codec.*
 import marcel.core.*
 import marcel.entity.*
 import marcel.policy.PermissionScopes
+import marcel.read.TypedDb
+import marcel.rules.InvariantSet
+import marcel.runtime.Runtime
+import marcel.values.Email
 import marcel.write.Projection
 import munit.FunSuite
 
@@ -374,8 +379,6 @@ class UniquenessSpec extends FunSuite:
     )
   }
 
-  // Keys of a type whose decoder normalizes
-
   private val typedUser = Map(EntityName("user") -> MarcelEntity.of[User])
 
   private def user(email: String): Map[String, Json] =
@@ -404,6 +407,47 @@ class UniquenessSpec extends FunSuite:
         .validateState(typedUser, projected(created("user", "u1", user("bob@x.com")), other))
         .isLeft
     )
+
+  test("boot names two rows that read as one unique value, and how to repair them"):
+    val rows =
+      projected(created("user", "u1", user("bob@x.com")), created("user", "u2", user("Bob@x.com")))
+    assertEquals(
+      Runtime.validateBootState(typedUser, InvariantSet.empty, TypedDb.detached(rows)),
+      Left(
+        "uniqueness constraint violated by existing data — UNIQUENESS_VIOLATION: email is already " +
+          "taken (entity=user key=(email) values=(\"bob@x.com\") conflictsWith=u1 and u2) — in a " +
+          "migration, give one of these rows another value or delete it"
+      )
+    )
+
+  test("a write decodes the whole record of no row that holds other values of the key"):
+    val decodings = AtomicInteger()
+    final case class Body(text: String)
+    given Decoder[Body] = Decoder.decodeString.map { text =>
+      decodings.incrementAndGet(): Unit
+      Body(text)
+    }
+    given Encoder[Body] = Encoder.encodeString.contramap(_.text)
+    @uniqueKeys("owner")
+    final case class Page(
+        id: RefTo[Page],
+        createdAt: Instant,
+        updatedAt: Instant,
+        owner: Email,
+        body: Body
+    ) extends Entity[Page] derives MarcelCodec, MarcelEntity
+    val page = MarcelEntity.of[Page]
+    val defs = Map(page.name -> page)
+    def pageOf(index: Int, owner: String) =
+      created(page.name.value, s"p$index", Map("owner" -> owner.asJson, "body" -> "text".asJson))
+    val state = Projection.projectAll(List.tabulate(50)(n => pageOf(n, s"Owner$n@x.com")), defs)
+    def decodingsOf(owner: String) =
+      decodings.set(0)
+      val isAccepted = Uniqueness.validate(defs, state, List(pageOf(50, owner))).isRight
+      (isAccepted, decodings.get)
+    // The new row alone, and then the one that holds the value too.
+    assertEquals(decodingsOf("owner50@x.com"), (true, 1))
+    assertEquals(decodingsOf("owner7@X.com"), (false, 2))
 
   test("another spelling of a row's own value, and other values, are accepted"):
     assertOk(

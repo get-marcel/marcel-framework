@@ -1,6 +1,6 @@
 package marcel.runtime.db
 
-import marcel.core.{EntityInstance, EntityName, EntityRecord, Version}
+import marcel.core.{EntityInstance, EntityName, EntityRecord, Ref, Version}
 import marcel.evolution.SchemaEvolutionStep
 import marcel.read.{StoredField, StoredScalar}
 import marcel.runtime.db.TablesStamp.{Step, WrittenJson}
@@ -82,6 +82,21 @@ private[marcel] object TablesUpdate:
       evolution: RowEvolution,
       newestVersion: Option[Version]
   ):
+    /** The row that a replay gives for a stored `record`, or an [[Obstacle]] where that is not
+      * certain. `isWhole` when the record did not come from columns.
+      */
+    def adopted(
+        ref: Ref,
+        record: EntityInstance,
+        isWhole: Boolean
+    ): Either[Obstacle, EntityTable.Row] =
+      evolution(record)
+        .map(table.row(ref, _))
+        .filterOrElse(
+          row => isWhole || row.undecoded.isEmpty,
+          Obstacle.IncompleteRows(table.entity)
+        )
+
     val addedFields: List[String] = table.record.names.filterNot(stored.forms.contains)
 
     /** What most rows get in the column of an added `field`, for the table to start from. */

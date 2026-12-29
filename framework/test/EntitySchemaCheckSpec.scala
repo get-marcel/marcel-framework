@@ -2,7 +2,7 @@ package marcel.test
 
 import java.time.Instant
 
-import io.circe.{Codec, CursorOp, Decoder, DecodingFailure, Encoder, Json}
+import io.circe.{Codec, Decoder, DecodingFailure, Encoder, Json}
 import java.time.LocalTime
 import marcel.boot.*
 import marcel.codec.*
@@ -10,6 +10,7 @@ import marcel.core.*
 import marcel.entity.*
 import marcel.forms.*
 import marcel.policy.*
+import marcel.read.StoredField
 import marcel.runtime.*
 import marcel.server.*
 import marcel.values.*
@@ -56,10 +57,8 @@ class EntitySchemaCheckSpec extends FunSuite:
       for
         case (field, FieldDef.Enum(_, _, values, _)) <- definition.fields.toList
         value <- values
-        refusal <- definition.decoder
-          .decodeAccumulating(Json.obj(field -> Json.fromString(value)).hcursor)
-          .fold(_.toList, _ => Nil)
-        if CursorOp.opsToPath(refusal.history) == s".$field"
+        fieldAlone = StoredField.partialDefinition(definition, List(field)).get
+        if StoredField.allOf(fieldAlone, Map(field -> Json.fromString(value))).isLeft
       yield field -> value
     assertEquals(Runtime.systemEntities.flatMap(refusedCases), Nil)
     assertEquals(

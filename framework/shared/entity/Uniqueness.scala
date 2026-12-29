@@ -1,15 +1,11 @@
 package marcel.entity
 
 import marcel.core.*
-import marcel.forms.*
 import marcel.policy.RowKey
 import marcel.read.{EntityRows, StoredField}
-import marcel.values.*
 import marcel.write.*
 
 import io.circe.Json
-import io.circe.syntax.*
-import java.time.{LocalTime, YearMonth}
 import marcel.i18n.{FrameworkCopy, Message}
 
 /** Pure cross-platform validator for `EntityDef.uniqueness` constraints.
@@ -77,7 +73,7 @@ object Uniqueness:
         instance <- row(written.entity, written.ref).toList
         record = comparable(definition, instance)
         key <- definition.uniqueness
-        values <- valuesIn(definition, key, record)
+        values <- valuesIn(key, record)
       yield (definition, UniqueKeyValues(written.entity, key, values), written.ref)
 
     private def row(entity: EntityName, ref: Ref): Option[EntityInstance] =
@@ -92,10 +88,21 @@ object Uniqueness:
         .candidates(stateBeforeBatch.getOrElse(held.entity, Map.empty), held.key, held.values)
         .iterator
         .map(_._1)
-      (olderRefs ++ writtenRefs.getOrElse(held, Set.empty)).find(ref =>
-        ref != writtenRef && row(held.entity, ref)
-          .exists(keyValues(definition, held.key, _).contains(held.values))
-      )
+      val holds = holderTest(definition, held)
+      (olderRefs ++ writtenRefs.getOrElse(held, Set.empty))
+        .find(ref => ref != writtenRef && row(held.entity, ref).exists(holds))
+
+  // Decodes the whole record only of a row that may hold the values.
+  private def holderTest(
+      definition: EntityDef[?],
+      held: UniqueKeyValues
+  ): EntityInstance => Boolean =
+    val (key, wanted) = (held.key, Some(held.values))
+    val keyAlone = StoredField.partialDefinition(definition, key.fields)
+    row =>
+      val written = row.filter((name, _) => key.fields.contains(name))
+      (valuesIn(key, written) == wanted || keyAlone.forall(keyValues(_, key, written) == wanted)) &&
+      keyValues(definition, key, row) == wanted
 
   private final case class UniqueKeyValues(
       entity: EntityName,
@@ -170,7 +177,7 @@ object Uniqueness:
       ed: EntityDef[?],
       key: UniqueKey,
       data: EntityInstance
-  ): Option[List[Json]] = valuesIn(ed, key, comparable(ed, data))
+  ): Option[List[Json]] = valuesIn(key, comparable(ed, data))
 
   private def comparable(ed: EntityDef[?], data: EntityInstance): EntityInstance =
     StoredField.allOf(ed, data).fold(_ => data, _.view.mapValues(_.json).toMap)
@@ -178,31 +185,15 @@ object Uniqueness:
   /** [[keyValues]] of a `record` that has the encoded form of its decoded values, or that does not
     * decode.
     */
-  private[marcel] def valuesIn(
-      ed: EntityDef[?],
-      key: UniqueKey,
-      record: EntityInstance
-  ): Option[List[Json]] =
+  private[marcel] def valuesIn(key: UniqueKey, record: EntityInstance): Option[List[Json]] =
     key.fields.foldRight[Option[List[Json]]](Some(Nil)) { (f, accO) =>
       accO.flatMap { acc =>
         record.get(f) match
           case None => None
           case Some(j) if j.isNull => None
-          case Some(j) =>
-            Some(normalize(key, decodedValue(ed.fieldConstraints.getOrElse(f, Nil), j)) :: acc)
+          case Some(j) => Some(normalize(key, j) :: acc)
       }
     }
-
-  private def decodedValue(constraints: List[FieldConstraint], value: Json): Json =
-    val decoded =
-      if constraints.contains(FieldConstraint.LocalTime) then
-        value.as[LocalTime].toOption.map(_.asJson)
-      else if constraints.contains(FieldConstraint.YearMonth) then
-        value.as[YearMonth].toOption.map(_.asJson)
-      else if constraints.contains(FieldConstraint.YearWeek) then
-        value.as[YearWeek].toOption.map(_.asJson)
-      else None
-    decoded.getOrElse(value)
 
   /** For `normalized` keys, fold string values (trim + lowercase) so casing/whitespace variants
     * collide. Non-strings are compared raw — numbers and booleans have no casing to fold.
