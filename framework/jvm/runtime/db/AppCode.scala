@@ -76,7 +76,7 @@ private[marcel] object AppCode:
   private def classIn(file: URL): AppClass =
     val compiled = CompiledClass.read(Using.resource(file.openStream())(_.readAllBytes()))
     AppClass(
-      Digest.fedBy(_.update(compiled.code)),
+      Digest.fedBy(digest => compiled.code.foreach(digest.update)),
       compiled.references.map(elementOf).filterNot(BuildFingerprint.isLibrary),
       compiled.references.exists(ClassesThatFindByName) ||
         compiled.texts.exists(MethodsThatFindByName)
