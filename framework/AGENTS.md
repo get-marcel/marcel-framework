@@ -320,11 +320,10 @@ only when the app is rebuilt.
   release. Before 1.0, **minor** = an existing app must change (code, configuration
   or data) or behaves differently, **patch** = everything else. Neither promises
   compatibility while Marcel is pre-alpha.
-- **The numbering restarted at 0.1.0.** Releases up to 118.2.x came before it, so
-  a comment, fixture, upgrade guide or `contracts/floor/` that names such a number
-  means an older release. A platform that orders versions (the floor, contract
-  captures, the upgrade guides an app needs) must account for the restart: 0.1.0
-  compares lower than all of them.
+- **The numbering restarted at 0.0.1.** Releases 46 to 118 came before it, so a comment,
+  fixture, upgrade guide or `contracts/floor/` that names such a number means an older
+  release. A platform that orders versions (the floor, contract captures, the upgrade
+  guides an app needs) must account for the restart: those releases compare higher.
 - **To release:** as the last change of the release's own PR, set `version.txt`, then
   the version and the download link in the root `README.md` to match it. After the merge, run
   the `release` workflow on `main` and publish its draft at once: until then the

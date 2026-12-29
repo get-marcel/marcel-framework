@@ -23,6 +23,7 @@ final class CloudCommandRunner(
   import CloudCommandRunner.*
 
   private val credentials = CloudCredentialStore(settings.credentialFile)
+  private val chosenOrDefaultAddress = settings.address.getOrElse(CloudAddress.Default)
 
   def run(command: CloudCommand): Either[CloudFailure, CloudResult] = command match
     case CloudCommand.Login => login()
@@ -139,13 +140,12 @@ final class CloudCommandRunner(
 
   private def login(): Either[CloudFailure, CloudResult] =
     for
-      address <- settings.address.toRight(CloudFailure.NoAddress)
       _ <- credentials.checkWritable()
-      client = clientFor(address)
+      client = clientFor(chosenOrDefaultAddress)
       login <- client.startLogin(terminal.deviceName)
-      _ = terminal.showLogin(login, address)
+      _ = terminal.showLogin(login, chosenOrDefaultAddress)
       token <- awaitToken(client, login)
-      credential = CloudCredential(address, token)
+      credential = CloudCredential(chosenOrDefaultAddress, token)
       // Login also repairs a saved sign-in that cannot be read.
       replaced = credentials.read().toOption.flatten
       _ <- save(credential)
@@ -154,7 +154,7 @@ final class CloudCommandRunner(
       access = client.access(credential.bearer).toOption
     yield CloudResult.SignedIn(
       access.map(_.account.email),
-      address,
+      chosenOrDefaultAddress,
       replacedRevocation,
       isEnvironmentTokenSet = settings.token.isDefined
     )
@@ -210,9 +210,8 @@ final class CloudCommandRunner(
   private def session(): Either[CloudFailure, Session] =
     settings.token match
       case Some(token) =>
-        settings.address
-          .toRight(CloudFailure.NoAddress)
-          .map(address => Session(clientFor(address), BearerToken(token, TokenSource.Environment)))
+        val bearer = BearerToken(token, TokenSource.Environment)
+        Right(Session(clientFor(chosenOrDefaultAddress), bearer))
       case None =>
         for
           saved <- credentials.read()

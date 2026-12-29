@@ -529,9 +529,9 @@ and then the CLI's `app dev`. These rules hold it together:
 
 ## Marcel Cloud
 
-`marcel login`, `logout`, `whoami` and `token` (`cloud/`) talk to the accounts service that
-`MARCEL_CLOUD_URL` names. That service lives outside this repository, so its answers are untrusted
-input and its HTTP contract cannot change from here alone.
+`marcel login`, `logout`, `whoami` and `token` (`cloud/`) talk to the accounts service at
+`CloudAddress.Default`, or the one that `MARCEL_CLOUD_URL` names. That service lives outside this
+repository, so its answers are untrusted input and its HTTP contract cannot change from here alone.
 
 - A token never reaches an error, a log or a `toString`. It is parsed where it enters, and only
   `token create` prints one.

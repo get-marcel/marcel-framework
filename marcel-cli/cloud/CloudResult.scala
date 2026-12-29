@@ -29,9 +29,10 @@ enum CloudResult:
 
   /** The text for standard output. A new token is alone there, so that a script can read it. */
   def output: String = this match
-    case SignedIn(Some(email), _, _, _) => s"Signed in as $email."
-    case SignedIn(None, _, _, _) =>
-      "Signed in, but Marcel Cloud did not say to which account. Run: marcel whoami"
+    case SignedIn(Some(email), address, _, _) =>
+      s"Signed in to ${address.value} as $email."
+    case SignedIn(None, address, _, _) =>
+      s"Signed in to ${address.value}, but it did not say to which account. Run: marcel whoami"
     case SignedOut(_) => "Signed out."
     case Identity(access, apps) =>
       s"${access.account.email}, with ${CloudResult.reach(access.grant, apps)}"
