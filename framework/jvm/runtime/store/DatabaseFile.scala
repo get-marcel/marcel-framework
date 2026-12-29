@@ -5,7 +5,7 @@ import marcel.runtime.db.{EntityTableRepo, TablesStamp}
 
 import cats.effect.{IO, Resource}
 
-import org.sqlite.ProgressHandler
+import org.sqlite.{ProgressHandler, SQLiteConfig, SQLiteOpenMode}
 
 import java.nio.channels.FileChannel
 import java.nio.file.{Files, Path, StandardCopyOption, StandardOpenOption}
@@ -63,6 +63,25 @@ private[marcel] object DatabaseFile:
     moveOver(path, replacement)
     syncDirectoryOf(path)
   }
+
+  /** Moves what the closed store at `path` has beside its main file into that file. */
+  private[marcel] def checkpoint(path: Path): Unit =
+    val config = SQLiteConfig()
+    config.resetOpenMode(SQLiteOpenMode.CREATE)
+    val connection = config.createConnection(s"jdbc:sqlite:$path")
+    try
+      val statement = connection.createStatement()
+      try
+        val result = statement.executeQuery("PRAGMA wal_checkpoint(TRUNCATE)")
+        val (busy, logFrames, checkpointedFrames) =
+          (result.getInt(1), result.getInt(2), result.getInt(3))
+        if busy != 0 || logFrames != checkpointedFrames then
+          throw IllegalStateException(
+            s"checkpoint of $path was partial: busy=$busy log=$logFrames " +
+              s"checkpointed=$checkpointedFrames"
+          )
+      finally statement.close()
+    finally connection.close()
 
   def delete(path: Path): IO[Unit] = IO.blocking(deleteFiles(path))
 

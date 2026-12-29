@@ -231,6 +231,10 @@ Application state has one canonical logical source: the append-only event histor
   the whole log when neither file is usable. Boot does not encode the events of such a file again,
   so `EventStore.FormatVersion` covers their encoding too. Copy only after promotion: before it, the
   file holds boot events that S3 lacks. See `docs/adr/0006-database-copy.md`.
+- **Standby:** while another process holds the lease, a machine without a database file builds one
+  from the canonical log beside its path and follows the log (`StandbyDatabase`). It writes nothing
+  to S3 and takes the lease only once it is free. A machine that has the file only waits, since the
+  holder may write that very file.
 - **Commits in flight:** commits that arrive during a ship leave together in the next one, so the
   number of writes per second does not stop at one per ship. A command reads the writer's newest
   state, which may hold commits that S3 can still refuse. Its own commit ships after them, and a

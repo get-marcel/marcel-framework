@@ -71,7 +71,7 @@ import marcel.webhooks.*
 import marcel.write.*
 import marcel.runtime.files.StoredFileUploads.LockedRound
 
-import java.nio.file.Files
+import java.nio.file.{Files, Path}
 import java.time.Instant
 import scala.concurrent.duration.*
 import scala.util.control.NonFatal
@@ -1345,20 +1345,37 @@ object Runtime:
   // Without its own file, the store cannot be copied or replaced whole.
   private def databaseCopiesOf(
       opts: RuntimeOptions[?, ?, ?],
-      s3State: Option[S3LeaseState]
+      dbPath: Path
   ): Option[DatabaseCopies] =
-    s3State
-      .filter(_ => opts.eventStoreOverride.isEmpty)
-      .map(lease =>
+    (opts.appId.map(_.trim).filter(_.nonEmpty), opts.s3EventLog)
+      .mapN((appId, s3log) =>
         DatabaseCopies(
           opts.name,
-          lease.appId,
-          opts.dbPath,
-          lease.cfg.copySchedule,
-          DatabaseFile.usableBytesBeside(opts.dbPath),
-          lease.s3log
+          appId,
+          dbPath,
+          opts.s3LeaseConfig.getOrElse(S3EventLogConfig()).copySchedule,
+          DatabaseFile.usableBytesBeside(dbPath),
+          s3log
         )
       )
+      .filter(_ => opts.eventStoreOverride.isEmpty)
+
+  private def standbyDatabaseOf(
+      opts: RuntimeOptions[?, ?, ?],
+      replay: EventStore => IO[ReplayedLog]
+  ): Option[StandbyDatabase] =
+    (opts.appId.map(_.trim).filter(_.nonEmpty), opts.s3EventLog)
+      .mapN((appId, s3log) =>
+        StandbyDatabase(
+          opts.name,
+          appId,
+          opts.dbPath,
+          s3log,
+          file => databaseCopiesOf(opts, file).flatTraverse(_.prepareFile),
+          replay
+        )
+      )
+      .filter(_ => opts.eventStoreOverride.isEmpty)
 
   private def materializeCanonicalTail(
       s3State: Option[S3LeaseState],
@@ -1632,6 +1649,16 @@ object Runtime:
       currentLease <- Resource.eval(AtomicCell[IO].of[Option[Lease]](None))
       isQuiesceDraining <- Resource.eval(CatsRef.of[IO, Boolean](false))
       jobDrainGate <- Resource.eval(marcel.jobs.JobDrainGate.create())
+      tables = EntityTables.of(mergedEntities, opts.migrations, opts.invariants, build)
+      replayInto = (store: EventStore) =>
+        ReplayedLog.intoTables(
+          defs,
+          registry,
+          store,
+          store.entityTables(tables),
+          StoredEntities(tables, store.tableReads)
+        )
+      _ <- Resource.eval(standbyDatabaseOf(opts, replayInto).traverse_(_.awaitFreeLease))
       // Acquire the S3 lease/epoch + start the renew fiber BEFORE replay, so the
       // lease stays alive across a long cold-boot replay. `None` when the durability flip is OFF.
       // Time lease acquisition, S3 materialization, and replay separately so slow wakes remain attributable.
@@ -1652,7 +1679,7 @@ object Runtime:
           s"boot-timing: S3 lease acquisition ${(leaseT1 - leaseT0).toMillis}ms"
         )
       )
-      databaseCopies = databaseCopiesOf(opts, s3State)
+      databaseCopies = databaseCopiesOf(opts, opts.dbPath)
       confirmedAnchor <- Resource.eval(databaseCopies.flatTraverse(_.prepareFile))
       fileT1 <- Resource.eval(IO.monotonic)
       _ <- Resource.eval(
@@ -1682,7 +1709,6 @@ object Runtime:
         )
       )
       replayT0 <- Resource.eval(IO.monotonic)
-      tables = EntityTables.of(mergedEntities, opts.migrations, opts.invariants, build)
       entityTables = store.entityTables(tables)
       storedEntities = StoredEntities(tables, store.tableReads)
       replayed <- Resource.eval(

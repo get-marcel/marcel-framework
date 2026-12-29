@@ -10,7 +10,6 @@ import marcel.read.CommittedState
 import cats.effect.std.Semaphore
 import cats.effect.{IO, Ref, Resource}
 import fs2.Stream
-import org.sqlite.{SQLiteConfig, SQLiteOpenMode}
 
 import java.nio.file.{Files, Path}
 
@@ -57,7 +56,7 @@ private[marcel] object CandidateEventStore:
             advance(Stage.CandidateClosed)
         case Stage.CandidateClosed =>
           IO.blocking {
-            checkpointIntoMainFile(candidate)
+            DatabaseFile.checkpoint(candidate)
             DatabaseFile.moveOver(canonical, candidate)
           } *> stage.set(Stage.Moved) *>
             advance(Stage.Moved)
@@ -101,26 +100,8 @@ private[marcel] object CandidateEventStore:
   private def copyFile(from: Path, to: Path): Unit =
     DatabaseFile.deleteFiles(to)
     if Files.exists(from) then
-      checkpointIntoMainFile(from)
+      DatabaseFile.checkpoint(from)
       Files.copy(from, to): Unit
-
-  private def checkpointIntoMainFile(path: Path): Unit =
-    val config = SQLiteConfig()
-    config.resetOpenMode(SQLiteOpenMode.CREATE)
-    val connection = config.createConnection(s"jdbc:sqlite:$path")
-    try
-      val statement = connection.createStatement()
-      try
-        val result = statement.executeQuery("PRAGMA wal_checkpoint(TRUNCATE)")
-        val (busy, logFrames, checkpointedFrames) =
-          (result.getInt(1), result.getInt(2), result.getInt(3))
-        if busy != 0 || logFrames != checkpointedFrames then
-          throw IllegalStateException(
-            s"checkpoint of $path was partial: busy=$busy log=$logFrames " +
-              s"checkpointed=$checkpointedFrames"
-          )
-      finally statement.close()
-    finally connection.close()
 
   private def currentStore(stage: Ref[IO, Stage]): IO[EventStore] = stage.get.flatMap {
     case Stage.Candidate(opened) => IO.pure(opened.store)

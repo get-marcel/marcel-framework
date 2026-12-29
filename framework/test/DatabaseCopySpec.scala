@@ -288,6 +288,64 @@ class DatabaseCopySpec extends CatsEffectSuite:
         assertEquals(segmentStarts(keys), List(2L))
     }
 
+  private def standbyOf(path: Path): Path = path.resolveSibling("app.db.standby")
+
+  private def lastSeqIn(path: Path): IO[Option[Long]] =
+    DatabaseFile.anchorOf(path).map(_.toOption.map(_.seq))
+
+  test("a machine that waits for the writer takes over with the end of the log on its disk"):
+    (freshPath, freshPath).tupled.use { (oldPath, newPath) =>
+      for
+        (log, s3) <- InMemoryS3Ops.fresh
+        (old, stop) <- booted(oldPath, log, neverCopied).allocated
+        _ <- firstNames.toList.traverse_(name => old.append(added(name)))
+        (recorded, readKeys) <- readsOf(s3)
+        next <- booted(newPath, recorded, neverCopied).use(namesIn).start
+        _ <- eventually(lastSeqIn(standbyOf(newPath)).map(_.filter(_ == 5L)))
+        _ <- old.append(added("later"))
+        _ <- eventually(lastSeqIn(standbyOf(newPath)).map(_.filter(_ == 6L)))
+        keysBefore <- readKeys
+        exists <- IO.blocking(JFiles.exists(newPath))
+        _ <- stop
+        names <- next.joinWithNever
+        keys <- readKeys
+        standbyExists <- IO.blocking(JFiles.exists(standbyOf(newPath)))
+      yield
+        assert(!exists)
+        assertEquals(names, firstNames + "later")
+        assertEquals(segmentStarts(keys.dropRight(keysBefore.size)), List(6L))
+        assert(!standbyExists)
+    }
+
+  test("only a machine without a database file prepares one, and a failure leaves none"):
+    (freshPath, freshPath).tupled.use { (oldPath, newPath) =>
+      for
+        (log, _) <- InMemoryS3Ops.fresh
+        asked <- Ref.of[IO, List[Path]](Nil)
+        standbyAt = (path: Path) =>
+          StandbyDatabase(
+            appName = None,
+            uuid,
+            path,
+            log,
+            prepareFile = file =>
+              asked.update(_ :+ file) *> EventStore.open(file).use_ *>
+                IO.raiseError(RuntimeException("no database today")),
+            replay = _ => IO.raiseError(IllegalStateException("nothing to replay"))
+          )
+        _ <- standbyAt(newPath).awaitFreeLease
+        askedWhileFree <- asked.getAndSet(Nil)
+        _ <- booted(oldPath, log, neverCopied).surround(
+          standbyAt(oldPath).awaitFreeLease *> standbyAt(newPath).awaitFreeLease
+        )
+        askedWhileHeld <- asked.get
+        left <- IO.blocking(List(newPath, standbyOf(newPath)).filter(JFiles.exists(_)))
+      yield
+        assertEquals(askedWhileFree, Nil)
+        assertEquals(askedWhileHeld, List(standbyOf(newPath)))
+        assertEquals(left, Nil)
+    }
+
   private val refreshedOften = neverCopied.copy(minEvents = 2L)
 
   test("a local file that is far behind the copy is replaced by it"):
