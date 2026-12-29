@@ -2348,6 +2348,64 @@ class ServerRoutesSpec extends CatsEffectSuite:
     yield ()
   }
 
+  test("GET /__marcel/next-job tells anyone how long until the next job, and nothing else") {
+    val nextJobRequest = Request[IO](Method.GET, uri"/__marcel/next-job")
+    for
+      (opts, _) <- opts0
+      _ <- withAuthApp(opts, schema) { (app, _, runtime) =>
+        for
+          idle <- app.run(nextJobRequest).flatMap(_.as[Json])
+          runAt <- IO.realTime.map(_.toMillis + 1.day.toMillis)
+          _ <- runtime.append(
+            EventDraft.JobRequested("QueuedJob", Json.obj(), Nil, Instant.ofEpochMilli(runAt))
+          )
+          pending <- app.run(nextJobRequest).flatMap(_.as[Json])
+        yield
+          assertEquals(idle, Json.obj("secondsUntilNextJob" -> Json.Null))
+          assertEquals(pending.hcursor.keys.map(_.toList), Some(List("secondsUntilNextJob")))
+          val seconds = pending.hcursor.get[Long]("secondsUntilNextJob").toOption.get
+          assert(seconds > 1.day.toSeconds - 60 && seconds <= 1.day.toSeconds, seconds)
+      }
+    yield ()
+  }
+
+  test("GET /__marcel/next-job holds its answer while a job runs") {
+    val started = new CountDownLatch(1)
+    val release = new CountDownLatch(1)
+    val blockingHandler = new SingleStepJobHandler[Any, Unit, Json]("BlockingJob"):
+      def handle(job: Json, ctx: JobCtx, ports: Unit)(using
+          db: TypedDb[Any],
+          cap: marcel.effects.IdempotentWriteEffect
+      ): Either[JobError, List[EventDraft]] =
+        started.countDown()
+        if release.await(10L, TimeUnit.SECONDS) then Right(Nil)
+        else Left(JobError.Permanent("test release timed out"))
+    for
+      (opts, _) <- opts0
+      _ <- withAuthApp(
+        opts.copy(jobHandlers = opts.jobHandlers :+ blockingHandler, startJobWorker = true),
+        schema
+      ) { (app, _, runtime) =>
+        (for
+          now <- IO.realTimeInstant
+          _ <- runtime.append(EventDraft.JobRequested("BlockingJob", Json.obj(), Nil, now))
+          didStart <- IO.blocking(started.await(5L, TimeUnit.SECONDS))
+          answer <- app
+            .run(Request[IO](Method.GET, uri"/__marcel/next-job"))
+            .flatMap(_.as[Json])
+            .start
+          whileRunning <- answer.join.timeout(2.seconds).attempt
+          _ <- IO(release.countDown())
+          afterwards <- answer.joinWithNever.timeout(5.seconds)
+        yield
+          assert(didStart, "the job did not start")
+          assert(whileRunning.isLeft, s"answered while the job ran: $whileRunning")
+          assertEquals(afterwards, Json.obj("secondsUntilNextJob" -> Json.Null))
+        ).guarantee(IO(release.countDown()))
+      }
+    yield ()
+  }
+
   test("POST /__marcel/admin/presence/wake-reset without auth returns 401 REQUIRES_LOGIN") {
     for
       (app, _, _) <- standWithAuth()

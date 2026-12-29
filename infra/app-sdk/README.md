@@ -114,10 +114,31 @@ If Fly says you must agree to Tigris's terms, read them and repeat the command w
 **The machine sleeps.** Fly suspends it when no connection is open, and the next visit
 wakes it. On December 28, 2026, a small app was suspended 6 to 8 minutes after the
 last request and answered 1 to 2 seconds after a visit. Sometimes Fly drops the
-suspended state, and the app starts from zero: that visit took 14 seconds. Crons and
-background jobs do not run while it sleeps: an overdue one runs within about 10 seconds
-of the next visit. For an app that needs them on time, `fly.toml` says how to keep the
-machine on.
+suspended state, and the app starts from zero: that visit took 14 seconds.
+
+**Crons wake it.** For an app with crons, `marcel deploy` creates a second, minimal
+machine in the same Fly app, named `cron-waker-` and a suffix. Fly starts it about once an
+hour, and it asks the app when the next job is due. If that is more than 75 minutes away,
+it stops. Otherwise it stays on until then, wakes the app for the job, and keeps it awake
+while the job runs. The app itself needs no Fly token and depends on nothing outside your
+account.
+
+`MARCEL_WAKE_EVERY`, in the `[env]` section of `fly.toml`, changes how often Fly starts it
+to `daily`, `weekly` or `monthly`, which are
+[the intervals Fly has](https://docs.fly.io/machines/flyctl/fly-machine-run), or turns it
+`off`. A longer interval costs less, but a job can be late by that much. Deploy again after
+changing it.
+
+**Other jobs wait.** No job runs while the app sleeps. Without crons, or with `off`, an
+overdue job runs within about 10 seconds of the next visit. A background job that a visit
+starts can also pause when the app falls asleep, until the next visit or wake. For an app
+that needs these jobs on time, keep the machine always on.
+
+**Frequent crons.** `marcel deploy` does not choose this for you: if crons run every 10
+minutes or more often, set the app always on, as `fly.toml` says, and it gets no second
+machine. At [Fly's prices](https://docs.fly.io/about/pricing) in `iad` on December 28, 2026,
+the app's 1 GB machine costs $6.70 a month always on. With a cron every 10 minutes, each
+wake keeps it on for about 7, so it costs $4.69, plus $2.19 for the second machine: $6.88.
 
 To remove the app and all its data, run `fly apps destroy` and `fly storage destroy`
 with the names in `fly.toml`, then delete that file.

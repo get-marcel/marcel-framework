@@ -85,6 +85,10 @@ disk is disposable. The bucket must support conditional writes (`If-Match`,
   least 60 seconds of grace.
 - Crons run only while the container runs. A cron that came due while it was
   down runs once when it returns.
+- To let a host that sleeps wake the app in time, `GET /__marcel/next-job` answers
+  `{"secondsUntilNextJob": 1200}`, or `null` with no job pending, to anyone. While a job
+  is running or almost due it holds the answer for up to 20 seconds and then says `0`
+  if it still is: ask again at once, so that the host sees an open request.
 - `GET /` is the health check. The proxy in front must keep `Host` and send
   `X-Forwarded-Proto`.
 
@@ -124,9 +128,10 @@ at the app itself.
 ## Fly.io
 
 `marcel deploy`, described in `infra/app-sdk/README.md`, does everything in this
-section. It uses one Machine, suspended while no connection is open, and a Tigris
-bucket. The bucket needs a Fly organization on the pay-as-you-go plan, and the first
-one asks you to accept Tigris's terms.
+section. It uses one Machine, suspended while no connection is open, a Tigris bucket
+and, for an app with crons, a second Machine that wakes the first for them. The bucket
+needs a Fly organization on the pay-as-you-go plan, and the first one asks you to accept
+Tigris's terms.
 
 A blank app with sign-up ran on an always-on Machine on December 25, 2026. It used
 about 250 MB for Java, and kept its data through a restart, a deploy and a SIGKILL.
@@ -136,7 +141,9 @@ restart. **A file's address asks for no login:** it holds a random id, and
 anyone who has the link opens the file.
 
 To do it by hand, copy [`fly.toml`](fly.toml) to `<outdir>`, beside a copy of the
-`Dockerfile`, and replace `@APP@`, `@REGION@` and `@BUCKET@`:
+`Dockerfile`, and replace `@APP@`, `@REGION@` and `@BUCKET@`. These steps do not create
+the second Machine, which only `marcel deploy` does, so for crons on time keep the app
+always on, as `fly.toml` says:
 
 ```bash
 cd <outdir>

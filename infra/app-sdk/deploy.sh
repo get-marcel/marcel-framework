@@ -49,20 +49,30 @@ case "${TARGET:-fly}" in
   *) die "--to takes cloud or fly, not $TARGET" ;;
 esac
 
+random_suffix() { od -An -N4 -tx1 /dev/urandom | tr -d ' \n'; }
 config_value() { sed -n "s/^[[:space:]]*$1[[:space:]]*=[[:space:]]*[\"']\([^\"']*\)[\"'].*/\1/p" "$CONFIG" | head -n 1; }
 
 # These values go into TOML and JSON, so nothing here may need escaping.
 [[ "$ADMIN" =~ ^([A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+)?$ ]] || die "--admin needs an email address"
+WAKE_EVERY=""
+# Pinned, because every Machine of an app receives the app's secrets.
+WAKER_IMAGE="curlimages/curl:8.24.0@sha256:7e4453d5b75226300a567e6b7b865d8c0da503d1550bbf5cd57849d69c8d9d4c"
+
 if [ -f "$CONFIG" ]; then
   APP="$(config_value app)"
   BUCKET="$(config_value MARCEL_S3_EVENT_LOG_BUCKET)"
   URL="$(config_value MARCEL_APP_PUBLIC_URL)"
+  WAKE_EVERY="$(config_value MARCEL_WAKE_EVERY)"
   CONFIG_REGION="$(config_value primary_region)"
   [ -n "$APP" ] && [ -n "$CONFIG_REGION" ] && [ -n "$BUCKET" ] && [ -n "$URL" ] \
     || die "$CONFIG needs app, primary_region, MARCEL_S3_EVENT_LOG_BUCKET and MARCEL_APP_PUBLIC_URL"
   [ "${NAME:-$APP}" = "$APP" ] || die "$CONFIG says this app is $APP, not $NAME"
   [ "${REGION:-$CONFIG_REGION}" = "$CONFIG_REGION" ] \
     || die "$CONFIG says this app runs in $CONFIG_REGION, not $REGION"
+  case "$WAKE_EVERY" in
+    "" | off | hourly | daily | weekly | monthly) ;;
+    *) die "MARCEL_WAKE_EVERY in $CONFIG must be hourly, daily, weekly, monthly or off, not $WAKE_EVERY" ;;
+  esac
   REGION="$CONFIG_REGION"
 else
   [[ "$NAME" =~ ^[a-z0-9]([a-z0-9-]*[a-z0-9])?$ ]] \
@@ -70,7 +80,7 @@ else
   : "${REGION:=iad}"
   APP="$NAME"
   # Bucket names are shared by every Tigris customer.
-  BUCKET="$NAME-data-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')"
+  BUCKET="$NAME-data-$(random_suffix)"
   URL="https://$NAME.fly.dev/"
 fi
 
@@ -83,6 +93,33 @@ SECRETS=""
 [ ! -f "$CONFIG" ] || SECRETS="$(fly secrets list --app "$APP" --json)" \
   || die "could not read the secrets of $APP"
 has_secret() { grep -q "\"$1\"" <<<"$SECRETS"; }
+
+has_crons() { tr -d '[:space:]' < "$WORKSPACE/dist/schema.json" | grep -qF '"crons":[{'; }
+
+# false is Fly's older spelling of "off".
+is_always_on() {
+  grep -qE "^[[:space:]]*auto_stop_machines[[:space:]]*=[[:space:]]*(false|[\"']off[\"'])" "$CONFIG"
+}
+
+# Fly cannot suspend a Machine that has a schedule, so another one has it.
+update_waker() {
+  local schedule="${WAKE_EVERY:-hourly}" machines old_waker_ids name id
+  if ! has_crons || is_always_on; then schedule=off; fi
+  machines="$(fly machine list --app "$APP" --json)" || return 1
+  old_waker_ids="$(tr -d '[:space:]' <<<"$machines" \
+    | grep -oE "\"id\":\"[0-9a-z]+\",\"name\":\"cron-waker-[0-9a-f]{8}\"" | cut -d'"' -f4)" || true
+  if [ "$schedule" != off ]; then
+    step "waking the app for its crons: $schedule"
+    # The old waker keeps its name until it is destroyed below.
+    name="cron-waker-$(random_suffix)"
+    # The fly.dev address skips any CDN, which could answer for the app.
+    fly machine run "$WAKER_IMAGE" --app "$APP" --region "$REGION" --name "$name" \
+      --schedule "$schedule" --restart no --vm-size shared-cpu-1x --vm-memory 256 --detach -- \
+      sh -c "$(cat "$ROOT/infra/app-sdk/cron-waker.sh")" cron-waker \
+      "https://$APP.fly.dev/__marcel/next-job" || return 1
+  fi
+  for id in $old_waker_ids; do fly machine destroy "$id" --app "$APP" --force || return 1; done
+}
 
 # The user's own AWS settings would override the bucket's keys.
 tigris() {
@@ -169,8 +206,12 @@ step "waiting for $URL"
 curl -fsS --retry 60 --retry-delay 2 --retry-all-errors --max-time 60 -o /dev/null "$URL" \
   2>/dev/null || die "$URL does not answer; see: fly logs --app $APP"
 
+WAKER_FAILURE=""
+update_waker || WAKER_FAILURE="
+Its crons may not wake it. Run the same deploy again."
+
 STATUS="$(curl -fsS --max-time 60 "${URL%/}/__marcel/auth/bootstrap-status")" \
-  || die "$URL answers, but could not say whether it has an administrator"
+  || die "$URL answers, but could not say whether it has an administrator$WAKER_FAILURE"
 status_is_true() { grep -q "\"$1\" *: *true" <<<"$STATUS"; }
 
 if ! status_is_true needsFirstAdmin; then
@@ -194,9 +235,10 @@ Password, shown only now and only for a new account: $PASSWORD"
       --data-binary @- "${URL%/}/__marcel/auth/bootstrap")" || true
   case "${ANSWER##* }" in
     2??) echo "Administrator: $ADMIN$PASSWORD_NOTE" ;;
-    4??) die "the app is running, but refused the administrator: ${ANSWER% *}" ;;
+    4??) die "the app is running, but refused the administrator: ${ANSWER% *}$WAKER_FAILURE" ;;
     *) die "the app is running, but it is unknown whether $ADMIN is its administrator.$PASSWORD_NOTE
-If you cannot sign in, run this: marcel deploy --admin $ADMIN" ;;
+If you cannot sign in, run this: marcel deploy --admin $ADMIN$WAKER_FAILURE" ;;
   esac
 fi
+[ -z "$WAKER_FAILURE" ] || die "the app is running, but the deploy is not complete.$WAKER_FAILURE"
 echo "Running at $URL"

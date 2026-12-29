@@ -901,6 +901,11 @@ object MarcelServer:
       List(
         SchemaContract.appSchema.serverLogicSuccess(_ =>
           MarcelLog.line(runtime.name, "query schema").as(schema)
+        ),
+        SupervisorControlContract.nextJob.serverLogicSuccess(_ =>
+          JobScheduling
+            .holdForNextJob(runtime.state.map(_.trackedJobs.pending))
+            .map(NextJobResponse(_))
         )
       )
     ) <+> AppServedContract.actorRoutes(

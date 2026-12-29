@@ -31,6 +31,22 @@ object NextWakeResponse:
       field("activeAttempts", Schema.schemaForInt, _.activeAttempts)
     )
 
+final case class NextJobResponse(secondsUntilNextJob: Option[Long]) derives MarcelCodec
+
+object NextJobResponse:
+  given Schema[NextJobResponse] =
+    product[NextJobResponse](
+      "marcel.NextJobResponse",
+      nullableField(
+        "secondsUntilNextJob",
+        Schema.schemaForLong.description(
+          "Whole seconds until the next job is due; 0 while one runs or is overdue; null when " +
+            "none is pending."
+        ),
+        _.secondsUntilNextJob
+      )
+    )
+
 enum PromotionStatus:
   case AwaitingPromotion, Promoted, Quiesced, QuiescedBeforePromotion
 
@@ -81,7 +97,7 @@ object PromotionFailedResponse:
       case _: PromotionFailure.OutcomeUnknown => PromotionFailureCode.OutcomeUnknown
       case _: PromotionFailure.WriterFailed => PromotionFailureCode.WriterFailed)
 
-// Supervisor endpoints; they need marcel:admin or the supervisor's token.
+// All but nextJob need marcel:admin or the supervisor's token.
 object SupervisorControlContract:
 
   private val adminEndpoint
@@ -96,6 +112,17 @@ object SupervisorControlContract:
       .out(jsonBody[NextWakeResponse])
       .name("nextWake")
       .description("When pending jobs next need the app awake, and how many attempts run now.")
+
+  val nextJob: PublicEndpoint[Unit, Unit, NextJobResponse, Any] =
+    endpoint.get
+      .in(stringToPath("__marcel") / "next-job")
+      .out(header("Cache-Control", "no-store"))
+      .out(jsonBody[NextJobResponse])
+      .name("nextJob")
+      .description(
+        "How long until the next job, for anyone. While a job runs or is almost due, the app " +
+          "holds the answer for up to 20 seconds."
+      )
 
   val resetJobDrainAfterWake =
     adminEndpoint.post
@@ -142,4 +169,11 @@ object SupervisorControlContract:
       )
 
   val endpoints: List[AnyEndpoint] =
-    List(nextWake, resetJobDrainAfterWake, resetPresenceAfterWake, promotionStatus, promote)
+    List(
+      nextWake,
+      nextJob,
+      resetJobDrainAfterWake,
+      resetPresenceAfterWake,
+      promotionStatus,
+      promote
+    )
