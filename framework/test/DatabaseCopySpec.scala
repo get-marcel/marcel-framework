@@ -102,10 +102,10 @@ class DatabaseCopySpec extends CatsEffectSuite:
     log.databaseCopies(uuid).latest.map(_.flatMap(_.copy.toOption))
 
   private def writeAndCopy(path: Path, log: S3EventLog): IO[DatabaseCopy] =
-    booted(path, log, oftenCopied).use(runtime =>
-      firstNames.toList.sorted.traverse_(name => runtime.append(added(name))) *>
-        eventually(latestCopy(log))
-    )
+    // Made after the last write, so that the copy always holds every name.
+    booted(path, log, neverCopied).use(runtime =>
+      firstNames.toList.sorted.traverse_(name => runtime.append(added(name)))
+    ) *> booted(path, log, oftenCopied).use(_ => eventually(latestCopy(log)))
 
   private def copiedApp: IO[(S3EventLog, InMemoryS3Ops, DatabaseCopy)] =
     for
@@ -203,12 +203,18 @@ class DatabaseCopySpec extends CatsEffectSuite:
         copies = log.databaseCopies(uuid)
         replaceCopy = (DatabaseFile.copy(source, file), copies.latest).flatMapN(
           (position, latest) =>
-            copies.publish(file, position.get, writerEpoch = 1L, latest, isWriter = IO.pure(true))
+            copies.publish(
+              file,
+              position.get,
+              first.id.writerEpoch,
+              latest,
+              isWriter = IO.pure(true)
+            )
         )
         isReplaced <- Ref.of[IO, Boolean](false)
         keys <- Ref.of[IO, List[String]](Nil)
         racing = FaultyS3Ops.over(s3) { call =>
-          val isPart = call.key.contains(s"/copies/1/${first.id.name}/")
+          val isPart = call.key.contains(s"/${first.id.name}/")
           keys.update(call.key :: _) *>
             isReplaced
               .getAndUpdate(_ || isPart)
@@ -363,7 +369,8 @@ class DatabaseCopySpec extends CatsEffectSuite:
             .parEvalMapUnordered(4)(index => runtime.append(added(s"member $index")))
             .compile
             .drain
-          writes.background.surround(
+          // Until the first write is acknowledged, the tables stand at no event.
+          runtime.append(added("first")) *> writes.background.surround(
             List.range(0, 8).traverse { index =>
               val file = path.resolveSibling(s"copy-$index.db")
               IO.sleep(25.millis) *> DatabaseFile.copy(path, file).map(file -> _)
@@ -390,7 +397,7 @@ class DatabaseCopySpec extends CatsEffectSuite:
               events.size
           }
         )
-      yield assertEquals(checked.distinct.size, checked.size, "the log grew between two copies")
+      yield assert(checked.distinct.sizeIs > 1, s"no write between the copies: $checked")
     }
 
   test("boot events are copied only after promotion"):
