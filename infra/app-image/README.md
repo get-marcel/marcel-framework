@@ -85,10 +85,14 @@ the whole log. Making one needs free disk space of twice the database file.
 - Run exactly one container per app. With a bucket, a second one waits, without
   answering HTTP, until the first releases its lease.
 - Deploy by stopping the old container before starting the new one. Blue-green
-  and canary deploys never become healthy.
+  and canary deploys never become healthy, except on Fly with a bucket.
 - With a bucket, a new container with a disk of its own can start first. It
   prepares the database while the old one serves and prints `standby: ready` when
   it is done. Stop the old one then, and the new one answers shortly after.
+- On Fly, a new Machine with a disk of its own takes the app over by itself once
+  it is ready, and requests keep being answered meanwhile. Stop the old Machine
+  after the new one answers, as `fly deploy --strategy bluegreen` does. Writes
+  wait until Fly routes to the new Machine, so check its health every 2 seconds.
 - The new disk may be empty or a copy of the old one's. Make the copy with a
   snapshot of the whole volume at one instant, which is safe while the app runs.
   `cp` or `rsync` on the files of a running app is not safe: they can copy a

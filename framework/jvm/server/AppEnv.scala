@@ -2,7 +2,8 @@ package marcel.server
 
 import cats.data.NonEmptySet
 import cats.effect.IO
-import com.comcast.ip4s.{Host, Port, host}
+import cats.syntax.all.*
+import com.comcast.ip4s.{Host, Port, host, ipv6}
 import io.circe.Json
 import io.circe.parser.decode
 import marcel.auth.{BrokerConfig, BrokerKeys, LoginMethod}
@@ -17,7 +18,7 @@ import marcel.effects.{
 import marcel.i18n.Locale
 import marcel.runtime.Promotion
 import marcel.runtime.publication.IndexRequirement
-import marcel.runtime.store.S3EventLogConfig
+import marcel.runtime.store.{MachineAddress, S3EventLogConfig}
 
 import java.net.URI
 import java.nio.file.{Path, Paths}
@@ -30,6 +31,7 @@ import scala.util.control.NonFatal
 final case class AppEnv(
     host: Host,
     port: Port,
+    machine: Option[MachineAddress],
     dbPath: Path,
     appName: String,
     webDir: fs2.io.file.Path,
@@ -59,6 +61,8 @@ object AppEnv:
   val EnvRequirePublishedIndex = "MARCEL_REQUIRE_PUBLISHED_INDEX"
   val EnvPromotion = "MARCEL_PROMOTION"
   val EnvAppId = "MARCEL_APP_ID"
+  val EnvFlyMachineId = "FLY_MACHINE_ID"
+  val EnvFlyPrivateIp = "FLY_PRIVATE_IP"
 
   val EnvLocale = "MARCEL_LOCALE"
 
@@ -67,8 +71,9 @@ object AppEnv:
 
   def parse(env: Map[String, String]): Either[String, AppEnv] =
     for
-      host <- parseHost(env)
       port <- parsePort(env)
+      machine = parseMachine(env, port)
+      host <- parseHost(env, machine)
       dbPath <- EnvParsing.required(env, EnvDbPath).map(Paths.get(_))
       appName <- EnvParsing.required(env, EnvAppName)
       webDir <- EnvParsing.required(env, EnvWebDir)
@@ -85,6 +90,7 @@ object AppEnv:
     yield AppEnv(
       host = host,
       port = port,
+      machine = machine,
       dbPath = dbPath,
       appName = appName,
       webDir = fs2.io.file.Path(webDir),
@@ -102,12 +108,21 @@ object AppEnv:
       auth = auth
     )
 
-  // Unset listens on every interface, which a container needs.
-  private def parseHost(env: Map[String, String]): Either[String, Host] =
+  // Unset listens on every interface, which a container needs. Fly's private
+  // network is IPv6, and `::` also takes IPv4.
+  private def parseHost(
+      env: Map[String, String],
+      machine: Option[MachineAddress]
+  ): Either[String, Host] =
     EnvParsing.trimmed(env, EnvHost) match
-      case None => Right(host"0.0.0.0")
+      case None => Right(if machine.isDefined then ipv6"::" else host"0.0.0.0")
       case Some(raw) =>
         Host.fromString(raw).toRight(s"$EnvHost is not a host or IP address: '$raw'")
+
+  // Fly sets both on every Machine.
+  private def parseMachine(env: Map[String, String], port: Port): Option[MachineAddress] =
+    (EnvParsing.trimmed(env, EnvFlyMachineId), EnvParsing.trimmed(env, EnvFlyPrivateIp))
+      .mapN((id, ip) => MachineAddress(id, s"http://[$ip]:$port"))
 
   private def parsePort(env: Map[String, String]): Either[String, Port] =
     EnvParsing

@@ -42,6 +42,7 @@ import cats.syntax.traverse.*
 import scala.concurrent.duration.*
 import com.comcast.ip4s.*
 import fs2.Stream
+import fs2.concurrent.Signal
 import fs2.io.net.SocketOption
 import io.circe.{Decoder, DecodingFailure, Encoder, Error as JsonError, Json}
 import io.circe.parser.decode
@@ -157,21 +158,28 @@ private final case class DrainImminentResponse(status: String, nextWakeAt: Insta
     derives MarcelCodec
 private final case class DrainQuiescedResponse(status: String) derives MarcelCodec
 
-private object WriteRefusal:
+private[marcel] object WriteRefusal:
+  private val Marker: Key[Unit] = Key.newKey[SyncIO, Unit].unsafeRunSync()
+
+  /** Whether the response refuses a write that this runtime did not apply. */
+  def isIn(response: Response[IO]): Boolean = response.attributes.contains(Marker)
+
   def unapply(error: Throwable): Option[Response[IO]] =
-    val refusal = error match
+    error match
       case Runtime.AwaitingPromotionException =>
-        Some(WriteRefusalCode.AwaitingPromotion -> "app is starting — retry shortly")
-      case Runtime.QuiescedException =>
-        Some(WriteRefusalCode.Reloading -> "app is reloading — retry shortly")
+        Some(refused(WriteRefusalCode.AwaitingPromotion, "app is starting — retry shortly"))
+      case Runtime.QuiescedException => Some(reloading)
       case Runtime.StopDrainingException =>
-        Some(WriteRefusalCode.Stopping -> "app is preparing to sleep — retry shortly")
+        Some(refused(WriteRefusalCode.Stopping, "app is preparing to sleep — retry shortly"))
       case _ => None
-    refusal.map((code, message) =>
-      Response[IO](Status.ServiceUnavailable).withEntity(
-        WriteRefusalResponse(code, message)
-      )
-    )
+
+  def reloading: Response[IO] =
+    refused(WriteRefusalCode.Reloading, "app is reloading — retry shortly")
+
+  private def refused(code: WriteRefusalCode, message: String): Response[IO] =
+    Response[IO](Status.ServiceUnavailable)
+      .withEntity(WriteRefusalResponse(code, message))
+      .withAttribute(Marker, ())
 
 object MarcelServer:
 
@@ -835,7 +843,8 @@ object MarcelServer:
       servedIndex: ServedIndex,
       publicSite: Option[PublicSite] = None,
       serverPages: Option[ServerPages] = None,
-      staticPages: StaticPages = StaticPages.none
+      staticPages: StaticPages = StaticPages.none,
+      isHandedOver: Signal[IO, Boolean] = Signal.constant(false)
   ): HttpRoutes[IO] =
     val dependencies = RouteDependencies(
       runtime,
@@ -855,7 +864,8 @@ object MarcelServer:
       publicSite,
       serverPages,
       staticPages,
-      WebhookGetHandshake(runtime)
+      WebhookGetHandshake(runtime),
+      isHandedOver
     )
     contractRoutes(dependencies) <+>
       staticPageRoutes(dependencies) <+>
@@ -890,7 +900,8 @@ object MarcelServer:
       publicSite: Option[PublicSite],
       serverPages: Option[ServerPages],
       staticPages: StaticPages,
-      handshakeWebhook: WebhookGetHandshake
+      handshakeWebhook: WebhookGetHandshake,
+      isHandedOver: Signal[IO, Boolean]
   ):
     val authorizedProjection =
       new AuthorizedProjection(readPolicy, appDefs, runtime.runLiveQuery, runtime.migrations)
@@ -1972,6 +1983,7 @@ object MarcelServer:
                 .merge(keepAlive)
                 .merge(Stream.fromQueueUnterminated(outCtl))
                 .interruptWhen(interrupt.get.attempt)
+                .interruptWhen(isHandedOver)
                 .concurrently(watchdog)
                 .onFinalize(onClose)
             receive =
@@ -3038,6 +3050,18 @@ object MarcelServer:
           case Some(views) => ServerPages.of(opts.name, views, anonymousReads).map(Some(_))
           case None => ServerPages.packaged(opts.name, anonymousReads)
         }
+      handoff <- opts.machine.traverse(_ =>
+        WriterHandoff.create(
+          opts.name,
+          WriterHandoff.Writer(
+            runtime.quiesce,
+            runtime.unquiesce,
+            runtime.isLeaseFree,
+            OtherMachine(_, opts.authConfig.secret).isWriter
+          ),
+          opts.authConfig.secret
+        )
+      )
       server <- httpServer(host, port)
         .withHttpWebSocketApp(ws =>
           HttpRequestLogging(
@@ -3045,47 +3069,50 @@ object MarcelServer:
             message => MarcelLog.line(None, message)
           )(
             // Reject cross-origin writes before parsing credentials.
-            secureApp(
-              security = httpSecurity,
-              inner = OriginGuard(httpSecurity.allowedOrigins, runtime.name)(
-                AuthMiddleware(opts.authConfig, runtime.currentDb)(
-                  marcel.auth.AuthRoutes.routes(
-                    runtime,
-                    opts.authConfig,
-                    webDir,
-                    opts.readPolicy,
-                    opts.authContextEncoder,
-                    opts.scopeRegistry,
-                    opts.hasAuthenticatedCommands,
-                    opts.firstAdminScopes,
-                    failureBudget,
-                    httpSecurity.trustedProxyHops,
-                    passwordResets,
-                    invitationAcceptance,
-                    signedInAccess,
-                    managedPeople,
-                    i18nCatalogs,
-                    staticPages.signedInPath
-                  ) <+>
-                    routes(
+            handoff.fold(identity[HttpApp[IO]])(_.apply)(
+              secureApp(
+                security = httpSecurity,
+                inner = OriginGuard(httpSecurity.allowedOrigins, runtime.name)(
+                  AuthMiddleware(opts.authConfig, runtime.currentDb)(
+                    marcel.auth.AuthRoutes.routes(
                       runtime,
-                      schema,
+                      opts.authConfig,
+                      webDir,
                       opts.readPolicy,
                       opts.authContextEncoder,
-                      visibilityDefs,
-                      opts.access,
                       opts.scopeRegistry,
-                      opts.adminJobsEnabled,
-                      webDir,
-                      ws,
-                      opts.presenceTimeout,
-                      Some(presenceChannel),
+                      opts.hasAuthenticatedCommands,
+                      opts.firstAdminScopes,
+                      failureBudget,
+                      httpSecurity.trustedProxyHops,
+                      passwordResets,
+                      invitationAcceptance,
+                      signedInAccess,
+                      managedPeople,
                       i18nCatalogs,
-                      servedIndex,
-                      publicSite,
-                      serverPages,
-                      staticPages
-                    )
+                      staticPages.signedInPath
+                    ) <+>
+                      routes(
+                        runtime,
+                        schema,
+                        opts.readPolicy,
+                        opts.authContextEncoder,
+                        visibilityDefs,
+                        opts.access,
+                        opts.scopeRegistry,
+                        opts.adminJobsEnabled,
+                        webDir,
+                        ws,
+                        opts.presenceTimeout,
+                        Some(presenceChannel),
+                        i18nCatalogs,
+                        servedIndex,
+                        publicSite,
+                        serverPages,
+                        staticPages,
+                        handoff.fold(Signal.constant[IO, Boolean](false))(_.isHandedOver)
+                      )
+                  )
                 )
               )
             )

@@ -10,7 +10,8 @@ import scala.concurrent.duration.*
 /** Uses the wait for another process that still writes the app: once no other process has the
   * locked database open, brings its file, or a new one, to the end of the canonical log and keeps
   * it there. `prepareFile` leaves that file ready to follow the log from the returned anchor, and
-  * `replay` brings the tables of a store to the end of its own log.
+  * `replay` brings the tables of a store to the end of its own log. `askForLease` asks the holder,
+  * if it can be asked, to give the lease up.
   */
 private[marcel] final class StandbyDatabase(
     appName: Option[String],
@@ -18,9 +19,11 @@ private[marcel] final class StandbyDatabase(
     lock: DatabaseLock,
     s3log: S3EventLog,
     prepareFile: IO[Option[LogAnchor]],
-    replay: EventStore => IO[ReplayedLog]
+    replay: EventStore => IO[ReplayedLog],
+    askForLease: IO[Unit]
 ):
   private val LookEvery = 250.millis
+  private val AskEvery = 2.seconds
   private val LooksPerCatchUp = 8
   private val MaxLooksBetweenTries = 128
   private val MaxCatchUpRounds = 5
@@ -55,9 +58,18 @@ private[marcel] final class StandbyDatabase(
           line(s"standby: ready at seq $seq in ${(now - startedAt).toMillis}ms")
         )
         isDoneWhileHeld(catchUp(store, preparedSeq))
-          .ifM(logReady *> followUntilFree(store, preparedSeq), IO.unit)
+          .ifM(
+            logReady *> askUntilCanceled.background.surround(followUntilFree(store, preparedSeq)),
+            IO.unit
+          )
       }
     yield ()
+
+  private def askUntilCanceled: IO[Nothing] =
+    val ask = askForLease.handleErrorWith(error =>
+      line(s"standby: could not ask the other machine for the app: $error")
+    )
+    (ask *> IO.sleep(AskEvery)).foreverM
 
   private def followUntilFree(store: EventStore, preparedSeq: Ref[IO, Long]): IO[Unit] =
     val catchUpIfBehind = (preparedSeq.get, s3log.lastSeq(appId)).flatMapN((seq, last) =>

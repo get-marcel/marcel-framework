@@ -2,7 +2,7 @@ package marcel.test
 
 import marcel.runtime.Promotion
 import marcel.runtime.publication.IndexRequirement
-import marcel.runtime.store.S3EventLogConfig
+import marcel.runtime.store.{MachineAddress, S3EventLogConfig}
 import marcel.server.{
   AppEnv,
   AppPublicUrl,
@@ -52,12 +52,25 @@ class AppEnvSpec extends FunSuite:
     assertEquals(appEnv.publicUrl.root.toString, "https://my-app.getmarcel.app/")
     assertEquals(appEnv.indexRequirement, IndexRequirement.PublishedOrSource)
 
+  private val onFly = List("FLY_MACHINE_ID" -> "148e21f", "FLY_PRIVATE_IP" -> "fdaa:0:1::3")
+
+  test("an app on Fly knows the address of its machine"):
+    def machine(env: (String, String)*): Either[String, Option[MachineAddress]] =
+      AppEnv.parse(serveEnv ++ env).map(_.machine)
+    assertEquals(machine(), Right(None))
+    assertEquals(
+      machine(onFly*),
+      Right(Some(MachineAddress("148e21f", "http://[fdaa:0:1::3]:9001")))
+    )
+
   test("the server listens everywhere unless MARCEL_HOST narrows it"):
     def host(env: (String, String)*): Either[String, String] =
       AppEnv.parse(serveEnv ++ env).map(_.host.toString)
     assertEquals(host(), Right("0.0.0.0"))
     assertEquals(host("MARCEL_HOST" -> " "), Right("0.0.0.0"))
     assertEquals(host("MARCEL_HOST" -> "127.0.0.1"), Right("127.0.0.1"))
+    assertEquals(host(onFly*), Right("::"))
+    assertEquals(host(("MARCEL_HOST" -> "0.0.0.0") :: onFly*), Right("0.0.0.0"))
     assertEquals(
       host("MARCEL_HOST" -> "not a host"),
       Left("MARCEL_HOST is not a host or IP address: 'not a host'")

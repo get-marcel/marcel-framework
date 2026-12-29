@@ -138,15 +138,36 @@ trait S3Ops:
     */
   def until(deadline: RetryDeadline): S3Ops
 
-final case class LeaseBody(epoch: Long, holder: String, expEpochMs: Long) derives Codec.AsObject:
+/** `machine` is the holder's, if others can reach it, and `previousMachine` had the lease before.
+  */
+final case class LeaseBody(
+    epoch: Long,
+    holder: String,
+    expEpochMs: Long,
+    machine: Option[MachineAddress] = None,
+    previousMachine: Option[String] = None
+) derives Codec.AsObject:
   def isHeldAt(nowMs: Long): Boolean = nowMs <= expEpochMs
 
-final case class Lease(epoch: Long, holder: String, expEpochMs: Long, etag: String):
+final case class Lease(
+    epoch: Long,
+    holder: String,
+    expEpochMs: Long,
+    etag: String,
+    machine: Option[MachineAddress] = None,
+    previousMachine: Option[String] = None
+):
+  def body: LeaseBody = LeaseBody(epoch, holder, expEpochMs, machine, previousMachine)
+
   def isSameTenure(other: Lease): Boolean = holder == other.holder && epoch == other.epoch
 
 final case class HeadBody(epoch: Long, lastSeq: Long) derives Codec.AsObject
 
 final case class Head(epoch: Long, lastSeq: Long, etag: String)
+
+object Lease:
+  def of(body: LeaseBody, etag: String): Lease =
+    Lease(body.epoch, body.holder, body.expEpochMs, etag, body.machine, body.previousMachine)
 
 enum SegmentWrite:
   case Stored
@@ -437,38 +458,49 @@ final class S3EventLog private (
       uuid: String,
       holder: String,
       nowMs: Long,
-      ttlMs: Long
+      ttlMs: Long,
+      machine: Option[MachineAddress] = None
   ): IO[Either[S3Failure, AcquireOutcome]] =
     val key = leaseKey(uuid)
-    def outcome(written: Either[S3Failure, String], lease: String => Lease) =
+    def outcome(written: Either[S3Failure, String], body: LeaseBody) =
       written match
-        case Right(etag) => Right(AcquireOutcome.Acquired(lease(etag)))
+        case Right(etag) => Right(AcquireOutcome.Acquired(Lease.of(body, etag)))
         case Left(failure) if failure.isConditionLost => Right(AcquireOutcome.Contended)
         case Left(failure) => Left(failure)
     calls.control.get(key).flatMap {
       case Left(failure) => IO.pure(Left(failure))
       case Right(None) =>
-        val body = LeaseBody(epoch = 1L, holder = holder, expEpochMs = nowMs + ttlMs)
+        val body = LeaseBody(epoch = 1L, holder, expEpochMs = nowMs + ttlMs, machine)
         calls.control
           .put(key, jsonBytes(body), Precondition.IfAbsent)
-          .map(outcome(_, etag => Lease(body.epoch, holder, body.expEpochMs, etag)))
+          .map(outcome(_, body))
       case Right(Some((bytes, etag))) =>
         decodeJson[LeaseBody](bytes).flatMap { prev =>
           if prev.isHeldAt(nowMs) then IO.pure(Right(AcquireOutcome.Held(prev.expEpochMs)))
           else
-            val next = LeaseBody(prev.epoch + 1, holder, nowMs + ttlMs)
+            val previousMachine = prev.machine
+              .map(_.flyMachineId)
+              .filterNot(id => machine.exists(_.flyMachineId == id))
+              .orElse(prev.previousMachine)
+            val next =
+              LeaseBody(prev.epoch + 1, holder, nowMs + ttlMs, machine, previousMachine)
             calls.control
               .put(key, jsonBytes(next), Precondition.IfMatch(etag))
-              .map(outcome(_, newEtag => Lease(next.epoch, holder, next.expEpochMs, newEtag)))
+              .map(outcome(_, next))
         }
     }
 
   private[marcel] def isLeaseHeld(uuid: String, nowMs: Long): IO[Boolean] =
+    liveLease(uuid, nowMs).map(_.isDefined)
+
+  /** The app's lease, while a process holds it. */
+  private[marcel] def liveLease(uuid: String, nowMs: Long): IO[Option[LeaseBody]] =
     val key = leaseKey(uuid)
     calls.control
       .get(key)
       .flatMap(orRaise("GET", key))
-      .flatMap(_.existsM((bytes, _) => decodeJson[LeaseBody](bytes).map(_.isHeldAt(nowMs))))
+      .flatMap(_.traverse((bytes, _) => decodeJson[LeaseBody](bytes)))
+      .map(_.filter(_.isHeldAt(nowMs)))
 
   /** The seq of the last event in the canonical log, 0 for an app without one. */
   private[marcel] def lastSeq(uuid: String): IO[Long] =
@@ -481,7 +513,7 @@ final class S3EventLog private (
       nowMs: Long,
       ttlMs: Long
   ): IO[LeaseWrite] =
-    val body = LeaseBody(lease.epoch, lease.holder, nowMs + ttlMs)
+    val body = lease.body.copy(expEpochMs = nowMs + ttlMs)
     calls.shipPath.put(leaseKey(uuid), jsonBytes(body), Precondition.IfMatch(lease.etag)).flatMap {
       case Right(newEtag) =>
         IO.pure(LeaseWrite.Written(lease.copy(expEpochMs = body.expEpochMs, etag = newEtag)))
@@ -491,7 +523,7 @@ final class S3EventLog private (
           case Right(None) => IO.pure(LeaseWrite.Lost(failure, None))
           case Right(Some((bytes, etag))) =>
             decodeJson[LeaseBody](bytes).map { stored =>
-              val storedLease = Lease(stored.epoch, stored.holder, stored.expEpochMs, etag)
+              val storedLease = Lease.of(stored, etag)
               if storedLease.isSameTenure(lease) then LeaseWrite.StillHeld(storedLease, failure)
               else LeaseWrite.Lost(failure, Some(storedLease))
             }
@@ -500,7 +532,7 @@ final class S3EventLog private (
 
   // Expire only our ETag so shutdown cannot disturb a newer lease holder.
   def releaseLease(uuid: String, lease: Lease): IO[Unit] =
-    val expired = LeaseBody(lease.epoch, lease.holder, expEpochMs = 0L)
+    val expired = lease.body.copy(expEpochMs = 0L)
     calls.control
       .put(leaseKey(uuid), jsonBytes(expired), Precondition.IfMatch(lease.etag))
       .attempt

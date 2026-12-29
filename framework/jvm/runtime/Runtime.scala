@@ -53,6 +53,7 @@ import marcel.runtime.store.{
   LeaseWrite,
   LogAnchor,
   LoggedEvents,
+  MachineAddress,
   RetryDeadline,
   RuntimeWritePoison,
   S3EventLog,
@@ -353,6 +354,9 @@ trait Runtime[F[_], AuthContext, CPorts, EPorts]:
     */
   def unquiesce: F[Boolean]
 
+  /** Whether no process holds the app's S3 lease. Always `false` without S3. */
+  private[marcel] def isLeaseFree: F[Boolean]
+
   /** Make this runtime the app's writer: write its boot state to the canonical log, admit writes,
     * reconcile app access, and start jobs, crons and effect delivery. Writes stay refused until it
     * succeeds and after every [[PromotionFailure]]. Repeating it after success writes nothing. Boot
@@ -600,7 +604,8 @@ object Runtime:
       // This runtime's lease identity + the TTL/renew knobs it acquired under, kept so `unquiesce`
       // can re-acquire as the same holder with the same timings.
       holder: String,
-      cfg: S3EventLogConfig
+      cfg: S3EventLogConfig,
+      machine: Option[MachineAddress]
   )
 
   private def s3HolderId(appId: String): String =
@@ -614,10 +619,11 @@ object Runtime:
       s3log: S3EventLog,
       appId: String,
       holder: String,
-      cfg: S3EventLogConfig
+      cfg: S3EventLogConfig,
+      machine: Option[MachineAddress]
   ): IO[Lease] =
     IO.realTime.map(_.toMillis).flatMap { now =>
-      acquireLeaseOrRaise(s3log, appId, holder, now, cfg).flatMap {
+      acquireLeaseOrRaise(s3log, appId, holder, now, cfg, machine).flatMap {
         case AcquireOutcome.Acquired(l) => IO.pure(l)
         case AcquireOutcome.Held(untilMs) =>
           MarcelLog.line(
@@ -626,9 +632,9 @@ object Runtime:
           ) *> IO.realTime
             .map(_.toMillis)
             .flatMap(t => IO.sleep((math.max(untilMs - t, 0L) + 50L).millis)) >>
-            acquireLeaseLoop(appName, s3log, appId, holder, cfg)
+            acquireLeaseLoop(appName, s3log, appId, holder, cfg, machine)
         case AcquireOutcome.Contended =>
-          IO.sleep(50.millis) >> acquireLeaseLoop(appName, s3log, appId, holder, cfg)
+          IO.sleep(50.millis) >> acquireLeaseLoop(appName, s3log, appId, holder, cfg, machine)
       }
     }
 
@@ -637,10 +643,11 @@ object Runtime:
       appId: String,
       holder: String,
       nowMs: Long,
-      cfg: S3EventLogConfig
+      cfg: S3EventLogConfig,
+      machine: Option[MachineAddress]
   ): IO[AcquireOutcome] =
     s3log
-      .acquireLease(appId, holder, nowMs, cfg.ttlMs)
+      .acquireLease(appId, holder, nowMs, cfg.ttlMs, machine)
       .flatMap(S3Failure.orRaise(s"acquiring the S3 lease of $appId"))
 
   // A killed replacement holds its lease until the TTL.
@@ -649,6 +656,7 @@ object Runtime:
       appId: String,
       holder: String,
       cfg: S3EventLogConfig,
+      machine: Option[MachineAddress],
       deadline: FiniteDuration
   ): IO[Option[Lease]] =
     IO.monotonic.flatMap { t0 =>
@@ -657,7 +665,7 @@ object Runtime:
         remaining.flatMap(rem => IO.sleep(wanted.min(rem)))
       def go: IO[Option[Lease]] =
         IO.realTime.map(_.toMillis).flatMap { now =>
-          acquireLeaseOrRaise(s3log, appId, holder, now, cfg).flatMap {
+          acquireLeaseOrRaise(s3log, appId, holder, now, cfg, machine).flatMap {
             case AcquireOutcome.Acquired(l) => IO.pure(Some(l))
             case AcquireOutcome.Held(untilMs) =>
               remaining.flatMap { rem =>
@@ -722,8 +730,25 @@ object Runtime:
   private final case class CanonicalLog(
       s3log: S3EventLog,
       appId: String,
-      cfg: S3EventLogConfig
+      cfg: S3EventLogConfig,
+      machine: Option[MachineAddress]
   )
+
+  private def askForLease(
+      appName: Option[String],
+      log: CanonicalLog,
+      secret: Array[Byte]
+  ): IO[Unit] =
+    log.machine.traverse_ { next =>
+      IO.realTime
+        .flatMap(now => log.s3log.liveLease(log.appId, now.toMillis))
+        .flatMap(_.flatMap(OtherMachine.toAsk(_, next)).traverse_ { holder =>
+          MarcelLog.line(
+            appName,
+            s"standby: asking machine ${holder.flyMachineId} to hand the app over"
+          ) *> OtherMachine(holder, secret).handOverTo(next)
+        })
+    }
 
   private def canonicalLogOf(opts: RuntimeOptions[?, ?, ?]): IO[Option[CanonicalLog]] =
     opts.s3EventLog.traverse(s3log =>
@@ -732,7 +757,9 @@ object Runtime:
           "MARCEL_S3_EVENT_LOG_BUCKET is set but no MARCEL_APP_ID — the per-app S3 event " +
             "log cannot be namespaced without an app id"
         )
-      ).map(CanonicalLog(s3log, _, opts.s3LeaseConfig.getOrElse(S3EventLogConfig())))
+      ).map(
+        CanonicalLog(s3log, _, opts.s3LeaseConfig.getOrElse(S3EventLogConfig()), opts.machine)
+      )
     )
 
   private def acquireS3Lease(
@@ -744,11 +771,11 @@ object Runtime:
   ): Resource[IO, Option[S3LeaseState]] =
     canonicalLog match
       case None => Resource.pure(None)
-      case Some(CanonicalLog(s3log, appId, cfg)) =>
+      case Some(CanonicalLog(s3log, appId, cfg, machine)) =>
         val holder = s3HolderId(appId)
         for
           // Renewal or reacquisition can rotate the lease ETag.
-          lease <- Resource.make(acquireLeaseLoop(appName, s3log, appId, holder, cfg))(l =>
+          lease <- Resource.make(acquireLeaseLoop(appName, s3log, appId, holder, cfg, machine))(l =>
             currentLease.get.flatMap(cur => s3log.releaseLease(appId, cur.getOrElse(l)))
           )
           head0 <- Resource.eval(
@@ -788,7 +815,8 @@ object Runtime:
               s3log
             ),
             holder,
-            cfg
+            cfg,
+            machine
           )
         )
 
@@ -1661,7 +1689,8 @@ object Runtime:
               lock,
               log.s3log,
               copies.prepareFile,
-              replayInto
+              replayInto,
+              askForLease(opts.name, log, opts.authConfig.secret)
             ).prepareWhileLeaseHeld
           )
           .map(_ -> copies)
@@ -2250,6 +2279,13 @@ object Runtime:
           }.guarantee(isQuiesceDraining.set(false))
         }
 
+      def isLeaseFree: IO[Boolean] =
+        s3State.existsM(state =>
+          IO.realTime
+            .flatMap(now => state.s3log.isLeaseHeld(state.appId, now.toMillis))
+            .map(!_)
+        )
+
       // Set Writer last, so no write ships before `head` holds the new epoch.
       // Refuse when HEAD passed our last seq: resuming would fork the log.
       // Re-check the deadline before mutating: a late unquiesce must not resume.
@@ -2279,7 +2315,14 @@ object Runtime:
                     pastDeadline = IO.monotonic.map(t => t - t0 > bound)
                     // The last HEAD this runtime shipped/claimed — the divergence baseline.
                     prevHead <- st.head.get
-                    leaseOpt <- acquireLeaseBounded(st.s3log, st.appId, st.holder, st.cfg, bound)
+                    leaseOpt <- acquireLeaseBounded(
+                      st.s3log,
+                      st.appId,
+                      st.holder,
+                      st.cfg,
+                      st.machine,
+                      bound
+                    )
                     out <- leaseOpt match
                       case None =>
                         log(

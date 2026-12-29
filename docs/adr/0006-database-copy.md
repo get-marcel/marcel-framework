@@ -60,6 +60,29 @@ to release its lease, should do so after the boot log says `standby: ready`. A
 machine whose preparation failed logs `standby: another process holds the lease;
 waiting without preparing` instead, and `ready` never comes.
 
+**On Fly, the prepared machine asks for the app itself.** The lease names the
+address of the machine that holds it, on the app's private network. A machine
+that is ready asks the holder to hand the app over, in a call signed with the
+app's auth secret. The holder stops writing and gives its lease up, but goes on
+answering reads. It holds each new write until the other machine serves the app,
+and then answers every request with `fly-replay`, so the Fly proxy sends it to
+the other machine. Open screens are disconnected and connect again there. Nobody
+gets a refusal, except for a request body over 1 MB that arrives after the old
+machine stopped writing, which the proxy cannot send again.
+
+A replayed request reached the new machine only after its Fly health check had
+passed. On December 29, 2026, with `shared-cpu-1x` machines of 1 GB, a small app
+and `fly deploy --strategy bluegreen`, three releases answered every write and
+read sent during them, 6,286 in all, with no error. The slowest write took 22.8 s
+with a check every 15 seconds, and 7.3 and 9.3 s with one every 2 seconds.
+
+If the other machine dies before it serves, its lease expires within 30 seconds.
+The holder then takes the lease back and runs the writes that wait. A machine that
+gave the app away never asks for it back, or two machines would exchange it
+forever. That includes one that died before it served and then restarted: it waits
+until the lease is free. Outside Fly no machine has an address, and whoever runs
+the release stops the old process.
+
 **The disk can be a copy of the old machine's.** The copy must be a snapshot of
 the whole volume at one instant. `cp` or `rsync` on the files of a running app is
 not safe: the main file and its `-wal` can come from different moments, and boot

@@ -100,6 +100,7 @@ object AppRunner extends IOApp:
         appId = appEnv.appId,
         s3EventLog = appEnv.s3EventLog.map(S3EventLog.from(_)),
         s3LeaseConfig = appEnv.s3EventLog.map(_.lease),
+        machine = appEnv.machine,
         frameworkEffects = FrameworkEffects.production(
           FrameworkEffectPorts(
             PlatformEmailSender.of(
