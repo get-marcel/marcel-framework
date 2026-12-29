@@ -109,9 +109,16 @@ brings any other step rebuilds the tables from the log:
 - `transformField` and `custom` run the app's code, which can depend on which
   fields one event has.
 
-A row shows only what it has a column for, so three more cases read the log: an
-event names a field that is new to the entity, a row's column restates what the
-log wrote, or a field without a value gains a default.
+A row shows only what it has a column for, so more cases read the log:
+
+- The log can have a value for a field that is new to the entity: an event names
+  the field, an applied `addField` or `renameField` does, or the entity has an
+  applied `custom` step.
+- A row's column restates what the log wrote.
+- A row has no value in a field that gains a default or is required. NULL stands
+  for a null and for an absent field, and a decoder can read those differently:
+  a `Double` reads null as `NaN`, and refuses a record without the field.
+- A row does not decode any more, so the record must be as the log has it.
 
 An old `transformField` or `custom` keeps costing. The stored rows went through
 its function, so they stay only while the code that its migration reaches is the
@@ -129,8 +136,10 @@ rebuild, but change what old migrations of existing apps give.
 
 Measured with 1,042,000 events, 256 MB of heap and the copy in a local folder:
 3.6 s for a release that touches no entity, 12.4 s when the 714,000 rows of an
-entity with an invariant are computed again, 20.1 s when that entity gains a
-field, and 28.9 s for a rebuild.
+entity with an invariant are computed again, and 28.9 s for a rebuild. On
+December 29, 2026, with 1,000,000 events and the same heap, a release that adds a
+field to three entities, one of them with 670,600 rows, took 17.1 s. It took
+24.7 s when a new field copied the table.
 
 **A local file is used the same way.** When the disk survived, boot checks the
 anchor of the file it has, and downloads nothing but the events after it. When

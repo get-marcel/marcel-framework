@@ -28,6 +28,8 @@ object MarcelCodec:
     */
   final class Impl[A](underlying: Codec.AsObject[A]) extends MarcelCodec[A]:
     def apply(c: HCursor): Decoder.Result[A] = underlying(c)
+    override def decodeAccumulating(c: HCursor): Decoder.AccumulatingResult[A] =
+      underlying.decodeAccumulating(c)
     def encodeObject(a: A): JsonObject = underlying.encodeObject(a)
 
   /** Derives a circe object codec that encodes `Instant` as epoch milliseconds. */

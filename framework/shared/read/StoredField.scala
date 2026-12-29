@@ -9,39 +9,36 @@ import scala.util.Try
 /** What the column of a field holds: `scalar`, which reads back as JSON equal to `json`. */
 private[marcel] final case class StoredField(json: Json, scalar: StoredScalar)
 
+/** A decoded record, with what the columns of its table hold for its present fields. */
+private[marcel] final case class DecodedRecord[A](value: A, fields: Map[String, StoredField])
+
 private[marcel] object StoredField:
-  /** The present fields of `instance` as the columns of its table hold them: in the encoded form of
-    * the decoded value, but a `FieldDef.Json` field as it was written. A Left when `instance` does
-    * not decode, or when a column cannot hold what its field encodes to.
+  /** A field is held in the encoded form of its decoded value, but a `FieldDef.Json` field as it
+    * was written. A Left when `instance` does not decode, when its codec throws or leaves out a
+    * value, or when a column cannot hold what a field encodes to.
     */
+  def decode[A](
+      definition: EntityDef[A],
+      instance: EntityInstance
+  ): Either[QueryDecodeFailure, DecodedRecord[A]] =
+    Try(
+      decodeInstance(instance)(using definition.decoder)
+        .map(value => value -> definition.encoder(value))
+    ).toEither.left
+      .map(error => failure(error.toString))
+      .flatten
+      .flatMap((value, encoded) =>
+        encoded.asObject
+          .toRight(failure("the record encodes to no JSON object"))
+          .flatMap(fromEncoded(definition, instance, _))
+          .map(DecodedRecord(value, _))
+      )
+
   def allOf(
       definition: EntityDef[?],
       instance: EntityInstance
   ): Either[QueryDecodeFailure, Map[String, StoredField]] =
-    encodedInstance(definition, instance).flatMap(of(definition, instance, _))
-
-  /** The same for an `instance` that decodes to a value which encodes to `encoded`. */
-  def of(
-      definition: EntityDef[?],
-      instance: EntityInstance,
-      encoded: Json
-  ): Either[QueryDecodeFailure, Map[String, StoredField]] =
-    encoded.asObject
-      .toRight(QueryDecodeFailure(DecodingFailure("the record encodes to no JSON object", Nil)))
-      .flatMap(fields => fromEncoded(definition, instance, fields))
-
-  /** The decoded `instance`, or why columns cannot hold it. */
-  def held[A](
-      definition: EntityDef[A],
-      instance: EntityInstance
-  ): Either[QueryDecodeFailure, A] =
-    for
-      value <- decodeInstance(instance)(using definition.decoder)
-      encoded <- Try(definition.encoder(value)).toEither.left.map(error =>
-        QueryDecodeFailure(DecodingFailure(error.toString, Nil))
-      )
-      _ <- of(definition, instance, encoded)
-    yield value
+    decode(definition, instance).map(_.fields)
 
   private def fromEncoded(
       definition: EntityDef[?],
@@ -50,18 +47,22 @@ private[marcel] object StoredField:
   ): Either[QueryDecodeFailure, Map[String, StoredField]] =
     val stored = Map.newBuilder[String, StoredField]
     val fields = definition.fields.iterator
-    var failure = Option.empty[QueryDecodeFailure]
+    var refusal = Option.empty[QueryDecodeFailure]
     // Runs for every row of a boot, where a traverse costs as much as the codec.
-    while failure.isEmpty && fields.hasNext do
+    while refusal.isEmpty && fields.hasNext do
       val (name, field) = fields.next()
       val form = ColumnForm.of(field)
-      valueOf(name, field, instance, encoded).foreach(value =>
-        form.write(value) match
-          case Some(scalar) => stored += name -> StoredField(jsonOf(form, value, scalar), scalar)
-          case None => failure = Some(unheld(name, form))
-      )
-    failure.toLeft(stored.result())
+      valueOf(name, field, instance, encoded) match
+        case Some(value) if !value.isNull =>
+          form.write(value) match
+            case Some(scalar) => stored += name -> StoredField(jsonOf(form, value, scalar), scalar)
+            case None => refusal = Some(unheld(name, form))
+        case None if presentIn(instance, name).isDefined =>
+          refusal = Some(failure(s"field $name has a value that its codec leaves out"))
+        case _ => ()
+    refusal.toLeft(stored.result())
 
+  // None when the encoded record lacks the field.
   private def valueOf(
       name: String,
       field: FieldDef,
@@ -71,7 +72,7 @@ private[marcel] object StoredField:
     val written = field match
       case FieldDef.Json(_) => presentIn(instance, name)
       case _ => None
-    written.orElse(encoded(name).filterNot(_.isNull))
+    written.orElse(encoded(name))
 
   // Reading a document again would only parse the text that was just written.
   private def jsonOf(form: ColumnForm, value: Json, scalar: StoredScalar): Json =
@@ -81,6 +82,7 @@ private[marcel] object StoredField:
     fields.get(name).filterNot(_.isNull)
 
   private def unheld(field: String, form: ColumnForm): QueryDecodeFailure =
-    QueryDecodeFailure(
-      DecodingFailure(s"field $field encodes to a value that a column of $form cannot hold", Nil)
-    )
+    failure(s"field $field encodes to a value that a column of $form cannot hold")
+
+  private def failure(message: String): QueryDecodeFailure =
+    QueryDecodeFailure(DecodingFailure(message, Nil))

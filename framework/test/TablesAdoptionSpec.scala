@@ -501,6 +501,36 @@ class TablesAdoptionSpec extends CatsEffectSuite:
       )
     )
 
+  test("a row without a value for a field that is now required is read again from the log"):
+    val optional = Release(List(MarcelEntity.of[Optional.Note]))
+    val required = Release(List(MarcelEntity.of[Required.Note]), build = "second")
+    val whole = created("n1", note, "size" -> 1.5.asJson, "body" -> "one".asJson)
+    val incomplete = List(
+      created("n2", note, "body" -> "two".asJson),
+      created("n2", note, "body" -> "two".asJson, "size" -> Json.Null),
+      created("n2", note, "size" -> 2.5.asJson)
+    )
+    startAfter(optional, required, List(whole))
+      .map(assertEquals(_, Start.AtAdoptedTables(EventId("n1"), List(note)))) *>
+      incomplete
+        .traverse(event => startAfter(optional, required, List(whole, event)))
+        .map(assertEquals(_, List.fill(3)(rebuilt(Obstacle.IncompleteRows(note)))))
+
+  test("a row that no longer decodes is read again from the log, and one that never did is not"):
+    val size = FieldDef.Num(required = false, NumberKind.Decimal)
+    val colored = raw("title" -> text, "color" -> text)
+    val typed = EntityDef[Before.Note](note, colored.fields)
+    val sized = EntityDef[Before.Note](
+      note,
+      before.fields.updated("size", size),
+      frameworkFields = before.frameworkFields
+    )
+    val uncolored = List(created("n5", note, "title" -> "one".asJson))
+    List(
+      startAfter(Release(List(colored)), Release(List(typed), build = "second"), uncolored),
+      startAfter(first, Release(List(sized), build = "second"), uncolored)
+    ).sequence.map(assertEquals(_, List(rebuilt(Obstacle.IncompleteRows(note)), adopted(note))))
+
   test("an adopted row is always the one that a replay gives"):
     val random = scala.util.Random(752L)
     val fields = Vector("a", "b", "c", "d")
@@ -708,6 +738,24 @@ object TablesAdoptionSpec:
         title: String,
         stars: Int,
         pinned: Option[Boolean]
+    ) extends Entity[Note] derives MarcelCodec, MarcelEntity
+
+  object Optional:
+    final case class Note(
+        id: RefTo[Note],
+        createdAt: Instant,
+        updatedAt: Instant,
+        size: Option[Double],
+        body: Option[Json]
+    ) extends Entity[Note] derives MarcelCodec, MarcelEntity
+
+  object Required:
+    final case class Note(
+        id: RefTo[Note],
+        createdAt: Instant,
+        updatedAt: Instant,
+        size: Double,
+        body: Json
     ) extends Entity[Note] derives MarcelCodec, MarcelEntity
 
   object Renamed:

@@ -7,6 +7,7 @@ import io.circe.syntax.*
 import io.circe.Json
 import marcel.async.*
 import marcel.core.*
+import marcel.effects.{EffectDeliveryMode, TrackedEffect}
 import marcel.entity.*
 import marcel.jobs.*
 import marcel.write.*
@@ -83,6 +84,49 @@ class TrackedJobEventsSpec extends FunSuite:
     val job =
       decodeJob(Projection.applyEvent(Map.empty, retry, defs), RefTo[TrackedJob]("job-retry"))
     assertEquals(job.idempotencyKey, "job-abc")
+
+  test("a job or effect row has its timestamps under the names that `db.all` sorts by"):
+    val effectId = RefTo[TrackedEffect]("effect-1")
+    val later = env.copy(id = EventId("ev-2"), t = Instant.ofEpochMilli(200L))
+    val requested = List(
+      Event.JobRequested(
+        env,
+        jobId,
+        jobType = "report",
+        payload = Json.obj(),
+        context = Nil,
+        runAt = env.t,
+        groupKey = "",
+        priority = 0,
+        principal = JobPrincipal.unprivilegedSystem
+      ),
+      Event.EffectRequested(
+        env,
+        effectId,
+        effectType = "Send",
+        deliveryMode = EffectDeliveryMode.AtMostOnce,
+        providerIdempotencyKey = None,
+        payload = Json.obj(),
+        context = Nil,
+        principal = JobPrincipal.unprivilegedSystem
+      )
+    )
+    val changed = List(
+      Event.JobCancelled(later, jobId, "stopped", later.t),
+      Event.EffectSkipped(later, effectId, "stopped", later.t)
+    )
+    def timestamps(events: List[Event]) =
+      Projection
+        .projectAll(events, defs)
+        .values
+        .flatMap(_.values)
+        .map(row => List("createdAt", "_createdAt", "updatedAt", "_updatedAt").flatMap(row.get))
+        .toList
+    assertEquals(timestamps(requested), List.fill(2)(List.fill(4)(100.asJson)))
+    assertEquals(
+      timestamps(requested ++ changed),
+      List.fill(2)(List(100, 100, 200, 200).map(_.asJson))
+    )
 
   private def requestedJob(originalJobId: Option[RefTo[TrackedJob]]): TrackedJob =
     val request = Event.JobRequested(

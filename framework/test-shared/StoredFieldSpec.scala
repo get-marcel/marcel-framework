@@ -2,9 +2,7 @@ package marcel.test
 
 import marcel.codec.*
 import marcel.core.*
-import marcel.effects.TrackedEffect
 import marcel.entity.*
-import marcel.jobs.TrackedJob
 import marcel.read.{StoredField, StoredScalar}
 
 import io.circe.syntax.*
@@ -55,15 +53,16 @@ class StoredFieldSpec extends FunSuite:
     assert(encodedAs(Json.obj("size" -> "1".asJson)).isLeft)
     assert(encodedAs(1.asJson).isLeft)
 
-  test("the framework's enums that are written as tagged objects are Json fields"):
-    val tagged = List(
-      MarcelEntity.of[TrackedJob] -> "principalKind",
-      MarcelEntity.of[TrackedEffect] -> "principalKind",
-      MarcelEntity.of[TrackedEffect] -> "deliveryMode"
+  test("a value that the encoder leaves out fails, and one that it writes as null is absent"):
+    assert(encodedAs(Json.obj()).isLeft)
+    assertEquals(encodedAs(Json.obj("size" -> Json.Null)), Right(Map.empty))
+
+  test("a codec that throws fails like one that refuses"):
+    val throwing = EntityDef[Json](EntityName("shift"), Map.empty)(using
+      Decoder.decodeJson.map(_ => throw IllegalStateException("broken")),
+      Encoder.encodeJson
     )
-    tagged.foreach((entity, field) =>
-      assertEquals(entity.fields.get(field), Some(FieldDef.Json(required = true)))
-    )
+    assert(StoredField.decode(throwing, Map.empty).left.exists(_.toString.contains("broken")))
 
 object StoredFieldSpec:
   final case class Place(room: Int) derives MarcelCodec

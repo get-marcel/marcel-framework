@@ -202,7 +202,7 @@ enum EffectDeliveryMode derives MarcelCodec:
   case AtMostOnce
 
 object EffectDeliveryMode:
-  given MarcelPrimitive[EffectDeliveryMode] = MarcelPrimitive.taggedEnum
+  private[marcel] given MarcelPrimitive[EffectDeliveryMode] = MarcelPrimitive.taggedEnum
 
 /** Lifecycle state of a [[TrackedEffect]]. Automatic dispatch stops at `Sent`, `Failed`, `Skipped`,
   * or `NeedsManualReconciliation`; `AutoReconciling` ends as `Sent`, `Failed` or

@@ -5,8 +5,11 @@ import java.util.concurrent.atomic.AtomicInteger
 import scala.collection.immutable.AbstractMap
 
 import io.circe.Json
+import io.circe.syntax.*
 import marcel.core.*
 import marcel.entity.*
+import marcel.policy.PermissionScopes
+import marcel.write.Projection
 import munit.FunSuite
 
 class UniquenessSpec extends FunSuite:
@@ -370,6 +373,64 @@ class UniquenessSpec extends FunSuite:
       List(created("user", "u2", Map("email" -> Json.fromString("a@b.c"))))
     )
   }
+
+  // Keys of a type whose decoder normalizes
+
+  private val typedUser = Map(EntityName("user") -> MarcelEntity.of[User])
+
+  private def user(email: String): Map[String, Json] =
+    Map(
+      "email" -> email.asJson,
+      "isActive" -> true.asJson,
+      "scopes" -> PermissionScopes.empty.asJson
+    )
+
+  private def projected(events: Event*): RawDb =
+    Projection.projectAll(events.toList, typedUser)
+
+  private val storedUser = projected(created("user", "u1", user("bob@x.com")))
+
+  test("two spellings of one value conflict in a batch, in the state and at boot"):
+    val other = created("user", "u2", user(" Bob@X.com"))
+    val shouted = created("user", "u1", user("BOB@x.com"))
+    val conflicts = List(
+      storedUser -> List(other),
+      projected(shouted) -> List(other),
+      Map.empty -> List(shouted, other)
+    ).map(assertConflict(typedUser, _, _).field)
+    assertEquals(conflicts, List.fill(3)(Some("email")))
+    assert(
+      Uniqueness
+        .validateState(typedUser, projected(created("user", "u1", user("bob@x.com")), other))
+        .isLeft
+    )
+
+  test("another spelling of a row's own value, and other values, are accepted"):
+    assertOk(
+      typedUser,
+      storedUser,
+      List(
+        updated("user", "u1", Map("email" -> "Bob@x.com".asJson)),
+        created("user", "u2", user("ana@x.com"))
+      )
+    )
+
+  test("a record that does not decode is compared as it was written"):
+    def broken(email: String) = user(email) - "isActive"
+    val state = projected(created("user", "u1", broken("Bob@x.com")))
+    val conflict =
+      assertConflict(typedUser, state, List(created("user", "u2", broken("Bob@x.com"))))
+    assertEquals(conflict.field, Some("email"))
+    assertOk(typedUser, state, List(created("user", "u2", broken("bob@x.com"))))
+
+  test("a row that takes its key from the default of the field holds it"):
+    val desk = EntityDef[Json](
+      EntityName("desk"),
+      Map("label" -> FieldDef.Str(required = false, Some("free"))),
+      uniqueness = List(UniqueKey(List("label")))
+    )
+    val batch = List("d1", "d2").map(created("desk", _, Map.empty))
+    assertConflict(Map(desk.name -> desk), Map.empty, batch)
 
   // Normalized keys (trim + lowercase on string values)
 

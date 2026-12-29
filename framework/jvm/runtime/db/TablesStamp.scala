@@ -21,7 +21,9 @@ private[marcel] final case class TablesStamp(
   def evolutionsOf(entity: EntityName): List[List[TablesStamp.Step]] =
     evolutions.getOrElse(entity, Nil)
 
-  def hasTable(entity: EntityName): Boolean = entities.get(entity).exists(_.table.isDefined)
+  def tableOf(entity: EntityName): Option[TablesStamp.Table] = entities.get(entity).flatMap(_.table)
+
+  def hasTable(entity: EntityName): Boolean = tableOf(entity).isDefined
 
 private[marcel] object TablesStamp:
   /** What a replay adds to a row, and the entity's table unless it is `@ephemeral`. */
