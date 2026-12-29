@@ -3029,7 +3029,7 @@ object Runtime:
               // body on the blocking pool: like a command handler, a query may block on HTTP/SDKs.
               // A throw becomes a QUERY_THREW rejection rather than a 500.
               currentDb.flatMap { db =>
-                IO.blocking {
+                blockingAppCode {
                   val (actorUser, authContext) = actorContext(actor, db)
                   query.runFromJsonErrors(
                     db,
@@ -3361,7 +3361,7 @@ object Runtime:
           checkAccess: TypedDb[Any] => Either[List[OperationError], Unit]
       ): IO[Unit] =
         publishedRef.get.flatMap { current =>
-          IO.blocking(checkAccess(current.db))
+          blockingAppCode(checkAccess(current.db))
             .handleErrorWith(thrown =>
               reportHandlerThrow(name, thrown, identity).map(error => Left(List(error)))
             )
@@ -3473,7 +3473,7 @@ object Runtime:
           heldIncidents: HeldIncidents
       ): IO[HandlerResult] =
         IO(invocation.startEvaluation()).flatMap { (evaluation, ports) =>
-          IO.blocking {
+          blockingAppCode {
             val (outcome, stagedPresence) = marcel.effects.PresenceStaging.scope(
               uploads
                 .evaluate(callHandle(db, ports, invocation.clock))(_.getOrElse(Nil))

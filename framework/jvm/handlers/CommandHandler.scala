@@ -88,7 +88,10 @@ abstract class CommandHandler[-S, -AuthContext, -Ports, A, P](
     * INVALID_ARGS anyway, so it needs no serialization.
     */
   final def serializationKeyFromJson(argsJson: Json): Option[String] =
-    argsDecoder.decodeJson(argsJson).toOption.flatMap(serializationKey)
+    argsDecoder
+      .decodeJson(argsJson)
+      .toOption
+      .flatMap(args => AppCodeFailure.contained(serializationKey(args)))
 
   /** Framework-internal: when `true`, the runtime passes `allowSystemEntities = true` to
     * `Writer.validateBatch` (letting this handler emit events that touch `@systemEntity` entities

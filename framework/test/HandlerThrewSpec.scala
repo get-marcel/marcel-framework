@@ -36,6 +36,22 @@ class HandlerThrewSpec extends CatsEffectSuite:
     ): Either[OperationError, List[EventDraft]] =
       throw new NoSuchElementException(args.message)
 
+  private object RecurseSpec extends CommandSpec[Any, Unit, ExplodeArgs, Unit]:
+    override val name: CommandName = CommandName("recurse")
+    def access: AccessRule[Any, Unit, ExplodeArgs, Unit] = AccessRule.public[Any, ExplodeArgs]
+    def validate(args: ExplodeArgs, db: TypedDb[Any], clock: Clock) = Nil
+    def optimisticHint(args: ExplodeArgs, db: TypedDb[Any]) = Nil
+
+  object Recurse extends CommandHandler[Any, Unit, Any, ExplodeArgs, Unit](RecurseSpec):
+    def handle(args: ExplodeArgs, proof: Unit, ports: Any)(using
+        db: TypedDb[Any]
+    ): Either[OperationError, List[EventDraft]] =
+      Either.cond(
+        EndlessRecursion.depth(0) < 0,
+        Nil,
+        OperationError.defect(DefectCode.MissingSecret, "")
+      )
+
   private object MisconfiguredSpec extends CommandSpec[Any, Unit, ExplodeArgs, Unit]:
     override val name: CommandName = CommandName("misconfigured")
     def access: AccessRule[Any, Unit, ExplodeArgs, Unit] = AccessRule.public[Any, ExplodeArgs]
@@ -80,7 +96,7 @@ class HandlerThrewSpec extends CatsEffectSuite:
         dbPath = p,
         entities = List(thingDef),
         ports = (),
-        handlers = List(Explode, Misconfigured, Deny)
+        handlers = List(Explode, Recurse, Misconfigured, Deny)
       )
     }
 
@@ -123,6 +139,37 @@ class HandlerThrewSpec extends CatsEffectSuite:
       }
     yield ()
   }
+
+  test("endless recursion in a handler rejects its command, and the runtime goes on") {
+    for
+      opts <- freshOpts
+      _ <- Runtime.create(opts).use { runtime =>
+        for
+          rejected <- runtime
+            .invoke(Recurse, ExplodeArgs("deep"), clientReqId = ClientReqId("client-A"))
+            .attempt
+          next <- runtime
+            .invoke(Explode, ExplodeArgs("next"), clientReqId = ClientReqId("client-B"))
+            .attempt
+        yield
+          assertEquals(
+            defectLines(rejected),
+            List(
+              "HANDLER_THREW: Handler 'recurse' failed: AppCodeFailure: java.lang.StackOverflowError"
+            )
+          )
+          assertEquals(
+            defectLines(next),
+            List("HANDLER_THREW: Handler 'explode' failed: NoSuchElementException: next")
+          )
+      }
+    yield ()
+  }
+
+  private def defectLines(outcome: Either[Throwable, Any]): List[String] = outcome match
+    case Left(rejection: CommandRejectedError) =>
+      rejection.errors.map(OperationError.diagnosticLine)
+    case other => fail(s"expected a rejected command, got $other")
 
   test("handler throw lands on the runtime's incident ring") {
     for

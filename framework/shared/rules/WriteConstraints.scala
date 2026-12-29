@@ -197,8 +197,8 @@ object WriteConstraints:
       context: WriteConstraintContext
   ): Option[OperationError] =
     try
-      entry
-        .evaluate(context)
+      AppCodeFailure
+        .contained(entry.evaluate(context))
         .map(message =>
           OperationError.Conflict(
             field = None,

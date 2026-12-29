@@ -288,7 +288,7 @@ abstract class CapturedJobHandler[-S, -Ports, J <: JobRequested, Result](using
       case CurrentGuard.Proceed => Nil
       case CurrentGuard.Skip(reason) =>
         val appDrafts =
-          try onSkipped(job, reason)
+          try AppCodeFailure.contained(onSkipped(job, reason))
           catch
             case NonFatal(error) =>
               System.err.println(
@@ -359,7 +359,7 @@ abstract class MaterializedJobHandler[-S, -Ports, J <: JobRequested, Prepared, R
           )
         case Preparation.Skip(reason) =>
           val appDrafts =
-            try onSkipped(job, reason)
+            try AppCodeFailure.contained(onSkipped(job, reason))
             catch
               case NonFatal(error) =>
                 System.err.println(
@@ -468,7 +468,7 @@ abstract class LatestJobHandler[-S, -Ports, J <: JobRequested, Prepared, Result]
         execute(prepared, ctx, ports).map(result => onSucceeded(job, ctx, prepared, result))
       case Preparation.Skip(reason) =>
         val appDrafts =
-          try onSkipped(job, reason)
+          try AppCodeFailure.contained(onSkipped(job, reason))
           catch
             case NonFatal(error) =>
               System.err.println(

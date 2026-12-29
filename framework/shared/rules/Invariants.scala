@@ -1,6 +1,7 @@
 package marcel.rules
 
 import marcel.core.{
+  AppCodeFailure,
   EntityDef,
   EntityInstance,
   EntityName,
@@ -604,8 +605,8 @@ private def decodedMembership[E, A](ed: EntityDef[E], keyOf: E => Option[Json])(
 )(data: EntityInstance): Option[RowMembership[A]] =
   for
     row <- ed.decoder.decodeJson(Json.fromFields(data)).toOption
-    key <- keyOf(row)
-  yield RowMembership(key, contributionOf(row))
+    key <- AppCodeFailure.contained(keyOf(row))
+  yield RowMembership(key, AppCodeFailure.contained(contributionOf(row)))
 
 object AggregateBuilder:
   private[marcel] def make[E, K](
@@ -766,7 +767,7 @@ object Invariants:
   private def guarded(
       eval: => Either[OperationError, Unit]
   ): Either[OperationError, Unit] =
-    try eval
+    try AppCodeFailure.contained(eval)
     catch
       case NonFatal(e) =>
         Left(

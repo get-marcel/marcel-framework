@@ -152,7 +152,7 @@ private[marcel] object EntityHistory:
       origins: OriginIndex,
       migrations: MigrationRegistry
   ): Either[EntityHistoryError, List[HistoryEntry[E]]] =
-    try fold(entityDef, ref, start, events, origins, migrations)
+    try AppCodeFailure.contained(fold(entityDef, ref, start, events, origins, migrations))
     catch case NonFatal(cause) => Left(EntityHistoryError.FoldFailed(cause))
 
   private def fold[E](

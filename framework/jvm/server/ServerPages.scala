@@ -4,6 +4,7 @@ import cats.effect.{Deferred, IO, Ref, Resource}
 import cats.effect.std.Semaphore
 import cats.syntax.all.*
 import io.circe.Json
+import marcel.core.AppCodeFailure
 import marcel.handlers.LiveQueryAdmission
 import marcel.i18n.Messages
 import marcel.policy.{SettledRows, ViewerRows}
@@ -217,12 +218,9 @@ private[marcel] object ServerPages:
       loggedFailures
     )
 
-  // The runtime stops the process on errors that here only cost one page.
   private def attempt[A](body: => A): Either[Throwable, A] =
-    try Right(body)
-    catch
-      case NonFatal(error) => Left(error)
-      case error: (LinkageError | StackOverflowError) => Left(ViewsUnusable(error))
+    try Right(AppCodeFailure.contained(body))
+    catch case NonFatal(error) => Left(error)
 
   private enum Step:
     case LoadingViews
@@ -237,9 +235,4 @@ private[marcel] object ServerPages:
 
   private final class PageUnwritten(lastStep: Step)
       extends RuntimeException(lastStep.toString, null, false, false):
-    override def toString: String = getMessage
-
-  private final class ViewsUnusable(cause: Throwable)
-      extends RuntimeException(cause.toString, cause):
-    setStackTrace(cause.getStackTrace)
     override def toString: String = getMessage

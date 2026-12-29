@@ -2,6 +2,7 @@ package marcel.policy
 
 import marcel.codec.MarcelCodec
 import marcel.core.{
+  AppCodeFailure,
   ClientReqId,
   Commit,
   DbRows,
@@ -455,11 +456,10 @@ trait ReadPolicy[S]:
   def rules: ReadRules[S, AuthContext]
 
   final def buildAuthContextFor(actor: Option[RefTo[User]], db: TypedDb[Any]): AuthContext =
-    val schemaDb = db.as[S]
-    buildAuthContext(actorUser(actor, schemaDb))(using schemaDb)
+    buildAuthContextForAdmitted(actorUser(actor, db.as[S]), db)
 
   final def buildAuthContextForAdmitted(admitted: Option[User], db: TypedDb[Any]): AuthContext =
-    buildAuthContext(admitted)(using db.as[S])
+    AppCodeFailure.contained(buildAuthContext(admitted)(using db.as[S]))
 
   final def visibleDb(
       actor: Option[RefTo[User]],
@@ -715,7 +715,7 @@ trait ReadPolicy[S]:
   private def accessAt(actor: Option[RefTo[User]], db: TypedDb[Any]): AccessCtx[S, AuthContext] =
     val typedDb = db.as[S]
     val admitted = actorUser(actor, typedDb)
-    AccessCtx(admitted, typedDb, buildAuthContext(admitted)(using typedDb))
+    AccessCtx(admitted, typedDb, buildAuthContextForAdmitted(admitted, db))
 
 object ReadPolicy:
   type Aux[S, AuthContext0] = ReadPolicy[S] { type AuthContext = AuthContext0 }

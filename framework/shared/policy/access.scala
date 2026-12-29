@@ -24,13 +24,13 @@ final class AccessRule[-S, -AuthContext, -Target, +P] private[marcel] (
   def requiresAuth: Boolean = !anonReachable && authReachable
 
   def prove(target: Target, ctx: AccessCtx[S, AuthContext]): Either[List[OperationError], P] =
-    check(target, ctx)
+    AppCodeFailure.contained(check(target, ctx))
 
   def authorize(target: Target, ctx: AccessCtx[S, AuthContext]): List[OperationError] =
-    check(target, ctx).fold(identity, _ => Nil)
+    prove(target, ctx).fold(identity, _ => Nil)
 
   def allows(target: Target, ctx: AccessCtx[S, AuthContext]): Boolean =
-    check(target, ctx).isRight
+    prove(target, ctx).isRight
 
   def and[S1 <: S, A1 <: AuthContext, Target1 <: Target](
       other: AccessRule[S1, A1, Target1, Any]

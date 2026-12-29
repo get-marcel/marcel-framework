@@ -65,7 +65,7 @@ private[marcel] enum LiveQueryFault:
 
 private[marcel] object LiveQueryFault:
   def caught[A](body: => A): Either[LiveQueryFault, A] =
-    try Right(body)
+    try Right(AppCodeFailure.contained(body))
     catch case NonFatal(error) => Left(HandlerError(error))
 
   /** The wire outcome of a run: a denial stays distinct, every other fault is `Failed`. */

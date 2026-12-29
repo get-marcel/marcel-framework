@@ -197,7 +197,7 @@ abstract class CapturedEffectHandler[-S, -Ports, E <: EffectRequested[Err], Err,
           case CurrentGuard.Proceed => Nil
           case CurrentGuard.Skip(reason) =>
             val appDrafts =
-              try onSkipped(req, ctx, reason)
+              try AppCodeFailure.contained(onSkipped(req, ctx, reason))
               catch
                 case NonFatal(error) =>
                   System.err.println(
@@ -305,7 +305,7 @@ abstract class MaterializedEffectHandler[
               )
             case Preparation.Skip(reason) =>
               val appDrafts =
-                try onSkipped(req, ctx, reason)
+                try AppCodeFailure.contained(onSkipped(req, ctx, reason))
                 catch
                   case NonFatal(error) =>
                     System.err.println(
@@ -316,10 +316,12 @@ abstract class MaterializedEffectHandler[
             case Preparation.Fail(knownError) =>
               val appDrafts =
                 try
-                  onTerminalFailure(
-                    req,
-                    ctx,
-                    TerminalFailure.Known(knownError)(effect.attempts.size)
+                  AppCodeFailure.contained(
+                    onTerminalFailure(
+                      req,
+                      ctx,
+                      TerminalFailure.Known(knownError)(effect.attempts.size)
+                    )
                   )
                 catch
                   case NonFatal(error) =>

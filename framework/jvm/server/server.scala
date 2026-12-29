@@ -1157,7 +1157,7 @@ object MarcelServer:
     anonymousRow
       // It may wait for a page being drawn to read the same rows.
       .flatMap(readRow =>
-        IO.blocking(RevisedBody.of(page.writeInto(index.body, readRow, messages)))
+        blockingAppCode(RevisedBody.of(page.writeInto(index.body, readRow, messages)))
       )
       // A read policy or a description that throws must not fail the page.
       .handleErrorWith(error =>
@@ -1398,7 +1398,7 @@ object MarcelServer:
                   req.headers.headers.map(h => h.name.toString -> h.value),
                   req.uri.query.params
                 )
-                webhook.verify.check(delivery) match
+                AppCodeFailure.contained(webhook.verify.check(delivery)) match
                   case Left(WebhookVerifyError.MissingSecret(secretName)) =>
                     missingSecretResponse(
                       runtime.name,
@@ -2215,7 +2215,7 @@ object MarcelServer:
   private def runningSessionWork[T <: RanSessionWork](
       runtime: Runtime[IO, ?, ?, ?]
   )(work: => T): IO[T] =
-    IO.blocking(work)
+    blockingAppCode(work)
       .flatTap(_.incidents.traverse_ {
         case LiveQueryError(name, cause) => runtime.recordQueryThrow(name, cause)
         case HistoryReadError(key, failure) => runtime.recordHistoryFailure(key, failure)
@@ -2489,7 +2489,7 @@ object MarcelServer:
       hookName: String,
       delivery: WebhookRequest
   ): IO[Response[IO]] =
-    val clientReqId = webhook.dedupeKey(delivery) match
+    val clientReqId = AppCodeFailure.contained(webhook.dedupeKey(delivery)) match
       case Some(key) => ClientReqId(s"$WebhookClientReqIdPrefix$hookName:$key")
       case None => ClientReqId.fresh()
     MarcelLog.line(
@@ -2528,7 +2528,7 @@ object MarcelServer:
                 )
               )
           case Left(CommandRejectedError(errors)) =>
-            webhookResponse(webhook.rejected(errors))
+            webhookResponse(AppCodeFailure.contained(webhook.rejected(errors)))
           case Left(WriteRefusal(response)) => IO.pure(response)
           case Left(thr) =>
             // Transient failure (handler threw / storage error): nothing was
