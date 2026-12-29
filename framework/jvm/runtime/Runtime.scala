@@ -45,6 +45,7 @@ import marcel.runtime.store.{
   AwsS3Ops,
   CandidateEventStore,
   DatabaseFile,
+  DatabaseLock,
   EventStore,
   EventStoreLog,
   Head,
@@ -1647,18 +1648,25 @@ object Runtime:
       canonicalLog <- Resource.eval(canonicalLogOf(opts))
       // Without its own file, the store cannot be copied or replaced whole.
       copiedLog = canonicalLog.filter(_ => opts.eventStoreOverride.isEmpty)
-      standby = copiedLog.map(log =>
-        StandbyDatabase(
-          opts.name,
-          log.appId,
-          opts.dbPath,
-          log.s3log,
-          databaseCopiesAt(_, opts.name, log).prepareFile,
-          replayInto
-        )
-      )
       standbyT0 <- Resource.eval(IO.monotonic)
-      _ <- Resource.eval(standby.traverse_(_.prepareWhileLeaseHeld))
+      // Before the lease, or its new holder opens a file that another one prepares.
+      lockedDatabase <- copiedLog.traverse { log =>
+        val copies = databaseCopiesAt(opts.dbPath, opts.name, log)
+        DatabaseLock
+          .hold(opts.dbPath, opts.name)
+          .evalTap(lock =>
+            StandbyDatabase(
+              opts.name,
+              log.appId,
+              lock,
+              log.s3log,
+              copies.prepareFile,
+              replayInto
+            ).prepareWhileLeaseHeld
+          )
+          .map(_ -> copies)
+      }
+      (databaseLock, databaseCopies) = lockedDatabase.unzip
       // Acquire the S3 lease/epoch + start the renew fiber BEFORE replay, so the
       // lease stays alive across a long cold-boot replay. `None` when the durability flip is OFF.
       // Time lease acquisition, S3 materialization, and replay separately so slow wakes remain attributable.
@@ -1683,8 +1691,6 @@ object Runtime:
           s"boot-timing: S3 lease acquisition ${(leaseT1 - leaseT0).toMillis}ms"
         )
       )
-      _ <- Resource.eval(standby.traverse_(_.deleteLeftovers))
-      databaseCopies = copiedLog.map(databaseCopiesAt(opts.dbPath, opts.name, _))
       confirmedAnchor <- Resource.eval(databaseCopies.flatTraverse(_.prepareFile))
       fileT1 <- Resource.eval(IO.monotonic)
       _ <- Resource.eval(
@@ -1695,6 +1701,8 @@ object Runtime:
       )
       storeT0 <- Resource.eval(IO.monotonic)
       (store, bootCommit) <- openBootStore(opts, promotion, s3State)
+      // A quiesced process stays alive, so a longer hold would block its replacement.
+      _ <- Resource.eval(databaseLock.traverse_(_.release))
       storeT1 <- Resource.eval(IO.monotonic)
       _ <- Resource.eval(
         MarcelLog.line(
@@ -1857,7 +1865,7 @@ object Runtime:
       recentCommands <- Resource.eval(
         CatsRef.of[IO, RecentCommands](RecentCommands.empty(opts.recentCommandCapacity))
       )
-      commandLog <- Resource.eval(CommandLog.create(writer, defs, registry, booted.log))
+      commandLog <- Resource.eval(CommandLog.create(writer, defs, registry))
       lock <- Resource.eval(Semaphore[IO](1))
       topic <- Resource.eval(Topic[IO, PublishedCommit])
       publishedRef <- Resource.eval(
@@ -3339,8 +3347,8 @@ object Runtime:
       private def wholeCommit(invoked: InvokedCommand): IO[Commit] = invoked match
         case InvokedCommand.Held(commit) => IO.pure(commit)
         case InvokedCommand.Logged(events) =>
-          commandLog
-            .rebuild(List(events))
+          publishedState
+            .flatMap(published => commandLog.rebuild(List(events), published.state))
             .flatMap(commits =>
               IO.fromOption(commits.headOption)(
                 new IllegalStateException("a logged command has no events")
@@ -4082,7 +4090,7 @@ object Runtime:
             }
           }
           .partitionMap(identity)
-        commandLog.rebuild(applied.map((_, events) => events)).map { commits =>
+        commandLog.rebuild(applied.map((_, events) => events), cutoff.state).map { commits =>
           val commitByEvents = commits.map(commit => commit.events -> commit).toMap
           decided.toMap ++ applied.flatMap((id, events) =>
             commitByEvents.get(events).map(id -> CommandRecoveryDecision.Applied(_))

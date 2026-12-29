@@ -246,8 +246,8 @@ class CommandDedupSpec extends CatsEffectSuite:
           retried <- create("target", "client-target")
         yield
           assertEquals(retried.events, original.events)
-          assertEquals(retried.before, withoutEmpty(original.before))
-          assertEquals(retried.after, withoutEmpty(original.after))
+          assertEquals(retried.before, original.before)
+          assertEquals(retried.after, original.after)
           assertEquals(retried.baseCursor, original.baseCursor)
           assertEquals(retried.cursor, original.cursor)
       }

@@ -297,10 +297,10 @@ class DatabaseCopySpec extends CatsEffectSuite:
       keys.update(deleted ++ _) *> s3.deleteAll(deleted)
     def until(deadline: RetryDeadline): S3Ops = WritesOf(s3.until(deadline), keys)
 
-  private def standbyOf(path: Path): Path = path.resolveSibling("app.db.standby")
-
+  // An open store has this file. An earlier look can get in the way of opening.
   private def lastSeqIn(path: Path): IO[Option[Long]] =
-    DatabaseFile.anchorOf(path).map(_.toOption.map(_.seq))
+    IO.blocking(JFiles.exists(path.resolveSibling("app.db-wal")))
+      .ifM(DatabaseFile.anchorOf(path).map(_.toOption.map(_.seq)), IO.none)
 
   test("a machine that waits for the writer prepares its own tables and writes nothing to S3"):
     (freshPath, freshPath, freshPath).tupled.use { (oldPath, newPath, inspected) =>
@@ -313,20 +313,17 @@ class DatabaseCopySpec extends CatsEffectSuite:
           .create(options(newPath, recorded, neverCopied).copy(buildFingerprint = build("b")))
           .use(namesIn)
           .start
-        _ <- eventually(lastSeqIn(standbyOf(newPath)).map(_.filter(_ == 5L)))
+        _ <- eventually(lastSeqIn(newPath).map(_.filter(_ == 5L)))
         _ <- old.append(added("later"))
-        _ <- eventually(lastSeqIn(standbyOf(newPath)).map(_.filter(_ == 6L)))
-        position <- DatabaseFile.copy(standbyOf(newPath), inspected, unpaced)
+        _ <- eventually(lastSeqIn(newPath).map(_.filter(_ == 6L)))
+        position <- DatabaseFile.copy(newPath, inspected, unpaced)
         keysBefore <- readKeys
         writtenBefore <- written.get
-        exists <- IO.blocking(JFiles.exists(newPath))
         _ <- stop
         names <- next.joinWithNever
         keys <- readKeys
         writtenAfter <- written.get
-        standbyExists <- IO.blocking(JFiles.exists(standbyOf(newPath)))
       yield
-        assert(!exists)
         assert(keysBefore.exists(_.contains(s"/${copy.id.name}/")), keysBefore)
         assert(segmentStarts(keysBefore).forall(_ >= copy.anchor.seq), keysBefore)
         assertEquals(position.flatMap(_.stamp).map(_.rows), Some(TestBuild.rowsOf("b")))
@@ -334,7 +331,6 @@ class DatabaseCopySpec extends CatsEffectSuite:
         assert(writtenAfter.nonEmpty)
         assertEquals(names, firstNames + "later")
         assertEquals(segmentStarts(keys.dropRight(keysBefore.size)), List(6L))
-        assert(!standbyExists)
     }
 
   test("a machine that waits for the writer keeps what it prepared when S3 fails"):
@@ -357,28 +353,16 @@ class DatabaseCopySpec extends CatsEffectSuite:
           )
         }
         next <- booted(newPath, failing, neverCopied).use(namesIn).start
-        _ <- eventually(lastSeqIn(standbyOf(newPath)).map(_.filter(_ == 1L)))
+        _ <- eventually(lastSeqIn(newPath).map(_.filter(_ == 1L)))
         _ <- failuresLeft.set(10)
         _ <- old.append(added("b"))
-        _ <- eventually(lastSeqIn(standbyOf(newPath)).map(_.filter(_ == 2L)))
+        _ <- eventually(lastSeqIn(newPath).map(_.filter(_ == 2L)))
         readWhilePreparing <- segments.get
         _ <- stop
         names <- next.joinWithNever
       yield
         assertEquals(readWhilePreparing, List(2L, 2L, 1L, 1L))
         assertEquals(names, Set("a", "b"))
-    }
-
-  test("a boot deletes what a process killed while it prepared left"):
-    freshPath.use { path =>
-      for
-        (log, _) <- InMemoryS3Ops.fresh
-        leftovers = List("standby", "standby-wal", "standby.restore")
-          .map(suffix => path.resolveSibling(s"app.db.$suffix"))
-        _ <- IO.blocking(leftovers.foreach(JFiles.write(_, Array[Byte](1))))
-        left <- booted(path, log, neverCopied)
-          .surround(IO.blocking(leftovers.filter(JFiles.exists(_))))
-      yield assertEquals(left, Nil)
     }
 
   test("a replacement brings what still stands beside its main file"):
@@ -397,34 +381,121 @@ class DatabaseCopySpec extends CatsEffectSuite:
       yield assertEquals(stored.size, 1)
     }
 
-  test("only a machine without a database file prepares one, and a failure leaves none"):
+  test("a machine whose disk has a copy of the file follows the log from there"):
     (freshPath, freshPath).tupled.use { (oldPath, newPath) =>
       for
-        (log, _) <- InMemoryS3Ops.fresh
-        asked <- Ref.of[IO, List[Path]](Nil)
-        standbyAt = (path: Path) =>
-          StandbyDatabase(
-            appName = None,
-            uuid,
-            path,
-            log,
-            prepareFile = file =>
-              asked.update(_ :+ file) *> EventStore.open(file).use_ *>
-                IO.raiseError(RuntimeException("no database today")),
-            replay = _ => IO.raiseError(IllegalStateException("nothing to replay"))
+        (log, s3) <- InMemoryS3Ops.fresh
+        (old, stop) <- booted(oldPath, log, neverCopied).allocated
+        _ <- List("a", "b").traverse_(name => old.append(added(name)))
+        _ <- IO.blocking(
+          List("app.db", "app.db-wal").foreach(name =>
+            JFiles.copy(oldPath.resolveSibling(name), newPath.resolveSibling(name))
           )
-        _ <- standbyAt(newPath).prepareWhileLeaseHeld
-        askedWhileFree <- asked.getAndSet(Nil)
-        _ <- booted(oldPath, log, neverCopied).surround(
-          standbyAt(oldPath).prepareWhileLeaseHeld *> standbyAt(newPath).prepareWhileLeaseHeld
         )
-        askedWhileHeld <- asked.get
-        left <- IO.blocking(List(newPath, standbyOf(newPath)).filter(JFiles.exists(_)))
+        _ <- old.append(added("later"))
+        (recorded, readKeys) <- readsOf(s3)
+        next <- booted(newPath, recorded, neverCopied).use(namesIn).start
+        // The machine reads what the copied file lacks once it has opened its store.
+        _ <- eventually(readKeys.map(keys => segmentStarts(keys).find(_ == 3L)))
+        _ <- eventually(lastSeqIn(newPath).map(_.filter(_ == 3L)))
+        keysBefore <- readKeys
+        _ <- stop
+        names <- next.joinWithNever
       yield
-        assertEquals(askedWhileFree, Nil)
-        assertEquals(askedWhileHeld, List(standbyOf(newPath)))
-        assertEquals(left, Nil)
+        assertEquals(segmentStarts(keysBefore).toSet, Set(2L, 3L))
+        assertEquals(names, Set("a", "b", "later"))
     }
+
+  test("a machine prepares while the lease is held, once nobody here has the file open"):
+    freshPath.use { path =>
+      for
+        (log, _) <- InMemoryS3Ops.fresh
+        asked <- Ref.of[IO, Int](0)
+        prepare = DatabaseLock
+          .hold(path, appName = None)
+          .use(lock =>
+            StandbyDatabase(
+              appName = None,
+              uuid,
+              lock,
+              log,
+              prepareFile = asked.update(_ + 1) *>
+                IO.raiseError(RuntimeException("no database today")),
+              replay = _ => IO.raiseError(IllegalStateException("nothing to replay"))
+            ).prepareWhileLeaseHeld
+          )
+        now <- IO.realTime
+        holdLease = log.acquireOrFail(uuid, "another machine", now.toMillis, ttlMs = 600_000L)
+        _ <- prepare
+        askedWhileFree <- asked.get
+        held <- holdLease
+        (waiting, askedWhileOpen) <- EventStore
+          .open(path)
+          .surround(
+            prepare.start.flatMap(waiting => IO.sleep(500.millis) *> asked.get.map(waiting -> _))
+          )
+        _ <- waiting.joinWithNever
+        askedOnceClosed <- asked.get
+        _ <- EventStore
+          .open(path)
+          .surround(
+            prepare.start.flatMap(waiting =>
+              IO.sleep(500.millis) *> releaseLease(log, held) *> waiting.joinWithNever
+            )
+          )
+        askedAfterRelease <- asked.get
+      yield
+        assertEquals(askedWhileFree, 0)
+        assertEquals(askedWhileOpen, 0)
+        assertEquals(askedOnceClosed, 1)
+        assertEquals(askedAfterRelease, 1)
+    }
+
+  test("two processes on one disk serve one after the other when a lease expires"):
+    (freshPath, freshPath, freshPath).tupled.use { (oldPath, path, emptyPath) =>
+      for
+        (log, s3) <- InMemoryS3Ops.fresh
+        _ <- booted(oldPath, log, neverCopied).use(old =>
+          List("a", "b").traverse_(name => old.append(added(name)))
+        )
+        now <- IO.realTime
+        _ <- log.acquireOrFail(uuid, "a killed process", now.toMillis, ttlMs = 1_000L)
+        isPreparing <- Deferred[IO, Unit]
+        slowToRead = FaultyS3Ops.over(s3) {
+          case call @ FaultyS3Ops.Call.Get(_) if call.isSegment =>
+            isPreparing.complete(()).as(FaultyS3Ops.Fault.Slow(1500.millis))
+          case _ => IO.pure(FaultyS3Ops.Fault.Pass)
+        }
+        starting <- booted(path, slowToRead, neverCopied).allocated.start
+        _ <- isPreparing.get
+        waiting <- booted(path, log, neverCopied).allocated.start
+        (first, stopFirst) <- starting.joinWithNever
+        _ <- List("c", "d").traverse_(name => first.append(added(name)))
+        _ <- stopFirst
+        (second, stopSecond) <- waiting.joinWithNever
+        _ <- second.append(added("e"))
+        names <- namesIn(second)
+        _ <- stopSecond
+        canonicalNames <- booted(emptyPath, log, neverCopied).use(namesIn)
+      yield
+        assertEquals(names, firstNames)
+        assertEquals(canonicalNames, firstNames)
+    }
+
+  test("a process that gave its lease up but keeps its store open lets the next one start"):
+    freshPath.use { path =>
+      for
+        (log, _) <- InMemoryS3Ops.fresh
+        names <- booted(path, log, neverCopied).use(old =>
+          old.append(added("a")) *> old.quiesce *>
+            booted(path, log, neverCopied).use(next => next.append(added("b")) *> namesIn(next))
+        )
+      yield assertEquals(names, Set("a", "b"))
+    }
+
+  private def releaseLease(log: S3EventLog, held: AcquireOutcome): IO[Unit] = held match
+    case AcquireOutcome.Acquired(lease) => log.releaseLease(uuid, lease)
+    case other => fail(s"unexpected outcome $other")
 
   private val refreshedOften = neverCopied.copy(minEvents = 2L)
 
