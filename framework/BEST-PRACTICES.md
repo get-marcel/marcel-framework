@@ -7,6 +7,12 @@ nobody mistakes it for a guarantee.
 
 [`docs/guarantees.html`](../docs/guarantees.html) covers only what already holds.
 
+- **Enforced:** an app made from the template follows the practice by default, and
+  its author cannot skip it by forgetting. A listed gap is what can still go wrong.
+- **Partly:** the compiler, the runtime or the checks cover only part of the
+  practice, or only warn.
+- **Not yet:** nothing requires the practice, even where the framework helps with it.
+
 | Practice | Enforced by | Today |
 | --- | --- | --- |
 | **Code** | | |
@@ -45,17 +51,17 @@ error. `marcel dev` runs neither.
 
 ### Rich types
 
-- **Enforced:** a reference to another entity has that entity's type
-  (`RefTo[Customer]`). The framework also offers types such as `Email` and
-  `NonEmptyString` ([source](shared/values/)).
+- **Enforced:** a field declared as `RefTo[Customer]` accepts only a reference to a
+  customer. The framework also offers types such as `Email` and `NonEmptyString`
+  ([source](shared/values/)).
 - **Gap:** an entity field can be a plain `String` or `Int`, with no error or
-  warning.
+  warning. That includes a reference, such as `customerId: String`.
 
 ### Immutability
 
 - **Enforced:** an effect port that declares a `var` does not compile
   ([source](shared/macros/EffectMacro.scala)). The runtime refuses to change an
-  entity declared as an immutable record.
+  entity declared as an immutable record, except in a data migration.
 - **Gap:** `var` and mutable collections compile in the rest of an app.
 
 ### Total functions
@@ -82,18 +88,19 @@ without a payment date.
 
 - **Enforced:** pure code that calls an effect port does not compile
   ([source](shared/effects/effectCapabilities.scala)). The checks block direct
-  network, disk, clock and randomness calls in handlers
+  network, disk, clock and randomness calls in most handlers
   ([source](../marcel-cli/inspection/rules/EffectBoundaryRule.scala)), and browser
   APIs in page code
   ([source](../marcel-cli/inspection/rules/FrontendBoundary.scala)).
-- **Gap:** the handler check follows calls from handlers and knows a fixed list of
-  APIs. It misses a function no handler calls, and a library outside the list.
+- **Gap:** the handler check does not cover external queries. In other handlers, it
+  follows their calls and knows a fixed list of APIs, so it misses a function no
+  handler calls and a library outside the list.
 
 ### Command, repository, service
 
-- **Enforced:** the checks warn about a domain write outside a service, but only
-  when the app already has one, and the warning does not block
-  ([source](../marcel-cli/inspection/rules/DomainWriteRule.scala)).
+- **Enforced:** the checks warn about a domain write in `jvm/` outside a service, but
+  only when the app already has one. They skip data migrations, and the warning does
+  not block ([source](../marcel-cli/inspection/rules/DomainWriteRule.scala)).
 - **Gap:** nothing checks repositories. The full rule is only guidance, in
   [`APP-CODER-AGENTS.md`](APP-CODER-AGENTS.md).
 
@@ -129,9 +136,13 @@ without a payment date.
 
 ### Built-in audit trail
 
-- **Enforced:** the log keeps each command that ran, whether accepted or refused,
-  with its author, arguments and time. Arguments of a sensitive type are redacted.
-- **Out of scope:** `@ephemeral` entities never reach the log.
+- **Enforced:** the log keeps each command that is accepted, or refused by its
+  handler or by a rule, with its author, arguments and time. Arguments of a
+  sensitive type are redacted.
+- **Gap:** a command refused at another point, such as when its file upload fails, is
+  not in the log.
+- **Out of scope:** `@ephemeral` entities. A command that changes only their rows is
+  not in the log, and neither are the rows, except those a data migration writes.
 
 ### Commands separate from queries
 
@@ -166,17 +177,22 @@ without a payment date.
   compile. A write that must not repeat, such as a charge, runs only in a tracked
   effect ([source](shared/effects/effectCapabilities.scala)). By default the runtime
   makes up to 8 attempts, with growing delays
-  ([source](jvm/effects/RetryPolicy.scala)).
+  ([source](jvm/effects/RetryPolicy.scala)). When it cannot tell whether a write
+  that must not repeat arrived, it tries again only if the effect declares that the
+  provider accepts an idempotency key. Otherwise the effect waits for a lookup or a
+  person.
 - **Gap:** whoever writes a port declares whether each method reads or writes. A
-  write declared as a read compiles.
+  write declared as a read compiles. Only the checks in
+  [Impure code kept apart](#impure-code-kept-apart) catch a write made without a port.
 
 ### Jobs and events without dual writes
 
 - **Enforced:** a data change and the job it requests enter the same log in the same
   transaction. Event sourcing is a known alternative to the
   [transactional outbox](https://microservices.io/patterns/data/transactional-outbox.html).
-- **Limit:** the request is stored once, but an external service can still receive a
-  call twice when it does not accept an idempotency key.
+- **Limit:** the request is stored once, but an external service can receive a call
+  more than once when the write is declared as safe to repeat, or when the effect
+  declares that the provider accepts an idempotency key.
 
 ### Limits by default
 
