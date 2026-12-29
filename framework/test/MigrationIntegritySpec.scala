@@ -3,6 +3,7 @@ package marcel.test
 import java.time.Instant
 
 import cats.effect.IO
+import io.circe.syntax.*
 import io.circe.{Encoder, Json}
 import marcel.boot.*
 import marcel.codec.*
@@ -49,6 +50,16 @@ class MigrationIntegritySpec extends CatsEffectSuite:
     val date = LocalDate.of(2026, 5, 2)
     val slug = "second"
 
+  object AddsColor extends Migration[Schema]:
+    val date = LocalDate.of(2026, 5, 3)
+    val slug = "adds_color"
+    override val schemaEvolutions: List[SchemaEvolution] = List(
+      SchemaEvolution(
+        MarcelEntity.of[Widget].name,
+        List(SchemaEvolutionStep.AddField("color", "red".asJson))
+      )
+    )
+
   private def freshLog: IO[Path] =
     IO(JFiles.createTempFile("integrity-spec-", ".db"))
 
@@ -91,6 +102,22 @@ class MigrationIntegritySpec extends CatsEffectSuite:
         )
       case Right(_) =>
         fail("boot should have crashed because the recorded migration is no longer declared")
+
+  test("tables that an earlier release left when it refused to boot are not gone on from"):
+    val widget = MarcelEntity.of[Widget].name
+    val build = Right(TestBuild("one"))
+    def release(path: Path, migrations: List[Migration[?]]) =
+      Runtime.create(opts(path, migrations).copy(buildFingerprint = _ => IO.pure(build)))
+    // Its row has no color, which the migration gives only to older events.
+    val written = EventDraft.EntityCreated(widget, Map("name" -> "one".asJson))
+    for
+      logPath <- freshLog
+      _ <- release(logPath, List(AddsColor)).use(_.append(written))
+      refused <- release(logPath, Nil).use_.attempt
+      row <- release(logPath, List(AddsColor)).use(_.state.map(rowsInMemory(_)(widget).head._2))
+    yield
+      assert(refused.isLeft, refused)
+      assertEquals(row.get("color"), None)
 
   // Boot succeeds when every recorded marker is still in the declared list
 

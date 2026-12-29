@@ -49,6 +49,7 @@ class InvariantsExhaustiveSpec extends FunSuite:
     )
     assertEquals(InvariantsExhaustiveSpec.limitedTo(3).definedIn, None)
     assertEquals(DeclaredInInstance().set.definedIn, None)
+    assertEquals(PassedToParent.set.definedIn, None)
 
   test("accepts an empty schema with no entries"):
     case class Empty()
@@ -131,3 +132,8 @@ private object InvariantsExhaustiveSpec:
 
 private final class DeclaredInInstance:
   val set: InvariantSet = Invariants.exhaustive[InvariantsExhaustiveSpec.Empty]()
+
+private abstract class Holder(val set: InvariantSet)
+
+private object PassedToParent
+    extends Holder(Invariants.exhaustive[InvariantsExhaustiveSpec.Empty]())

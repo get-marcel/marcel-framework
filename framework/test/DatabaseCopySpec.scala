@@ -11,7 +11,7 @@ import marcel.evolution.*
 import marcel.policy.*
 import marcel.read.*
 import marcel.runtime.*
-import marcel.runtime.db.{BuildFingerprint, EntityTableRepo, EntityTables, TablesStamp}
+import marcel.runtime.db.{BuildFingerprint, Digest, EntityTableRepo, EntityTables, TablesStamp}
 import marcel.runtime.store.*
 import marcel.runtime.store.DatabaseFile.Unusable
 import marcel.server.*
@@ -64,8 +64,10 @@ class DatabaseCopySpec extends CatsEffectSuite:
       buildFingerprint = build("a")
     )
 
-  private def build(name: String): IO[Either[BuildFingerprint.Unavailable, BuildFingerprint]] =
-    IO.pure(Right(BuildFingerprint(name, libraries = name)))
+  private def build(
+      name: String
+  ): Set[Class[?]] => IO[Either[BuildFingerprint.Unavailable, BuildFingerprint]] =
+    _ => IO.pure(Right(TestBuild(name, libraries = name)))
 
   private def booted(path: Path, log: S3EventLog, schedule: DatabaseCopySchedule) =
     Runtime.create(options(path, log, schedule))
@@ -208,8 +210,8 @@ class DatabaseCopySpec extends CatsEffectSuite:
         .use(_ => eventually(latestCopy(log).map(_.filter(_.id != earlier.id))))
     yield
       assertEquals(later.anchor, earlier.anchor)
-      assertEquals(earlier.stamp.map(_.libraries), Some("a"))
-      assertEquals(later.stamp.map(_.libraries), Some("b"))
+      assertEquals(earlier.stamp.map(_.libraries), Some(Digest.of("a")))
+      assertEquals(later.stamp.map(_.libraries), Some(Digest.of("b")))
 
   test("a copy that is replaced during its download gives way to the newer one"):
     (freshPath, freshPath, freshPath).tupled.use { (source, file, restored) =>
@@ -376,7 +378,7 @@ class DatabaseCopySpec extends CatsEffectSuite:
           )
         )
         opts = options(path, log, neverCopied)
-        fingerprint <- opts.buildFingerprint
+        fingerprint <- opts.buildFingerprint(Set.empty)
         entities = Runtime.mergedRuntimeEntities(opts.entities)
         tables = EntityTables.of(entities, opts.migrations, opts.invariants.groupings, fingerprint)
         copied <- Runtime.create(opts).use { runtime =>
@@ -669,7 +671,7 @@ class DatabaseCopySpec extends CatsEffectSuite:
 
   test("a copy is due for a long log without one, for other code, and for many new events"):
     val schedule = DatabaseCopySchedule(minEvents = 100L)
-    val current = Some(TablesStamp("b", Map.empty, Map.empty))
+    val current = Some(TablesStamp(Digest.of("b"), Map.empty, Map.empty))
     def isDue(
         eventCount: Long,
         copiedSeq: Option[Long],
@@ -697,7 +699,7 @@ class DatabaseCopySpec extends CatsEffectSuite:
     assert(isDue(1_100L, Some(1_000L)))
     assert(!isDue(10_499L, Some(10_000L)))
     assert(isDue(10_500L, Some(10_000L)))
-    val other = Some(TablesStamp("a", Map.empty, Map.empty))
+    val other = Some(TablesStamp(Digest.of("a"), Map.empty, Map.empty))
     assert(isDue(1_000L, Some(1_000L), copiedStamp = other))
     assert(isDue(1_000L, Some(1_000L), copiedStamp = None))
     assert(!isDue(99L, Some(50L), copiedStamp = other), "the log is too short for a copy")

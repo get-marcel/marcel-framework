@@ -824,9 +824,9 @@ object Projection:
   ): Map[String, Json] =
     step match
       case SchemaEvolutionStep.AddField(name, default) =>
-        if data.contains(name) then data else data.updated(name, default)
+        SchemaEvolutionStep.addField(data, name, default)
       case SchemaEvolutionStep.RemoveField(name) =>
-        data - name
+        SchemaEvolutionStep.removeField(data, name)
       case SchemaEvolutionStep.RenameField(from, to) =>
         data.get(from) match
           case None => data

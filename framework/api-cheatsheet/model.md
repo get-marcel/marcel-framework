@@ -378,7 +378,8 @@ final class EntityDef[A](
     val ownership: Option[String] = None,
     val unbounded: Boolean = false,
     val ephemeral: Boolean = false,
-    recordPolicy0: Option[EntityRecordPolicy] = None
+    recordPolicy0: Option[EntityRecordPolicy] = None,
+    val definedIn: Option[Class[?]] = None
 )(using val decoder: io.circe.Decoder[A], val encoder: io.circe.Encoder[A]):
   val recordPolicy: EntityRecordPolicy
   def withRecordPolicy(policy: EntityRecordPolicy): EntityDef[A]
@@ -396,7 +397,8 @@ object EntityDef:
       ownership: Option[String] = None,
       unbounded: Boolean = false,
       ephemeral: Boolean = false,
-      recordPolicy: Option[EntityRecordPolicy] = None
+      recordPolicy: Option[EntityRecordPolicy] = None,
+      definedIn: Option[Class[?]] = None
   )(using io.circe.Decoder[A], io.circe.Encoder[A]): EntityDef[A]
   inline given derivedFromMarcelEntity[A](using m: MarcelEntity[A]): EntityDef[A]
 type EntityInstance = Map[String, Json]

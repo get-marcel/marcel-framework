@@ -60,7 +60,7 @@ class BuildFingerprintSpec extends FunSuite:
         List("app/A.class" -> "1", "marcel/M.class" -> "2"),
         List("app/A.class" -> "1", "cats/M.class" -> "1")
       ).map(files => BuildFingerprint.of(List(packed(files))))
-      assertEquals(builds.map(_.text).distinct.size, 4)
+      assertEquals(builds.map(_.build).distinct.size, 4)
       assertEquals(builds(1).libraries, builds(0).libraries)
       assertEquals(builds.map(_.libraries).distinct.size, 3)
     }
@@ -107,6 +107,21 @@ class BuildFingerprintSpec extends FunSuite:
       List(None, urlOf(directory())).map(ofProcess(classes, _)),
       List.fill(2)(Left(Unavailable.ClassesNotOnClassPath))
     )
+
+  test("a class counts with the code it reaches, or with the whole build when that is unknown"):
+    val classes = directory("A.class" -> "1")
+    val (told, untold) = (classOf[bakery.Schema.type], classOf[bakery.Loaf])
+    val fingerprint = BuildFingerprint
+      .ofClassPath(
+        List(classes.toString),
+        Instant.now.plusSeconds(60),
+        urlOf(classes),
+        Set(told, untold)
+      )
+      .fold(cause => fail(s"no fingerprint: $cause"), identity)
+    assertEquals(fingerprint.code.keySet, Set[Class[?]](told))
+    assertNotEquals(fingerprint.codeFrom(told), fingerprint.build)
+    assertEquals(fingerprint.codeFrom(untold), fingerprint.build)
 
   test("an old file or link that arrives after the start is a change"):
     val old = FileTime.from(Instant.now.minusSeconds(600))

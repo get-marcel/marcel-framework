@@ -1051,9 +1051,7 @@ final class EntityDef[A](
       */
     val ephemeral: Boolean = false,
     recordPolicy0: Option[EntityRecordPolicy] = None,
-    /** The class whose code names this definition's codecs, which `derives MarcelEntity` sets. The
-      * runtime reads from it whether a build changed them. None for a definition made by hand.
-      */
+    /** The class whose code names this definition's codecs; None for a definition made by hand. */
     val definedIn: Option[Class[?]] = None
 )(using val decoder: io.circe.Decoder[A], val encoder: io.circe.Encoder[A]):
 

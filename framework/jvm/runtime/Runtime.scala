@@ -1593,7 +1593,11 @@ object Runtime:
     for
       runtimeT0 <- Resource.eval(IO.monotonic)
       // First, so that no file of a later build is taken for one of this build.
-      build <- Resource.eval(opts.buildFingerprint)
+      build <- Resource.eval(
+        opts.buildFingerprint(
+          EntityTables.codeRoots(mergedEntities, opts.migrations, opts.invariants.definedIn)
+        )
+      )
       // Sensitive-arg redaction: install the app's durable auth secret as the process-global HMAC
       // key so the effect-rewire macro's generated code (which cannot receive per-runtime state)
       // keys its trace placeholders/fingerprints the same way the command-args site does. Apps run
@@ -1705,6 +1709,8 @@ object Runtime:
       // We surface this loud at boot rather than letting projection silently produce wrong data.
       _ <- Resource.eval(
         assertNoMissingMigrations(replayed.state.rows, opts.migrations)
+          // Its tables lack evolutions that events of a later release already had.
+          .onError(_ => entityTables.clear)
       )
       writer = store
       // A leftover snapshot.json can hold password hashes, so never keep it.

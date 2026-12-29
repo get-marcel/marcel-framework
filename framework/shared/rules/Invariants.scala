@@ -310,10 +310,7 @@ final class InvariantEntry[A] private[marcel] (
   */
 final class InvariantSet private[marcel] (
     val entries: List[InvariantEntry[?]],
-    /** The object whose code makes these entries on its own, which `Invariants.exhaustive` sets.
-      * The runtime reads from it whether a build changed them. None when a caller can change them
-      * too.
-      */
+    /** The object whose code alone makes these entries; None when a caller can change them. */
     private[marcel] val definedIn: Option[Class[?]] = None
 ):
   locally {
@@ -699,8 +696,11 @@ object Invariants:
   /** Escape hatch for tests — no exhaustiveness check. */
   def unsafe(entries: InvariantEntry[?]*): InvariantSet = new InvariantSet(entries.toList)
 
-  /** What `exhaustive` expands to; not for apps. */
-  def checked(definedIn: Option[Class[?]], entries: InvariantEntry[?]*): InvariantSet =
+  /** What `exhaustive` expands to. */
+  @publicInBinary private[marcel] def checked(
+      definedIn: Option[Class[?]],
+      entries: InvariantEntry[?]*
+  ): InvariantSet =
     new InvariantSet(entries.toList, definedIn)
 
   /** Evaluate the batch against the declared invariants: fold events into the post-batch state,

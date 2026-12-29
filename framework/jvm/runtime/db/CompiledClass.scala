@@ -2,12 +2,17 @@ package marcel.runtime.db
 
 import java.nio.ByteBuffer
 import java.nio.charset.StandardCharsets.UTF_8
+import scala.annotation.tailrec
 
 /** A class file without what an edit elsewhere in its source file changes: line numbers and what
-  * only compilers and debuggers read. `code` is the rest of its bytes, and `references` the
-  * internal names of the classes it uses.
+  * only compilers and debuggers read. `code` is the rest of its bytes, `references` the internal
+  * names of the classes it uses, and `texts` its strings and the names of all it uses.
   */
-private[marcel] final case class CompiledClass(code: List[Array[Byte]], references: Set[String])
+private[marcel] final case class CompiledClass(
+    code: List[Array[Byte]],
+    references: Set[String],
+    texts: Set[String]
+)
 
 private[marcel] object CompiledClass:
   private val Ignored = Set(
@@ -22,97 +27,89 @@ private[marcel] object CompiledClass:
     "TASTY"
   )
 
-  // The Scala compiler cannot load the JDK's own java.lang.classfile.
-  /** Reads the format of chapter 4 of the JVM specification. */
+  private final case class Constants(texts: Map[Int, String], classNames: List[Int])
+
+  private final case class Part(start: Int, end: Int)
+
+  /** Reads the format of chapter 4 of the JVM specification, and throws on any other. */
   def read(bytes: Array[Byte]): CompiledClass =
-    val reader = Reader(ByteBuffer.wrap(bytes))
-    reader.readClass()
-    CompiledClass(reader.kept.result(), reader.classNames.map(reader.texts).toSet)
+    // Each read of the buffer moves its position on.
+    val in = ByteBuffer.wrap(bytes)
+    skip(in, 8)
+    val constants = readConstants(in, 1, unsignedShort(in), Constants(Map.empty, Nil))
+    skip(in, 6)
+    skip(in, 2 * unsignedShort(in))
+    val fields = readMembers(in, constants.texts)
+    val methods = readMembers(in, constants.texts)
+    val ignored = fields ++ methods ++ readAttributes(in, constants.texts)
+    val starts = 0 :: ignored.map(_.end)
+    val ends = ignored.map(_.start) :+ bytes.length
+    CompiledClass(
+      starts.zip(ends).map((start, end) => bytes.slice(start, end)),
+      constants.classNames.map(constants.texts).toSet,
+      constants.texts.values.toSet
+    )
 
-  private final class Reader(in: ByteBuffer):
-    val kept = List.newBuilder[Array[Byte]]
-    val texts = collection.mutable.Map.empty[Int, String]
-    val classNames = collection.mutable.ListBuffer.empty[Int]
-    private var keptUntil = 0
-
-    def readClass(): Unit =
-      skip(8)
-      readConstants()
-      skip(6)
-      skip(2 * unsignedShort())
-      (1 to 2).foreach(_ => readMembers())
-      readAttributes()
-      keepUntil(in.limit)
-
-    private def readConstants(): Unit =
-      val count = unsignedShort()
-      var index = 1
-      while index < count do index += readConstant(index)
-
-    /** Gives how many indexes the constant takes. */
-    private def readConstant(index: Int): Int =
+  @tailrec
+  private def readConstants(in: ByteBuffer, index: Int, end: Int, found: Constants): Constants =
+    if index >= end then found
+    else
       in.get().toInt match
         case Tag.Utf8 =>
-          val text = new Array[Byte](unsignedShort())
+          val text = new Array[Byte](unsignedShort(in))
           in.get(text)
-          texts(index) = String(text, UTF_8)
-          1
+          val texts = found.texts.updated(index, String(text, UTF_8))
+          readConstants(in, index + 1, end, found.copy(texts = texts))
         case Tag.Class =>
-          classNames += unsignedShort()
-          1
+          val classNames = unsignedShort(in) :: found.classNames
+          readConstants(in, index + 1, end, found.copy(classNames = classNames))
         case Tag.Long | Tag.Double =>
-          skip(8)
-          2
-        case Tag.MethodHandle =>
-          skip(3)
-          1
-        case Tag.String | Tag.MethodType | Tag.Module | Tag.Package =>
-          skip(2)
-          1
-        case tag if Tag.OfFourBytes(tag) =>
-          skip(4)
-          1
-        case other => throw IllegalStateException(s"a class file has a constant of tag $other")
+          skip(in, 8)
+          readConstants(in, index + 2, end, found)
+        case tag =>
+          skip(in, Tag.sizeOf(tag))
+          readConstants(in, index + 1, end, found)
 
-    private def readMembers(): Unit =
-      (1 to unsignedShort()).foreach { _ =>
-        skip(6)
-        readAttributes()
+  private def readMembers(in: ByteBuffer, texts: Map[Int, String]): List[Part] =
+    List
+      .fill(unsignedShort(in)) {
+        skip(in, 6)
+        readAttributes(in, texts)
       }
+      .flatten
 
-    private def readAttributes(): Unit =
-      (1 to unsignedShort()).foreach { _ =>
+  // Gives the parts to ignore, in order.
+  private def readAttributes(in: ByteBuffer, texts: Map[Int, String]): List[Part] =
+    List
+      .fill(unsignedShort(in)) {
         val start = in.position()
-        val name = texts(unsignedShort())
+        val name = texts(unsignedShort(in))
         val end = in.getInt() + in.position()
-        if Ignored(name) then
-          keepUntil(start)
-          keptUntil = end
-        else if name == "Code" then
-          skip(4)
-          skip(in.getInt())
-          skip(8 * unsignedShort())
-          readAttributes()
-        in.position(end): Unit
+        val ignored =
+          if Ignored(name) then List(Part(start, end))
+          else if name == "Code" then
+            skip(in, 4)
+            skip(in, in.getInt())
+            skip(in, 8 * unsignedShort(in))
+            readAttributes(in, texts)
+          else Nil
+        in.position(end)
+        ignored
       }
+      .flatten
 
-    private def keepUntil(end: Int): Unit =
-      kept += in.array.slice(keptUntil, end)
+  private def unsignedShort(in: ByteBuffer): Int = in.getShort() & 0xffff
 
-    private def unsignedShort(): Int = in.getShort() & 0xffff
-
-    private def skip(count: Int): Unit = in.position(in.position() + count): Unit
+  private def skip(in: ByteBuffer, count: Int): Unit = in.position(in.position() + count): Unit
 
   private object Tag:
     val Utf8 = 1
     val Long = 5
     val Double = 6
     val Class = 7
-    val String = 8
-    val MethodHandle = 15
-    val MethodType = 16
-    val Module = 19
-    val Package = 20
 
-    /** Numbers, members, names with types and dynamic constants. */
-    val OfFourBytes: Set[Int] = Set(3, 4, 9, 10, 11, 12, 17, 18)
+    def sizeOf(tag: Int): Int = tag match
+      case 8 | 16 | 19 | 20 => 2
+      case 15 => 3
+      case 3 | 4 | 9 | 10 | 11 | 12 | 17 | 18 => 4
+      case other => throw IllegalStateException(s"a class file has a constant of tag $other")

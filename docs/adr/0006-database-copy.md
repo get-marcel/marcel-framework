@@ -58,23 +58,44 @@ tables, and a writer whose code computes other tables replaces it.
 **A release goes on from the tables of the release before.** The stamp of the
 tables says, per entity, which schema evolutions its rows went through and which
 code computes its columns from a row. Most releases change neither. A new
-evolution that adds, removes or renames a field is applied to each stored row,
-and other code only computes the columns again. `AppCode` finds what code
-computes them by following references between the app's compiled classes, so an
-edited page or handler leaves the tables alone. It errs on the side of going
-through rows for nothing: a class counts as a whole, and an entity with an
-invariant on groups counts with all that `Invariants.exhaustive` names. Without
-the object that holds it, as when a caller passes values in, the whole app counts.
+evolution that adds or removes a field is applied to each stored row, and other
+code only computes the columns again. `AppCode` finds what code computes them by
+following references between the app's compiled classes, so an edited page or
+handler leaves the tables alone. It errs on the side of going through rows for
+nothing: a class counts as a whole, and an entity with an invariant on groups
+counts with all that `Invariants.exhaustive` names. The whole app counts where
+the references do not show everything: when an object takes values from around it,
+and when code it reaches can read a resource or load a class by name.
+
+**What a stamp does not see.** Code that reads the environment, a system property
+or a file outside the class path can compute other values with an equal stamp.
+That was so when a stamp named the whole class path. A library of
+`BuildFingerprint.LibraryPackages` that reads a resource of the app on its behalf
+is not seen either; none does when it computes a row.
 
 **The log decides whenever a row might not.** A schema evolution runs on each
-event of a replay. Adding, removing or renaming a field gives one result on the
-events and on the finished row, and boot checks the cases where it would not.
-`transformField` and `custom` run the app's code, which can depend on which
-fields one event has, so a release that brings one rebuilds the tables from the
-log, once. So does an edited evolution, one that sorts before an applied one,
-another default for a field, and other versions of the framework or its
-libraries. Applying every evolution to finished rows, in a replay too, would
-avoid that rebuild, but change what old migrations of existing apps give.
+event of a replay. Adding or removing a field gives one result on the events and
+on the finished row, and boot checks the cases where it would not. A release that
+brings any other step rebuilds the tables from the log:
+
+- `renameField` fails a replay when an event has both names with two values. The
+  row that shows it may be deleted, so the finished rows cannot rule it out, and
+  the release must fail instead of a rebuild long after it.
+- `transformField` and `custom` run the app's code, which can depend on which
+  fields one event has.
+
+An old `transformField` or `custom` keeps costing. The stored rows went through
+its function, so they stay only while the code that its migration reaches is the
+same, and that includes the entity's own class. A later release that changes this
+entity, as a new evolution of it usually does, rebuilds the tables again.
+
+An edited evolution also rebuilds them, as do one that sorts before an applied
+one, another default for a field, and other versions of the framework or its
+libraries. So does an older release that refuses to boot because the log names a
+migration it lacks: it empties the tables it left, since they lack evolutions
+that some events already had. Applying every evolution to finished rows, in a
+replay too, would avoid that rebuild, but change what old migrations of existing
+apps give.
 
 Measured with 1,042,000 events, 256 MB of heap and the copy in a local folder:
 3.6 s for a release that touches no entity, 12.4 s when the 714,000 rows of an

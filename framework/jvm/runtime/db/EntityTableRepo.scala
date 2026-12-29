@@ -79,13 +79,11 @@ private[marcel] object EntityTableRepo:
   // Removed entities, and @ephemeral ones the log holds events of.
   private val WithoutTable = "rows_without_table"
 
-  // The rows that a table of another shape held.
-  private val ReplacedPrefix = "replaced_"
+  private val ReplacedTablePrefix = "replaced_"
 
   private val RowsPerAdoptedBatch = 5_000
 
   private final case class StoredRow(
-      id: Long,
       columns: List[String],
       values: List[Option[StoredScalar]]
   ):
@@ -150,7 +148,7 @@ private[marcel] object EntityTableRepo:
       EitherT(startAdoption)
         .flatMap((cursor, update) =>
           update.changed
-            .traverse_(change => EitherT(adoptRows(change, afterId = 0L)))
+            .traverse_(change => EitherT(adoptRows(change, after = None)))
             .semiflatMap(_ => transaction(writePosition(cursor)))
             .as(Adopted(cursor, update.changed.map(_.table.entity)))
         )
@@ -162,10 +160,13 @@ private[marcel] object EntityTableRepo:
         for
           position <- storedPosition(connection).toRight(Unusable.Missing)
           before <- position.stamp.toRight(Unusable.FromOtherCode)
-          after <- stamp.toRight(Unusable.FromOtherCode)
-          _ <- Either.cond(arePresent(before.tables.keys), (), Unusable.Missing)
-          update <- tables.updateFrom(before, after).leftMap(Unusable.CannotAdopt(_))
-          _ <- movedRows(update).map(Unusable.CannotAdopt(_)).toLeft(())
+          _ <- Either.cond(
+            arePresent(before.entities.keys.filter(before.hasTable)),
+            (),
+            Unusable.Missing
+          )
+          update <- tables.updateFrom(before)
+          _ <- obstacleInRows(update).map(Unusable.CannotAdopt(_)).toLeft(())
         yield
           execute(s"DELETE FROM $PositionTable")
           update.removed.foreach(entity => dropTable(EntityTable.nameOf(entity)))
@@ -182,18 +183,17 @@ private[marcel] object EntityTableRepo:
     private def arePresent(entities: Iterable[EntityName]): Boolean =
       (WithoutTable :: entities.map(EntityTable.nameOf).toList).toSet.subsetOf(tableNames().toSet)
 
-    private def movedRows(update: TablesUpdate): Option[TablesUpdate.Obstacle] =
-      val lostTable = update.removed.find(entity =>
-        select(connection, s"SELECT 1 FROM ${EntityTable.quoted(EntityTable.nameOf(entity))}")(
-          _.hasNext
+    private def obstacleInRows(update: TablesUpdate): Option[TablesUpdate.Obstacle] =
+      val stored = update.removed.filter(entity => hasRows(EntityTable.nameOf(entity))) ++
+        select(connection, s"SELECT DISTINCT entity FROM $WithoutTable")(
+          _.map(row => EntityName(row.getString(1))).toList
         )
-      )
-      val withoutTable = storedRowsWithoutTable().keySet
-      lostTable
-        .orElse(update.added.map(_.entity).find(withoutTable))
-        .map(TablesUpdate.Obstacle.MovedRows(_))
+      stored.collectFirst(update.onlyWithoutRows)
 
-    private def replacedName(table: EntityTable): String = s"$ReplacedPrefix${table.name}"
+    private def hasRows(table: String): Boolean =
+      select(connection, s"SELECT 1 FROM ${EntityTable.quoted(table)} LIMIT 1")(_.hasNext)
+
+    private def replacedName(table: EntityTable): String = s"$ReplacedTablePrefix${table.name}"
 
     private def dropTable(name: String): Unit =
       execute(s"DROP TABLE IF EXISTS ${EntityTable.quoted(name)}")
@@ -210,45 +210,72 @@ private[marcel] object EntityTableRepo:
       }
 
     // In batches, since one transaction would write all rows to the WAL first.
-    private def adoptRows(change: TablesUpdate.Change, afterId: Long): IO[Either[Unusable, Unit]] =
-      transaction(adoptBatch(change, afterId)).flatMap {
+    private def adoptRows(
+        change: TablesUpdate.Change,
+        after: Option[Ref]
+    ): IO[Either[Unusable, Unit]] =
+      transaction(adoptBatch(change, after)).flatMap {
         case Left(obstacle) => IO.pure(Left(Unusable.CannotAdopt(obstacle)))
-        case Right(Some(lastId)) => adoptRows(change, lastId)
-        case Right(None) => transaction(dropTable(replacedName(change.table))).as(Right(()))
+        case Right(Some(last)) => adoptRows(change, Some(last))
+        case Right(None) =>
+          IO.unlessA(change.isSameShape)(transaction(dropReplaced(change.table))).as(Right(()))
       }
 
-    /** Gives the id of the last row it went through, or None after the last one. */
+    private def dropReplaced(table: EntityTable): Unit =
+      val (adopted, replaced) = (rowCount(table.name), rowCount(replacedName(table)))
+      if adopted != replaced then
+        throw IllegalStateException(s"${table.name} took $adopted of $replaced rows")
+      dropTable(replacedName(table))
+
+    private def rowCount(table: String): Long =
+      select(connection, s"SELECT count(*) FROM ${EntityTable.quoted(table)}")(
+        _.map(_.getLong(1)).next()
+      )
+
+    // Gives the last row it went through, or None after the last one.
     private def adoptBatch(
         change: TablesUpdate.Change,
-        afterId: Long
-    ): Either[TablesUpdate.Obstacle, Option[Long]] =
+        after: Option[Ref]
+    ): Either[TablesUpdate.Obstacle, Option[Ref]] =
       val table = change.table
       val (source, columns) =
         if change.isSameShape then (table.name, table.columns)
         else (replacedName(table), List(table.refColumn, EntityTable.InstanceColumn))
-      val stored = storedRows(source, columns, afterId)
+      val stored = storedRows(source, table.refColumn, columns, after)
+        .map(row => Ref(row.text(table.refColumn)) -> row)
       stored
-        .traverse(row =>
+        .traverse((ref, row) =>
           change.evolution(EntityTable.instanceOf(row.text(EntityTable.InstanceColumn))).map {
             instance =>
-              val values = table.row(Ref(row.text(table.refColumn)), instance)
+              val values = table.row(ref, instance)
               Option.unless(change.isSameShape && values == row.values)(values)
           }
         )
         .map { rows =>
           upsertValues(table, rows.flatten)
-          stored.lastOption.map(_.id)
+          stored.lastOption.map(_._1)
         }
 
-    private def storedRows(source: String, columns: List[String], afterId: Long): List[StoredRow] =
-      val sql = s"SELECT ${columns.map(EntityTable.quoted).mkString(", ")}, rowid " +
-        s"FROM ${EntityTable.quoted(source)} WHERE rowid > $afterId " +
-        s"ORDER BY rowid LIMIT $RowsPerAdoptedBatch"
-      select(connection, sql)(
-        _.map(row =>
-          StoredRow(row.getLong(columns.size + 1), columns, readValues(source, columns.size, row))
-        ).toList
-      )
+    private def storedRows(
+        source: String,
+        refColumn: String,
+        columns: List[String],
+        after: Option[Ref]
+    ): List[StoredRow] =
+      val key = EntityTable.quoted(refColumn)
+      val sql = s"SELECT ${columns.map(EntityTable.quoted).mkString(", ")} " +
+        s"FROM ${EntityTable.quoted(source)} ${after.fold("")(_ => s"WHERE $key > ? ")}" +
+        s"ORDER BY $key LIMIT $RowsPerAdoptedBatch"
+      Using.resource(connection.prepareStatement(sql)) { statement =>
+        after.foreach(ref => statement.setString(1, ref.value))
+        Using.resource(statement.executeQuery())(rows =>
+          Iterator
+            .continually(rows)
+            .takeWhile(_.next())
+            .map(row => StoredRow(columns, readValues(source, columns.size, row)))
+            .toList
+        )
+      }
 
     def clear: IO[Unit] =
       transaction {
@@ -256,7 +283,7 @@ private[marcel] object EntityTableRepo:
         execute(s"DROP TABLE IF EXISTS $WithoutTable")
         tableNames()
           .filter(name =>
-            List(EntityTable.NamePrefix, KeyTable.NamePrefix, ReplacedPrefix)
+            List(EntityTable.NamePrefix, KeyTable.NamePrefix, ReplacedTablePrefix)
               .exists(name.startsWith)
           )
           .foreach(dropTable)

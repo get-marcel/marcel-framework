@@ -259,7 +259,8 @@ Application state has one canonical logical source: the append-only event histor
   from the start of the log where a row alone cannot give what a replay gives, when it cannot
   fingerprint its own class path, when the log lacks their position, or when they fail; the boot log
   says why. An adopted row must equal the replayed one, so extend `RowEvolution` only with steps
-  that give one result for a row and for each of its events. A log
+  that give one result for a row and for each of its events, and that fail on neither: a
+  `renameField` can fail on an event whose row is gone. A log
   that cannot be projected stops boot and leaves them. Logged rows of an entity without a table (one
   removed from the schema, or an `@ephemeral` one that a migration wrote) are kept beside the
   tables, so that a boot from the tables equals a full replay.

@@ -36,15 +36,23 @@ class TablesAdoptionSpec extends CatsEffectSuite:
       groupings: List[RowGrouping[?]] = Nil,
       groupingsDefinedIn: Option[Class[?]] = None,
       build: String = "first",
-      libraries: String = "libraries"
+      libraries: String = "libraries",
+      editedClasses: Set[Class[?]] = Set.empty
   ):
+    private val classes = AppCode.reachedFrom(
+      EntityTables.codeRoots(entities, migrations, groupingsDefinedIn),
+      getClass.getClassLoader
+    )
     val registry: MigrationRegistry = MigrationRegistry.fromMigrations(migrations)
     val defs: Map[EntityName, EntityDef[?]] = Runtime.entityDefsByName(entities)
     val tables: EntityTables = EntityTables.of(
       entities,
       migrations,
       groupings,
-      Right(BuildFingerprint(build, libraries)),
+      Right(
+        TestBuild(build, libraries)
+          .copy(code = classes ++ editedClasses.map(_ -> Digest.of[Digest.Code](build)))
+      ),
       groupingsDefinedIn
     )
 
@@ -72,7 +80,7 @@ class TablesAdoptionSpec extends CatsEffectSuite:
 
   private val freshPath: IO[Path] = IO(Files.createTempFile("tables-adoption-", ".db"))
 
-  /** Boots `release` as far as its tables, which must equal a replay of the whole log. */
+  // The tables must equal a replay of the whole log.
   private def boot(path: Path, release: Release): IO[Start] =
     EventStore.open(path).use { store =>
       val repo = store.entityTables(release.tables)
@@ -92,7 +100,6 @@ class TablesAdoptionSpec extends CatsEffectSuite:
         replayed.start
     }
 
-  /** How `next` starts from the tables that `previous` made of `events`. */
   private def startAfter(
       previous: Release,
       next: Release,
@@ -152,7 +159,7 @@ class TablesAdoptionSpec extends CatsEffectSuite:
     yield
       assertEquals(start, adopted(note))
       assertEquals(
-        query(path, "SELECT id, text, stars, pinned FROM entity_note ORDER BY id"),
+        query(path, "SELECT id, title, stars, pinned FROM entity_note ORDER BY id"),
         List(
           List[Any]("n1", "changed", 3, null),
           List[Any]("n5", "later", 3, null),
@@ -163,6 +170,17 @@ class TablesAdoptionSpec extends CatsEffectSuite:
         query(path, "SELECT name FROM sqlite_schema WHERE name LIKE 'replaced%'"),
         Nil
       )
+
+  test("a renamed field rebuilds the tables, and fails on a collision that no row shows"):
+    val next = Release(List(MarcelEntity.of[Renamed.Note]), List(TitleToText), build = "second")
+    val rename = TablesStamp.Step.RenameField("title", "text")
+    val collides = List(
+      created("n1", note, "title" -> "one".asJson, "text" -> "other".asJson),
+      Event.EntityDeleted(envelope("n2"), note, Ref("n1"), Version(1))
+    )
+    startAfter(first, next)
+      .map(assertEquals(_, rebuilt(Obstacle.EvolutionOfEvents(note, rename)))) *>
+      startAfter(first, next, collides).intercept[RenameFieldCollisionError]
 
   test("rows past one batch are all reshaped"):
     val many = List.tabulate(10_001)(index =>
@@ -222,6 +240,48 @@ class TablesAdoptionSpec extends CatsEffectSuite:
       )
     )
 
+  test("rows without a table stay only while a replay makes the same ones"):
+    val ephemeral = Release(
+      List(
+        before,
+        EntityDef[Json](
+          tag.name,
+          tag.fields,
+          frameworkFields = tag.frameworkFields,
+          ephemeral = true
+        )
+      ),
+      build = "second"
+    )
+    val evolved =
+      first.copy(migrations = List(HandWritten(1, SchemaEvolution(tag.name, List(addsWeight)))))
+    val tagged = notes.prepended(created("t1", tag.name, "label" -> "home".asJson))
+    List(
+      startAfter(first, ephemeral),
+      startAfter(first, evolved),
+      startAfter(first, ephemeral, tagged),
+      startAfter(first, evolved, tagged),
+      startAfter(ephemeral, ephemeral.copy(build = "third"), tagged)
+    ).sequence.map(
+      assertEquals(
+        _,
+        List(
+          adopted(),
+          adopted(),
+          rebuilt(Obstacle.RowsWithoutTable(tag.name)),
+          rebuilt(Obstacle.RowsWithoutTable(tag.name)),
+          Start.AtTables(EventId("n5"))
+        )
+      )
+    )
+
+  test("an evolution of an entity with keys beside its table rebuilds the tables"):
+    val users = Release(List(before, MarcelEntity.of[User]))
+    val user = MarcelEntity.of[User].name
+    val evolved =
+      users.copy(migrations = List(HandWritten(1, SchemaEvolution(user, List(addsWeight)))))
+    startAfter(users, evolved).map(assertEquals(_, rebuilt(Obstacle.RowsWithKeys(user))))
+
   private def notesMigration(day: Int)(steps: SchemaEvolutionStep*): Migration[?] =
     HandWritten(day, SchemaEvolution(note, steps.toList))
 
@@ -234,10 +294,12 @@ class TablesAdoptionSpec extends CatsEffectSuite:
     val addsExisting = SchemaEvolutionStep.AddField("color", "none".asJson)
     val renamesOver = SchemaEvolutionStep.RenameField("title", "color")
     val removesId = SchemaEvolutionStep.RemoveField("id")
+    def obstacle(step: SchemaEvolutionStep) =
+      Obstacle.EvolutionOfEvents(note, TablesStamp.Step.of(step, Digest.of("first")))
     List(custom, transform, addsExisting, removesId)
       .traverse(step =>
         startAfter(first, first.copy(migrations = List(notesMigration(1)(step))))
-          .map(assertEquals(_, rebuilt(Obstacle.EvolutionOfEvents(note, step))))
+          .map(assertEquals(_, rebuilt(obstacle(step))))
       ) *>
       startAfter(
         first,
@@ -247,27 +309,38 @@ class TablesAdoptionSpec extends CatsEffectSuite:
           created("n1", note, "color" -> "red".asJson),
           changed("n5", "n1", "title" -> "one".asJson)
         )
-      ).map(assertEquals(_, rebuilt(Obstacle.EvolutionOfEvents(note, renamesOver))))
+      ).map(assertEquals(_, rebuilt(obstacle(renamesOver))))
 
   test("an evolution that was edited, removed or preceded by a new one rebuilds the tables"):
     val shipped = first.copy(migrations = List(notesMigration(2)(addsWeight)))
     val removesColor = SchemaEvolutionStep.RemoveField("color")
     val heavier = SchemaEvolutionStep.AddField("weight", 2.asJson)
+    val writtenOtherwise = SchemaEvolutionStep.AddField("weight", 1.0.asJson)
     List(
       List(notesMigration(2)(heavier)),
+      List(notesMigration(2)(writtenOtherwise)),
       Nil,
       List(notesMigration(1)(removesColor), notesMigration(2)(addsWeight))
     ).traverse(migrations => startAfter(shipped, shipped.copy(migrations = migrations)))
-      .map(assertEquals(_, List.fill(3)(rebuilt(Obstacle.EditedEvolution(note)))))
+      .map(assertEquals(_, List.fill(4)(rebuilt(Obstacle.EditedEvolution(note)))))
 
-  test("an old evolution with code keeps the tables only while its build is the same"):
+  test("an old evolution with code keeps the tables only while that code is the same"):
+    def withPlace(shipped: Release) =
+      shipped.copy(migrations = shipped.migrations :+ notesMigration(30)(addsPlace))
     val custom = SchemaEvolutionStep.Custom(_.updated("weight", 1.asJson))
-    val shipped = first.copy(migrations = List(notesMigration(1)(custom)))
-    val withNew =
-      shipped.copy(migrations = shipped.migrations :+ notesMigration(2)(addsPlace))
-    List(withNew, withNew.copy(build = "second"))
-      .traverse(startAfter(shipped, _))
-      .map(assertEquals(_, List(adopted(note), rebuilt(Obstacle.EditedEvolution(note)))))
+    val inInstance = first.copy(migrations = List(notesMigration(1)(custom)))
+    val inObject = first.copy(migrations = List(TitlesInCapitals))
+    val otherCode = rebuilt(Obstacle.OtherEvolutionCode(note))
+    List(
+      startAfter(inInstance, withPlace(inInstance)),
+      startAfter(inInstance, withPlace(inInstance).copy(build = "second")),
+      startAfter(inObject, withPlace(inObject).copy(build = "second")),
+      startAfter(
+        inObject,
+        withPlace(inObject)
+          .copy(build = "second", editedClasses = Set(TitlesInCapitals.getClass))
+      )
+    ).sequence.map(assertEquals(_, List(adopted(note), otherCode, adopted(note), otherCode)))
 
   private def withDefault(default: Option[Double]): Release =
     val size = FieldDef.Num(required = true, NumberKind.Decimal, default)
@@ -316,21 +389,61 @@ class TablesAdoptionSpec extends CatsEffectSuite:
         List(if random.nextBoolean() then previous.entities.head else definition),
         shipped ++ migrations(10 until 10 + random.nextInt(3))
       )
-      val events = Event.EntityCreated(envelope("n1"), note, Ref("n1"), values, Version(1)) ::
-        List.tabulate(random.nextInt(4))(index => changed(s"n${index + 2}", "n1", values.toSeq*))
+      def version = Version(oneOf(1, 1 + shipped.size))
+      def life = Event.EntityCreated(envelope("n1"), note, Ref("n1"), values, version) ::
+        List.fill(random.nextInt(4))(
+          Event.FieldUpdated(envelope("n1"), note, Ref("n1"), values, version, None)
+        )
+      def earlierLife = life :+ Event.EntityDeleted(envelope("n1"), note, Ref("n1"), version)
+      val events = (if random.nextBoolean() then earlierLife else Nil) ::: life
       def rowOf(release: Release) =
         Try(Projection.projectAll(events, release.defs, release.registry)(note)(Ref("n1")))
       for
         stored <- rowOf(previous).toOption
-        update <- next.tables.updateFrom(stampOf(previous), stampOf(next)).toOption
+        update <- next.tables.updateFrom(stampOf(previous)).toOption
         change <- update.changed.headOption
         adopted <- change.evolution(stored).toOption
-      yield assertEquals(Success(adopted), rowOf(next), (previous.migrations, next.migrations))
+      yield assertEquals(
+        Success(EntityTable.instanceText(adopted)),
+        rowOf(next).map(EntityTable.instanceText),
+        (previous.migrations, next.migrations)
+      )
     }
     assert(outcomes.flatten.sizeIs > 1_000, outcomes.flatten.size)
 
   private def stampOf(release: Release): TablesStamp =
     release.tables.stamp.fold(cause => fail(s"no stamp: $cause"), identity)
+
+  test("rows are all kept when a field has the name of SQLite's own row number"):
+    val byRowNumber = RowGrouping.Measured(
+      note,
+      row => row.get("title").map(title => RowMembership(title, Some(1L)))
+    )
+    val numbered = FieldDef.Num(required = false, NumberKind.Integer)
+    val named = FieldDef.Str(required = false)
+    val starts = for
+      field <- List("rowId", "oid", "_ROWID_")
+      (kind, values) <- List(
+        numbered -> List(Some(7.asJson), None, Some(0.asJson)),
+        named -> List(Some("b".asJson), None, Some("a".asJson))
+      )
+      previous = Release(
+        List(EntityDef[Json](note, Map("title" -> FieldDef.Str(true), field -> kind)))
+      )
+      sameShape = previous.copy(migrations = List(notesMigration(1)(addsWeight)))
+      otherShape = previous.copy(groupings = List(byRowNumber))
+      next <- List(sameShape, otherShape)
+    yield
+      val events = values.zipWithIndex.map((value, index) =>
+        created(
+          s"n${index + 1}",
+          note,
+          ("title" -> "a title".asJson) :: value.map(field -> _).toList*
+        )
+      )
+      startAfter(previous, next, events)
+        .map(assertEquals(_, Start.AtAdoptedTables(EventId("n3"), List(note))))
+    starts.sequence_
 
   test("a boot that stopped while it adopted the tables is followed by a rebuild"):
     val refuse = "CREATE TRIGGER refuse BEFORE INSERT ON entity_note WHEN NEW.id = 'n5' " +
@@ -365,14 +478,23 @@ object TablesAdoptionSpec:
     ) extends Entity[Note] derives MarcelCodec, MarcelEntity
 
   object After:
-    @uniqueKeysNormalized("text")
+    @uniqueKeysNormalized("title")
+    final case class Note(
+        id: RefTo[Note],
+        createdAt: Instant,
+        updatedAt: Instant,
+        title: String,
+        stars: Int,
+        pinned: Option[Boolean]
+    ) extends Entity[Note] derives MarcelCodec, MarcelEntity
+
+  object Renamed:
     final case class Note(
         id: RefTo[Note],
         createdAt: Instant,
         updatedAt: Instant,
         text: String,
-        stars: Int,
-        pinned: Option[Boolean]
+        color: String
     ) extends Entity[Note] derives MarcelCodec, MarcelEntity
 
   final case class Tag(id: RefTo[Tag], createdAt: Instant, updatedAt: Instant, label: String)
@@ -383,11 +505,22 @@ object TablesAdoptionSpec:
     val slug = "notes_to_after"
     override val schemaEvolutions: List[SchemaEvolution] = List(
       evolutionFor[After.Note]
-        .renameField("title", "text")
         .removeField("color")
         .addField("stars", 3)
         .build
     )
+
+  private object TitleToText extends Migration[Any]:
+    val date = LocalDate.of(2026, 12, 28)
+    val slug = "title_to_text"
+    override val schemaEvolutions: List[SchemaEvolution] =
+      List(evolutionFor[Renamed.Note].renameField("title", "text").build)
+
+  private object TitlesInCapitals extends Migration[Any]:
+    val date = LocalDate.of(2026, 12, 1)
+    val slug = "titles_in_capitals"
+    override val schemaEvolutions: List[SchemaEvolution] =
+      List(evolutionFor[Before.Note].transformField[String]("title", _.toUpperCase).build)
 
   private final class HandWritten(day: Int, evolution: SchemaEvolution) extends Migration[Any]:
     val date = LocalDate.of(2026, 12, day)

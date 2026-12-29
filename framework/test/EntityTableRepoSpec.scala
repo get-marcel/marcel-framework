@@ -42,7 +42,7 @@ class EntityTableRepoSpec extends CatsEffectSuite:
   private val room = MarcelEntity.of[Room].name
 
   private def tablesOf(declared: List[EntityDef[?]], build: String): EntityTables =
-    EntityTables.of(declared, Nil, Nil, Right(BuildFingerprint(build, "libraries")))
+    EntityTables.of(declared, Nil, Nil, Right(TestBuild(build)))
 
   private val freshPath: IO[Path] = IO(Files.createTempFile("entity-tables-", ".db"))
 
@@ -177,8 +177,7 @@ class EntityTableRepoSpec extends CatsEffectSuite:
         List(List[Any]("r1", "new", 1), List[Any]("r3", null, 0))
       )
 
-  // The logged rooms have a kind, which only a replay event by event may keep.
-  private val addsKind = LabelsToNotes.schemaEvolutions.head.steps.last
+  private val renamesLabel = TablesStamp.Step.RenameField("label", "note")
 
   private def rebuiltFor(reason: Unusable): ReplayedLog.Start =
     ReplayedLog.Start.AtLogStart(RebuildReason.Unusable(reason))
@@ -187,7 +186,7 @@ class EntityTableRepoSpec extends CatsEffectSuite:
     for
       path <- freshPath
       starts <- EventStore.open(path).use { store =>
-        val build = Right(BuildFingerprint("b", "others"))
+        val build = Right(TestBuild("b", "others"))
         val rooms = entities.filter(_.name == room)
         val newBuild = EntityTables.of(entities, Nil, Nil, build)
         val roomsOnly = EntityTables.of(rooms, Nil, Nil, build)
@@ -208,7 +207,7 @@ class EntityTableRepoSpec extends CatsEffectSuite:
           ReplayedLog.Start.AtTables(EventId("e1")),
           rebuiltFor(Unusable.CannotAdopt(Obstacle.OtherLibraries)),
           ReplayedLog.Start.AtAdoptedTables(EventId("e1"), Nil),
-          rebuiltFor(Unusable.CannotAdopt(Obstacle.EvolutionOfEvents(room, addsKind))),
+          rebuiltFor(Unusable.CannotAdopt(Obstacle.EvolutionOfEvents(room, renamesLabel))),
           ReplayedLog.Start.AtTables(EventId("e1"))
         )
       )
@@ -513,7 +512,7 @@ class EntityTableRepoSpec extends CatsEffectSuite:
     )
 
   private def optionsOf(path: Path, build: String): RuntimeOptions[Unit, Unit, Unit] =
-    options(path).copy(buildFingerprint = IO.pure(Right(BuildFingerprint(build, "libraries"))))
+    options(path).copy(buildFingerprint = _ => IO.pure(Right(TestBuild(build))))
 
   // Clearing the tables drops the index.
   private def markTables(path: Path): IO[Unit] =

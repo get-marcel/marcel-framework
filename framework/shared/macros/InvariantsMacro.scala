@@ -50,20 +50,19 @@ object InvariantsMacro:
 
     '{ Invariants.checked(${ definingObject }, ${ entriesExpr }*) }
 
-  /** The object around the expansion, unless a method's argument or an instance's state can reach
-    * it.
-    */
+  // None when an argument or an instance's state can change the entries.
   private def definingObject(using q: Quotes): Expr[Option[Class[?]]] =
     import q.reflect.*
     val owners =
       Iterator.iterate(Symbol.spliceOwner)(_.owner).takeWhile(!_.isPackageDef).toList
     def takesArguments(method: Symbol) = method.paramSymss.exists(_.nonEmpty)
+    // An argument of a parent's constructor cannot refer to its object.
+    def isInConstructor = owners.exists(_.isClassConstructor)
     val dependsOnCaller = owners.exists(owner =>
-      (owner.isDefDef && takesArguments(owner)) || (owner.isClassDef && !owner.flags.is(
-        Flags.Module
-      ))
+      (owner.isDefDef && takesArguments(owner)) ||
+        (owner.isClassDef && !owner.flags.is(Flags.Module))
     )
-    owners.find(_.isClassDef).filterNot(_ => dependsOnCaller) match
+    owners.find(_.isClassDef).filterNot(_ => isInConstructor || dependsOnCaller) match
       case Some(owner) =>
         val definer = This(owner).asExprOf[Any]
         '{ Some($definer.asInstanceOf[AnyRef].getClass) }

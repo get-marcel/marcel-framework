@@ -230,9 +230,10 @@ Compile errors you'll see if you slip up:
 - `Migration.stableRef("...")` with a slot that isn't a kebab-case
   string literal, or repeated within the same migration.
 
-Prefer `addField`, `removeField` and `renameField`: the first boot of the
-release applies them to the stored rows. With `transformField` or `custom` it
-reads the app's whole history again, which takes longer the more data there is.
+Prefer `addField` and `removeField`: the first boot of the release applies them
+to the stored rows. With `renameField`, `transformField` or `custom` it reads the
+app's whole history again, which takes longer the more data there is. After a
+`transformField` or `custom`, so does each later release that changes the entity.
 
 For reshapes the typed methods can't express (collapsing two fields,
 splitting one, conditional logic on the row's content), use the
