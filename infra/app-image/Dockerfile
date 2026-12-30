@@ -42,7 +42,8 @@ ENTRYPOINT ["sh", "-c", "\
     cache=; rm -f /tmp/startup.aot; \
     echo \"WARNING: no startup cache, so this app starts slower:\" $error >&2; \
   fi; \
-  exec java $cache \
+  if [ \"$(nproc)\" = 1 ]; then compiler=-XX:TieredStopAtLevel=1; else compiler=; fi; \
+  exec java $cache $compiler \
     -XX:MaxRAMPercentage=50 \
     -XX:+UseCompactObjectHeaders \
     --enable-native-access=ALL-UNNAMED \

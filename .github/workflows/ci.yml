@@ -351,9 +351,13 @@ jobs:
           curl -fsS http://localhost:8080/assets/third-party-libraries.txt | grep -c org.typelevel:cats-core
           curl -fsS -o /dev/null -D - -H 'Accept-Encoding: br' http://localhost:8080/__marcel/app.js \
             | grep -ci '^content-encoding: br'
+          docker exec fresh-app sh -c '! grep -c TieredStopAtLevel /proc/1/cmdline'
+          # With one CPU, the image starts Java with its quick compiler only.
+          docker update --cpuset-cpus 0 fresh-app
           docker restart fresh-app
           curl -fsS --retry 30 --retry-delay 1 --retry-all-errors -o /dev/null \
             http://localhost:8080/ || { docker logs fresh-app; exit 1; }
+          docker exec fresh-app grep -c TieredStopAtLevel=1 /proc/1/cmdline
           # The second boot goes on from the tables only with a build fingerprint.
           docker logs fresh-app 2>&1 | grep -c from=AtTables || { docker logs fresh-app; exit 1; }
 

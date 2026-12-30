@@ -20,7 +20,19 @@ loads. An app's own classes are not in this cache and load as before. The image
 keeps it compressed in `/opt/marcel/startup.aot.gz`, about 28 MB, because small
 hosts read their disk slowly. Each start expands it to about 112 MB in `/tmp`. On
 December 27, 2026, a blank app on a Fly `shared-cpu-1x` Machine with 1 GB started
-in about 11 s with the cache and 14 s without.
+in about 11 s with the cache and 14 s without, with both of Java's compilers.
+
+With one CPU, Java runs with its quick compiler only
+(`-XX:TieredStopAtLevel=1`), because the slow one takes the CPU that the start
+needs. On December 30, 2026, a small app on that kind of Machine took 9.9 to
+10.8 s for the first start on a new Machine and 5.6 to 7.2 s for later ones. With
+both compilers, on another Machine, it took 13.1 to 13.4 s, first start included.
+
+The price is slower code later. In a container with one core, preparing the tables
+again from 1 million events took 58 s instead of 39 s, and after a minute of
+constant load the app answered about 900 requests per second instead of 1,400. To
+use both compilers, set `_JAVA_OPTIONS=-XX:TieredStopAtLevel=4`, under `[env]` in
+`fly.toml` or with `docker run -e`.
 
 Give `/tmp` at least 120 MB of free space. In a `tmpfs`, which needs the `exec`
 option, the expanded cache counts against the container's memory limit. To go
