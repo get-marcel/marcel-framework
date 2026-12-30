@@ -45,12 +45,12 @@ import fs2.Stream
 import fs2.concurrent.Signal
 import fs2.io.net.SocketOption
 import io.circe.{Decoder, DecodingFailure, Encoder, Error as JsonError, Json}
-import io.circe.parser.decode
 import io.circe.syntax.*
 import marcel.appaccess.{AppAccessOverview, DeclaredAccess, ManagedPeople, SignedInAccess}
 import marcel.auth.{AuthMiddleware, InvitationAcceptance, PasswordResets, SupervisorProof}
 import marcel.contracts.{AppServedContract, PromotionStatus, WireNames}
 import marcel.contracts.AppServedContract.RequestActor
+import marcel.contracts.RequestEntityDecoder.given
 import marcel.effects.{
   EffectTraceTailLimit,
   FileStorageBackend,
@@ -64,7 +64,7 @@ import marcel.i18n.{FrameworkCopy, I18nCatalogs, LocaleResolution, Messages}
 import marcel.transport.*
 import org.http4s.*
 import org.http4s.StaticFile
-import org.http4s.circe.CirceEntityCodec.{circeEntityDecoder, circeEntityEncoder}
+import org.http4s.circe.CirceEntityCodec.circeEntityEncoder
 import org.http4s.dsl.io.*
 import org.http4s.headers.{Accept, `Content-Disposition`, `Content-Type`, ETag, `If-None-Match`}
 import org.http4s.ember.server.EmberServerBuilder
@@ -2052,7 +2052,7 @@ object MarcelServer:
       presenceLock: Semaphore[IO],
       publishDelta: (String, Boolean) => IO[Unit]
   ): IO[Unit] =
-    decode[ClientWebSocketFrame](text) match
+    RequestJson.decode[ClientWebSocketFrame](text) match
       case Right(ClientWebSocketFrame.Ping) =>
         outboundControl.offer(
           WebSocketFrame.Text(ServerWebSocketFrame.Pong.asJson.noSpaces)
@@ -2401,7 +2401,7 @@ object MarcelServer:
     _.evalMap {
       case WebSocketFrame.Pong(_) => IO.monotonic.flatMap(lastPong.set)
       case WebSocketFrame.Text(text, _) =>
-        decode[SyncClientFrame](text) match
+        RequestJson.decode[SyncClientFrame](text) match
           case Right(SyncClientFrame.Ping) =>
             outbound.offer(
               WebSocketFrame.Text((SyncServerFrame.Pong: SyncServerFrame[A]).asJson.noSpaces)

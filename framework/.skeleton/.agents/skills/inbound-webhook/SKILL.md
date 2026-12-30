@@ -277,5 +277,5 @@ persisted; redelivery of the same event id → no double-append.
   no double-processing, and the `rejected` override does NOT apply (it's
   a framework integrity signal, not a handler outcome).
 - Bodies are capped at 1 MB (413 beyond it).
-- `req.bodyJson` is `Left(INVALID_JSON)` for non-JSON bodies; form-encoded
-  providers should parse `req.bodyString`.
+- `req.bodyJson` is `Left(INVALID_JSON)` for non-JSON bodies and for JSON nested
+  more than 256 levels deep; form-encoded providers should parse `req.bodyString`.

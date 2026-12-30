@@ -1000,6 +1000,21 @@ class ServerRoutesSpec extends CatsEffectSuite:
       assertEquals(rejectionCodes(json), Vector("INVALID_ARGS"))
   }
 
+  test("a command nested beyond the level limit is refused with 400") {
+    val nested =
+      (1 to RequestJson.MaxLevels).foldLeft(Json.obj())((inner, _) => Json.obj("name" -> inner))
+    for
+      (_, app, _, logPath) <- stand()
+      response <- app.run(
+        Request[IO](Method.POST, uri"/__marcel/commands/create_member")
+          .withEntity(CommandRequest(args = nested, clientReqId = "rid-nested").asJson)
+      )
+      events <- EventStore.readAll(logPath)
+    yield
+      assertEquals(response.status, Status.BadRequest)
+      assertEquals(events, Nil)
+  }
+
   test("POST /__marcel/commands/:name rejects non-object args as 422 INVALID_ARGS") {
     for
       (_, app, _, _) <- stand()
@@ -1660,6 +1675,30 @@ class ServerRoutesSpec extends CatsEffectSuite:
             decode[ServerWebSocketFrame](pong),
             Right(ServerWebSocketFrame.Pong)
           )
+        }
+      }
+    yield ()
+  }
+
+  test("GET /__marcel/ws/commits skips a frame nested beyond the level limit") {
+    val nested =
+      (1 to RequestJson.MaxLevels).foldLeft(Json.obj())((inner, _) => Json.obj("label" -> inner))
+    val nestedPing = Json.obj("ping" -> Json.True, "extra" -> nested).noSpaces
+    for
+      (opts, _) <- opts0
+      _ <- withLivePresenceApp(opts, schema) { (_, baseUri) =>
+        bidirectionalWsSession(wsUri(baseUri)) { session =>
+          for
+            _ <- session.next
+            _ <- session.send(nestedPing)
+            _ <- session.send(ClientWebSocketFrame.PresenceAnnounce("unknown").asJson.noSpaces)
+            answer <- session.next
+          yield
+            assertEquals(decode[ClientWebSocketFrame](nestedPing), Right(ClientWebSocketFrame.Ping))
+            assertEquals(
+              decode[ServerWebSocketFrame](answer),
+              Right(ServerWebSocketFrame.PresenceRejected)
+            )
         }
       }
     yield ()

@@ -26,7 +26,7 @@ final case class WebhookRequest(
     headers.get(name.toLowerCase(java.util.Locale.ROOT))
   lazy val bodyString: String = new String(rawBody, StandardCharsets.UTF_8)
   lazy val bodyJson: Either[OperationError, Json] =
-    io.circe.parser
+    RequestJson
       .parse(bodyString)
       .left
       .map(err =>

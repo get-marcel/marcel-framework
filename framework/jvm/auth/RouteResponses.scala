@@ -1,12 +1,14 @@
 package marcel.auth
 
 import cats.effect.IO
+import io.circe.Decoder
 import marcel.core.*
 import marcel.runtime.*
 import marcel.server.*
 import marcel.contracts.InvalidRequestBodyResponse
+import marcel.contracts.RequestEntityDecoder.given
 import marcel.i18n.Messages
-import org.http4s.{EntityDecoder, Request, Response}
+import org.http4s.{Request, Response}
 import org.http4s.circe.CirceEntityCodec.circeEntityEncoder
 import org.http4s.dsl.io.*
 
@@ -42,9 +44,7 @@ private[auth] object RouteResponses:
     )
 
   // A decode failure, a malformed Email included, would otherwise be a 500.
-  def decodeBody[T](req: Request[IO])(use: T => IO[Response[IO]])(using
-      EntityDecoder[IO, T]
-  ): IO[Response[IO]] =
+  def decodeBody[T: Decoder](req: Request[IO])(use: T => IO[Response[IO]]): IO[Response[IO]] =
     req.attemptAs[T].value.flatMap {
       case Right(body) => use(body)
       case Left(failure) => invalidRequest(failure.message)

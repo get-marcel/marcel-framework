@@ -36,7 +36,7 @@ import org.http4s.{
   SameSite,
   Status
 }
-import org.http4s.circe.CirceEntityCodec.{circeEntityDecoder, circeEntityEncoder}
+import org.http4s.circe.CirceEntityCodec.circeEntityEncoder
 import org.http4s.dsl.io.*
 import org.http4s.headers.`Content-Type`
 import sttp.model.headers.{Cookie, CookieValueWithMeta}
