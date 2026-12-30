@@ -13,7 +13,6 @@ import scala.util.Try
 
 import cats.syntax.traverse.*
 import io.circe.{Codec, Encoder}
-import io.circe.parser.decode
 
 private[marcel] final case class OperatorEntityRowPosition(updatedAt: Instant, ref: Ref)
 
@@ -29,7 +28,7 @@ private[marcel] object OperatorEntityRowPosition:
 
   def parse(cursor: String): Option[OperatorEntityRowPosition] =
     Try(Base64.getUrlDecoder.decode(cursor)).toOption.flatMap(positionBytes =>
-      decode(String(positionBytes, UTF_8))(using positionCodec).toOption
+      RequestJson.decode(String(positionBytes, UTF_8))(using positionCodec).toOption
     )
 
 private[marcel] enum OperatorEntityRowsQueryError:

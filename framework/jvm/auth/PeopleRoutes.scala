@@ -1,7 +1,6 @@
 package marcel.auth
 
 import cats.effect.IO
-import marcel.contracts.RequestJson.given
 import marcel.core.*
 import marcel.entity.*
 import marcel.runtime.*
@@ -17,6 +16,7 @@ import marcel.appaccess.{
   PeopleOperation,
   RestorePersonRequest
 }
+import marcel.contracts.RequestEntityDecoder.given
 import marcel.i18n.Messages
 import org.http4s.{HttpRoutes, Request, Response}
 import org.http4s.circe.CirceEntityCodec.circeEntityEncoder

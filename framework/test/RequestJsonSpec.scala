@@ -2,8 +2,9 @@ package marcel.test
 
 import cats.effect.IO
 import io.circe.{Decoder, Json}
-import marcel.contracts.{JsonRequestBody, RequestJson}
-import marcel.contracts.RequestJson.given
+import marcel.codec.RequestJson
+import marcel.contracts.JsonRequestBody
+import marcel.contracts.RequestEntityDecoder.given
 import marcel.webhooks.WebhookRequest
 import munit.CatsEffectSuite
 import org.http4s.{

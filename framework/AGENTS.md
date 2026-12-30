@@ -130,7 +130,8 @@ imports.
   `contracts/openapi/framework-app-served.openapi.json`. Its DTOs describe the wire apps send, and
   a supervisor decodes app responses with them. Every route that requires `marcel:admin`, DSL or
   Tapir, takes its error responses from `AdminAccessContract`. A JSON request body uses
-  `JsonRequestBody`, whose 400 messages match the floor apps, which decode with http4s. Apps stay
+  `JsonRequestBody`, whose 400 messages match the floor apps, which decode with http4s. Read any
+  other JSON a client sends through `RequestJson`, which limits its nesting. Apps stay
   pinned, so load `.agents/skills/cross-service-breaking-changes/SKILL.md` before changing one:
   the floor payloads in `contracts/floor/` must keep decoding. Give each new status or variant an
   example in `framework/test/AppServedContractConformanceSpec.scala`.

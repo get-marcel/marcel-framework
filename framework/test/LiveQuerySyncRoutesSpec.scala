@@ -8,6 +8,7 @@ import java.util.concurrent.atomic.AtomicInteger
 import scala.concurrent.duration.*
 
 import cats.effect.{IO, Resource}
+import cats.syntax.foldable.*
 import com.comcast.ip4s.{ipv4, port}
 import io.circe.{Encoder, Json}
 import io.circe.parser.decode
@@ -650,4 +651,22 @@ class LiveQuerySyncRoutesSpec extends CatsEffectSuite:
       yield
         assertEquals(snapshot.liveResults, results(unknown -> failed, undecodable -> failed))
         assertEquals(cursor, 0L)
+    }
+
+  test("a socket skips frames nested beyond the level limit and answers the next one"):
+    val nested =
+      (1 to RequestJson.MaxLevels).foldLeft(Json.obj())((inner, _) => Json.obj("prefix" -> inner))
+    val nestedPing = Json.obj("Ping" -> nested).noSpaces
+    val nestedWatch = text(SyncClientFrame.Watch(LiveQueryKey.of(NoteTitles.name, nested)))
+    stand().use { stand =>
+      stand.opened().use { (socket, _) =>
+        for
+          _ <- List(nestedPing, nestedWatch, text(SyncClientFrame.Ping)).traverse_(socket.send)
+          answer <- frame(socket)
+          afterFrames <- hydration(socket, 9)
+        yield
+          assertEquals(decode[SyncClientFrame](nestedPing), Right(SyncClientFrame.Ping))
+          assertEquals(answer, SyncServerFrame.Pong)
+          assertEquals(afterFrames.generation, 9)
+      }
     }

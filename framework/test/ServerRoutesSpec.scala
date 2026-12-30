@@ -15,7 +15,6 @@ import io.circe.syntax.*
 import marcel.async.*
 import marcel.boot.*
 import marcel.codec.*
-import marcel.contracts.RequestJson
 import marcel.core.*
 import marcel.effects.*
 import marcel.entity.*

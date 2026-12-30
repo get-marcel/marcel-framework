@@ -4,7 +4,7 @@ import cats.data.Kleisli
 import cats.effect.IO
 import io.circe.{Decoder, Encoder}
 import io.circe.syntax.*
-import marcel.codec.MarcelCodec
+import marcel.codec.{MarcelCodec, RequestJson}
 import marcel.core.RefTo
 import marcel.entity.User
 import marcel.auth.{AuthMiddleware, BootstrapContract}

@@ -118,6 +118,26 @@ class LiveQueryKeySpec extends FunSuite:
     )
     assert(decode[SyncBootstrapRequest]("""{"covers":[],"cache":null}""").isLeft)
 
+  test("a key is read with arguments up to the level limit and refused beyond it"):
+    def keyNested(levels: Int): LiveQueryKey =
+      LiveQueryKey.of(
+        ShelfStock.name,
+        (1 until levels).foldLeft(Json.obj())((inner, _) => Json.obj("day" -> inner))
+      )
+    def watch(key: LiveQueryKey): SyncClientFrame = SyncClientFrame.Watch(key)
+    def request(key: LiveQueryKey): SyncBootstrapRequest =
+      SyncBootstrapRequest(Set.empty, None, Set(key))
+
+    val deepest = keyNested(RequestJson.MaxLevels)
+    val tooDeep = keyNested(RequestJson.MaxLevels + 1)
+    assertEquals(decode[SyncClientFrame](watch(deepest).asJson.noSpaces), Right(watch(deepest)))
+    assertEquals(
+      decode[SyncBootstrapRequest](request(deepest).asJson.noSpaces),
+      Right(request(deepest))
+    )
+    assert(decode[SyncClientFrame](watch(tooDeep).asJson.noSpaces).isLeft)
+    assert(decode[SyncBootstrapRequest](request(tooDeep).asJson.noSpaces).isLeft)
+
   test("a bootstrap request is a cover request plus the watched keys"):
     val cover = SyncCoverRequest(Set(CoveringKey.Row(EntityName("note"), Ref("a"))))
     assertEquals(

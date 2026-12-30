@@ -1,10 +1,12 @@
 package marcel.test
 
 import java.nio.charset.StandardCharsets.UTF_8
+import java.time.Instant
 import java.util.Base64
 
 import io.circe.Json
 import io.circe.syntax.*
+import marcel.codec.RequestJson
 import marcel.core.*
 import marcel.runtime.*
 import munit.FunSuite
@@ -130,6 +132,23 @@ class OperatorEntityRowsSpec extends FunSuite:
         OperatorEntityRowsQuery.from(None, Some(text))
       ),
       List.fill(3)(Left(OperatorEntityRowsQueryError.InvalidCursor))
+    )
+  }
+
+  test("reads a cursor nested up to the level limit and refuses one beyond it") {
+    def cursorNested(levels: Int): String =
+      val arrays = "[" * (levels - 1) + "]" * (levels - 1)
+      Base64.getUrlEncoder.withoutPadding.encodeToString(
+        s"""{"updatedAt":7,"ref":"task-1","extra":$arrays}""".getBytes(UTF_8)
+      )
+
+    assertEquals(
+      query(None, Some(cursorNested(RequestJson.MaxLevels))).after,
+      Some(OperatorEntityRowPosition(Instant.ofEpochMilli(7L), Ref("task-1")))
+    )
+    assertEquals(
+      OperatorEntityRowsQuery.from(None, Some(cursorNested(RequestJson.MaxLevels + 1))),
+      Left(OperatorEntityRowsQueryError.InvalidCursor)
     )
   }
 

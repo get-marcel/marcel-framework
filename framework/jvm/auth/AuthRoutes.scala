@@ -4,7 +4,6 @@ import cats.effect.IO
 import cats.syntax.semigroupk.*
 import io.circe.{Codec, Decoder, Encoder}
 // Hide marcel's Routes `/`; it clashes with http4s's path extractor.
-import marcel.contracts.RequestJson.given
 import marcel.codec.*
 import marcel.core.*
 import marcel.entity.*
@@ -23,6 +22,7 @@ import marcel.auth.RouteResponses.{
   rejected
 }
 import marcel.contracts.AppServedContract
+import marcel.contracts.RequestEntityDecoder.given
 import marcel.i18n.{CopyText, FrameworkCopy, I18nCatalogs, Locale, Locales, Message, Messages}
 import marcel.routes.Routes
 import marcel.transport.AuthMeResponse

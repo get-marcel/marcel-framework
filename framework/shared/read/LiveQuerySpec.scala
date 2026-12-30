@@ -6,7 +6,6 @@ import marcel.core.*
 import marcel.policy.*
 
 import io.circe.{Decoder, Encoder, Json}
-import io.circe.parser.parse
 
 /** A read computed on the server from the full published state and kept current on every connection
   * that watches it. The wire name defaults to the spec's object name.
@@ -43,7 +42,11 @@ private[marcel] object LiveQueryKey:
     Decoder
       .forProduct2("name", "argsText")((name: QueryName, argsText: String) => (name, argsText))
       .emap((name, argsText) =>
-        parse(argsText).left.map(_ => "live query arguments are not JSON").map(of(name, _))
+        RequestJson
+          .parse(argsText)
+          .left
+          .map(_ => "live query arguments are not JSON")
+          .map(of(name, _))
       )
 
 private[marcel] enum LiveQueryFailure derives EnumCodec:

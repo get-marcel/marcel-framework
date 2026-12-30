@@ -1,6 +1,5 @@
 package marcel.server
 
-import marcel.contracts.RequestJson.given
 import marcel.async.*
 import marcel.boot.*
 import marcel.codec.*
@@ -51,6 +50,7 @@ import marcel.appaccess.{AppAccessOverview, DeclaredAccess, ManagedPeople, Signe
 import marcel.auth.{AuthMiddleware, InvitationAcceptance, PasswordResets, SupervisorProof}
 import marcel.contracts.{AppServedContract, PromotionStatus, WireNames}
 import marcel.contracts.AppServedContract.RequestActor
+import marcel.contracts.RequestEntityDecoder.given
 import marcel.effects.{
   EffectTraceTailLimit,
   FileStorageBackend,
