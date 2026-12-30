@@ -107,7 +107,7 @@ is_always_on() {
 fly_config_has() { grep -qE "$1" <<<"$FLY_CONFIG"; }
 has_mount() { fly_config_has '"mounts":\[\{'; }
 
-# Prints the first value of the key `$1` in `$2`, JSON without spaces.
+# Only the first match counts, so pass one object.
 json_value() {
   local pattern="\"$1\":\"?([^\",}]*)"
   [[ ! "$2" =~ $pattern ]] || echo "${BASH_REMATCH[1]}"
@@ -119,7 +119,15 @@ required_value() {
   echo "$value"
 }
 
-# Prints nothing when the running app can go on meanwhile.
+running_groups() { grep -oE '"fly_process_group":"[^"]+"' <<<"$APP_MACHINES" | cut -d'"' -f4 | sort -u; }
+# Fly calls the group "app" when fly.toml names none.
+configured_groups() {
+  local processes
+  processes="$(grep -oE '"processes":\{("[^"]+":"([^"\\]|\\.)*",?)+' <<<"$FLY_CONFIG")" || { echo app; return; }
+  grep -oE '"[^"]+":"([^"\\]|\\.)*"' <<<"$processes" | cut -d'"' -f2
+}
+
+# Prints nothing when the deploy need not stop the app.
 why_app_stops() {
   local answer
   if ! fly_config_has '"((http|tcp)_)?checks":(\[\{|\{")'; then
@@ -130,8 +138,8 @@ why_app_stops() {
     echo "fly did not say whether MARCEL_AUTH_SECRET changed; if the next deploy says this too, run: fly version upgrade"
   elif ! is_secret_deployed MARCEL_AUTH_SECRET; then
     echo "the running machine may have another MARCEL_AUTH_SECRET, and would refuse the new machine"
-  elif has_mount && [ "$(grep -oE '"fly_process_group":"[^"]+"' <<<"$APP_MACHINES" | sort -u | wc -l)" -gt 1 ]; then
-    echo "it has a volume and several process groups, and only an app with one can get its next machine first"
+  elif has_mount && [ "$( (running_groups; configured_groups) | sort -u | wc -l)" -gt 1 ]; then
+    echo "it has a volume and several process groups, in $CONFIG or in its machines, and only an app with one can get its next machine first"
   elif has_mount && [ -z "$(json_value MARCEL_S3_FILE_STORAGE_BUCKET "$APP_MACHINES")" ] \
     && ! is_secret_deployed MARCEL_S3_FILE_STORAGE_BUCKET; then
     echo "it keeps uploaded files on its own disk, and a copy would miss the last ones; copy them to a bucket and set MARCEL_S3_FILE_STORAGE_BUCKET in $CONFIG, and the deploy after that need not stop it"
@@ -148,7 +156,7 @@ why_app_stops() {
   fi
 }
 
-# Prints a line of JSON per Machine, which starts with its id and its name.
+# Callers rely on each line starting with the id and the name.
 list_machines() {
   local machines
   machines="$(fly machine list --app "$APP" --json | tr -d '[:space:]')" || return 1
@@ -192,9 +200,18 @@ find_new_machine_id() {
   grep -F "\"volume\":\"$NEW_VOLUME_ID\"" <<<"$machines" | cut -d'"' -f4
 }
 
-# Fly has no blue-green for an app with a volume, so this does the same.
+# The last deploy can leave the volume that its copy still read.
+delete_left_volume() {
+  local volume_id
+  volume_id="$(json_value marcel_previous_volume "$APP_MACHINES")"
+  ! grep -qxF "${volume_id:-none}" <<<"$(unattached_volume_ids "$VOLUMES_BEFORE_DEPLOY")" \
+    || delete_volume "$volume_id" \
+    || step "an earlier deploy left a volume. Destroy it yourself: fly volumes destroy $volume_id --app $APP"
+}
+
+# Fly has no blue-green for an app with a volume.
 create_next_machine() {
-  local mount source destination size region group cpu_kind cpus memory guest left_volume_id
+  local mount source destination size region group cpu_kind cpus memory guest
   mount="$(grep -oE '"mounts":\[\{[^}]*' <<<"$FLY_CONFIG")"
   source="$(required_value source "$mount")"
   destination="$(required_value destination "$mount")"
@@ -204,33 +221,24 @@ create_next_machine() {
   cpus="$(required_value cpus "$APP_MACHINES")"
   memory="$(required_value memory_mb "$APP_MACHINES")"
   guest=(--vm-cpu-kind "$cpu_kind" --vm-cpus "$cpus" --vm-memory "$memory")
-  KNOWN_VOLUMES="$(list_volumes)" || die "could not list the volumes of $APP"
-  # The last deploy can leave the volume that its copy still read.
-  left_volume_id="$(json_value marcel_previous_volume "$APP_MACHINES")"
-  if grep -qxF "${left_volume_id:-none}" <<<"$(unattached_volume_ids "$KNOWN_VOLUMES")"; then
-    delete_volume "$left_volume_id" \
-      || step "an earlier deploy left a volume. Destroy it yourself: fly volumes destroy $left_volume_id --app $APP"
-  fi
   if [ -n "$OLD_VOLUME_ID" ]; then
     step "copying the volume $OLD_VOLUME_ID"
     NEW_VOLUME_ID="$(fly volumes fork "$OLD_VOLUME_ID" --app "$APP" --name "$source" --require-unique-zone=false --json \
-      | read_volume_id)" || die "could not copy the volume of $APP. If this goes on, $WAY_OUT"
+      | read_volume_id)" || die "could not copy the volume of $APP. If this goes on, $FALLBACK_HINT"
   else
-    # Fly's rolling deploy cannot create the first volume either.
-    WAY_OUT="remove [[mounts]] from $CONFIG"
     size="$(json_value initial_size "$mount")"
     [[ "${size:=1}" =~ ^([0-9]+)([gG][bB])?$ ]] || die "write initial_size in $CONFIG in gigabytes, such as \"3gb\""
     step "creating the volume $source"
     NEW_VOLUME_ID="$(fly volumes create "$source" --app "$APP" --region "$region" "${guest[@]}" \
       --size "${BASH_REMATCH[1]}" --yes --json | read_volume_id)" \
-      || die "could not create a volume for $APP. If this goes on, $WAY_OUT"
+      || die "could not create a volume for $APP. If this goes on, $FALLBACK_HINT"
   fi
   step "creating the next machine"
   # Fly deploys only to a Machine that runs, so this one waits for the release.
   fly machine run "$CURL_IMAGE" --app "$APP" --region "$region" --volume "$NEW_VOLUME_ID:$destination" \
     --metadata "fly_process_group=$group" --metadata fly_platform_version=v2 \
     --metadata "marcel_previous_volume=${OLD_VOLUME_ID:-none}" --restart no "${guest[@]}" -- sleep infinity \
-    || die "could not create a machine for $APP. If this goes on, $WAY_OUT"
+    || die "could not create a machine for $APP. If this goes on, $FALLBACK_HINT"
   NEW_MACHINE_ID="$(find_new_machine_id)" || die "could not find the new machine of $APP"
 }
 
@@ -245,45 +253,55 @@ delete_volume() {
   return 1
 }
 
-# fly deploy can succeed without starting a Machine that had stopped.
-becomes_healthy() {
-  local attempt machine checks
+# Prints healthy, unhealthy, or unknown when Fly does not answer.
+machine_health() {
+  local machines machine checks
+  machines="$(list_machines)" || { echo unknown; return; }
+  machine="$(grep "^{\"id\":\"$1\"" <<<"$machines")" || true
+  # Only a check has these two keys together; JSON escapes quotes in its text.
+  checks="$(grep -oE '"name":"[^"]*","status":"[^"]*"' <<<"$machine")" || true
+  if [ "$(json_value state "$machine")" = started ] && ! grep -qv '"status":"passing"$' <<<"$checks"; then
+    echo healthy
+  else
+    echo unhealthy
+  fi
+}
+
+wait_until_healthy() {
+  local attempt
   for attempt in 1 2 3 4 5 6 7 8 9 10 11 12; do
-    machine="$(list_machines | grep "^{\"id\":\"$1\"")" || true
-    # Only a check has these two keys together; JSON escapes quotes in its text.
-    checks="$(grep -oE '"name":"[^"]*","status":"[^"]*"' <<<"$machine")" || true
-    if [ "$(json_value state "$machine")" = started ] && ! grep -qv '"status":"passing"$' <<<"$checks"; then
-      return 0
-    fi
+    [ "$(machine_health "$1")" != healthy ] || return 0
     sleep 5
   done
   return 1
 }
 
-# Takes the id of a Machine, and the id of its volume or an empty string.
 remove_previous_machine() {
+  local machine_id="$1" volume_id="$2"
   step "removing the previous machine"
-  # Fly's proxy needs a moment to learn each change, as in its own blue-green.
+  # Fly's proxy learns of each change a moment late.
   sleep 10
-  fly machine cordon "$1" --app "$APP" || true
+  fly machine cordon "$machine_id" --app "$APP" || true
   sleep 10
-  fly machine stop "$1" --app "$APP" --wait-timeout 60s || true
-  fly machine destroy "$1" --app "$APP" --force || return 1
-  [ -z "$2" ] || delete_volume "$2" \
-    || step "the previous volume, $2, is left; the next deploy tries again to delete it"
+  fly machine stop "$machine_id" --app "$APP" --wait-timeout 60s || true
+  fly machine destroy "$machine_id" --app "$APP" --force || return 1
+  [ -z "$volume_id" ] || delete_volume "$volume_id" \
+    || step "the previous volume, $volume_id, is left; the next deploy tries again to delete it"
 }
 
-# Leaves in APP_MACHINES the one that replaced the other, if it is healthy.
 finish_interrupted_deploy() {
-  local old new volume_id
+  local previous_machine next_machine next_machine_id volume_id
   [ "$(wc -l <<<"$APP_MACHINES")" -eq 2 ] || return 1
-  while IFS= read -r old; do
-    volume_id="$(json_value volume "$old")"
-    new="$(grep -F "\"marcel_previous_volume\":\"${volume_id:-none}\"" <<<"$APP_MACHINES")" || continue
+  while IFS= read -r previous_machine; do
+    volume_id="$(json_value volume "$previous_machine")"
+    next_machine="$(grep -F "\"marcel_previous_volume\":\"${volume_id:-none}\"" <<<"$APP_MACHINES")" || continue
+    next_machine_id="$(json_value id "$next_machine")"
     step "finishing an earlier deploy, which was interrupted"
-    becomes_healthy "$(json_value id "$new")" || return 1
-    remove_previous_machine "$(json_value id "$old")" "$volume_id" || return 1
-    APP_MACHINES="$new"
+    # Fly suspends an idle Machine, and its checks then say nothing.
+    [ "$(json_value state "$next_machine")" = started ] || fly machine start "$next_machine_id" --app "$APP" || true
+    wait_until_healthy "$next_machine_id" || return 1
+    remove_previous_machine "$(json_value id "$previous_machine")" "$volume_id" || return 1
+    APP_MACHINES="$next_machine"
     return 0
   done <<<"$APP_MACHINES"
   return 1
@@ -292,11 +310,11 @@ finish_interrupted_deploy() {
 # Fly can create a volume and fail before it prints the id.
 name_unknown_volumes() {
   local volumes id
-  [ -n "$KNOWN_VOLUMES" ] || return 0
+  [ -n "$VOLUMES_BEFORE_DEPLOY" ] || return 0
   volumes="$(list_volumes)" \
     || echo "marcel deploy: see if a new volume is left: fly volumes list --app $APP" >&2
   for id in $(unattached_volume_ids "$volumes"); do
-    grep -qF "\"$id\"" <<<"$KNOWN_VOLUMES" \
+    grep -qF "\"$id\"" <<<"$VOLUMES_BEFORE_DEPLOY" \
       || echo "marcel deploy: this deploy may have left a volume. If so, destroy it yourself: fly volumes destroy $id --app $APP" >&2
   done
 }
@@ -311,6 +329,11 @@ clean_up() {
     name_unknown_volumes
     return 0
   fi
+  # The new machine can have the app before HAS_SWITCHED is set.
+  if [ -n "$NEW_MACHINE_ID" ] && [ "$(machine_health "$NEW_MACHINE_ID")" != unhealthy ]; then
+    step "keeping both machines, since the new one may have the app; deploy again to finish this deploy"
+    return 0
+  fi
   step "deleting the new machine and its volume"
   # Fly can create a Machine and then fail, so its id may be unknown.
   [ -n "$NEW_MACHINE_ID" ] || NEW_MACHINE_ID="$(find_new_machine_id)" || true
@@ -323,7 +346,7 @@ clean_up() {
 explain_several_machines() {
   local machine id volume_id previous_volume_id
   echo "$APP has several machines, and only an app with one can get its next machine first.
-If you want several, $WAY_OUT.
+If you want several, $USE_ROLLING, which stops the app during each deploy.
 If an interrupted deploy left them, keep the newest one that passes its checks, as this shows: fly status --app $APP
 Destroy the others with these commands, and then deploy again:"
   while IFS= read -r machine; do
@@ -336,7 +359,8 @@ Destroy the others with these commands, and then deploy again:"
   done <<<"$APP_MACHINES"
 }
 
-WAY_OUT="set strategy = \"rolling\" under [deploy] in $CONFIG, which stops the app during a deploy"
+USE_ROLLING="set strategy = \"rolling\" under [deploy] in $CONFIG"
+FALLBACK_HINT="$USE_ROLLING for one deploy, which stops the app"
 START_OVER="To start over, which deletes the app and its bucket:
   fly storage destroy $BUCKET
   fly apps destroy $APP
@@ -403,7 +427,7 @@ NEW_MACHINE_ID=""
 NEW_VOLUME_ID=""
 OLD_MACHINE_ID=""
 OLD_VOLUME_ID=""
-KNOWN_VOLUMES=""
+VOLUMES_BEFORE_DEPLOY=""
 HAS_SWITCHED=""
 STAGED_TOKEN=""
 trap clean_up EXIT
@@ -422,17 +446,24 @@ if [ -n "$APP_MACHINES" ]; then
   FLY_CONFIG="$(fly config show --local --config "$CONFIG" | tr -d '[:space:]')" \
     || die "fly could not read $CONFIG"
   if ! fly_config_has '"deploy":\{[^{}]*"strategy":"'; then
+    # An unfinished machine would count as a reason to stop the app.
+    if has_mount && [ "$(running_groups | wc -l)" -eq 1 ] && [ "$(wc -l <<<"$APP_MACHINES")" -gt 1 ] \
+      && grep -qF '"marcel_previous_volume":' <<<"$APP_MACHINES"; then
+      finish_interrupted_deploy || die "$(explain_several_machines)"
+    fi
     WHY_APP_STOPS="$(why_app_stops)"
     if [ -n "$WHY_APP_STOPS" ]; then
       step "this deploy stops the app while its machine is replaced: $WHY_APP_STOPS"
     else
-      if has_mount && [ "$(wc -l <<<"$APP_MACHINES")" -gt 1 ]; then
-        finish_interrupted_deploy || die "$(explain_several_machines)"
-      fi
+      ! has_mount || [ "$(wc -l <<<"$APP_MACHINES")" -eq 1 ] || die "$(explain_several_machines)"
       step "the running app answers until the new one is ready"
       if has_mount; then
         OLD_MACHINE_ID="$(json_value id "$APP_MACHINES")"
         ! grep -qF '"mounts":[{' <<<"$APP_MACHINES" || OLD_VOLUME_ID="$(required_value volume "$APP_MACHINES")"
+        # Fly's rolling deploy cannot create the first volume either.
+        [ -n "$OLD_VOLUME_ID" ] || FALLBACK_HINT="remove [[mounts]] from $CONFIG"
+        VOLUMES_BEFORE_DEPLOY="$(list_volumes)" || die "could not list the volumes of $APP"
+        delete_left_volume
         create_next_machine
       else
         BLUE_GREEN=1
@@ -457,34 +488,35 @@ if ! fly deploy "$WORKSPACE/dist" --app "$APP" --config "$CONFIG" --ha=false \
   [ -z "$BLUE_GREEN$NEW_MACHINE_ID" ] || FAILURE_HINTS="$FAILURE_HINTS
 If the new machine was not healthy, the previous one keeps the app or takes it back. See: fly logs --app $APP${BLUE_GREEN:+
 If Fly found several images, an interrupted deploy left a machine. Find it: fly machine list --app $APP}
-If nothing else helps, $WAY_OUT"
+If nothing else helps, $FALLBACK_HINT"
   die "fly deploy failed$FAILURE_HINTS"
 fi
 
-UNFINISHED=""
+LEFT_TO_DO=""
 if [ -n "$NEW_MACHINE_ID" ]; then
-  becomes_healthy "$NEW_MACHINE_ID" || die "fly deploy succeeded, but the new machine does not run or pass its checks.
-The previous one keeps the app or takes it back. See: fly logs --app $APP
-Then deploy again. If this goes on, $WAY_OUT"
+  # fly deploy can succeed without starting a Machine that had stopped.
+  wait_until_healthy "$NEW_MACHINE_ID" || die "fly deploy succeeded, but the new machine was not seen to run and pass its checks.
+If it does not, the previous one keeps the app or takes it back. See: fly logs --app $APP
+Then deploy again. If this goes on, $FALLBACK_HINT"
   HAS_SWITCHED=1
-  remove_previous_machine "$OLD_MACHINE_ID" "$OLD_VOLUME_ID" || UNFINISHED="
+  remove_previous_machine "$OLD_MACHINE_ID" "$OLD_VOLUME_ID" || LEFT_TO_DO="
 The previous machine is left. Destroy it: fly machine destroy $OLD_MACHINE_ID --app $APP --force"
 fi
 
 step "waiting for $URL"
 curl -fsS --retry 60 --retry-delay 2 --retry-all-errors --max-time 60 -o /dev/null "$URL" \
-  2>/dev/null || die "$URL does not answer; see: fly logs --app $APP$UNFINISHED"
+  2>/dev/null || die "$URL does not answer; see: fly logs --app $APP$LEFT_TO_DO"
 
-update_waker || UNFINISHED+="
+update_waker || LEFT_TO_DO+="
 Its crons may not wake it. Run the same deploy again."
 
 STATUS="$(curl -fsS --max-time 60 "${URL%/}/__marcel/auth/bootstrap-status")" \
-  || die "$URL answers, but could not say whether it has an administrator$UNFINISHED"
+  || die "$URL answers, but could not say whether it has an administrator$LEFT_TO_DO"
 status_is_true() { grep -q "\"$1\" *: *true" <<<"$STATUS"; }
 
 unknown_administrator() {
   die "the app is running, but it is unknown whether $ADMIN is its administrator.
-Run this again: marcel deploy --admin $ADMIN$UNFINISHED"
+Run this again: marcel deploy --admin $ADMIN$LEFT_TO_DO"
 }
 # The HTTP status follows the body, after a space; 000 means no answer.
 send_administrator() {
@@ -493,7 +525,7 @@ send_administrator() {
       --data-binary @- "${URL%/}/__marcel/auth/$1")" || true
   case "${ANSWER##* }" in
     2??) ;;
-    4??) die "the app is running, but refused the administrator: ${ANSWER% *}$UNFINISHED" ;;
+    4??) die "the app is running, but refused the administrator: ${ANSWER% *}$LEFT_TO_DO" ;;
     *) unknown_administrator ;;
   esac
 }
@@ -524,5 +556,5 @@ fi
     $ADMIN_LINK
 
 The link works once, for an hour. If it expires, get another: marcel deploy --admin $ADMIN"
-[ -z "$UNFINISHED" ] || die "the app is running, but the deploy is not complete.$UNFINISHED"
+[ -z "$LEFT_TO_DO" ] || die "the app is running, but the deploy is not complete.$LEFT_TO_DO"
 echo "Running at $URL"

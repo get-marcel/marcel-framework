@@ -141,7 +141,8 @@ volume, and `fly deploy` stops a machine to update it in place. So the script co
 the volume, creates a second machine that only sleeps, and points `fly deploy` at that
 one. The machine must run beforehand: Fly can skip the start and the health check of one
 that is stopped, and still reports success. For the same reason the script reads back
-that the new machine runs and passes its checks before it removes anything. The new
+that the new machine runs and passes its checks before it removes anything. If Fly does
+not answer, it keeps both machines, since the new one may have the app. The new
 machine keeps the id of the volume that it replaced. By it, the next deploy finds a
 volume that Fly refused to delete while the copy still read it, and tells the new
 machine from the previous one when a deploy was interrupted. The previous machine

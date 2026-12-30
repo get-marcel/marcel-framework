@@ -34,9 +34,12 @@ case "$1 $2" in
     touch "$FLY/app" ;;
   "config show") [ -z "${CONFIG_FAILS:-}" ] || refuse "toml: line 3"; cat "$FLY/config" ;;
   "deploy "*)
-    [ -z "${DEPLOY_FAILS:-}" ] || refuse "ensure depot builder failed"
-    grep -qE " (web|next)( |$)" "$FLY/machines" || echo "a1 web" >> "$FLY/machines" ;;
+    [ "${DEPLOY_FAILS:-after}" = after ] || refuse "ensure depot builder failed"
+    sed -i.bak 's/ placeholder / next /' "$FLY/machines"
+    grep -qE " (web|next)( |$)" "$FLY/machines" || echo "a1 web" >> "$FLY/machines"
+    [ -z "${DEPLOY_FAILS:-}" ] || refuse "timed out waiting for health checks" ;;
   "machine list")
+    [ -z "${LIST_FAILS:-}" ] || ! grep -q "^fly deploy" "$CALLS" || refuse "no access token available"
     separator=""
     listings="$(grep -c "^fly machine list" "$CALLS")"
     {
@@ -44,7 +47,7 @@ case "$1 $2" in
     while read -r id name previous_volume; do
       volume="$(sed -n "s/^\([^ ]*\) [^ ]* $id\$/\1/p" "$FLY/volumes")"
       case "$name" in
-        web | next) group='"fly_process_group": "web"' ;;
+        web | placeholder | next) group='"fly_process_group": "web"' ;;
         worker) group='"fly_process_group": "worker"' ;;
         console) group='"fly_process_group": "fly_app_console"' ;;
         *) group="" ;;
@@ -52,10 +55,11 @@ case "$1 $2" in
       state=started
       check=passing
       if [ "$name" = next ]; then
-        state="${NEXT_STATE:-started}"
+        [ -e "$FLY/started" ] || state="${NEXT_STATE:-started}"
         [ "$listings" -gt "${NEXT_PASSES_AFTER:-0}" ] || check=critical
         check="${NEXT_CHECK:-$check}"
       fi
+      [ "$name" != placeholder ] || check=none
       cat <<JSON
 $separator    {
         "id": "$id",
@@ -115,7 +119,7 @@ JSON
   "machine run")
     if [[ "$*" = *" --volume "* ]]; then
       [ "${MACHINE_FAILS:-}" != before ] || refuse "no capacity"
-      echo "a2 next $(sed -n 's/.* marcel_previous_volume=\([^ ]*\) .*/\1/p' <<<"$*")" >> "$FLY/machines"
+      echo "a2 placeholder $(sed -n 's/.* marcel_previous_volume=\([^ ]*\) .*/\1/p' <<<"$*")" >> "$FLY/machines"
       sed -i.bak 's/^vol_new data $/vol_new data a2/' "$FLY/volumes"
       [ "${MACHINE_FAILS:-}" != after ] || refuse "timed out waiting for the machine to start"
       exit
@@ -124,6 +128,7 @@ JSON
     name="$(sed -n 's/^.* --name \([^ ]*\) .*$/\1/p' <<<"$*")"
     ! grep -q " $name$" "$FLY/machines" || refuse "already_exists: unique machine name violation"
     echo "b$(wc -l < "$CALLS" | tr -d ' ')$RANDOM $name" >> "$FLY/machines" ;;
+  "machine start") [ -z "${START_FAILS:-}" ] || refuse "no capacity"; touch "$FLY/started" ;;
   "machine stop") [ -z "${STOP_FAILS:-}" ] || refuse "timed out" ;;
   "machine destroy")
     [ "${DESTROY_FAILS:-}" != "$3" ] || refuse "machine is on an unreachable host"
@@ -131,6 +136,7 @@ JSON
     mv "$FLY/kept" "$FLY/machines"
     sed -i.bak "s/ $3\$/ /" "$FLY/volumes" ;;
   "secrets list")
+    ! grep -q " placeholder " "$FLY/machines" || AUTH_SECRET_STATUS=Partial
     sed -e 's/.*/{"name": "&", "digest": "d1", "status": "Deployed"}/' \
       -e "/MARCEL_AUTH_SECRET/s/Deployed/${AUTH_SECRET_STATUS:-Deployed}/" \
       -e 's/, "status": "Unreported"//' "$FLY/secrets" ;;
@@ -330,12 +336,12 @@ with_config ""
 expect_output "a failed handoff" "marcel deploy --local-only"
 expect_output "a failed handoff" "See: fly logs --app shop"
 expect_output "a failed handoff" "Find it: fly machine list --app shop"
-expect_output "a failed handoff" 'set strategy = "rolling" under [deploy]'
+expect_output "a failed handoff" "set strategy = \"rolling\" under [deploy] in $app/fly.toml for one deploy"
 ! CONFIG_FAILS=1 deploy || fail "an unreadable fly.toml: deployed"
 expect_output "an unreadable fly.toml" "fly could not read $app/fly.toml"
 expect_no_call "an unreadable fly.toml" "^fly deploy"
 
-mounts() { with_config "s|\"mounts\": null|\"mounts\": [ { \"source\": \"data\", \"destination\": \"/data\"$1 } ]|"; }
+mounts() { with_config "s|\"deploy\": null|&, \"processes\": { ${2:-\"web\": \"java -jar app.jar\"} }|; s|\"mounts\": null|\"mounts\": [ { \"source\": \"data\", \"destination\": \"/data\"$1 } ]|"; }
 with_volume() {
   echo "a1 web $1" > "$FLY/machines"
   printf 'vol_other data \nvol_old data a1\n' > "$FLY/volumes"
@@ -363,12 +369,13 @@ expect_machines "a check that passes late" a2
 for health in "NEXT_STATE=stopped" "NEXT_PASSES_AFTER=99" "NEXT_CHECK=none"; do
   with_volume ""
   ! (export "${health?}"; volume_deploy) || fail "a release that never ran, $health: succeeded"
-  expect_output "a release that never ran" "the new machine does not run or pass its checks"
+  expect_output "a release that never ran" "the new machine was not seen to run and pass its checks"
   expect_machines "a release that never ran" a1
   expect_volumes "a release that never ran" "vol_other data,vol_old data a1"
 done
 
 interrupted_deploy() {
+  rm -f "$FLY/started"
   printf '%s\n' "$@" > "$FLY/machines"
   printf 'vol_other data \nvol_old data a1\nvol_mid data a7\n' > "$FLY/volumes"
   mounts ""
@@ -388,12 +395,29 @@ printf 'vol_mid data a7\n' > "$FLY/volumes"
 volume_deploy || fail "a deploy after an interrupted first volume"
 expect_machines "a deploy after an interrupted first volume" a2
 expect_volumes "a deploy after an interrupted first volume" "vol_new data a2"
-for health in "NEXT_STATE=stopped" "NEXT_CHECK=none"; do
-  interrupted_deploy "a1 web" "a7 next vol_old"
-  ! (export "${health?}"; volume_deploy) || fail "an unfinished machine, $health: deployed"
+interrupted_deploy "a1 web" "a7 next vol_old"
+NEXT_STATE=suspended volume_deploy || fail "a deploy after an interrupted one that sleeps"
+expect_call "a deploy after an interrupted one that sleeps" "^fly machine start a7 --app shop$"
+expect_volumes "a deploy after an interrupted one that sleeps" "vol_other data,vol_new data a2"
+for left in "next START_FAILS=1 NEXT_STATE=stopped" "next NEXT_CHECK=none" "placeholder"; do
+  read -r -a health <<<"${left#* }"
+  interrupted_deploy "a1 web" "a7 ${left%% *} vol_old"
+  ! (export "${health[@]}"; volume_deploy) || fail "an unfinished machine, $left: deployed"
   expect_output "an unfinished machine" "a7, created 2026-12-30T01:00:45Z, with a copy of vol_old:"
   expect_no_call "an unfinished machine" "^fly (deploy|machine (stop|destroy)|volumes)"
 done
+
+for failure in LIST_FAILS=1 DEPLOY_FAILS=after; do
+  with_volume ""
+  ! (export "${failure?}"; volume_deploy) || fail "a new machine that may have the app, $failure: succeeded"
+  expect_output "a new machine that may have the app" "deploy again to finish this deploy"
+  expect_machines "a new machine that may have the app" a1,a2
+  expect_volumes "a new machine that may have the app" "vol_other data,vol_old data a1,vol_new data a2"
+done
+sed -i.bak 's/a2/a7/; s/vol_new/vol_mid/' "$FLY/machines" "$FLY/volumes"
+volume_deploy || fail "a deploy after one that kept both machines"
+expect_machines "a deploy after one that kept both machines" a2
+expect_volumes "a deploy after one that kept both machines" "vol_other data,vol_new data a2"
 
 with_volume ""
 VOLUMES_IN_USE=vol_old volume_deploy || fail "a slow copy"
@@ -471,6 +495,18 @@ expect_call "a volume and an older framework" "$rolling"
 expect_no_call "a volume and an older framework" "^fly volumes"
 echo "a3 worker" >> "$FLY/machines"
 expect_rolling "several process groups with a volume" "it has a volume and several process groups"
+with_volume vol_left
+echo "a3 worker" >> "$FLY/machines"
+expect_rolling "a second group beside a machine of an earlier deploy" "it has a volume and several process groups"
+with_volume ""
+for processes in '"web": "java", "worker": "java -Dx={\\"a\\"}"' '"other": ""'; do
+  mounts "" "$processes"
+  expect_rolling "the process groups $processes" "it has a volume and several process groups"
+  expect_no_call "the process groups $processes" "^fly (volumes|machine run)"
+done
+with_volume ""
+echo "a3 web" >> "$FLY/machines"
+HANDOFF_ANSWER=404 expect_rolling "two machines and an older framework" "the running release cannot hand it over"
 with_volume ""
 echo "a3 web" >> "$FLY/machines"
 ! volume_deploy || fail "two machines with a volume: deployed"
