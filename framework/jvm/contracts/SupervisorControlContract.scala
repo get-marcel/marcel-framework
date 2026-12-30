@@ -177,6 +177,7 @@ object SupervisorControlContract:
     endpoint
       .securityIn(auth.bearer[String]())
       .in(stringToPath("__marcel") / "admin" / "handoff")
+      // `marcel deploy` relies on this 401, and on 404 without the handoff.
       .errorOut(statusCode(StatusCode.Unauthorized))
 
   val handoffStatus: Endpoint[String, Unit, Unit, HandoffStatus, Any] =

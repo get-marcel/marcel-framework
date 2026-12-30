@@ -119,6 +119,38 @@ bucket.
 If Fly says you must agree to Tigris's terms, read them and repeat the command with
 `--accept-tigris-terms`. With a Fly API token, every first deploy needs it.
 
+**A deploy does not stop the app.** The running machine answers until the new one is
+ready, and is then destroyed. Reads go on, and writes wait for some seconds: about 10 in
+deploys of a small app on December 29, 2026. A write that would wait longer than about 25
+seconds fails. Writes wait for every health check, so in a `fly.toml` from an older
+framework, set each `interval` to `2s`: with `15s`, the slowest write took 23 seconds.
+
+In these cases a deploy stops the app while its machine is replaced, and says why:
+
+- The running release has an older framework, which cannot hand the app over.
+- The running app does not answer.
+- `MARCEL_AUTH_SECRET` changed, or your `fly` cannot tell.
+- `fly.toml` has a volume, no health check, or a `MARCEL_HOST` that other machines cannot
+  reach, such as `0.0.0.0`.
+
+With a `strategy` of your own under `[deploy]` in `fly.toml`, Fly follows that one.
+
+To change `MARCEL_AUTH_SECRET`, which signs everyone out, stage it and then deploy.
+Without `--stage`, Fly replaces the machine at once, the way the last deploy did. If that
+did not stop the app, the new machine never gets it: the running one refuses another secret.
+
+```bash
+fly secrets set --stage --app my-app MARCEL_AUTH_SECRET="$(openssl rand -base64 32)"
+marcel deploy
+```
+
+**A release that fails.** If the new machine cannot start, the running one goes on, and
+the deploy fails after 10 minutes, or after your own `wait_timeout`. If it starts, but `/`
+answers with an error, it already has the app: reads go on, but writes fail until the
+deploy gives up and the old machine takes the app back. If the new release wrote
+something, the old machine first starts again. It cannot if the new release applied a
+migration that the old one does not know: then deploy a corrected release.
+
 **The machine sleeps.** Fly suspends it when no connection is open, and the next visit
 wakes it. On December 28, 2026, a small app was suspended 6 to 8 minutes after the
 last request and answered 1 to 2 seconds after a visit. Sometimes Fly drops the
