@@ -113,6 +113,15 @@ class ServerQuerySpec extends CatsEffectSuite:
     def run(args: EchoArgs, proof: Unit, ports: Any)(using db: TypedDb[Any]) =
       throw new RuntimeException("boom")
 
+  private object RecurseQuerySpec extends QuerySpec[Any, Unit, EchoArgs, Unit, EchoResult]:
+    override val name: QueryName = QueryName("recurse_query")
+    def access: AccessRule[Any, Unit, EchoArgs, Unit] = AccessRule.public[Any, EchoArgs]
+
+  private object RecurseQuery
+      extends ServerQueryHandler[Any, Unit, Any, EchoArgs, Unit, EchoResult](RecurseQuerySpec):
+    def run(args: EchoArgs, proof: Unit, ports: Any)(using db: TypedDb[Any]) =
+      Right(EchoResult(EndlessRecursion.depth(0).toString))
+
   private def testUser(id: RefTo[User]): User =
     User(
       id = id,
@@ -183,7 +192,7 @@ class ServerQuerySpec extends CatsEffectSuite:
         entities = List(thingDef),
         ports = (),
         handlers = Nil,
-        queries = List(EchoQuery, ThrowQuery)
+        queries = List(EchoQuery, ThrowQuery, RecurseQuery)
       )
     }
 
@@ -231,6 +240,16 @@ class ServerQuerySpec extends CatsEffectSuite:
             runtime.incidents.since(0L)._2.map(incident => (incident.kind, incident.name)),
             List(("defect", "echo"))
           )
+      }
+    yield ()
+
+  test("endless recursion in a query becomes a QUERY_THREW rejection"):
+    for
+      opts <- freshOpts
+      _ <- Runtime.create(opts).use { runtime =>
+        runtime
+          .invokeQueryByName(QueryName("recurse_query"), Json.obj("msg" -> Json.fromString("x")))
+          .map(result => assertEquals(result.left.map(_.map(_.code)), Left(List("QUERY_THREW"))))
       }
     yield ()
 

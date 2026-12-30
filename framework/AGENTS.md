@@ -54,6 +54,11 @@ These conventions apply to all repository Scala.
 - **Keep `/*` out of Scaladoc text.** Scala 3 treats comments as nested, so
   `/apps/<uuid>/*` opens another comment and fails parsing. Write
   `/apps/<uuid>/...` or another spelling.
+- **Contain app code.** Cats Effect stops the process on a `StackOverflowError`
+  or `LinkageError`, even inside `attempt`. Call code an app wrote through
+  `blockingAppCode` where it runs in its own `IO`, `AppCodeFailure.caught`
+  instead of a `try` with `NonFatal`, or `AppCodeFailure.contained`, so that a
+  bug in it fails one run.
 
 Framework builds use `-Wvalue-discard` and `-Wnonunit-statement` under
 `-Wconf:any:error` in `project/FrameworkBuild.scala`, so silently dropping a `Left` is a

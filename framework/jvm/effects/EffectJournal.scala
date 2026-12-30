@@ -1,9 +1,7 @@
 package marcel.effects
 
 import io.circe.Json
-import marcel.core.CommandName
-
-import scala.util.Try
+import marcel.core.{AppCodeFailure, CommandName}
 
 /** One `_!` call of an invocation. `seq` is its position in the evaluation that made it. */
 final case class JournalEntry(
@@ -57,10 +55,11 @@ final class EffectJournal(commandName: CommandName, log: String => Unit = _ => (
       liveCall: => R
   )(encodeResult: R => Json): R =
     val startedAt = System.nanoTime()
-    val result = Try(liveCall)
+    val result = AppCodeFailure.caught(liveCall)
     val durationMs = (System.nanoTime() - startedAt) / 1_000_000
-    val outcome = result.toEither.map(value =>
-      Try(EffectJournal.capped(encodeResult(value)))
+    val outcome = result.map(value =>
+      AppCodeFailure
+        .caught(EffectJournal.capped(encodeResult(value)))
         .getOrElse(Json.fromString("<result-encoding-failed>"))
     )
     val entry = synchronized {
@@ -78,7 +77,7 @@ final class EffectJournal(commandName: CommandName, log: String => Unit = _ => (
       s"effect.call cmd=${commandName.value} port=${portCall.port} method=${portCall.method} " +
         s"ms=$durationMs outcome=${entry.outcomeLabel}"
     )
-    result.get
+    result.fold(throw _, identity)
 
   /** Every recorded call, in the order the calls returned. */
   def entries: List[JournalEntry] = synchronized(calls.toList)

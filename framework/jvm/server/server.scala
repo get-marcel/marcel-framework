@@ -1168,7 +1168,7 @@ object MarcelServer:
     anonymousRow
       // It may wait for a page being drawn to read the same rows.
       .flatMap(readRow =>
-        IO.blocking(RevisedBody.of(page.writeInto(index.body, readRow, messages)))
+        blockingAppCode(RevisedBody.of(page.writeInto(index.body, readRow, messages)))
       )
       // A read policy or a description that throws must not fail the page.
       .handleErrorWith(error =>
@@ -1409,7 +1409,7 @@ object MarcelServer:
                   req.headers.headers.map(h => h.name.toString -> h.value),
                   req.uri.query.params
                 )
-                webhook.verify.check(delivery) match
+                AppCodeFailure.contained(webhook.verify.check(delivery)) match
                   case Left(WebhookVerifyError.MissingSecret(secretName)) =>
                     missingSecretResponse(
                       runtime.name,
@@ -1437,7 +1437,10 @@ object MarcelServer:
                     webhookChallengeResponse(
                       runtime.name,
                       s"POST /webhooks/$hookName",
-                      WebhookChallenge.answerPost(webhook.challenge, delivery)
+                      WebhookChallenge.answerPost(
+                        AppCodeFailure.contained(webhook.challenge),
+                        delivery
+                      )
                     )(ordinaryRequest =
                       webhookDeliveryResponse(runtime, webhook, hookName, delivery)
                     )
@@ -2227,7 +2230,7 @@ object MarcelServer:
   private def runningSessionWork[T <: RanSessionWork](
       runtime: Runtime[IO, ?, ?, ?]
   )(work: => T): IO[T] =
-    IO.blocking(work)
+    blockingAppCode(work)
       .flatTap(_.incidents.traverse_ {
         case LiveQueryError(name, cause) => runtime.recordQueryThrow(name, cause)
         case HistoryReadError(key, failure) => runtime.recordHistoryFailure(key, failure)
@@ -2501,7 +2504,7 @@ object MarcelServer:
       hookName: String,
       delivery: WebhookRequest
   ): IO[Response[IO]] =
-    val clientReqId = webhook.dedupeKey(delivery) match
+    val clientReqId = AppCodeFailure.contained(webhook.dedupeKey(delivery)) match
       case Some(key) => ClientReqId(s"$WebhookClientReqIdPrefix$hookName:$key")
       case None => ClientReqId.fresh()
     MarcelLog.line(
@@ -2512,7 +2515,7 @@ object MarcelServer:
         .invokeWebhook(WebhookName(hookName), delivery, clientReqId)
         .attempt
         .flatMap {
-          case Right(_) => webhookResponse(webhook.accepted)
+          case Right(_) => webhookResponse(AppCodeFailure.contained(webhook.accepted))
           // Framework integrity rejection, NOT a handler outcome: the same dedupe
           // key arrived with a DIFFERENT body, so nothing ran and nothing was
           // committed. Fixed 409, outside the reach of the handler's `rejected`
@@ -2540,7 +2543,7 @@ object MarcelServer:
                 )
               )
           case Left(CommandRejectedError(errors)) =>
-            webhookResponse(webhook.rejected(errors))
+            webhookResponse(AppCodeFailure.contained(webhook.rejected(errors)))
           case Left(WriteRefusal(response)) => IO.pure(response)
           case Left(thr) =>
             // Transient failure (handler threw / storage error): nothing was
@@ -2566,7 +2569,7 @@ object MarcelServer:
     def unapply(hookName: String): Option[(String, WebhookChallenge)] =
       runtime
         .webhookByName(WebhookName(hookName))
-        .map(_.challenge)
+        .map(webhook => AppCodeFailure.contained(webhook.challenge))
         .filter(WebhookChallenge.canAnswerGet)
         .map(challenge => (hookName, challenge))
 
