@@ -203,7 +203,7 @@ strongly consistent only within one region. A single-region bucket keeps them
 strong wherever the Machine runs, so two writers can never both win the lease.
 
 The first deploy that uses this framework over an older one needs the default `rolling`
-strategy. From then on, `fly deploy --ha=false --strategy bluegreen --wait-timeout 10m`
+strategy. From then on, `fly deploy --ha=false --strategy bluegreen --wait-timeout 15m`
 releases without refusing requests. It needs a Machine without a volume, since
 [Fly does not offer it for one that has a volume](https://docs.fly.io/reference/configuration),
 and a health check in `fly.toml`. For an app with a volume, `marcel deploy` does the same:

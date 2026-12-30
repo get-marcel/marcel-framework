@@ -425,7 +425,8 @@ class DatabaseCopySpec extends CatsEffectSuite:
               prepareFile = asked.update(_ + 1) *>
                 IO.raiseError(RuntimeException("no database today")),
               replay = _ => IO.raiseError(IllegalStateException("nothing to replay")),
-              leaseRequest = None
+              leaseRequest = None,
+              CpuCredit(appName = None)
             ).prepareWhileLeaseHeld
           )
         now <- IO.realTime

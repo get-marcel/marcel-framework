@@ -60,6 +60,13 @@ to release its lease, should do so after the boot log says `standby: ready`. A
 machine whose preparation failed logs `standby: another process holds the lease;
 waiting without preparing` instead, and `ready` never comes.
 
+**On Fly, a machine whose preparation spent its CPU credit saves some before it asks.**
+A shared machine without credit runs at a sixteenth of its speed. Computing the
+tables of a million rows spends all of it, and the switch then took over a minute
+while the previous machine refused writes. The kernel shows this as stolen time.
+The next machine waits, almost idle, until it has the CPU time of a switch, or for
+at most 4 minutes. That makes the deploy longer, with the app still served.
+
 **On Fly, the prepared machine asks for the app itself.** The lease names the
 address of the machine that holds it, on the app's private network. A machine that
 is ready asks the holder to hand the app over, in a call signed with the app's auth

@@ -311,22 +311,22 @@ HANDOFF_ANSWER=401 deploy || fail "a strategy of the owner"
 expect_silent_rolling "a strategy of the owner"
 
 with_config ""
-expect_blue_green "a handoff" " --wait-timeout 10m"
+expect_blue_green "a handoff" " --wait-timeout 15m"
 expect_call "a handoff" "^fly config show --local --config .*/fly.toml$"
 slow_check="writes wait for every health check, and can fail"
 ! grep -qF "$slow_check" "$fixture_root/output" || fail "a handoff: warned of a slow check"
 for check in '"interval": "15s"' '"interval": "1m0s", "headers": { "a": "b" }' '"timeout": "5s"'; do
   with_config "s/\"checks\": \[/& { $check },/"
-  expect_blue_green "a slow check beside a fast one" " --wait-timeout 10m"
+  expect_blue_green "a slow check beside a fast one" " --wait-timeout 15m"
   expect_output "a slow check beside a fast one" "$slow_check"
 done
 for check in 's/"checks": \[/"tcp_checks": [/' 's/"mounts": null/"checks": { "alive": { "interval": "2s" } }/; s/"checks": \[/"none": [/'; do
   with_config "$check"
-  expect_blue_green "another kind of check" " --wait-timeout 10m"
+  expect_blue_green "another kind of check" " --wait-timeout 15m"
 done
 for variable in '"MARCEL_HOST": "::"' '"MARCEL_HOST": "fly-local-6pn"' '"strategy": "canary"'; do
   with_config "s/\"env\": {/&$variable,/"
-  expect_blue_green "the variable $variable" " --wait-timeout 10m"
+  expect_blue_green "the variable $variable" " --wait-timeout 15m"
 done
 with_config 's/"deploy": null/"deploy": { "wait_timeout": "20m0s" }/'
 expect_blue_green "a wait of the owner" ""
@@ -350,7 +350,7 @@ with_volume() {
 volume_deploy() { HANDOFF_ANSWER=401 deploy "$@"; }
 expect_volumes() { [ "$(sed 's/ $//' "$FLY/volumes" | paste -sd , -)" = "$2" ] || fail "$1: other volumes: $(cat "$FLY/volumes")"; }
 expect_machines() { [ "$(cut -d' ' -f1 "$FLY/machines" | paste -sd , -)" = "$2" ] || fail "$1: other machines"; }
-next_only="${rolling%$} --strategy rolling --only-machines a2 --dns-checks=false --wait-timeout 10m$"
+next_only="${rolling%$} --strategy rolling --only-machines a2 --dns-checks=false --wait-timeout 15m$"
 
 with_volume ""
 volume_deploy || fail "a volume"
