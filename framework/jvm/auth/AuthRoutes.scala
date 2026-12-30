@@ -4,6 +4,7 @@ import cats.effect.IO
 import cats.syntax.semigroupk.*
 import io.circe.{Codec, Decoder, Encoder}
 // Hide marcel's Routes `/`; it clashes with http4s's path extractor.
+import marcel.contracts.RequestJson.given
 import marcel.codec.*
 import marcel.core.*
 import marcel.entity.*
@@ -36,7 +37,7 @@ import org.http4s.{
   SameSite,
   Status
 }
-import org.http4s.circe.CirceEntityCodec.{circeEntityDecoder, circeEntityEncoder}
+import org.http4s.circe.CirceEntityCodec.circeEntityEncoder
 import org.http4s.dsl.io.*
 import org.http4s.headers.`Content-Type`
 import sttp.model.headers.{Cookie, CookieValueWithMeta}

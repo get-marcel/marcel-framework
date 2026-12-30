@@ -3,7 +3,6 @@ package marcel.contracts
 import cats.data.Kleisli
 import cats.effect.IO
 import io.circe.{Decoder, Encoder}
-import io.circe.parser.parse
 import io.circe.syntax.*
 import marcel.codec.MarcelCodec
 import marcel.core.RefTo
@@ -66,7 +65,7 @@ object JsonRequestBody:
   def decode[T: Decoder](rawBody: String): Either[String, T] =
     if rawBody.isEmpty then Left("Malformed message body: Invalid JSON: empty body")
     else
-      parse(rawBody) match
+      RequestJson.parse(rawBody) match
         case Left(_) => Left("Malformed message body: Invalid JSON")
         case Right(json) =>
           json.as[T].left.map(_ => s"Invalid message body: Could not decode JSON: $json")

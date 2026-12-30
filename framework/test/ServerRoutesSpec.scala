@@ -15,6 +15,7 @@ import io.circe.syntax.*
 import marcel.async.*
 import marcel.boot.*
 import marcel.codec.*
+import marcel.contracts.RequestJson
 import marcel.core.*
 import marcel.effects.*
 import marcel.entity.*
@@ -998,6 +999,21 @@ class ServerRoutesSpec extends CatsEffectSuite:
     yield
       assertEquals(resp.status, Status.UnprocessableContent)
       assertEquals(rejectionCodes(json), Vector("INVALID_ARGS"))
+  }
+
+  test("a command nested beyond the level limit is refused with 400") {
+    val nested =
+      (1 to RequestJson.MaxLevels).foldLeft(Json.obj())((inner, _) => Json.obj("name" -> inner))
+    for
+      (_, app, _, logPath) <- stand()
+      response <- app.run(
+        Request[IO](Method.POST, uri"/__marcel/commands/create_member")
+          .withEntity(CommandRequest(args = nested, clientReqId = "rid-nested").asJson)
+      )
+      events <- EventStore.readAll(logPath)
+    yield
+      assertEquals(response.status, Status.BadRequest)
+      assertEquals(events, Nil)
   }
 
   test("POST /__marcel/commands/:name rejects non-object args as 422 INVALID_ARGS") {

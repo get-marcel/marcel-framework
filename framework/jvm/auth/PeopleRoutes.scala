@@ -1,6 +1,7 @@
 package marcel.auth
 
 import cats.effect.IO
+import marcel.contracts.RequestJson.given
 import marcel.core.*
 import marcel.entity.*
 import marcel.runtime.*
@@ -18,7 +19,7 @@ import marcel.appaccess.{
 }
 import marcel.i18n.Messages
 import org.http4s.{HttpRoutes, Request, Response}
-import org.http4s.circe.CirceEntityCodec.{circeEntityDecoder, circeEntityEncoder}
+import org.http4s.circe.CirceEntityCodec.circeEntityEncoder
 import org.http4s.dsl.io.*
 
 object PeopleRoutes:

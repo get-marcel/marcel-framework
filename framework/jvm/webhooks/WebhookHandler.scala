@@ -5,6 +5,7 @@ import marcel.i18n.{FrameworkCopy, Message, Messages}
 import io.circe.syntax.*
 import marcel.async.*
 import marcel.codec.*
+import marcel.contracts.RequestJson
 import marcel.core.*
 import marcel.read.*
 import marcel.server.OperationRejectedBody
@@ -26,7 +27,7 @@ final case class WebhookRequest(
     headers.get(name.toLowerCase(java.util.Locale.ROOT))
   lazy val bodyString: String = new String(rawBody, StandardCharsets.UTF_8)
   lazy val bodyJson: Either[OperationError, Json] =
-    io.circe.parser
+    RequestJson
       .parse(bodyString)
       .left
       .map(err =>
