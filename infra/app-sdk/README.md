@@ -125,6 +125,11 @@ deploys of a small app on December 29, 2026. A write that would wait longer than
 seconds fails. Writes wait for every health check, so in a `fly.toml` from an older
 framework, set each `interval` to `2s`: with `15s`, the slowest write took 23 seconds.
 
+With a large database, a deploy can take minutes. If computing its tables spends the CPU
+credit that Fly gives a shared machine, the new one then saves some for the switch, for
+about 4 minutes at most, while the running one answers. `fly logs` says so. Leave room for
+both in a `wait_timeout` of your own.
+
 In these cases a deploy stops the app while its machine is replaced, and says why:
 
 - The running release has an older framework, which cannot hand the app over.

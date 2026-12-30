@@ -6,7 +6,6 @@ import cats.syntax.all.*
 import java.nio.charset.StandardCharsets.UTF_8
 import java.nio.file.{Files, Path}
 import scala.concurrent.duration.*
-import scala.util.Try
 
 /** What the CPUs of a Linux machine did since it started, all of them added up. `withheld` is the
   * time in which work was ready and the host did not run it.
@@ -18,7 +17,7 @@ private[marcel] final case class CpuTimes(
 )
 
 private[marcel] object CpuTimes:
-  // The kernel counts in this unit on every architecture it supports.
+  // The kernel counts in this unit on x86 and ARM.
   private val Tick = 10.millis
 
   /** `None` when `stat` is not the text of a `/proc/stat`. */
@@ -27,7 +26,7 @@ private[marcel] object CpuTimes:
     val cpus = lines.count(_.headOption.exists(_.matches("cpu\\d+")))
     lines
       .collectFirst { case "cpu" :: counts => counts }
-      .flatMap(_.traverse(count => Try(count.toLong).toOption))
+      .flatMap(_.traverse(count => count.toLongOption))
       .collect {
         case user :: nice :: system :: _ :: _ :: irq :: softIrq :: steal :: _ if cpus > 0 =>
           CpuTimes(Tick * (user + nice + system + irq + softIrq), Tick * steal, cpus)
@@ -43,32 +42,44 @@ private[marcel] object CpuTimes:
 private[marcel] final class CpuCredit(appName: Option[String], times: IO[CpuTimes] = CpuTimes.read):
   import CpuCredit.*
 
-  /** To pass to `wasSpentSince`, once the work that may spend the credit is done. */
-  def mark: IO[Mark] = times.attempt
-
-  /** False when the times cannot be read, which is logged. */
-  def wasSpentSince(mark: Mark): IO[Boolean] =
-    times.attempt
-      .map((mark, _).mapN(isSpent))
-      .flatMap(_.fold(error => logUnknown(error).as(false), IO.pure))
-
-  /** Needs a machine without credit. Ends when the machine, almost idle meanwhile, has saved enough
-    * to take an app over, or after `MaxWait`.
+  /** Starts to count what the work that follows spends. The returned action, run after that work,
+    * saves the CPU time of a handoff if the work spent the credit: it repeats `round`, which must
+    * leave the CPU almost idle, until enough is saved or `MaxWait` is over. False at once when a
+    * `round` is. Without a readable `/proc/stat` nothing is saved, which is logged.
     */
-  def save: IO[Unit] =
-    val saving =
-      line("standby: the preparation spent the CPU credit; saving some for the handoff") *>
-        (times, IO.monotonic).tupled.flatMap(waitUntilSaved)
-    saving.handleErrorWith(logUnknown)
+  def track: IO[IO[Boolean] => IO[Boolean]] =
+    times.attempt.map(start =>
+      round =>
+        times.attempt.flatMap(end =>
+          (start, end).mapN((from, to) => Option.when(isSpent(from, to))(to)) match
+            case Left(error) => logUnknown(error).as(true)
+            case Right(None) => IO.pure(true)
+            case Right(Some(spentAt)) =>
+              line("standby: the preparation spent the CPU credit; saving some for the handoff") *>
+                IO.monotonic.flatMap(saveUntilEnough(round, spentAt, _))
+        )
+    )
 
-  private def waitUntilSaved(from: CpuTimes, startedAt: FiniteDuration): IO[Unit] =
-    (IO.sleep(LookEvery) *> (times, IO.monotonic).tupled).flatMap { (now, at) =>
-      val waited = at - startedAt
-      val credit = saved(from, now, waited)
-      if credit >= HandoffCost || waited >= MaxWait then
-        line(s"standby: saved ${credit.toMillis}ms of CPU in ${waited.toMillis}ms")
-      else waitUntilSaved(from, startedAt)
+  private def saveUntilEnough(
+      round: IO[Boolean],
+      from: CpuTimes,
+      startedAt: FiniteDuration
+  ): IO[Boolean] =
+    val look = (times.attempt, IO.monotonic).flatMapN {
+      case (Left(error), _) => logUnknown(error).as(true)
+      case (Right(now), at) =>
+        val waited = at - startedAt
+        val credit = saved(from, now, waited)
+        if credit >= HandoffCost then
+          line(s"standby: saved ${credit.toMillis}ms of CPU in ${waited.toMillis}ms").as(true)
+        else if waited >= MaxWait then
+          line(
+            s"standby: too busy to save CPU for the handoff in ${waited.toMillis}ms; " +
+              "writes can wait long or fail during it"
+          ).as(true)
+        else saveUntilEnough(round, from, startedAt)
     }
+    round.ifM(look, IO.pure(false))
 
   private def logUnknown(error: Throwable): IO[Unit] =
     line(s"standby: the CPU credit is unknown: $error")
@@ -76,23 +87,24 @@ private[marcel] final class CpuCredit(appName: Option[String], times: IO[CpuTime
   private def line(text: String): IO[Unit] = MarcelLog.line(appName, text)
 
 private[marcel] object CpuCredit:
-  type Mark = Either[Throwable, CpuTimes]
-
-  private val LookEvery = 2.seconds
-
-  /** What a machine of one CPU used from the free lease to its first answer. */
+  /** The CPU time that lets a machine of one CPU take an app over at full speed. */
   val HandoffCost: FiniteDuration = 6.seconds
 
-  /** Screens and writes stay on the previous machine meanwhile. */
+  /** The wait limit of `marcel deploy` must cover the longest preparation and this. */
   val MaxWait: FiniteDuration = 4.minutes
 
-  // A busy host also withholds a little from a machine that has credit.
-  private val WithheldWhenSpent = 5.seconds
+  // In a short preparation, a few withheld ticks are a large share.
+  private val MinWithheld = 1.second
+
+  // A host withholds about 1% while credit is left, and over 90% without.
+  private val WithheldShareWhenSpent = 0.05
 
   private val SharesPerCpu = 16
 
   def isSpent(start: CpuTimes, end: CpuTimes): Boolean =
-    end.withheld - start.withheld >= WithheldWhenSpent
+    val withheld = end.withheld - start.withheld
+    val wanted = withheld + (end.worked - start.worked)
+    withheld >= MinWithheld && withheld / wanted >= WithheldShareWhenSpent
 
   /** The credit after `elapsed`, for a machine that had none at `from`. */
   def saved(from: CpuTimes, now: CpuTimes, elapsed: FiniteDuration): FiniteDuration =

@@ -244,15 +244,17 @@ Application state has one canonical logical source: the append-only event histor
   the file: it holds `DatabaseLock` from before its first look at the lease until its store is open.
   From then on `DatabaseFile.isOpen` tells the others, which prepare only once the file is closed.
   Do not hold the lock longer, since a quiesced process stays alive beside its replacement.
+  `standby: ready` in the log means that the machine is fit to take the app over.
 - **Handoff:** on Fly, a machine that waits for the lease asks its holder for the app once it is
-  prepared (`LeaseRequest`). The holder lets running jobs finish, quiesces, goes on with reads, holds
-  writes, and has the Fly proxy send writes to the machine with the lease once that one is promoted,
-  and reads once the proxy reaches it (`WriterHandoff`). It watches both from then on: when the lease
-  is free it writes again, or ends the process if the log moved past it. The machine that had the app
-  just before must not ask for it back: `LeaseBody.previousMachine` names it. A machine that restarts
-  while it had the app leaves the lease to that one first, if it is up. Two releases speak this
-  protocol, so `SupervisorControlContract.handoff`, `handoffStatus` and the JSON of `LeaseBody` must
-  stay readable by both.
+  prepared (`LeaseRequest`) and, if that spent its CPU credit, has saved some (`CpuCredit`). While
+  it saves, it must stay almost idle. The holder lets running jobs finish, quiesces, goes on with
+  reads, holds writes, and has the Fly proxy send writes to the machine with the lease once that one
+  is promoted, and reads once the proxy reaches it (`WriterHandoff`). It watches both from then on:
+  when the lease is free it writes again, or ends the process if the log moved past it. The machine
+  that had the app just before must not ask for it back: `LeaseBody.previousMachine` names it. A
+  machine that restarts while it had the app leaves the lease to that one first, if it is up. Two
+  releases speak this protocol, so `SupervisorControlContract.handoff`, `handoffStatus` and the JSON
+  of `LeaseBody` must stay readable by both.
 - **Commits in flight:** commits that arrive during a ship leave together in the next one, so the
   number of writes per second does not stop at one per ship. A command reads the writer's newest
   state, which may hold commits that S3 can still refuse. Its own commit ships after them, and a
