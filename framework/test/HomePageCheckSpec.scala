@@ -2,7 +2,9 @@ package marcel.server
 
 import cats.effect.testkit.TestControl
 import cats.effect.{IO, Ref}
+import cats.syntax.all.*
 import fs2.Stream
+import marcel.server.HomePageCheck.Failure
 import munit.CatsEffectSuite
 import org.http4s.{HttpApp, Response, Status}
 
@@ -13,11 +15,15 @@ class HomePageCheckSpec extends CatsEffectSuite:
 
   test("a page, a redirect and nothing else count as an answer"):
     List(Status.Ok, Status.Found, Status.NotFound, Status.InternalServerError)
-      .map(status => HomePageCheck.failureOf(withStatus(status)))
-      .foldRight(IO.pure(List.empty[Option[String]]))((next, rest) =>
-        next.flatMap(failure => rest.map(failure :: _))
+      .traverse(status => HomePageCheck.failureOf(withStatus(status)))
+      .assertEquals(
+        List(
+          None,
+          None,
+          Some(Failure.Answered(Status.NotFound)),
+          Some(Failure.Answered(Status.InternalServerError))
+        )
       )
-      .assertEquals(List(None, None, Some("/ answered 404"), Some("/ answered 500")))
 
   test("a page that raises, before or after its first byte, is a failure"):
     val whileSending = Response[IO](body = Stream.emit(1.toByte) ++ Stream.raiseError[IO](broken))
@@ -25,13 +31,30 @@ class HomePageCheckSpec extends CatsEffectSuite:
       before <- HomePageCheck.failureOf(answering(IO.raiseError(broken)))
       after <- HomePageCheck.failureOf(answering(IO.pure(whileSending)))
     yield
-      assertEquals(before, Some(s"/ failed with $broken"))
+      assertEquals(before, Some(Failure.Raised(broken)))
       assertEquals(after, before)
 
-  test("a page that never answers is a failure"):
+  test("a page that never answers is a failure, even in app code that nothing can stop"):
     TestControl
-      .executeEmbed(HomePageCheck.failureOf(answering(IO.never)))
-      .map(failure => assert(failure.exists(_.contains("TimeoutException")), failure))
+      .executeEmbed(
+        List(IO.never, IO.never.uncancelable)
+          .traverse(hanging => HomePageCheck.failureOf(answering(hanging)))
+      )
+      .assertEquals(List.fill(2)(Some(Failure.TookTooLong)))
+
+  test("a refusal says why, and keeps the exception of the page as its cause"):
+    TestControl
+      .executeEmbed(
+        List(answering(IO.raiseError(broken)), answering(IO.never))
+          .traverse(app => HomePageCheck(None, IO.pure(true)).requireServing(app).attempt)
+      )
+      .map(_.map(_.left.toOption.map(refusal => (refusal.getMessage, Option(refusal.getCause)))))
+      .assertEquals(
+        List(
+          Some((s"/ failed with $broken, so the previous machine keeps the app", Some(broken))),
+          Some(("/ took over 10 seconds, so the previous machine keeps the app", None))
+        )
+      )
 
   test("the previous machine is looked for only when the page fails"):
     for

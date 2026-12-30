@@ -187,7 +187,7 @@ object AppEnv:
       authSecret: AuthSecretSource
   ): Either[String, Promotion] =
     EnvParsing.trimmed(env, EnvPromotion) match
-      case None | Some("by-supervisor") => Right(Promotion.BySupervisor)
+      case None | Some("by-supervisor") => Right(Promotion.OnRequest)
       case Some("at-boot") =>
         Either.cond(
           authSecret != AuthSecretSource.Ephemeral,

@@ -661,7 +661,7 @@ class DatabaseCopySpec extends CatsEffectSuite:
         )
         migrating = options(path, log, oftenCopied).copy(migrations = List(AddMigratedMember))
         (before, copy, shipped) <- Runtime
-          .create(migrating, Promotion.BySupervisor)
+          .create(migrating, Promotion.OnRequest)
           .use(candidate =>
             for
               before <- IO.sleep(200.millis) *> s3.list(s"$uuid/COPY")

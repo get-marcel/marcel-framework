@@ -365,8 +365,8 @@ trait Runtime[F[_], AuthContext, CPorts, EPorts]:
 
   /** Make this runtime the app's writer: write its boot state to the canonical log, admit writes,
     * reconcile app access, and start jobs, crons and effect delivery. Writes stay refused until it
-    * succeeds and after every [[PromotionFailure]]. Repeating it after success writes nothing. Boot
-    * calls it under [[Promotion.AtBoot]]; under [[Promotion.BySupervisor]] the supervisor does.
+    * succeeds and after every [[PromotionFailure]]. Repeating it after success writes nothing.
+    * [[Runtime.create]] calls it under [[Promotion.AtBoot]] only.
     */
   def promote: F[Either[PromotionFailure, Unit]]
 
@@ -541,7 +541,7 @@ object Runtime:
 
   /** Raised by every durable write before [[Runtime.promote]] succeeds. */
   case object AwaitingPromotionException
-      extends RuntimeException("app awaits promotion by its supervisor — writes are refused")
+      extends RuntimeException("app awaits promotion — writes are refused")
 
   /** Temporary automatic-stop admission fence. New writes receive a retryable 503 while existing
     * writes and job lanes drain; timeout/abort/hold expiry reopens them.
@@ -1582,9 +1582,9 @@ object Runtime:
       opts.eventStoreOverride.fold(EventStore.open(opts.dbPath))(Resource.pure[IO, EventStore])
     (s3State, opts.eventStoreOverride, promotion) match
       case (Some(lease), _, _) => canonicalStore.map(_ -> BootCommit.ShipDelta(lease))
-      case (None, None, Promotion.BySupervisor) =>
+      case (None, None, Promotion.OnRequest) =>
         CandidateEventStore.open(opts.dbPath).map(c => c.store -> BootCommit.MoveCandidate(c))
-      case (None, Some(_), Promotion.BySupervisor) =>
+      case (None, Some(_), Promotion.OnRequest) =>
         Resource.raiseError[IO, (EventStore, BootCommit), Throwable](
           new IllegalStateException(
             "boot: an event-store override without S3 has no canonical log to promote into; " +
@@ -1592,6 +1592,13 @@ object Runtime:
           )
         )
       case (None, _, Promotion.AtBoot) => canonicalStore.map(_ -> BootCommit.InPlace)
+
+  /** Promotes a runtime for a boot that cannot go on without the app; raises any failure. */
+  private[marcel] def promoteOrRaise(runtime: Runtime[IO, ?, ?, ?]): IO[Unit] =
+    runtime.promote.flatMap {
+      case Right(()) => IO.unit
+      case Left(failure) => IO.raiseError(new RuntimeException(s"boot: $failure"))
+    }
 
   /** An in-process runtime: it promotes itself at boot. */
   def create[AuthContext, CPorts, EPorts](
@@ -1983,11 +1990,8 @@ object Runtime:
       )
       _ <- Resource.eval(promotion match
         case Promotion.AtBoot =>
-          runtimeImpl.promote.flatMap {
-            case Right(()) => IO.unit
-            case Left(failure) => IO.raiseError(new RuntimeException(s"boot: $failure"))
-          }
-        case Promotion.BySupervisor =>
+          promoteOrRaise(runtimeImpl)
+        case Promotion.OnRequest =>
           MarcelLog.line(opts.name, "boot: awaiting promotion"))
       _ <- whenPromoted(
         opts.name,

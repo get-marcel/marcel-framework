@@ -165,7 +165,7 @@ class AppAccessBootSpec extends CatsEffectSuite:
     for
       (s3log, _) <- InMemoryS3Ops.fresh
       seeded <- seedApplicantOnS3(s3log)
-      promotion <- onS3(s3log, openSignUp, Promotion.BySupervisor, decidedAt).use(candidate =>
+      promotion <- onS3(s3log, openSignUp, Promotion.OnRequest, decidedAt).use(candidate =>
         for
           samBeforePromote <- candidate.person(sam)
           canonicalBeforePromote <- s3log.readContiguousTail(appId)
@@ -196,7 +196,7 @@ class AppAccessBootSpec extends CatsEffectSuite:
       outcome <- onS3(
         segmentPutsRefused(s3),
         openSignUp,
-        Promotion.BySupervisor,
+        Promotion.OnRequest,
         decidedAt
       )
         .use(candidate =>
@@ -234,7 +234,7 @@ class AppAccessBootSpec extends CatsEffectSuite:
               case _ => FaultyS3Ops.Fault.Pass
           )
         )
-        outcome <- onS3(unreachable, openSignUp, Promotion.BySupervisor, decidedAt).use(candidate =>
+        outcome <- onS3(unreachable, openSignUp, Promotion.OnRequest, decidedAt).use(candidate =>
           for
             startedAt <- IO.monotonic
             promoted <- candidate.runtime.promote

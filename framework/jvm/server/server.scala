@@ -2904,6 +2904,11 @@ object MarcelServer:
   private def warmUpMimeCatalogBeforeServingAssets: IO[Unit] =
     IO.blocking(MediaType.forExtension("js")).void
 
+  private def timedPhase(appName: Option[String], phase: String)(work: IO[Unit]): IO[Unit] =
+    work.timed.flatMap((duration, _) =>
+      MarcelLog.line(appName, s"boot-timing: phase=$phase duration_ms=${duration.toMillis}")
+    )
+
   /** Serves an app; under [[Promotion.AtBoot]] it listens only once its boot state is canonical.
     * `viewsJar` replaces the views packaged with the app. `haltProcess` runs when an app that must
     * boot again does not end soon after its `fatalWriteSignal`.
@@ -2951,8 +2956,8 @@ object MarcelServer:
             _.fold(error => IO.raiseError(new IllegalStateException(error.toString)), IO.pure)
           )
       )
-      // Promoted below, once the app is known to answer.
-      runtimePromotion = opts.machine.fold(promotion)(_ => Promotion.BySupervisor)
+      // The home page check must run before the first write to the log.
+      runtimePromotion = opts.machine.fold(promotion)(_ => Promotion.OnRequest)
       runtime <- Runtime.create(opts.copy(i18n = i18nCatalogs), runtimePromotion)
       runtimeT1 <- Resource.eval(IO.monotonic)
       _ <- Resource.eval(
@@ -3027,14 +3032,6 @@ object MarcelServer:
       schema = schemaDoc(opts)
       visibilityDefs = Runtime.entityDefsByName(opts.entities)
       _ <- Resource.eval(warmUpMimeCatalogBeforeServingAssets)
-      emberT0 <- Resource.eval(IO.monotonic)
-      _ <- Resource.eval(
-        MarcelLog.line(
-          opts.name,
-          s"boot-timing: phase=server-route-setup " +
-            s"duration_ms=${(emberT0 - runtimeT1).toMillis}"
-        )
-      )
       publicSite = PublicSite.of(opts.publicPages, opts.appPublicUrl)
       replaceableViews <- Resource.eval(viewsJar.traverse(ServerPages.replaceableViews))
       staticPages <- Resource.eval(
@@ -3125,13 +3122,21 @@ object MarcelServer:
             )
           )
         )
+      routesT1 <- Resource.eval(IO.monotonic)
+      _ <- Resource.eval(
+        MarcelLog.line(
+          opts.name,
+          s"boot-timing: phase=server-route-setup " +
+            s"duration_ms=${(routesT1 - runtimeT1).toMillis}"
+        )
+      )
       _ <- Resource.eval(opts.machine.traverse_ { machine =>
         val check = HomePageCheck.of(opts.name, machine, opts.authConfig.secret, runtime.liveLease)
-        WebSocketBuilder2[IO].flatMap(ws => check.requireServing(appFor(ws))) *>
-          runtime.promote.flatMap(
-            _.fold(failure => IO.raiseError(IllegalStateException(s"boot: $failure")), IO.pure)
-          )
+        timedPhase(opts.name, "home-page-check")(
+          WebSocketBuilder2[IO].flatMap(ws => check.requireServing(appFor(ws)))
+        ) *> timedPhase(opts.name, "promotion")(Runtime.promoteOrRaise(runtime))
       })
+      emberT0 <- Resource.eval(IO.monotonic)
       server <- httpServer(host, port)
         .withHttpWebSocketApp(ws =>
           val logged: HttpApp[IO] => HttpApp[IO] = HttpRequestLogging(
