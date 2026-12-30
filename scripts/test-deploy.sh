@@ -35,11 +35,51 @@ case "$1 $2" in
   "config show") [ -z "${CONFIG_FAILS:-}" ] || refuse "toml: line 3"; cat "$FLY/config" ;;
   "deploy "*)
     [ -z "${DEPLOY_FAILS:-}" ] || refuse "ensure depot builder failed"
-    grep -q " web$" "$FLY/machines" || echo "a1 web" >> "$FLY/machines" ;;
+    grep -q " web *$" "$FLY/machines" || echo "a1 web" >> "$FLY/machines" ;;
   "machine list")
-    awk 'BEGIN { print "[" } { printf "%s  {\n    \"id\": \"%s\",\n    \"name\": \"%s\"", (NR > 1 ? ",\n" : ""), $1, $2 }
-      $3 { printf ",\n    \"config\": { \"metadata\": { \"marcel_previous_volume\": \"%s\" } }", $3 }
-      { printf "\n  }" } END { print "\n]" }' "$FLY/machines" ;;
+    separator=""
+    echo "["
+    while read -r id name previous_volume; do
+      volume="$(sed -n "s/^\([^ ]*\) [^ ]* $id\$/\1/p" "$FLY/volumes")"
+      case "$name" in
+        web | next) group='"fly_process_group": "web"' ;;
+        console) group='"fly_process_group": "fly_app_console"' ;;
+        *) group="" ;;
+      esac
+      cat <<JSON
+$separator    {
+        "id": "$id",
+        "name": "$name",
+        "state": "started",
+        "region": "fra",
+        "created_at": "2026-12-30T01:00:45Z",
+        "config": {
+            "env": {
+                ${MACHINE_ENV-"\"MARCEL_S3_FILE_STORAGE_BUCKET\": \"shop-data\""}
+            },
+            "guest": {
+                "cpu_kind": "performance",
+                "cpus": 2,
+                "memory_mb": 4096
+            },
+            "metadata": {
+                $group${previous_volume:+, \"marcel_previous_volume\": \"$previous_volume\"}
+            },
+            "mounts": [
+                ${volume:+{ \"path\": \"/data\", \"volume\": \"$volume\", \"name\": \"data\" \}}
+            ]
+        },
+        "events": [
+            {
+                "id": "01MB27KHVSY1KQ40D8YGHPN5NX",
+                "type": "start"
+            }
+        ]
+    }
+JSON
+      separator=","
+    done < "$FLY/machines"
+    echo "]" ;;
   "volumes list")
     awk 'BEGIN { print "[" } { printf "%s  {\n    \"id\": \"%s\",\n    \"name\": \"%s\",\n    \"attached_machine_id\": %s\n  }", (NR > 1 ? ",\n" : ""), $1, $2, ($3 ? "\"" $3 "\"" : "null") } END { print "\n]" }' "$FLY/volumes" ;;
   "volumes fork" | "volumes create")
@@ -48,20 +88,24 @@ case "$1 $2" in
     printf '{\n    "id": "vol_new",\n    "name": "data"\n}\n' ;;
   "volumes destroy")
     [[ " ${VOLUMES_IN_USE:-} " != *" $3 "* ]] || refuse "volume is being used for fork"
+    ! grep -qE "^$3 [^ ]+ [^ ]" "$FLY/volumes" || refuse "volume is attached to a machine"
     grep -v "^$3 " "$FLY/volumes" > "$FLY/kept" || true
     mv "$FLY/kept" "$FLY/volumes" ;;
   "machine run")
     if [[ "$*" = *" --volume "* ]]; then
-      [ -z "${MACHINE_FAILS:-}" ] || refuse "no capacity"
+      [ "${MACHINE_FAILS:-}" != before ] || refuse "no capacity"
       echo "a2 next $(sed -n 's/.* marcel_previous_volume=\([^ ]*\) .*/\1/p' <<<"$*")" >> "$FLY/machines"
       sed -i.bak 's/^vol_new data $/vol_new data a2/' "$FLY/volumes"
+      [ "${MACHINE_FAILS:-}" != after ] || refuse "timed out waiting for the machine to start"
       exit
     fi
     [ -z "${WAKER_FAILS:-}" ] || refuse "no capacity"
     name="$(sed -n 's/^.* --name \([^ ]*\) .*$/\1/p' <<<"$*")"
     ! grep -q " $name$" "$FLY/machines" || refuse "already_exists: unique machine name violation"
     echo "b$(wc -l < "$CALLS" | tr -d ' ')$RANDOM $name" >> "$FLY/machines" ;;
+  "machine stop") [ -z "${STOP_FAILS:-}" ] || refuse "timed out" ;;
   "machine destroy")
+    [ "${DESTROY_FAILS:-}" != "$3" ] || refuse "machine is on an unreachable host"
     grep -v "^$3 " "$FLY/machines" > "$FLY/kept" || true
     mv "$FLY/kept" "$FLY/machines"
     sed -i.bak "s/ $3\$/ /" "$FLY/volumes" ;;
@@ -270,7 +314,7 @@ expect_output "a failed handoff" 'set strategy = "rolling" under [deploy]'
 expect_output "an unreadable fly.toml" "fly could not read $app/fly.toml"
 expect_no_call "an unreadable fly.toml" "^fly deploy"
 
-mounts() { with_config "s|\"mounts\": null|\"mounts\": [ { \"source\": \"data\", \"destination\": \"/data\"$1 } ], \"vm\": [ { \"size\": \"shared-cpu-2x\", \"memory\": \"1gb\" } ]|"; }
+mounts() { with_config "s|\"mounts\": null|\"mounts\": [ { \"source\": \"data\", \"destination\": \"/data\"$1 } ]|"; }
 with_volume() {
   echo "a1 web $1" > "$FLY/machines"
   printf 'vol_other data \nvol_old data a1\n' > "$FLY/volumes"
@@ -284,8 +328,8 @@ next_only="${rolling%$} --strategy rolling --only-machines a2 --dns-checks=false
 with_volume ""
 volume_deploy || fail "a volume"
 expect_output "a volume" "the running app answers until the new one is ready"
-expect_call "a volume" "^fly volumes fork vol_old --app shop "
-expect_call "a volume" "^fly machine run .* --volume vol_new:/data --metadata fly_process_group=app .* --vm-size shared-cpu-2x --vm-memory 1gb -- sleep "
+expect_call "a volume" "^fly volumes fork vol_old --app shop --name data "
+expect_call "a volume" "^fly machine run .* --region fra --volume vol_new:/data --metadata fly_process_group=web .* --vm-cpu-kind performance --vm-cpus 2 --vm-memory 4096 -- sleep "
 expect_call "a volume" "$next_only"
 [ "$(grep -oE '^fly (volumes fork|deploy|machine (run|cordon|stop|destroy)|volumes destroy)' "$CALLS" | cut -c5- | paste -sd , -)" \
   = "volumes fork,machine run,deploy,machine cordon,machine stop,machine destroy,volumes destroy" ] || fail "a volume: another order"
@@ -294,12 +338,46 @@ expect_volumes "a volume" "vol_other data,vol_new data a2"
 
 with_volume ""
 VOLUMES_IN_USE=vol_old volume_deploy || fail "a slow copy"
-expect_output "a slow copy" "the next deploy deletes it"
+expect_output "a slow copy" "the next deploy tries again to delete it"
+expect_output "a slow copy" "volume is being used for fork"
 expect_volumes "a slow copy" "vol_other data,vol_old data,vol_new data a2"
 with_volume vol_left
 echo "vol_left data " >> "$FLY/volumes"
 volume_deploy || fail "a volume left by a slow copy"
 expect_volumes "a volume left by a slow copy" "vol_other data,vol_new data a2"
+with_volume vol_left
+echo "vol_left data " >> "$FLY/volumes"
+VOLUMES_IN_USE=vol_left volume_deploy || fail "a volume left twice"
+expect_output "a volume left twice" "Destroy it yourself: fly volumes destroy vol_left --app shop"
+
+with_volume ""
+printf 'a5 owner\na6 console\n' >> "$FLY/machines"
+volume_deploy || fail "machines of the owner beside a volume"
+expect_machines "machines of the owner beside a volume" a5,a6,a2
+
+with_volume ""
+STOP_FAILS=1 volume_deploy || fail "a previous machine that does not stop"
+expect_machines "a previous machine that does not stop" a2
+with_volume ""
+! CRONS='{"key": "daily"}' NEEDS_ADMIN=true DESTROY_FAILS=a1 volume_deploy --admin ana@example.com \
+  || fail "a previous machine that is left: succeeded"
+expect_output "a previous machine that is left" "Destroy it: fly machine destroy a1 --app shop --force"
+expect_output "a previous machine that is left" "    $ADMIN_LINK"
+grep -q " cron-waker-" "$FLY/machines" || fail "a previous machine that is left: no waker"
+
+with_volume ""
+sed -i.bak 's/"deploy": null/"deploy": { "strategy": "rolling" }/' "$FLY/config"
+volume_deploy || fail "a volume and a strategy of the owner"
+expect_silent_rolling "a volume and a strategy of the owner"
+expect_no_call "a volume and a strategy of the owner" "^fly (volumes|machine (run|destroy))"
+
+with_volume ""
+MACHINE_ENV="" expect_rolling "uploads on the volume" "it keeps uploaded files on its own disk"
+expect_output "uploads on the volume" "set MARCEL_S3_FILE_STORAGE_BUCKET in $app/fly.toml"
+expect_no_call "uploads on the volume" "^fly volumes"
+echo MARCEL_S3_FILE_STORAGE_BUCKET >> "$FLY/secrets"
+MACHINE_ENV="" volume_deploy || fail "an upload bucket in a secret"
+expect_volumes "an upload bucket in a secret" "vol_other data,vol_new data a2"
 
 with_volume ""
 ! DEPLOY_FAILS=1 volume_deploy --admin ana@example.com || fail "a failed deploy with a volume: succeeded"
@@ -309,17 +387,23 @@ expect_volumes "a failed deploy with a volume" "vol_other data,vol_old data a1"
 ! grep -q MARCEL_BOOTSTRAP_TOKEN "$FLY/secrets" || fail "a failed deploy with a volume: left the token in the app"
 ! COPY_FAILS=1 volume_deploy || fail "a copy that Fly refuses: succeeded"
 expect_output "a copy that Fly refuses" "could not copy the volume of shop"
-! MACHINE_FAILS=1 volume_deploy || fail "a machine that Fly refuses: succeeded"
-expect_no_call "a machine that Fly refuses" "^fly deploy"
-expect_machines "a machine that Fly refuses" a1
-expect_volumes "a machine that Fly refuses" "vol_other data,vol_old data a1"
+for moment in before after; do
+  ! MACHINE_FAILS="$moment" volume_deploy || fail "a machine that fails $moment its creation: succeeded"
+  expect_no_call "a machine that fails $moment its creation" "^fly deploy"
+  expect_machines "a machine that fails $moment its creation" a1
+  expect_volumes "a machine that fails $moment its creation" "vol_other data,vol_old data a1"
+done
 HANDOFF_ANSWER=404 deploy || fail "a volume and an older framework"
 expect_output "a volume and an older framework" "the running release cannot hand it over"
 expect_call "a volume and an older framework" "$rolling"
 expect_no_call "a volume and an older framework" "^fly volumes"
 echo "a3 web" >> "$FLY/machines"
 ! volume_deploy || fail "two machines with a volume: deployed"
-expect_output "two machines with a volume" "Find them: fly machine list --app shop"
+[[ "$(cat "$fixture_root/output")" = *"a1, created 2026-12-30T01:00:45Z:
+  fly machine destroy a1 --app shop --force
+  fly volumes destroy vol_old --app shop
+a3, created 2026-12-30T01:00:45Z:
+  fly machine destroy a3 --app shop --force" ]] || fail "two machines with a volume: other commands"
 expect_no_call "two machines with a volume" "^fly (deploy|volumes)"
 
 echo "a1 web" > "$FLY/machines"
@@ -330,7 +414,7 @@ for size in "" ', "initial_size": "3gb"'; do
   volume_deploy || fail "a first volume"
   expected_size=1
   [ -z "$size" ] || expected_size=3
-  expect_call "a first volume" "^fly volumes create data --app shop --region gru --size $expected_size --yes --json$"
+  expect_call "a first volume" "^fly volumes create data --app shop --region fra --size $expected_size --yes --json$"
   expect_no_call "a first volume" "^fly volumes (fork|destroy)"
   expect_machines "a first volume" a2
 done

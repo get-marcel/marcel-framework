@@ -130,6 +130,8 @@ In these cases a deploy stops the app while its machine is replaced, and says wh
 - The running release has an older framework, which cannot hand the app over.
 - The running app does not answer.
 - `MARCEL_AUTH_SECRET` changed, or your `fly` cannot tell.
+- The app has a volume and keeps uploaded files there, because it runs without
+  `MARCEL_S3_FILE_STORAGE_BUCKET`: a copy of the volume would miss the last ones.
 - `fly.toml` has no health check, or a `MARCEL_HOST` that other machines cannot reach, such
   as `0.0.0.0`.
 
@@ -164,10 +166,19 @@ machine reads only what was written since. Add this to `fly.toml` and deploy:
 
 Leave room for three times the database. The bucket stays the source of truth. A deploy
 creates a machine and a volume and removes the previous ones once the new release answers.
-If it fails, it removes the new ones. On December 30, 2026, with a million events and a 1 GB
-database, a deploy took 99 seconds and the slowest write waited 10. Fly refuses to delete a volume while its copy still
-reads it: then the next deploy does, and you pay for both until then. Do not deploy with
-`fly deploy`: it stops the app to update the machine in place.
+If it fails, it removes the new ones. The new machine gets the size and the region of the
+running one.
+
+On December 30, 2026, one deploy with a million events and a 1 GB database took 99 seconds,
+with an image that was already built, and the slowest write waited 10 seconds. Fly can
+refuse for a minute to delete a volume that was just copied. If it still refuses at the
+end, the next deploy deletes that volume, and you pay for both until then. Do not deploy
+with `fly deploy`: it stops the app to update the machine in place.
+
+Uploaded files must be in a bucket, as in the `fly.toml` that the first deploy writes. If
+yours does not set `MARCEL_S3_FILE_STORAGE_BUCKET`, first copy what is inside
+`/data/files/user-content` to the bucket, under your `MARCEL_S3_FILE_STORAGE_KEY_PREFIX`:
+once it is set, the app reads files only from there.
 
 **The machine sleeps.** Fly suspends it when no connection is open, and the next visit
 wakes it. On December 28, 2026, a small app was suspended 6 to 8 minutes after the
