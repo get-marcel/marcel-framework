@@ -130,8 +130,11 @@ In these cases a deploy stops the app while its machine is replaced, and says wh
 - The running release has an older framework, which cannot hand the app over.
 - The running app does not answer.
 - `MARCEL_AUTH_SECRET` changed, or your `fly` cannot tell.
-- `fly.toml` has a volume, no health check, or a `MARCEL_HOST` that other machines cannot
-  reach, such as `0.0.0.0`.
+- The app has a volume and keeps uploaded files there, because it runs without
+  `MARCEL_S3_FILE_STORAGE_BUCKET`: a copy of the volume would miss the last ones.
+- The app has a volume and several process groups, or `fly.toml` renames its only one.
+- `fly.toml` has no health check, or a `MARCEL_HOST` that other machines cannot reach, such
+  as `0.0.0.0`.
 
 With a `strategy` of your own under `[deploy]` in `fly.toml`, Fly follows that one.
 
@@ -150,6 +153,38 @@ answers with an error, it already has the app: reads go on, but writes fail unti
 deploy gives up and the old machine takes the app back. If the new release wrote
 something, the old machine first starts again. It cannot if the new release applied a
 migration that the old one does not know: then deploy a corrected release.
+
+**A volume for a large database.** Without one, every new machine downloads the database
+from the bucket. With one, each deploy copies the volume of the running machine, and the new
+machine reads only what was written since. Add this to `fly.toml` and deploy:
+
+```toml
+[[mounts]]
+  source = "data"
+  destination = "/data"
+  initial_size = "3gb"
+```
+
+Leave room for three times the database. The bucket stays the source of truth. A deploy
+creates a machine and a volume and removes the previous ones once the new release answers.
+If it fails, or the new machine does not pass its health checks, it removes the new ones.
+If Fly does not say whether they pass, both machines stay. The next deploy finishes one that
+was interrupted after the switch, and otherwise names the machines that are left.
+The new machine gets the region of the running one, and its size unless `fly.toml` has
+`[[vm]]`. The new volume does not get `snapshot_retention` or `scheduled_snapshots` from
+`[[mounts]]`. An app with several machines and a volume needs `strategy = "rolling"` under
+`[deploy]`, which stops it.
+
+On December 30, 2026, one deploy with a million events and a 1 GB database took 99 seconds,
+with an image that was already built, and the slowest write waited 10 seconds. Fly can
+refuse for a minute to delete a volume that was just copied. If it still refuses at the
+end, the next deploy deletes that volume, and you pay for both until then. Do not deploy
+with `fly deploy`: it stops the app to update the machine in place.
+
+Uploaded files must be in a bucket, as in the `fly.toml` that the first deploy writes. If
+yours does not set `MARCEL_S3_FILE_STORAGE_BUCKET`, first copy what is inside
+`/data/files/user-content` to the bucket, under your `MARCEL_S3_FILE_STORAGE_KEY_PREFIX`:
+once it is set, the app reads files only from there.
 
 **The machine sleeps.** Fly suspends it when no connection is open, and the next visit
 wakes it. On December 28, 2026, a small app was suspended 6 to 8 minutes after the
