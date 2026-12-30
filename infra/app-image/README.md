@@ -112,6 +112,11 @@ the whole log. Making one needs free disk space of twice the database file.
   the old Machine yourself that once, after the new one prints `standby: ready`.
   If the new Machine dies after it wrote, the old one exits with a failure and
   must be restarted, which is what Fly does by default.
+- On Fly, a shared Machine that spent its CPU credit on the preparation first saves
+  some, almost idle, for about 4 minutes at most. It logs that, and prints
+  `standby: ready` only afterwards. Do not stop the old Machine before that line, or
+  the new one takes the app over at a fraction of its speed. Leave room for this
+  wait in `--wait-timeout`.
 - The new disk may be empty or a copy of the old one's. Make the copy with a
   snapshot of the whole volume at one instant, which is safe while the app runs.
   `cp` or `rsync` on the files of a running app is not safe: they can copy a
@@ -203,7 +208,7 @@ strongly consistent only within one region. A single-region bucket keeps them
 strong wherever the Machine runs, so two writers can never both win the lease.
 
 The first deploy that uses this framework over an older one needs the default `rolling`
-strategy. From then on, `fly deploy --ha=false --strategy bluegreen --wait-timeout 10m`
+strategy. From then on, `fly deploy --ha=false --strategy bluegreen --wait-timeout 15m`
 releases without refusing requests. It needs a Machine without a volume, since
 [Fly does not offer it for one that has a volume](https://docs.fly.io/reference/configuration),
 and a health check in `fly.toml`. For an app with a volume, `marcel deploy` does the same:

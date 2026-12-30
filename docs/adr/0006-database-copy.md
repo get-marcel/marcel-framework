@@ -60,6 +60,28 @@ to release its lease, should do so after the boot log says `standby: ready`. A
 machine whose preparation failed logs `standby: another process holds the lease;
 waiting without preparing` instead, and `ready` never comes.
 
+**On Fly, a machine whose preparation spent its CPU credit saves some before it is ready.**
+A shared machine without credit runs at a sixteenth of its speed. Computing the
+tables of a million rows can spend all of it, and the switch then took over a minute
+while the previous machine refused writes. So before the next machine logs `ready`
+and asks for the app, it stays almost idle until it has the CPU time of a switch,
+or for about 4 minutes at most. It still follows the log, and the previous machine
+serves the app. The deploy takes that much longer.
+
+A machine cannot read its credit, but the kernel shows the time that the host
+withheld from it, as stolen time. The credit counts as spent when at least 5% of the
+CPU time that the preparation wanted was withheld. A total in seconds would also be
+reached by a long preparation on a busy host. A machine that ends its preparation
+with a little credit left does not wait, and can run out of it during the switch.
+
+Measured on December 30, 2026, on `shared-cpu-1x` machines of 1 GB with 1,000,000
+events, one run each. A new machine had about 50 s of credit. While it lasted, the
+host withheld 0.45 s of 50 s from a busy loop, and afterwards over 90% of the time. In
+a release that adds one field, the credit ran out after about 90 s. An idle prepared
+machine then saved 6.05 s in 168 s while it followed the log. The switch, from the
+free lease until the previous machine saw the next one answer, took 4 s and about
+4.2 s of CPU time.
+
 **On Fly, the prepared machine asks for the app itself.** The lease names the
 address of the machine that holds it, on the app's private network. A machine that
 is ready asks the holder to hand the app over, in a call signed with the app's auth

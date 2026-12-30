@@ -19,9 +19,12 @@ private[marcel] final class StandbyDatabase(
     s3log: S3EventLog,
     prepareFile: IO[Option[LogAnchor]],
     replay: EventStore => IO[ReplayedLog],
-    leaseRequest: Option[LeaseRequest]
+    leaseRequest: Option[LeaseRequest],
+    cpuCredit: CpuCredit
 ):
   private val LookEvery = 250.millis
+  // Each look costs CPU time that is being saved.
+  private val LookEveryWhileSaving = 2.seconds
   private val LooksPerCatchUp = 8
   private val MaxLooksBetweenTries = 128
   private val MaxCatchUpRounds = 5
@@ -52,20 +55,23 @@ private[marcel] final class StandbyDatabase(
     for
       _ <- line("standby: another process writes the app; preparing the database meanwhile")
       startedAt <- IO.monotonic
+      saveCredit <- cpuCredit.track
       anchor <- prepareFile
       preparedSeq <- Ref.of[IO, Long](anchor.fold(0L)(_.seq))
       _ <- EventStore.open(lock.path).use { store =>
         val logReady = (IO.monotonic, preparedSeq.get).flatMapN((now, seq) =>
           line(s"standby: ready at seq $seq in ${(now - startedAt).toMillis}ms")
         )
+        val saveCreditWhileHeld = leaseRequest.fold(IO.pure(true))(_ =>
+          saveCredit(followWhileHeld(store, preparedSeq, LookEveryWhileSaving))
+        )
+        val askAndFollow = leaseRequest
+          .fold(IO.unit)(askUntilCanceled)
+          .background
+          .surround(followWhileHeld(store, preparedSeq, LookEvery).iterateWhile(identity).void)
         isDoneWhileHeld(catchUp(store, preparedSeq))
-          .ifM(
-            logReady *> leaseRequest
-              .fold(IO.unit)(askUntilCanceled)
-              .background
-              .surround(followUntilFree(store, preparedSeq)),
-            IO.unit
-          )
+          .ifM(saveCreditWhileHeld, IO.pure(false))
+          .ifM(logReady *> askAndFollow, IO.unit)
       }
     yield ()
 
@@ -76,13 +82,17 @@ private[marcel] final class StandbyDatabase(
       .handleErrorWith(error => line(s"standby: could not read the lease: $error"))
     (ask *> IO.sleep(LeaseRequest.AskEvery)).foreverM
 
-  private def followUntilFree(store: EventStore, preparedSeq: Ref[IO, Long]): IO[Unit] =
+  // One catch-up after `LooksPerCatchUp` looks. False once the lease is free.
+  private def followWhileHeld(
+      store: EventStore,
+      preparedSeq: Ref[IO, Long],
+      lookEvery: FiniteDuration
+  ): IO[Boolean] =
     val catchUpIfBehind = (preparedSeq.get, s3log.lastSeq(appId)).flatMapN((seq, last) =>
       IO.whenA(last > seq)(catchUp(store, preparedSeq))
     )
-    isHeldThrough(LooksPerCatchUp)
-      .flatMap(if _ then isDoneWhileHeld(catchUpIfBehind) else IO.pure(false))
-      .ifM(followUntilFree(store, preparedSeq), IO.unit)
+    isHeldThrough(LooksPerCatchUp, lookEvery)
+      .ifM(isDoneWhileHeld(catchUpIfBehind), IO.pure(false))
 
   // Tries again after longer and longer waits. False once the lease is free.
   private def isDoneWhileHeld(work: IO[Unit], looks: Int = LooksPerCatchUp): IO[Boolean] =
@@ -95,10 +105,13 @@ private[marcel] final class StandbyDatabase(
     }
 
   // After a failed look, the lease counts as held.
-  private def isHeldThrough(looks: Int): IO[Boolean] =
-    (IO.sleep(LookEvery) *> isLeaseHeld).attempt.flatMap {
+  private def isHeldThrough(
+      looks: Int,
+      lookEvery: FiniteDuration = LookEvery
+  ): IO[Boolean] =
+    (IO.sleep(lookEvery) *> isLeaseHeld).attempt.flatMap {
       case Right(false) => IO.pure(false)
-      case _ if looks > 1 => isHeldThrough(looks - 1)
+      case _ if looks > 1 => isHeldThrough(looks - 1, lookEvery)
       case Right(true) => IO.pure(true)
       case Left(error) => line(s"standby: could not read the lease: $error").as(true)
     }

@@ -469,7 +469,7 @@ if [ -n "$APP_MACHINES" ]; then
         BLUE_GREEN=1
       fi
       # A new Machine can need minutes to prepare a large database.
-      fly_config_has '"wait_timeout":"' || WAIT_TIMEOUT=10m
+      fly_config_has '"wait_timeout":"' || WAIT_TIMEOUT=15m
       # Only a health check has these keys, and an interval can be missing.
       ! grep -oE '\{[^{}]*' <<<"$FLY_CONFIG" | grep -E '"(interval|timeout|grace_period|method)":' \
         | grep -qvE '"interval":"([0-9]+ms|1(\.[0-9]+)?s|2s)"' \

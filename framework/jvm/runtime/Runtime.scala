@@ -1684,7 +1684,8 @@ object Runtime:
           log.s3log,
           copies.prepareFile,
           replayInto,
-          leaseRequest
+          leaseRequest,
+          CpuCredit(opts.name)
         )
       )
       _ <- Resource.eval(standby.traverse_(_.prepareWhileLeaseHeld))
