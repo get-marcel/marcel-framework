@@ -1437,7 +1437,10 @@ object MarcelServer:
                     webhookChallengeResponse(
                       runtime.name,
                       s"POST /webhooks/$hookName",
-                      WebhookChallenge.answerPost(webhook.challenge, delivery)
+                      WebhookChallenge.answerPost(
+                        AppCodeFailure.contained(webhook.challenge),
+                        delivery
+                      )
                     )(ordinaryRequest =
                       webhookDeliveryResponse(runtime, webhook, hookName, delivery)
                     )
@@ -2566,7 +2569,7 @@ object MarcelServer:
     def unapply(hookName: String): Option[(String, WebhookChallenge)] =
       runtime
         .webhookByName(WebhookName(hookName))
-        .map(_.challenge)
+        .map(webhook => AppCodeFailure.contained(webhook.challenge))
         .filter(WebhookChallenge.canAnswerGet)
         .map(challenge => (hookName, challenge))
 

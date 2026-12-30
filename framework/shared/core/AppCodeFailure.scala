@@ -10,12 +10,11 @@ private[marcel] final class AppCodeFailure private (cause: Throwable)
 
 private[marcel] object AppCodeFailure:
 
-  /** Throws a `StackOverflowError` or `LinkageError` as an `AppCodeFailure`. */
+  /** Cats Effect stops the process on these errors, even inside `attempt`. */
   inline def contained[A](inline body: A): A =
     try body
     catch case error: (StackOverflowError | LinkageError) => throw wrapping(error)
 
-  /** [[contained]], with a nonfatal throw of `body` as a `Left`. */
   def caught[A](body: => A): Either[Throwable, A] =
     try Right(contained(body))
     catch case NonFatal(error) => Left(error)

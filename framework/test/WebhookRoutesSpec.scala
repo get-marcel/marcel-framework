@@ -152,6 +152,7 @@ class WebhookRoutesSpec extends CatsEffectSuite:
         val _ = EndlessRecursion.depth(0)
       answer
     def verify: WebhookVerifier = recursing("verify")(WebhookVerifier.none)
+    override def challenge: WebhookChallenge = recursing("challenge")(WebhookChallenge.none)
     override def dedupeKey(req: WebhookRequest): Option[String] = recursing("dedupe")(None)
     override def accepted: WebhookResult = recursing("accepted")(WebhookResult.ok)
     override def rejected(errors: List[OperationError]): WebhookResult =
@@ -160,7 +161,7 @@ class WebhookRoutesSpec extends CatsEffectSuite:
       if hook == "rejected" then Left(OperationError.Form("NO", TestMessages.text("no")))
       else Right(List(memberDraft(hook)))
 
-  private val recursiveHooks = List("verify", "dedupe", "accepted", "rejected")
+  private val recursiveHooks = List("verify", "challenge", "dedupe", "accepted", "rejected")
 
   private object OutOfScopeWebhook extends WebhookHandler[Any, Any]("out-of-scope"):
     def verify: WebhookVerifier = WebhookVerifier.none
@@ -217,7 +218,8 @@ class WebhookRoutesSpec extends CatsEffectSuite:
       webhooks: List[WebhookHandler[?, Unit]] = Nil
   ): IO[(Runtime[IO, Unit, Unit, Unit], HttpApp[IO])] =
     for
-      opts <- opts0.map(base => base.copy(webhooks = base.webhooks ++ webhooks))
+      base <- opts0
+      opts = base.copy(webhooks = base.webhooks ++ webhooks)
       webDir <- IO(JFiles.createTempDirectory("webhook-spec-web-"))
       _ <- IO.blocking(JFiles.writeString(webDir.resolve("index.html"), "<!doctype html>"))
       ws <- WebSocketBuilder2[IO]
@@ -225,7 +227,8 @@ class WebhookRoutesSpec extends CatsEffectSuite:
       app = MarcelServer
         .routes(
           runtime,
-          MarcelServer.schemaDoc(opts),
+          // Boot reads each challenge for the schema, before any request.
+          MarcelServer.schemaDoc(base),
           ReadPolicy.unsafeUnfiltered,
           io.circe.Encoder.encodeUnit,
           appDefs,
@@ -308,12 +311,13 @@ class WebhookRoutesSpec extends CatsEffectSuite:
     for
       (rt, app) <- stand(recursiveHooks.map(RecursiveWebhook(_)))
       failures <- recursiveHooks.traverse(hook => deliver(app, s"recursive-$hook", "{}").attempt)
+      handshake <- handshakeGet(app, "recursive-challenge", "").attempt
       next <- deliver(app, "orders", """{"id":"evt_1","name":"Alice"}""")
       members <- memberCount(rt)
     yield
       assertEquals(
-        failures.map(_.left.map(_.toString)),
-        recursiveHooks.map(_ => Left("java.lang.StackOverflowError"))
+        (failures :+ handshake).map(_.left.map(_.toString)),
+        List.fill(6)(Left("java.lang.StackOverflowError"))
       )
       assertEquals(next.status, Status.Ok)
       assertEquals(members, 2)

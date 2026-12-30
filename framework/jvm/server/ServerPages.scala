@@ -4,13 +4,12 @@ import cats.effect.{Deferred, IO, Ref, Resource}
 import cats.effect.std.Semaphore
 import cats.syntax.all.*
 import io.circe.Json
-import marcel.core.AppCodeFailure
 import marcel.handlers.LiveQueryAdmission
 import marcel.i18n.Messages
 import marcel.policy.{SettledRows, ViewerRows}
 import marcel.read.LiveQueryKey
 import marcel.routes.{StaticSite, StaticSiteProblem}
-import marcel.runtime.{MarcelLog, PublishedState}
+import marcel.runtime.{MarcelLog, PublishedState, blockingAppCode}
 
 import java.nio.file.attribute.{BasicFileAttributes, FileTime}
 import java.nio.file.{Files, NoSuchFileException, Path}
@@ -69,8 +68,7 @@ private[marcel] final class ServerPages private (
   private def rendered[A](started: IO[Unit])(render: => A): IO[A] =
     IO.uncancelable(poll =>
       poll(renderPermits.acquire) *> started *>
-        IO.blocking(AppCodeFailure.caught(render))
-          .rethrow
+        blockingAppCode(render)
           .guarantee(renderPermits.release)
           .start
           .flatMap(running => poll(running.joinWithNever))
@@ -137,7 +135,7 @@ private[marcel] object ServerPages:
       .eval(IO.blocking(ViewsLoader.isPackaged(server)))
       .flatMap(isPackaged =>
         Option
-          .when(isPackaged)(IO.blocking(AppCodeFailure.caught(ViewsLoader.load(server))).rethrow)
+          .when(isPackaged)(blockingAppCode(ViewsLoader.load(server)))
           .traverse(load =>
             Resource
               .eval(load.memoize)
@@ -148,9 +146,9 @@ private[marcel] object ServerPages:
   /** The views in the jar at `viewsJar`, which may be replaced or absent at any time. */
   private[marcel] def replaceableViews(viewsJar: Path): IO[IO[Option[PublicPageViews]]] =
     IO.ref(Option.empty[(JarVersion, LoadedViews)]).map { latest =>
-      val load = IO.blocking(AppCodeFailure.caught {
+      val load = blockingAppCode[PublicPageViews](
         OwnThreadViews(onOwnThread(ViewsLoader.loadJar(viewsJar, getClass.getClassLoader)))
-      }: Either[Throwable, PublicPageViews])
+      ).attempt
       IO.blocking(JarVersion.of(viewsJar))
         .flatMap(_.traverse { version =>
           IO.deferred[Either[Throwable, PublicPageViews]]

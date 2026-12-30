@@ -268,6 +268,8 @@ failures and retries. Four properties hold for any app, whatever its rules:
 - **Today:** the framework uses ScalaCheck in some of its own tests
   ([source](test/ProjectionRoundtripPbtSpec.scala)). `marcel build` runs the app's
   JVM tests, including scenarios in the
-  [simulator](jvm/simulator/MarcelSimulator.scala).
+  [simulator](jvm/simulator/MarcelSimulator.scala). For the fourth property, endless
+  recursion or a class that cannot initialize in app code fails that run, not the
+  process ([source](shared/core/AppCodeFailure.scala)).
 - **Gap:** no generated sequence runs against an app. For business rules, such tests
   are only as good as the invariants the app declares.

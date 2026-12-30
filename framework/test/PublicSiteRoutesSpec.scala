@@ -301,6 +301,29 @@ class PublicSiteRoutesSpec extends CatsEffectSuite:
         assertEquals(content(document, "meta[name=robots]"), Nil)
     }
 
+  test("endless recursion in a page address fails its requests, and the next one works"):
+    val recursiveArg = new UrlArg[RefTo[Recipe]]:
+      def parse(segment: String): Option[RefTo[Recipe]] = Some(RefTo(show(RefTo(segment))))
+      def show(ref: RefTo[Recipe]): String = EndlessRecursion.depth(0).toString
+    val declared = PublicPages(
+      DescribedPage(Paths.home)(PageInfo("Home", "")),
+      DescribedPage("/broken" / arg[RefTo[Recipe]](using recursiveArg))(recipe =>
+        PageInfo(recipe.name, "")
+      )
+    )
+    app(declared, recipe("01980000-0000-7000-8000-000000000001", "Bread")).use { app =>
+      for
+        failures <- List(uri"/broken/r1", uri"/sitemap.xml", uri"/sitemap-1.xml")
+          .traverse(get(app, _).attempt)
+        home <- get(app, uri"/", Some("text/html"))
+      yield
+        assertEquals(
+          failures.map(_.left.map(_.toString)),
+          List.fill(3)(Left("java.lang.StackOverflowError"))
+        )
+        assertEquals(Jsoup.parse(home._2).title, "Home")
+    }
+
   test("pages and sitemap show a signed-in reader only what an anonymous visitor may read"):
     val open = recipe("01980000-0000-7000-8000-000000000001", "Bread")
     val hidden = recipe("01980000-0000-7000-8000-000000000002", "Mine", "secret")

@@ -49,7 +49,7 @@ object Reconciliation:
   ): Reconciliation[S, Ports, Call, Err, Result] =
     Automatic(policy, find)
 
-  /** `declared` with the stored `call` it looks up; a throw from either cannot run. */
+  /** A throw from `declared` or `call` means the lookup cannot run. */
   private[marcel] def resolved[S, Ports, Call, Err, Result](
       declared: => Reconciliation[S, Ports, Call, Err, Result],
       call: => Either[HandlerFailure.Unrunnable, Call],

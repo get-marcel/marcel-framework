@@ -63,14 +63,14 @@ class AppCodeFailureSpec extends FunSuite:
     assertEquals(AppCodeFailure.contained(3), 3)
     assertEquals(intercept[IllegalStateException](AppCodeFailure.contained(throw refusal)), refusal)
 
-  test("an access rule"):
+  test("endless recursion in an access rule fails each way to evaluate it"):
     val rule = AccessRule.when[Any, Unit, Unit]((_, _) => recurses)
     val context = AccessCtx(None, db, ())
     val _ = intercept[AppCodeFailure](rule.prove((), context))
     val _ = intercept[AppCodeFailure](rule.authorize((), context))
     val _ = intercept[AppCodeFailure](rule.allows((), context))
 
-  test("a read rule and the context it reads"):
+  test("endless recursion in a read rule or its auth context fails the read"):
     val brokenRule = new ReadPolicy[Any]:
       type AuthContext = Unit
       def buildAuthContext(actor: Option[User])(using db: TypedDb[Any]): Unit = ()
@@ -85,7 +85,7 @@ class AppCodeFailureSpec extends FunSuite:
     val _ = intercept[AppCodeFailure](brokenContext.visibleDb(None, db, defs))
     val _ = intercept[AppCodeFailure](brokenContext.buildAuthContextFor(None, db))
 
-  test("a read rule's list and the refs that invalidate it"):
+  test("endless recursion in the rule list or an invalidation fails the read"):
     def policyOf(readRules: => ReadRules[Any, Unit]): ReadPolicy.Aux[Any, Unit] =
       new ReadPolicy[Any]:
         type AuthContext = Unit
@@ -104,14 +104,20 @@ class AppCodeFailureSpec extends FunSuite:
     val _ = intercept[AppCodeFailure](unlisted.visibleDb(None, db, defs))
     val _ = intercept[AppCodeFailure](invalidated.patchForCommit(None, commit, defs))
 
-  test("a row's decoder, for the rules that read it"):
+  test("endless recursion in a row's decoder fails the rule that reads the row"):
     val context = AccessCtx(None, db, ())
     val readRule = ReadRuleEntry.of(ReadRule.public[Any, Unit, Sheet])(using brokenDecoder)
     val writeRule = WriteRule.public[Sheet](using brokenDecoder)
     val _ = intercept[AppCodeFailure](readRule.allowsJson(row, context))
     val _ = intercept[AppCodeFailure](writeRule.authorizeJson(WriteVerb.Create, row, context))
 
-  test("an entity's validator"):
+  test("endless recursion in a row's decoder is a decode failure of the row"):
+    assertEquals(
+      encodedInstance(brokenDecoder, row).left.map(_.toString),
+      Left("DecodingFailure at : java.lang.StackOverflowError")
+    )
+
+  test("endless recursion in an entity's validator fails the write"):
     val validated = new EntityDef[Sheet](
       name = entityDef.name,
       fields = entityDef.fields,
@@ -136,7 +142,7 @@ class AppCodeFailureSpec extends FunSuite:
       )
     )
 
-  test("an invariant and the key it groups by"):
+  test("endless recursion in an invariant or its grouping key rejects the write"):
     List(
       Invariant.row[Sheet](app.Copy.boom)((_, _) => recurses),
       Invariant.count[Sheet](sheet => if recurses then "" else sheet.title).atMost(1)
@@ -150,7 +156,7 @@ class AppCodeFailureSpec extends FunSuite:
       assertEquals(checked.left.map(OperationError.code), Left("INVARIANT_THREW"))
     }
 
-  test("a write constraint"):
+  test("endless recursion in a write constraint rejects the write"):
     val constraint = WriteConstraint.on[Sheet]("recursive", "IGNORED")(_ =>
       WriteConstraint.rejectWhen(recurses)(TestMessages.text("no"))
     )
@@ -162,7 +168,7 @@ class AppCodeFailureSpec extends FunSuite:
     )
     assertEquals(checked.left.map(_.map(OperationError.code)), Left(List("WRITE_CONSTRAINT_THREW")))
 
-  test("a temporal rule"):
+  test("endless recursion in a temporal rule fails its scheduling"):
     val group = TemporalRule
       .at[Sheet](_.createdAt, "recursive")
       .onlyWhile(_ => recurses)
@@ -171,7 +177,7 @@ class AppCodeFailureSpec extends FunSuite:
       .emit(_ => Nil)
     val _ = intercept[AppCodeFailure](group.rules.head.desiredRunAt(sheet.id.toRef, row))
 
-  test("a live query"):
+  test("endless recursion in a live query is that query's handler error"):
     LiveQueryFault.caught(recurses) match
       case Left(LiveQueryFault.HandlerError(_: AppCodeFailure)) => ()
       case other => fail(s"expected a handler error, got $other")

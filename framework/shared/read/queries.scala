@@ -9,8 +9,6 @@ import java.time.Instant
 import io.circe.{Decoder, DecodingFailure, Json}
 import marcel.i18n.{FrameworkCopy, Message}
 
-import scala.util.Try
-
 final case class QueryDecodeFailure(cause: DecodingFailure):
   override def toString: String = cause.getMessage
 
@@ -40,10 +38,12 @@ private[marcel] def encodedInstance[A](
     definition: EntityDef[A],
     instance: EntityInstance
 ): Either[QueryDecodeFailure, Json] =
-  Try(decodeInstance(instance)(using definition.decoder).map(definition.encoder(_))).fold(
-    error => Left(QueryDecodeFailure(DecodingFailure(error.toString, Nil))),
-    identity
-  )
+  AppCodeFailure
+    .caught(decodeInstance(instance)(using definition.decoder).map(definition.encoder(_)))
+    .fold(
+      error => Left(QueryDecodeFailure(DecodingFailure(error.toString, Nil))),
+      identity
+    )
 
 /** Memoizes `RawDb.all`'s decode+sort per entity snapshot. See [[SnapshotIdentityCache]] for the
   * full identity-keying/eviction/concurrency rationale (why an `eq` hit on the inner rows map is a
