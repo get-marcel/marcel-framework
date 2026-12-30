@@ -9,12 +9,13 @@ import io.circe.parser.{decode, parse}
 import io.circe.{Codec, Decoder, Encoder, Json}
 
 /** What the entity tables depend on besides the log. Code with an equal stamp computes the same
-  * tables from one log, unless it reads what `docs/adr/0006-database-copy.md` says a stamp does not
-  * see. `evolutions` has the steps of each schema evolution, in the order they apply, and
-  * `entities` every entity that the schema declares.
+  * tables from one log, except where `docs/adr/0006-database-copy.md` and
+  * `docs/adr/0008-framework-rows.md` say that a stamp does not see a change. `evolutions` has the
+  * steps of each schema evolution, in the order they apply, and `entities` every entity that the
+  * schema declares.
   */
 private[marcel] final case class TablesStamp(
-    libraries: Digest[Digest.Libraries],
+    storedSamples: StoredSamples,
     evolutions: Map[EntityName, List[List[TablesStamp.Step]]],
     entities: Map[EntityName, TablesStamp.Entity]
 ) derives Codec.AsObject:

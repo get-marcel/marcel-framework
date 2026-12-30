@@ -41,7 +41,11 @@ private[marcel] final case class EntityTables private (
       tables.partitionMap(table => stored.tableOf(table.entity).map(table -> _).toRight(table))
     val withoutRows = onlyWithoutRows(stored, current)
     for
-      _ <- Either.cond(stored.libraries == current.libraries, (), Obstacle.OtherLibraries)
+      _ <- Either.cond(
+        current.storedSamples.canGoOnFrom(stored.storedSamples),
+        (),
+        Obstacle.OtherStoredSamples
+      )
       _ <- withoutRows.keys.toList.traverse_(checkEventsAlone(_, stored, current))
       changes <- kept.flatTraverse((table, before) =>
         changeOf(table, before, stored, current).map(_.toList)
@@ -176,7 +180,7 @@ private[marcel] object EntityTables:
       durable(entities).map(tableFor(_, groupings)),
       build.map(fingerprint =>
         TablesStamp(
-          fingerprint.libraries,
+          fingerprint.storedSamples,
           evolutionStamps(migrations, fingerprint),
           entities
             .map(entity =>

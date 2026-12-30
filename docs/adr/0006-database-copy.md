@@ -187,9 +187,11 @@ class by name.
 
 **What a stamp does not see.** Code that reads the environment, a system property
 or a file outside the class path can compute other values with an equal stamp.
-That was so when a stamp named the whole class path. Three cases were seen then
+That was so when a stamp named the whole class path. Four cases were seen then
 and are not now:
 
+- The framework, its libraries or the JVM stores another value than before, and
+  no sample shows it (see `0008-framework-rows.md`).
 - An object that computes a row holds mutable state, and code that it does not
   reach sets it. Only an edit of that other code goes unseen.
 - A library of `BuildFingerprint.LibraryPackages` reads a resource of the app on
@@ -225,11 +227,12 @@ same, and that includes the entity's own class. A later release that changes thi
 entity, as a new evolution of it usually does, rebuilds the tables again.
 
 An edited evolution also rebuilds them, as do one that sorts before an applied
-one, another default for a field, and other versions of the framework or its
-libraries. So does an event of a later version than the stored rows went through.
-A release that lacks an evolution, such as a rollback, leaves such rows, and a
-replay does not apply that evolution to the event again. Boot looks for one in the
-log before it applies a new evolution, which takes 1.2 s for a million events.
+one, another default for a field, and a framework that stores other rows (see
+`0008-framework-rows.md`). So does an event of a later version than the stored
+rows went through. A release that lacks an evolution, such as a rollback, leaves
+such rows, and a replay does not apply that evolution to the event again. Boot
+looks for one in the log before it applies a new evolution, which takes 1.2 s for
+a million events.
 Applying every evolution to finished rows, in a replay too, would avoid that
 rebuild, but change what old migrations of existing apps give.
 

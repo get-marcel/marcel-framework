@@ -66,6 +66,7 @@ jobs:
           bash scripts/test-install.sh
           bash scripts/test-deploy.sh
           bash scripts/test-sbt.sh
+          bash scripts/test-check-row-samples.sh
           scripts/sbt.sh skillBlocks/test
           bash framework/scripts/test-check-unmarked-skill-blocks.sh
           bash framework/scripts/test-compose-skill-snippets.sh
@@ -455,3 +456,6 @@ jobs:
       - run: bash tools/contract-compatibility/test.sh
 
       - run: ./check-contract-compatibility.sh "origin/$BASE_REF"
+
+      - name: a change to row code shows in the row samples, or warns
+        run: ./check-row-samples.sh "origin/$BASE_REF"

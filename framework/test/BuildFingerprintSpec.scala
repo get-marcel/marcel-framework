@@ -1,6 +1,6 @@
 package marcel.test
 
-import marcel.runtime.db.BuildFingerprint
+import marcel.runtime.db.{BuildFingerprint, Digest}
 import marcel.runtime.db.BuildFingerprint.Unavailable
 
 import munit.FunSuite
@@ -44,16 +44,16 @@ class BuildFingerprintSpec extends FunSuite:
     Using.resource(JarOutputStream(Files.newOutputStream(jar), manifest))(_.finish())
     jar
 
-  test("equal files give one fingerprint wherever they are, and any change another"):
-    val original = BuildFingerprint.of(List(directory("a/A.class" -> "1", "B.class" -> "2")))
-    val moved = BuildFingerprint.of(List(directory("a/A.class" -> "1", "B.class" -> "2")))
+  test("equal files give one build wherever they are, and any change another"):
+    val original = BuildFingerprint.buildOf(List(directory("a/A.class" -> "1", "B.class" -> "2")))
+    val moved = BuildFingerprint.buildOf(List(directory("a/A.class" -> "1", "B.class" -> "2")))
     val others = List(
       List(directory("a/A.class" -> "1", "B.class" -> "3")),
       List(directory("a/A.class" -> "1", "C.class" -> "2")),
       List(directory("a/A.class" -> "12", "B.class" -> "")),
       List(directory("a/A.class" -> "1"), directory("B.class" -> "2")),
       Nil
-    ).map(BuildFingerprint.of)
+    ).map(BuildFingerprint.buildOf)
     assertEquals(moved, original)
     assertEquals((original :: others).distinct.size, 6)
 
@@ -63,22 +63,9 @@ class BuildFingerprintSpec extends FunSuite:
       jar(9 * day, "app/B.class" -> "1", "app/A.class" -> "1"),
       jar(day, "app/A.class" -> "1", "app/B.class" -> "2"),
       jar(day, "app/A.class" -> "1", "app/C.class" -> "1")
-    ).map(file => BuildFingerprint.of(List(file)).build)
+    ).map(file => BuildFingerprint.buildOf(List(file)))
     assertEquals(builds.head, builds(1))
     assertEquals(builds.distinct.size, 3)
-
-  test("the libraries of two builds are equal until one of their files changes"):
-    List[Seq[(String, String)] => Path](directory(_*), jar(day, _*)).foreach { packed =>
-      val builds = List(
-        List("app/A.class" -> "1", "marcel/M.class" -> "1"),
-        List("app/A.class" -> "2", "marcel/M.class" -> "1"),
-        List("app/A.class" -> "1", "marcel/M.class" -> "2"),
-        List("app/A.class" -> "1", "cats/M.class" -> "1")
-      ).map(files => BuildFingerprint.of(List(packed(files))))
-      assertEquals(builds.map(_.build).distinct.size, 4)
-      assertEquals(builds(1).libraries, builds(0).libraries)
-      assertEquals(builds.map(_.libraries).distinct.size, 3)
-    }
 
   test("a jar brings the entries its manifest names"):
     val folder = directory("lib/one.txt" -> "1")
@@ -90,11 +77,11 @@ class BuildFingerprintSpec extends FunSuite:
 
   test("a linked directory counts with the files behind the link"):
     val releases = List("1", "2").map(content => directory("classes/A.class" -> content))
-    def linked(target: Path): List[BuildFingerprint] =
+    def linked(target: Path): List[Digest[Digest.Code]] =
       val root = directory("B.class" -> "same")
       Files.createSymbolicLink(root.resolve("nested"), target)
       val link = Files.createSymbolicLink(directory().resolve("app"), target)
-      List(BuildFingerprint.of(List(root)), BuildFingerprint.of(List(link)))
+      List(BuildFingerprint.buildOf(List(root)), BuildFingerprint.buildOf(List(link)))
     val fingerprints = releases.map(linked)
     assertEquals(linked(releases.head), fingerprints.head)
     assertEquals(fingerprints.flatten.distinct.size, 4)
@@ -111,8 +98,8 @@ class BuildFingerprintSpec extends FunSuite:
     val classes = directory("A.class" -> "1")
     val before = Instant.now.minusSeconds(60)
     assertEquals(
-      ofProcess(classes, urlOf(classes)),
-      Right(BuildFingerprint.of(List(classes)))
+      ofProcess(classes, urlOf(classes)).map(_.build),
+      Right(BuildFingerprint.buildOf(List(classes)))
     )
     assertEquals(
       ofProcess(classes, urlOf(classes), startedAt = before),

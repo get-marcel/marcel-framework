@@ -1,0 +1,62 @@
+{
+  "accessApplication" : {
+    "current" : "fdd0ce093df2720c62ebb070c1385c4a1a8b3be96e3781a7f8dfa6012b5f8824",
+    "first" : "fdd0ce093df2720c62ebb070c1385c4a1a8b3be96e3781a7f8dfa6012b5f8824"
+  },
+  "appMembership" : {
+    "current" : "39691219e48d5b2d76fd9efeb0ac6fdda9611b23776a95d6ca3091e8170e2b7a",
+    "first" : "39691219e48d5b2d76fd9efeb0ac6fdda9611b23776a95d6ca3091e8170e2b7a"
+  },
+  "builderBootstrap" : {
+    "current" : "8833257e02354245ab479a22774ac424a931dcce5e3966a624c863974ca9d7bf",
+    "first" : "8833257e02354245ab479a22774ac424a931dcce5e3966a624c863974ca9d7bf"
+  },
+  "migrationRecord" : {
+    "current" : "89a56094baa30d960f368b7f8f1af6595fa577d6716b58c75e7d09428ac24c58",
+    "first" : "89a56094baa30d960f368b7f8f1af6595fa577d6716b58c75e7d09428ac24c58"
+  },
+  "sampleDefaults" : {
+    "current" : "3361e16c1b533f3063fe6f233dc72fb9beca56fe1b6a731b396ff8a30e221fca",
+    "first" : "3361e16c1b533f3063fe6f233dc72fb9beca56fe1b6a731b396ff8a30e221fca"
+  },
+  "sampleDocument" : {
+    "current" : "e13bca3218c929a88c8a474042604cffcf0069e9d346e1a96fa6a090f6054f11",
+    "first" : "e13bca3218c929a88c8a474042604cffcf0069e9d346e1a96fa6a090f6054f11"
+  },
+  "sampleEphemeral" : {
+    "current" : "3dd0765917407fb75d40081d1de53a7b28b29a343274add4855946c0ecb5cd45",
+    "first" : "3dd0765917407fb75d40081d1de53a7b28b29a343274add4855946c0ecb5cd45"
+  },
+  "sampleEvolved" : {
+    "current" : "448b4a0e11a94c827c81a54b62184d9e68ee33812e39c5007402419cd84ce88a",
+    "first" : "448b4a0e11a94c827c81a54b62184d9e68ee33812e39c5007402419cd84ce88a"
+  },
+  "sampleNumber" : {
+    "current" : "edf9aadfa1279d5c9e896b4ae51cd81b648c9bb78229460abdc7b0e521c8982c",
+    "first" : "edf9aadfa1279d5c9e896b4ae51cd81b648c9bb78229460abdc7b0e521c8982c"
+  },
+  "sampleText" : {
+    "current" : "17f74cfa8d986368cb84e8ae2967b63f05cb877a6770d16c585d0c28b06d3c2d",
+    "first" : "17f74cfa8d986368cb84e8ae2967b63f05cb877a6770d16c585d0c28b06d3c2d"
+  },
+  "sampleTime" : {
+    "current" : "5decccbd2c72a5e2dff8166d3d80de4cf28c63e5f3ec02d3154b3759a797fa06",
+    "first" : "5decccbd2c72a5e2dff8166d3d80de4cf28c63e5f3ec02d3154b3759a797fa06"
+  },
+  "trackedEffect" : {
+    "current" : "5539c663dd2b6d1885f67f49b993784ca206c3891d502e2d5ed2cfaf9ba0d9b5",
+    "first" : "5539c663dd2b6d1885f67f49b993784ca206c3891d502e2d5ed2cfaf9ba0d9b5"
+  },
+  "trackedJob" : {
+    "current" : "135a4d9907e2b5ce4fd1bf7b87a1f910e20cc6090d4b3a7a211874ad18f672c9",
+    "first" : "135a4d9907e2b5ce4fd1bf7b87a1f910e20cc6090d4b3a7a211874ad18f672c9"
+  },
+  "user" : {
+    "current" : "7e3641afc4e0f1153376492a01c78abbcaa5a32ce9b9747593ded7b85b312e72",
+    "first" : "7e3641afc4e0f1153376492a01c78abbcaa5a32ce9b9747593ded7b85b312e72"
+  },
+  "userCredential" : {
+    "current" : "aeb7c30bf3a9e2ab8c4ec52f8b810e0f044257a57cbd34e0917b79004db111b8",
+    "first" : "aeb7c30bf3a9e2ab8c4ec52f8b810e0f044257a57cbd34e0917b79004db111b8"
+  }
+}

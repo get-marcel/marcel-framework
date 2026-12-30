@@ -13,8 +13,8 @@ private[marcel] object Digest:
   /** Code that an app runs: a part of it, or its whole class path. */
   sealed trait Code
 
-  /** The JVM and the [[BuildFingerprint.LibraryPackages]]. */
-  sealed trait Libraries
+  /** What the tables hold of one entity for one log. */
+  sealed trait Rows
 
   /** The columns and indexes of an entity's table. */
   sealed trait Shape

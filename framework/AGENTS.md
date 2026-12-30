@@ -291,6 +291,13 @@ Application state has one canonical logical source: the append-only event histor
   `renameField` can fail on an event whose row is gone.
   A failed write stops the writer. A runtime without S3 and with a short log compares its tables
   with the log on close, and clears them and fails when they differ.
+- **What the framework stores:** `marcel-rows/samples.json` has digests of what it stores for
+  `framework/test/resources/row-samples.ndjson`, and an app rebuilds its tables when one of them
+  changes. A new entity in `SampleSchema` rebuilds nothing, so add one at any time to cover more.
+  When a change to the framework alters a stored value or a table, a sample from before the change
+  must show it: if none does, add it and run `./generate-row-samples.sh` before the change. Run it
+  again after. If you edit a sample that no release has yet, first remove its entry from
+  `samples.json`, or every app rebuilds (`docs/adr/0008-framework-rows.md`).
 - **Rows out of memory:** a durable entity's rows in a runtime's `RawDb`, the framework's entities
   included, are a `TableRows`, which reads its table and holds in memory only what differs from it.
   `@ephemeral` rows, rows of entities removed from the schema and the job worker's queue of
