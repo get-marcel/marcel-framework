@@ -121,12 +121,24 @@ If Fly says you must agree to Tigris's terms, read them and repeat the command w
 
 **A deploy does not stop the app.** The running machine answers until the new one is
 ready, and is then destroyed. Reads go on, and writes wait for some seconds: about 10 in
-deploys of a small app on December 29, 2026. If the new release never becomes healthy,
-the deploy fails after 10 minutes and the running one stays. There are two exceptions, in
-which the app is down while its machine is replaced: the first deploy with a framework
-that can do this, and a `fly.toml` with a volume or a deploy strategy of its own. In a
-`fly.toml` from an older framework, set the `interval` of the health check to `2s`, since
-writes wait for it.
+deploys of a small app on December 29, 2026. A write that would wait longer than about 25
+seconds fails. Writes wait for the health check, so in a `fly.toml` from an older
+framework, set its `interval` to `2s`: with `15s`, the slowest write took 23 seconds.
+
+In these cases a deploy stops the app while its machine is replaced, and says why:
+
+- The running release has an older framework, which cannot hand the app over.
+- The running app does not answer, or `MARCEL_AUTH_SECRET` changed.
+- `fly.toml` has a volume, no health check, or a `MARCEL_HOST` that is not IPv6.
+
+With a `strategy` of your own under `[deploy]` in `fly.toml`, Fly follows that one.
+
+**A release that fails.** If the new machine cannot start, the running one goes on, and
+the deploy fails after 10 minutes, or after your own `wait_timeout`. If it starts, but `/`
+answers with an error, it already has the app: reads go on, but writes fail until the
+deploy gives up and the old machine takes the app back. If the new release wrote
+something, the old machine first starts again. It cannot if the new release applied a
+migration that the old one does not know: then deploy a corrected release.
 
 **The machine sleeps.** Fly suspends it when no connection is open, and the next visit
 wakes it. On December 28, 2026, a small app was suspended 6 to 8 minutes after the
