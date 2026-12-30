@@ -190,7 +190,11 @@ objects. Tigris buckets start as Global, where reads and conditional writes are
 strongly consistent only within one region. A single-region bucket keeps them
 strong wherever the Machine runs, so two writers can never both win the lease.
 
-Keep the default `rolling` deploy strategy. References:
+The first deploy that uses this framework over an older one needs the default `rolling`
+strategy. From then on, `fly deploy --ha=false --strategy bluegreen --wait-timeout 10m`
+releases without refusing requests. It needs a Machine without a volume, since
+[Fly does not offer it for one that has a volume](https://docs.fly.io/reference/configuration).
+References:
 [configuration](https://docs.fly.io/reference/configuration),
 [availability](https://docs.fly.io/apps/app-availability),
 [when a Machine sleeps](https://docs.fly.io/reference/fly-proxy-autostop-autostart),

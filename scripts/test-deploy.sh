@@ -75,6 +75,7 @@ cat > "$fixture_root/bin/curl" <<'EOS'
 url="${!#}"
 echo "curl $url" >> "$CALLS"
 case "$url" in
+  */admin/handoff) printf '%s' "${HANDOFF_ANSWER:-404}" ;;
   */bootstrap-status)
     echo "{\"needsFirstAdmin\":${NEEDS_ADMIN:-false},\"emailEnabled\":${EMAIL_ENABLED:-true}}" ;;
   */bootstrap | */administrator-link)
@@ -156,12 +157,23 @@ expect_output "another name" "says this app is shop, not other"
 ! deploy --region iad || fail "another region: deployed"
 expect_output "another region" "says this app runs in gru, not iad"
 
+expect_no_call "an older framework" "--strategy"
+HANDOFF_ANSWER=401 deploy || fail "a handoff"
+expect_call "a handoff" "^fly deploy .* --ha=false --strategy bluegreen --wait-timeout 10m$"
+cp "$app/fly.toml" "$fixture_root/fly.toml"
+for section in '[mounts]' '[[mounts]]' $'[deploy]\n  strategy = "rolling"'; do
+  printf '\n%s\n' "$section" >> "$app/fly.toml"
+  HANDOFF_ANSWER=401 deploy || fail "$section"
+  expect_no_call "$section" "--strategy"
+  cp "$fixture_root/fly.toml" "$app/fly.toml"
+done
+
 deploy --local-only || fail "a local build"
 expect_call "a local build" "^fly deploy .* --local-only$"
 last_line() { tail -n 1 "$fixture_root/output"; }
 ! DEPLOY_FAILS=1 deploy --admin ana@example.com || fail "a failed Fly build: succeeded"
 [[ "$(last_line)" = *": marcel deploy --local-only --admin ana@example.com" ]] || fail "a failed Fly build: last line"
-expect_no_call "a failed Fly build" "^curl"
+expect_no_call "a failed Fly build" "^curl .*(fly.dev/|bootstrap.*)$"
 ! DEPLOY_FAILS=1 deploy --local-only || fail "a failed local build: succeeded"
 [ "$(last_line)" = "marcel deploy: fly deploy failed" ] || fail "a failed local build: last line"
 

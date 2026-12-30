@@ -101,6 +101,14 @@ is_always_on() {
   grep -qE "^[[:space:]]*auto_stop_machines[[:space:]]*=[[:space:]]*(false|[\"']off[\"'])" "$CONFIG"
 }
 
+has_volume() { grep -qE '^[[:space:]]*\[\[?[[:space:]]*mounts' "$CONFIG"; }
+
+# An older framework answers 404, and one that can hand the app over 401.
+can_hand_over() {
+  [ "$(curl -s --retry 3 --max-time 60 -o /dev/null -w '%{http_code}' -H 'Authorization: Bearer none' \
+    "https://$APP.fly.dev/__marcel/admin/handoff")" = 401 ]
+}
+
 # Fly cannot suspend a Machine that has a schedule, so another one has it.
 update_waker() {
   local schedule="${WAKE_EVERY:-hourly}" machines old_waker_ids name id
@@ -196,8 +204,14 @@ if [ -n "$ADMIN" ]; then
     || echo "marcel deploy: remove it yourself: fly secrets unset MARCEL_BOOTSTRAP_TOKEN --app $APP" >&2' EXIT
 fi
 
-step "sending the app to Fly"
-if ! fly deploy "$WORKSPACE/dist" --app "$APP" --config "$CONFIG" --ha=false ${LOCAL_ONLY:+--local-only}; then
+# Fly refuses blue-green for a Machine that has a volume.
+BLUE_GREEN=""
+if [ -z "$NEEDS_SETUP$(config_value strategy)" ] && ! has_volume && can_hand_over; then BLUE_GREEN=1; fi
+
+step "sending the app to Fly${BLUE_GREEN:+; the running one answers until the new one is ready}"
+# A new Machine can need minutes to prepare a large database.
+if ! fly deploy "$WORKSPACE/dist" --app "$APP" --config "$CONFIG" --ha=false \
+  ${BLUE_GREEN:+--strategy bluegreen --wait-timeout 10m} ${LOCAL_ONLY:+--local-only}; then
   [ -z "$LOCAL_ONLY" ] || die "fly deploy failed"
   die "fly deploy failed; if Fly's builder is the cause, use your own Docker: marcel deploy --local-only${ADMIN:+ --admin $ADMIN}"
 fi

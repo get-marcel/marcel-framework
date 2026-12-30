@@ -119,6 +119,15 @@ bucket.
 If Fly says you must agree to Tigris's terms, read them and repeat the command with
 `--accept-tigris-terms`. With a Fly API token, every first deploy needs it.
 
+**A deploy does not stop the app.** The running machine answers until the new one is
+ready, and is then destroyed. Reads go on, and writes wait for some seconds: about 10 in
+deploys of a small app on December 29, 2026. If the new release never becomes healthy,
+the deploy fails after 10 minutes and the running one stays. There are two exceptions, in
+which the app is down while its machine is replaced: the first deploy with a framework
+that can do this, and a `fly.toml` with a volume or a deploy strategy of its own. In a
+`fly.toml` from an older framework, set the `interval` of the health check to `2s`, since
+writes wait for it.
+
 **The machine sleeps.** Fly suspends it when no connection is open, and the next visit
 wakes it. On December 28, 2026, a small app was suspended 6 to 8 minutes after the
 last request and answered 1 to 2 seconds after a visit. Sometimes Fly drops the
