@@ -91,7 +91,7 @@ final class uniqueKeys(fields: String*) extends scala.annotation.StaticAnnotatio
 /** Like `@uniqueKeys`, but string values of the key are normalized (trimmed + lowercased) before
   * comparison, so `"Bob@x.com "` and `"bob@x.com"` count as the same key. Use for human-typed
   * identifiers where casing variants mean the same logical value: emails, usernames, slugs, tag
-  * names. Non-string fields in the key are compared raw — normalization only touches strings.
+  * names. Normalization only touches strings.
   *
   * {{{
   * @uniqueKeysNormalized("email")

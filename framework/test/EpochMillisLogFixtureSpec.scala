@@ -72,6 +72,17 @@ class EpochMillisLogFixtureSpec extends CatsEffectSuite:
       startJobWorker = false
     )
 
+  private def withoutNulls(state: RawDb): RawDb =
+    state.view.mapValues(_.view.mapValues(_.filterNot((_, value) => value.isNull)).toMap).toMap
+
+  // 68.1.0 kept no field without a value, and no `_createdAt` on jobs or effects.
+  private def as68(state: RawDb): RawDb =
+    val tracked = Set("trackedJob", "trackedEffect").map(EntityName(_))
+    withoutNulls(state).map { (entity, rows) =>
+      if !tracked(entity) then entity -> rows
+      else entity -> rows.view.mapValues(_ -- EntityRecord.frameworkFieldNames).toMap
+    }
+
   private def sortedJson(state: RawDb): Json =
     Json.obj(state.toList.sortBy(_._1.value).map { (entity, rows) =>
       entity.value -> Json.obj(rows.toList.sortBy(_._1.value).map { (ref, row) =>
@@ -87,8 +98,12 @@ class EpochMillisLogFixtureSpec extends CatsEffectSuite:
   private def eventsOf(lines: List[String]): List[Event] =
     lines.map(line => decode[Event](line).fold(error => fail(s"$error: $line"), identity))
 
-  private def jsonOf(fixture: Path): IO[Json] =
-    IO.blocking(parse(Files.readString(fixture)).fold(error => fail(error.toString), identity))
+  private def stateOf(fixture: Path): IO[RawDb] =
+    IO.blocking(
+      decode[Map[String, Map[String, EntityInstance]]](Files.readString(fixture))
+        .fold(error => fail(error.toString), identity)
+        .map((entity, rows) => EntityName(entity) -> rows.map((ref, row) => Ref(ref) -> row))
+    )
 
   private def replayed(
       frozen: List[Event],
@@ -116,11 +131,11 @@ class EpochMillisLogFixtureSpec extends CatsEffectSuite:
   test("the 68.1.0 log replays into Instant entities with the same milliseconds"):
     for
       frozen <- frozenLines.map(eventsOf)
-      expectedState <- jsonOf(stateFixture)
+      expectedState <- stateOf(stateFixture)
       (state, events) <- replayed(frozen, options)
     yield
       assertEquals(events, frozen)
-      assertEquals(sortedJson(state), expectedState)
+      assertEquals(sortedJson(as68(state)), sortedJson(withoutNulls(expectedState)))
       val db = TypedDb.detached[Any](state)
       val task = db.view[Task].find(taskId).getOrElse(fail("missing task"))
       assertEquals(task.createdAt, Instant.ofEpochMilli(1793834343814L))
@@ -190,19 +205,20 @@ class EpochMillisLogFixtureSpec extends CatsEffectSuite:
   test("the 68.1.0 job and effect log projects the same tracked rows, read as Instants"):
     for
       frozen <- linesOf(asyncLogFixture).map(eventsOf)
-      expectedState <- jsonOf(asyncStateFixture)
+      expectedState <- stateOf(asyncStateFixture)
       (state, events) <- replayed(frozen, asyncOptions)
     yield
       assertEquals(events, frozen)
-      assertEquals(sortedJson(state), expectedState)
-      state(EntityName("trackedJob")).values.foreach { row =>
+      assertEquals(sortedJson(as68(state)), sortedJson(withoutNulls(expectedState)))
+      val old = as68(state)
+      old(EntityName("trackedJob")).foreach { (ref, row) =>
         val job = TrackedJobCodec.decodeFromMap(row).fold(error => fail(error.toString), identity)
-        assertEquals(TrackedJobCodec.encodeAsMap(job), row)
+        assertEquals(TrackedJobCodec.encodeAsMap(job).filterNot(_._2.isNull), row, clue(ref))
       }
-      state(EntityName("trackedEffect")).values.foreach { row =>
+      old(EntityName("trackedEffect")).foreach { (ref, row) =>
         val effect =
           TrackedEffectCodec.decodeFromMap(row).fold(error => fail(error.toString), identity)
-        assertEquals(TrackedEffectCodec.encodeAsMap(effect), row)
+        assertEquals(TrackedEffectCodec.encodeAsMap(effect).filterNot(_._2.isNull), row, clue(ref))
       }
       val job = TrackedJobCodec
         .decodeFromMap(tracked(state, "trackedJob", reportJob))

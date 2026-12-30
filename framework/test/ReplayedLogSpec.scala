@@ -4,6 +4,7 @@ import java.time.Instant
 
 import cats.effect.IO
 import io.circe.{Decoder, Encoder, Json}
+import io.circe.syntax.*
 import marcel.core.*
 import marcel.evolution.MigrationRegistry
 import marcel.read.CommittedState
@@ -91,7 +92,8 @@ class ReplayedLogSpec extends CatsEffectSuite:
     )
 
   test("a value whose decoder throws stops no replay that replaces it after it was saved"):
-    val decodedName = Decoder[String].at("name").map(name => Json.fromInt(name.toInt))
+    val decodedName =
+      Decoder[String].at("name").map(name => Json.obj("name" -> name.toInt.toString.asJson))
     val throwing = EntityDef[Json](entity, Map("name" -> FieldDef.Str(required = true)))(using
       decodedName,
       Encoder.encodeJson

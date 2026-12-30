@@ -533,6 +533,11 @@ trait MarcelPrimitive[A]:
 
 object MarcelPrimitive:
 
+  /** For an enum whose codec writes a tagged object, which `FieldDef.Enum` does not describe. */
+  private[marcel] def taggedEnum[A]: MarcelPrimitive[A] = new MarcelPrimitive[A]:
+    def fieldDef(required: Boolean): FieldDef = FieldDef.Json(required)
+    def constraints: List[FieldConstraint] = Nil
+
   /** A recurring wall-clock time: an ISO local-time string; seconds and fraction optional. */
   given localTime: MarcelPrimitive[LocalTime] with
     def fieldDef(required: Boolean): FieldDef = FieldDef.Str(required = required, default = None)

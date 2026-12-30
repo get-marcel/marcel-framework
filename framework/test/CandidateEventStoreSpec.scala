@@ -8,6 +8,7 @@ import marcel.runtime.db.{EntityTables, StoredEntities}
 import marcel.runtime.store.{CandidateEventStore, EventStore}
 
 import cats.effect.IO
+import io.circe.Json
 import io.circe.syntax.*
 import munit.CatsEffectSuite
 
@@ -15,12 +16,19 @@ import java.nio.file.{Files, Path}
 
 class CandidateEventStoreSpec extends CatsEffectSuite:
   private val note =
-    EntityDef[Map[String, String]](EntityName("note"), Map("text" -> FieldDef.Str(required = true)))
+    EntityDef[Json](EntityName("note"), Map("text" -> FieldDef.Str(required = true)))
   private val tables =
     EntityTables.of(List(note), Nil, InvariantSet.empty, Right(TestBuild("test")))
 
   private def rowsOf(texts: String*): RawDb =
-    Map(note.name -> texts.map(text => Ref(text) -> Map("text" -> text.asJson)).toMap)
+    Map(note.name -> texts.map(text => Ref(text) -> rowOf(text)).toMap)
+
+  private def rowOf(text: String): EntityInstance =
+    Map(
+      "text" -> text.asJson,
+      EntityRecord.CreatedAtField -> 0.asJson,
+      EntityRecord.UpdatedAtField -> 0.asJson
+    )
 
   private def storedTexts(path: Path): IO[RawDb] =
     EventStore.open(path).use { store =>

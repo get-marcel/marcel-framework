@@ -113,8 +113,8 @@ class AppCodeFailureSpec extends FunSuite:
 
   test("endless recursion in a row's decoder is a decode failure of the row"):
     assertEquals(
-      encodedInstance(brokenDecoder, row).left.map(_.toString),
-      Left("DecodingFailure at : java.lang.StackOverflowError")
+      StoredField.allOf(brokenDecoder, row).left.map(_.toString),
+      Left("the codec failed: java.lang.StackOverflowError")
     )
 
   test("endless recursion in an entity's validator fails the write"):

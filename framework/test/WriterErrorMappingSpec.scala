@@ -306,7 +306,9 @@ class WriterErrorMappingSpec extends FunSuite:
     (
       WriterError.UndecodableCandidate(
         EntityName("task"),
-        QueryDecodeFailure(DecodingFailure("Missing required field", Nil))
+        UnstorableRecord.Undecodable(
+          QueryDecodeFailure(DecodingFailure("Missing required field", Nil))
+        )
       ),
       "The form has errors",
       "O formulário tem erros",

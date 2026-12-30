@@ -239,6 +239,10 @@ The steps also differ in what the first boot of the release costs. It applies
 longer the more data there is. After a `transformField` or `custom`, so does each
 later release that changes the entity.
 
+Rows hold only the fields that the case class declares. To use the value of a
+field you are taking off it, read it in a `custom` step, or keep the field until
+`run` has used it: `db.rawDb` no longer has it.
+
 For reshapes the typed methods can't express (collapsing two fields,
 splitting one, conditional logic on the row's content), use the
 untyped escape hatch, a function from the stored row to the rewritten one:

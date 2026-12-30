@@ -1,6 +1,6 @@
 package marcel.test
 
-import io.circe.{Codec, Decoder, DecodingFailure, Encoder, Json}
+import io.circe.{Codec, CursorOp, Decoder, DecodingFailure, Encoder, Json}
 import marcel.core.*
 import marcel.read.*
 import marcel.schema.*
@@ -38,7 +38,10 @@ class StateDecodingSpec extends FunSuite:
       case Left(List(failure)) =>
         assertEquals(failure.entity, EntityName("user"))
         assertEquals(failure.ref, Ref("broken"))
-        assert(failure.cause.cause.history.nonEmpty, "decode failure should keep the cursor path")
+        failure.cause match
+          case UnstorableRecord.Undecodable(cause) =>
+            assertEquals(CursorOp.opsToPath(cause.cause.history), ".name")
+          case other => fail(s"expected a decode failure, got: $other")
       case other =>
         fail(s"expected exactly one decode failure, got: $other")
 
@@ -53,11 +56,11 @@ class StateDecodingSpec extends FunSuite:
         .map(StateDecoding.formatFailures(_))
     assertEquals(
       failures(whole.map(_ => sys.error("no such name")), whole),
-      Left("user/u1: DecodingFailure at : java.lang.RuntimeException: no such name")
+      Left("user/u1: the codec failed: java.lang.RuntimeException: no such name")
     )
     assertEquals(
       failures(whole, Encoder.instance(_ => sys.error("no such age"))),
-      Left("user/u1: DecodingFailure at : java.lang.RuntimeException: no such age")
+      Left("user/u1: the codec failed: java.lang.RuntimeException: no such age")
     )
 
   test("formatFailures keeps boot errors readable"):
@@ -65,7 +68,7 @@ class StateDecodingSpec extends FunSuite:
       StateDecodeFailure(
         EntityName(entity),
         Ref(ref),
-        QueryDecodeFailure(DecodingFailure(reason, Nil))
+        UnstorableRecord.Undecodable(QueryDecodeFailure(DecodingFailure(reason, Nil)))
       )
     val failures = List(
       failure("user", "u1", "missing age"),

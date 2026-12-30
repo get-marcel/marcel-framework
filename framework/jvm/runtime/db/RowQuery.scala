@@ -5,7 +5,7 @@ import marcel.read.{RowColumns, RowCondition, StoredScalar}
 import kyo.internal.sqlite.SqliteDialect
 import kyo.{Chunk, Maybe, Record, Sql}
 
-import java.sql.PreparedStatement
+import java.sql.{PreparedStatement, ResultSet}
 
 /** A SQLite statement and the values of its `?` parameters, in order. */
 private[marcel] final case class RowQuery(sql: String, parameters: List[StoredScalar])
@@ -13,14 +13,14 @@ private[marcel] final case class RowQuery(sql: String, parameters: List[StoredSc
 private[marcel] object RowQuery:
   private val dialect = SqliteDialect()
 
-  /** The ref and the whole row of each row of `table` that meets `condition`. */
+  /** The columns of `decodedRecords` for each row of `table` that meets `condition`. */
   def select(table: EntityTable, condition: RowCondition[?]): RowQuery =
     val source = Sql.Table[Any, Any](
       columns = Record.empty.asInstanceOf[Record[Any]],
       alias = RowColumns.alias,
       schemaName = Maybe.empty,
       tableName = table.name,
-      columnNames = Chunk(table.refColumn, EntityTable.InstanceColumn)
+      columnNames = Chunk.from(table.decodedRecords.columns)
     )
     val rendered = source.where(_ => condition.sql).render(dialect)
     RowQuery(
@@ -39,3 +39,19 @@ private[marcel] object RowQuery:
       case Some(StoredScalar.Text(text)) => statement.setString(index, text)
       case Some(StoredScalar.Integer(integer)) => statement.setLong(index, integer)
       case Some(StoredScalar.Real(real)) => statement.setDouble(index, real)
+
+  /** The values of `count` columns of the current row, from column `first`, counted from 1. */
+  def values(row: ResultSet, first: Int, count: Int): List[Option[StoredScalar]] =
+    List.tabulate(count)(offset =>
+      row.getObject(first + offset) match
+        case null => None
+        case text: String => Some(StoredScalar.Text(text))
+        case real: java.lang.Double => Some(StoredScalar.Real(real))
+        case integer: Number => Some(StoredScalar.Integer(integer.longValue))
+        case other =>
+          val source = row.getMetaData
+          val column = source.getColumnName(first + offset)
+          throw IllegalStateException(
+            s"${source.getTableName(first + offset)}.$column holds a ${other.getClass.getName}"
+          )
+    )

@@ -169,7 +169,9 @@ tables, and a writer whose code computes other tables replaces it.
 tables says, per entity, which schema evolutions its rows went through and which
 code computes its columns from a row. Most releases change neither. A new
 evolution that adds or removes a field is applied to each stored row, and other
-code only computes the columns again. `AppCode` finds what code computes them by
+code only computes the columns again. The rows are read back from their columns
+(see `0007-columns-hold-the-record.md`), and one that comes out the same is not
+written. `AppCode` finds what code computes them by
 following references between the app's compiled classes, so an edited page or
 handler leaves the tables alone. It errs on the side of going through rows for
 nothing: a class counts as a whole, and an entity with an invariant on groups
@@ -206,6 +208,17 @@ brings any other step rebuilds the tables from the log:
 - `transformField` and `custom` run the app's code, which can depend on which
   fields one event has.
 
+A row shows only what it has a column for, so more cases read the log:
+
+- The log can have a value for a field that is new to the entity: an event names
+  the field, an applied `addField` or `renameField` does, or the entity has an
+  applied `custom` step.
+- A row's column restates what the log wrote.
+- A row has no value in a field that gains a default or is required. NULL stands
+  for a null and for an absent field, and a decoder can read those differently:
+  a `Double` reads null as `NaN`, and refuses a record without the field.
+- A row does not decode any more, so the record must be as the log has it.
+
 An old `transformField` or `custom` keeps costing. The stored rows went through
 its function, so they stay only while the code that its migration reaches is the
 same, and that includes the entity's own class. A later release that changes this
@@ -222,8 +235,10 @@ rebuild, but change what old migrations of existing apps give.
 
 Measured with 1,042,000 events, 256 MB of heap and the copy in a local folder:
 3.6 s for a release that touches no entity, 12.4 s when the 714,000 rows of an
-entity with an invariant are computed again, 20.1 s when that entity gains a
-field, and 28.9 s for a rebuild.
+entity with an invariant are computed again, and 28.9 s for a rebuild. On
+December 29, 2026, with 1,000,000 events and the same heap, a release that adds a
+field to three entities, one of them with 670,600 rows, took 17.1 s. It took
+24.7 s when a new field copied the table.
 
 **A local file is used the same way.** When the disk survived, boot checks the
 anchor of the file it has, and downloads nothing but the events after it. When
