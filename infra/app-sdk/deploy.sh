@@ -104,15 +104,17 @@ is_always_on() {
 # Matches the parsed fly.toml, since TOML can say one thing in several ways.
 fly_config_has() { grep -qE "$1" <<<"$FLY_CONFIG"; }
 
-# Prints why the running Machine cannot hand the app over, or nothing if it can.
+# Prints nothing when the deploy can be blue-green.
 why_app_stops() {
   local answer
   if fly_config_has '"mounts":\[\{'; then
     echo "it has a volume"
   elif ! fly_config_has '"((http|tcp)_)?checks":(\[\{|\{")'; then
     echo "$CONFIG has no health check, which Fly needs to start the new machine first; add [[http_service.checks]]"
-  elif fly_config_has '"MARCEL_HOST":"[^:"]+"'; then
+  elif fly_config_has '"MARCEL_HOST":"([0-9.]+|localhost|(0*:)+0*1)"'; then
     echo "MARCEL_HOST in $CONFIG keeps the new machine from reaching the running one; remove that line"
+  elif ! grep -qE '"name":"MARCEL_AUTH_SECRET"[^}]*"status":' <<<"$SECRETS"; then
+    echo "fly did not say whether MARCEL_AUTH_SECRET changed; if the next deploy says this too, run: fly version upgrade"
   elif ! grep -qE '"name":"MARCEL_AUTH_SECRET"[^}]*"status":"Deployed"' <<<"$SECRETS"; then
     echo "the running machine may have another MARCEL_AUTH_SECRET, and would refuse the new machine"
   else
@@ -128,13 +130,19 @@ why_app_stops() {
   fi
 }
 
+# Prints a line per Machine: its id and its name.
+list_machines() {
+  local machines
+  machines="$(fly machine list --app "$APP" --json | tr -d '[:space:]')" || return 1
+  { grep -oE '"id":"[0-9a-z]+","name":"[^"]+"' <<<"$machines" || true; } | cut -d'"' -f4,8 | tr '"' ' '
+}
+
 # Fly cannot suspend a Machine that has a schedule, so another one has it.
 update_waker() {
   local schedule="${WAKE_EVERY:-hourly}" machines old_waker_ids name id
   if ! has_crons || is_always_on; then schedule=off; fi
-  machines="$(fly machine list --app "$APP" --json)" || return 1
-  old_waker_ids="$(tr -d '[:space:]' <<<"$machines" \
-    | grep -oE "\"id\":\"[0-9a-z]+\",\"name\":\"cron-waker-[0-9a-f]{8}\"" | cut -d'"' -f4)" || true
+  machines="$(list_machines)" || return 1
+  old_waker_ids="$(sed -nE 's/ cron-waker-[0-9a-f]{8}$//p' <<<"$machines")"
   if [ "$schedule" != off ]; then
     step "waking the app for its crons: $schedule"
     # The old waker keeps its name until it is destroyed below.
@@ -225,10 +233,11 @@ fi
 
 BLUE_GREEN=""
 WAIT_TIMEOUT=""
-if [ -z "$NEEDS_SETUP" ]; then
+MACHINES="$(list_machines)" || die "could not list the machines of $APP"
+if grep -v ' cron-waker-' <<<"$MACHINES" | grep -q .; then
   FLY_CONFIG="$(fly config show --local --config "$CONFIG" | tr -d '[:space:]')" \
     || die "fly could not read $CONFIG"
-  if ! fly_config_has '"strategy":"'; then
+  if ! fly_config_has '"deploy":\{[^{}]*"strategy":"'; then
     WHY_APP_STOPS="$(why_app_stops)"
     if [ -n "$WHY_APP_STOPS" ]; then
       step "this deploy stops the app while its machine is replaced: $WHY_APP_STOPS"
@@ -237,8 +246,10 @@ if [ -z "$NEEDS_SETUP" ]; then
       step "the running app answers until the new one is ready"
       # A new Machine can need minutes to prepare a large database.
       fly_config_has '"wait_timeout":"' || WAIT_TIMEOUT=10m
-      fly_config_has '"interval":"([0-9]+ms|1(\.[0-9]+)?s|2s)"' \
-        || step "writes wait for a health check, and can fail; set its interval to \"2s\" in $CONFIG"
+      # Only a health check has these keys, and an interval can be missing.
+      ! grep -oE '\{[^{}]*' <<<"$FLY_CONFIG" | grep -E '"(interval|timeout|grace_period|method)":' \
+        | grep -qvE '"interval":"([0-9]+ms|1(\.[0-9]+)?s|2s)"' \
+        || step "writes wait for every health check, and can fail; set each interval to \"2s\" in $CONFIG"
     fi
   fi
 fi

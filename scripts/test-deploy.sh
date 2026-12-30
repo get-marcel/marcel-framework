@@ -33,7 +33,9 @@ case "$1 $2" in
     [ ! -e "$FLY/app" ] || refuse "Name has already been taken"
     touch "$FLY/app" ;;
   "config show") [ -z "${CONFIG_FAILS:-}" ] || refuse "toml: line 3"; cat "$FLY/config" ;;
-  "deploy "*) [ -z "${DEPLOY_FAILS:-}" ] || refuse "ensure depot builder failed" ;;
+  "deploy "*)
+    [ -z "${DEPLOY_FAILS:-}" ] || refuse "ensure depot builder failed"
+    grep -q " web$" "$FLY/machines" || echo "a1 web" >> "$FLY/machines" ;;
   "machine list")
     awk 'BEGIN { print "[" } { printf "%s  {\n    \"id\": \"%s\",\n    \"name\": \"%s\"\n  }", (NR > 1 ? ",\n" : ""), $1, $2 } END { print "\n]" }' "$FLY/machines" ;;
   "machine run")
@@ -46,7 +48,8 @@ case "$1 $2" in
     mv "$FLY/kept" "$FLY/machines" ;;
   "secrets list")
     sed -e 's/.*/{"name": "&", "digest": "d1", "status": "Deployed"}/' \
-      -e "/MARCEL_AUTH_SECRET/s/Deployed/${AUTH_SECRET_STATUS:-Deployed}/" "$FLY/secrets" ;;
+      -e "/MARCEL_AUTH_SECRET/s/Deployed/${AUTH_SECRET_STATUS:-Deployed}/" \
+      -e 's/, "status": "Unreported"//' "$FLY/secrets" ;;
   "secrets import") tee -a "$FLY/imported" | cut -d= -f1 >> "$FLY/secrets" ;;
   "secrets unset")
     grep -vx "$3" "$FLY/secrets" > "$FLY/kept" || true
@@ -100,8 +103,7 @@ app="$fixture_root/my app"
 new_app() {
   rm -rf "$app" "$FLY"
   mkdir "$app" "$FLY"
-  echo "a1 web" > "$FLY/machines"
-  touch "$app/project.scala" "$FLY/secrets" "$FLY/imported" "$FLY/terms"
+  touch "$app/project.scala" "$FLY/machines" "$FLY/secrets" "$FLY/imported" "$FLY/terms"
   cat > "$FLY/config" <<'EOS'
 {
   "app": "shop",
@@ -161,11 +163,16 @@ expect_no_call "a failed build" "fly (apps|storage|deploy)"
 [ ! -e "$app/fly.toml" ] || fail "a failed build: wrote fly.toml"
 
 rolling="^fly deploy .*/dist --app shop --config .*/fly.toml --ha=false$"
+expect_silent_rolling() {
+  expect_call "$1" "$rolling"
+  expect_no_call "$1" "/admin/handoff$"
+  ! grep -qF "stops the app" "$fixture_root/output" || fail "$1: said that it stops the app"
+}
 LOCATION_FAILURES=2 deploy --name shop --region gru --org acme || fail "a first deploy"
 expect_no_call "a first deploy" "fly storage create .*--yes"
 expect_call "a first deploy" "^fly apps create shop --org acme$"
 expect_call "a first deploy" "^npx .* set-locations shop-data-[0-9a-f]{8} --locations gru as tid_x tsec_x$"
-expect_call "a first deploy" "$rolling"
+expect_silent_rolling "a first deploy"
 expect_output "a first deploy" "Running at https://shop.fly.dev/"
 grep -qE '^MARCEL_AUTH_SECRET=[A-Za-z0-9+/]{43}=$' "$FLY/imported" || fail "a first deploy: bad auth secret"
 ! grep -q "tsec_x" "$fixture_root/output" || fail "a first deploy: printed the bucket's key"
@@ -182,11 +189,10 @@ expect_output "another name" "says this app is shop, not other"
 ! deploy --region iad || fail "another region: deployed"
 expect_output "another region" "says this app runs in gru, not iad"
 
-# With the answer of a running app that can hand over, unless one is given.
 expect_rolling() {
   HANDOFF_ANSWER="${HANDOFF_ANSWER:-401}" deploy || fail "$1"
   expect_call "$1" "$rolling"
-  [ -z "$2" ] || expect_output "$1" "this deploy stops the app while its machine is replaced: $2"
+  expect_output "$1" "this deploy stops the app while its machine is replaced: $2"
 }
 expect_blue_green() {
   HANDOFF_ANSWER=401 deploy || fail "$1"
@@ -203,31 +209,37 @@ echo ANOTHER_SECRET >> "$FLY/secrets"
 for status in Staged Partial Unknown; do
   AUTH_SECRET_STATUS="$status" expect_rolling "auth secret: $status" "the running machine may have another MARCEL_AUTH_SECRET"
 done
+AUTH_SECRET_STATUS=Unreported expect_rolling "an older fly" "fly did not say whether MARCEL_AUTH_SECRET changed"
 with_config 's/"mounts": null/"mounts": [ { "source": "data" } ]/'
 expect_rolling "a volume" "it has a volume"
 with_config 's/"checks"/"machine_checks"/'
 expect_rolling "no health check" "$app/fly.toml has no health check"
-with_config 's/"env": {/&"MARCEL_HOST": "0.0.0.0",/'
-expect_rolling "an IPv4 host" "MARCEL_HOST in $app/fly.toml keeps the new machine from reaching the running one"
+for host in 0.0.0.0 localhost ::1; do
+  with_config "s/\"env\": {/&\"MARCEL_HOST\": \"$host\",/"
+  expect_rolling "the host $host" "MARCEL_HOST in $app/fly.toml keeps the new machine from reaching the running one"
+done
 with_config 's/"deploy": null/"deploy": { "strategy": "canary" }/'
-expect_rolling "a strategy of the owner" ""
-expect_no_call "a strategy of the owner" "/admin/handoff$"
-! grep -qF "stops the app" "$fixture_root/output" || fail "a strategy of the owner: explained it"
+HANDOFF_ANSWER=401 deploy || fail "a strategy of the owner"
+expect_silent_rolling "a strategy of the owner"
 
 with_config ""
 expect_blue_green "a handoff" " --wait-timeout 10m"
 expect_call "a handoff" "^fly config show --local --config .*/fly.toml$"
-slow_check="writes wait for a health check, and can fail"
+slow_check="writes wait for every health check, and can fail"
 ! grep -qF "$slow_check" "$fixture_root/output" || fail "a handoff: warned of a slow check"
-with_config 's/"interval": "2s"/"interval": "15s"/'
-expect_blue_green "a slow check" " --wait-timeout 10m"
-expect_output "a slow check" "$slow_check"
+for check in '"interval": "15s"' '"interval": "1m0s", "headers": { "a": "b" }' '"timeout": "5s"'; do
+  with_config "s/\"checks\": \[/& { $check },/"
+  expect_blue_green "a slow check beside a fast one" " --wait-timeout 10m"
+  expect_output "a slow check beside a fast one" "$slow_check"
+done
 for check in 's/"checks": \[/"tcp_checks": [/' 's/"mounts": null/"checks": { "alive": { "interval": "2s" } }/; s/"checks": \[/"none": [/'; do
   with_config "$check"
   expect_blue_green "another kind of check" " --wait-timeout 10m"
 done
-with_config 's/"env": {/&"MARCEL_HOST": "::",/'
-expect_blue_green "an IPv6 host" " --wait-timeout 10m"
+for variable in '"MARCEL_HOST": "::"' '"MARCEL_HOST": "fly-local-6pn"' '"strategy": "canary"'; do
+  with_config "s/\"env\": {/&$variable,/"
+  expect_blue_green "the variable $variable" " --wait-timeout 10m"
+done
 with_config 's/"deploy": null/"deploy": { "wait_timeout": "20m0s" }/'
 expect_blue_green "a wait of the owner" ""
 with_config ""
@@ -326,6 +338,12 @@ expect_output "no auth secret" "If it never ran, an earlier deploy stopped halfw
 expect_output "no auth secret" "fly storage destroy shop-data-"
 expect_output "no auth secret" 'fly secrets set --stage --app shop MARCEL_AUTH_SECRET="$(openssl rand -base64 32)"'
 expect_no_call "no auth secret" "^build|fly deploy"
+
+new_app
+! DEPLOY_FAILS=1 deploy --name shop || fail "a first deploy that Fly cannot build: succeeded"
+echo "a2 cron-waker-0123abcd" > "$FLY/machines"
+AUTH_SECRET_STATUS=Staged deploy || fail "a deploy without a running machine"
+expect_silent_rolling "a deploy without a running machine"
 
 new_app
 deploy --name shop || fail "an app without crons"

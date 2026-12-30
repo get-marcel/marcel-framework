@@ -122,16 +122,27 @@ If Fly says you must agree to Tigris's terms, read them and repeat the command w
 **A deploy does not stop the app.** The running machine answers until the new one is
 ready, and is then destroyed. Reads go on, and writes wait for some seconds: about 10 in
 deploys of a small app on December 29, 2026. A write that would wait longer than about 25
-seconds fails. Writes wait for the health check, so in a `fly.toml` from an older
-framework, set its `interval` to `2s`: with `15s`, the slowest write took 23 seconds.
+seconds fails. Writes wait for every health check, so in a `fly.toml` from an older
+framework, set each `interval` to `2s`: with `15s`, the slowest write took 23 seconds.
 
 In these cases a deploy stops the app while its machine is replaced, and says why:
 
 - The running release has an older framework, which cannot hand the app over.
-- The running app does not answer, or `MARCEL_AUTH_SECRET` changed.
-- `fly.toml` has a volume, no health check, or a `MARCEL_HOST` that is not IPv6.
+- The running app does not answer.
+- `MARCEL_AUTH_SECRET` changed, or your `fly` cannot tell.
+- `fly.toml` has a volume, no health check, or a `MARCEL_HOST` that other machines cannot
+  reach, such as `0.0.0.0`.
 
 With a `strategy` of your own under `[deploy]` in `fly.toml`, Fly follows that one.
+
+To change `MARCEL_AUTH_SECRET`, which signs everyone out, stage it and then deploy.
+Without `--stage`, Fly replaces the machine at once, the way the last deploy did. If that
+did not stop the app, the new machine never gets it: the running one refuses another secret.
+
+```bash
+fly secrets set --stage --app my-app MARCEL_AUTH_SECRET="$(openssl rand -base64 32)"
+marcel deploy
+```
 
 **A release that fails.** If the new machine cannot start, the running one goes on, and
 the deploy fails after 10 minutes, or after your own `wait_timeout`. If it starts, but `/`

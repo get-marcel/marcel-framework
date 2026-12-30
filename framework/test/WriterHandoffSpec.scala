@@ -77,7 +77,7 @@ class WriterHandoffSpec extends CatsEffectSuite:
     MachineAddress(FlyMachineId(id), s"http://127.0.0.1:$port")
 
   private def serve(
-      machine: MachineAddress,
+      machine: Option[MachineAddress],
       port: Port,
       s3log: S3EventLog
   ): Resource[IO, Unit] =
@@ -95,7 +95,7 @@ class WriterHandoffSpec extends CatsEffectSuite:
           handlers = List(AddMemberHandler),
           appId = Some(uuid),
           s3EventLog = Some(s3log),
-          machine = Some(machine),
+          machine = machine,
           access = AppAccessFixtures.openSignUpAccess,
           authConfig = AuthConfig(secret, allowPublicRegistration = true)
         ),
@@ -175,7 +175,7 @@ class WriterHandoffSpec extends CatsEffectSuite:
       path = "/__marcel/commands/add_member"
       written <- Ref.of[IO, Vector[String]](Vector.empty)
       refused <- Ref.of[IO, Vector[Int]](Vector.empty)
-      _ <- serve(old, oldPort, s3log).surround {
+      _ <- serve(Some(old), oldPort, s3log).surround {
         val client = HttpClient.newHttpClient()
         def request(path: String, command: Option[String]): IO[Int] =
           throughProxy(client, old, List(old, next), path, command)
@@ -199,7 +199,7 @@ class WriterHandoffSpec extends CatsEffectSuite:
           IO.whenA(status != 200)(refused.update(_ :+ status))
         )
         write(0) *> closedSocket(client, old).flatMap { socketClosed =>
-          serve(next, nextPort, s3log).surround(
+          serve(Some(next), nextPort, s3log).surround(
             (
               writeFrom(1).background,
               registerFrom(1).background,
@@ -223,6 +223,27 @@ class WriterHandoffSpec extends CatsEffectSuite:
       assert(names.size > 1, names)
       assertEquals(logged.take(names.size).toVector, names)
       assertEquals(logged.distinct, logged)
+
+  test("a caller without a token learns whether the machine can hand the app over"):
+    def statusWith(handoff: Boolean): IO[Int] =
+      for
+        (s3log, _) <- InMemoryS3Ops.fresh
+        port <- freePort
+        machine = machineAt("old", port)
+        answer <- serve(Option.when(handoff)(machine), port, s3log).surround(
+          Resource
+            .fromAutoCloseable(IO(HttpClient.newHttpClient()))
+            .use(
+              send(
+                _,
+                s"${machine.url}/__marcel/admin/handoff",
+                None,
+                "Authorization" -> "Bearer none"
+              )
+            )
+        )
+      yield answer.statusCode
+    List(true, false).traverse(statusWith).assertEquals(List(401, 404))
 
   private val self = machineAt("old", port"1")
   private val nextMachine = machineAt("next", port"1")
@@ -870,7 +891,7 @@ class WriterHandoffSpec extends CatsEffectSuite:
         case _ => IO.pure(FaultyS3Ops.Fault.Pass)
       }
       old = machineAt("old", port)
-      afterFailures <- serve(old, port, s3log).surround {
+      afterFailures <- serve(Some(old), port, s3log).surround {
         val add = Resource
           .fromAutoCloseable(IO(HttpClient.newHttpClient()))
           .use(send(_, s"${old.url}/__marcel/commands/add_member", Some(addMember("m"))))
