@@ -570,7 +570,7 @@ final class JobWorker[Ports](
               case Right(PreparedAppend(_, Left(rejected))) => IO.raiseError(rejected)
             }
         val settled: IO[Either[String, UninvokedSettlement]] =
-          IO.blocking(
+          blockingAppCode(
             handler.uninvokedSettlementFromJson(job.payload, ctx, failure, finishedAt, tracking.db)
           ).attempt
             .map {
@@ -623,8 +623,7 @@ final class JobWorker[Ports](
     val writeStarted: IO[Either[JobError, Unit]] =
       runtime.settledDb.flatMap { before =>
         val tracking = new TrackingDb(before)
-        IO.blocking(handler.startedDraftsFromJson(job.payload, ctx, tracking.db))
-          .attempt
+        blockingAppCode(handler.startedDraftsFromJson(job.payload, ctx, tracking.db)).attempt
           .map {
             case Left(t) => Left(permanentFromThrowable(t))
             case Right(Left(error)) => Left(error)
@@ -632,7 +631,7 @@ final class JobWorker[Ports](
           }
           .flatMap {
             case Right(startedDrafts) =>
-              IO.blocking(effectivePrincipal(tracking.db))
+              blockingAppCode(effectivePrincipal(tracking.db))
                 .flatMap { principal =>
                   appendInitialClaim(
                     attemptedDraft :: startedDrafts,
@@ -648,8 +647,7 @@ final class JobWorker[Ports](
                   case InitialClaimResult.Claimed => IO.pure(Right(()))
                   case InitialClaimResult.Rejected(rejected) =>
                     val error = permanentFromRejection(rejected)
-                    IO.blocking(handler.mandatoryStartedDrafts(startedDrafts, ctx))
-                      .attempt
+                    blockingAppCode(handler.mandatoryStartedDrafts(startedDrafts, ctx)).attempt
                       .flatMap(mandatory =>
                         settleUninvoked(
                           PreInvocationFailure.Unrunnable(error),
@@ -672,7 +670,7 @@ final class JobWorker[Ports](
       }
 
     def invokeHandler(row: TrackedJob, tracking: TrackingDb): IO[JobRun] =
-      IO.blocking {
+      blockingAppCode {
         // Lease recovery re-runs jobs; grant only idempotent writes.
         given IdempotentWriteEffect = IdempotentWriteEffect(Some(job.idempotencyKey))
         def run = handler.handleTrackedFromJson(row, ctx, ports, tracking.db)
@@ -735,7 +733,7 @@ final class JobWorker[Ports](
     ): IO[PreparedFailure[List[EventDraft]]] =
       failureBookkeeping(
         hooks.failureBookkeepingOverride.map(Left(_)),
-        IO.blocking(
+        blockingAppCode(
           handler.failedDraftsFromJson(job.payload, ctx, error, finishedAt, retryAt, db)
         ),
         IO.pure(Right(Nil))
@@ -749,7 +747,7 @@ final class JobWorker[Ports](
         retryAt: Option[Instant],
         db: TypedDb[Any]
     ): IO[EffectOutcome.Failed] =
-      val closing = IO.blocking(
+      val closing = blockingAppCode(
         handler.providerFailureClosingFromJson(job.payload, ctx, error, finishedAt, retryAt, db)
       )
       for
@@ -774,7 +772,7 @@ final class JobWorker[Ports](
     ): IO[Either[JobError, List[EventDraft]]] =
       hooks.terminalBookkeepingOverride match
         case Some(result) => IO.pure(result)
-        case None => hooks.beforeTerminalBookkeeping *> IO.blocking(run)
+        case None => hooks.beforeTerminalBookkeeping *> blockingAppCode(run)
 
     val readConflictMessage =
       "async state changed after this attempt read it; retrying against current state"
@@ -818,7 +816,7 @@ final class JobWorker[Ports](
               )
               .map(_.getOrElse(Nil))
         appAuthored = terminalDrafts ++ error.events
-        principal <- IO.blocking(effectivePrincipal(tracking.db))
+        principal <- blockingAppCode(effectivePrincipal(tracking.db))
         _ <- hooks.beforeOutcomeAppend
         attempted <- attempt.appendFenced(
           jobFailed :: (failurePrepared.bookkeeping ++ appAuthored),
@@ -868,7 +866,7 @@ final class JobWorker[Ports](
       for
         failure <- effectFailure(error, finishedAt, retryAt, tracking.db)
         expected <- ownedEffect(tracking)
-        principal <- IO.blocking(effectivePrincipal(tracking.db))
+        principal <- blockingAppCode(effectivePrincipal(tracking.db))
         settled <- settlement.settleFailed(
           failure,
           db => terminalHook(handler.closingHookFromJson(job.payload, ctx, failure.closing, db)),
@@ -959,7 +957,7 @@ final class JobWorker[Ports](
                 expected,
                 Some(EffectSettlement.Owner(attempt)),
                 hooks.beforeKnownProviderSuccessAppend *>
-                  IO.blocking(effectivePrincipal(tracking.db))
+                  blockingAppCode(effectivePrincipal(tracking.db))
               )
             }
             .flatMap(
@@ -984,7 +982,7 @@ final class JobWorker[Ports](
         finishedAt: Instant,
         tracking: TrackingDb
     ): IO[Unit] =
-      IO.blocking(
+      blockingAppCode(
         handler.succeededDraftsFromJson(
           job.payload,
           ctx,
@@ -1054,13 +1052,13 @@ final class JobWorker[Ports](
         case Some(result) => IO.pure(result)
         case None =>
           hooks.beforeSuccessBookkeeping *>
-            IO.blocking(
+            blockingAppCode(
               handler.succeededDraftsFromJson(job.payload, ctx, finishedAt, db)
             )
       bookkeeping.attempt.map(_.left.map(permanentFromThrowable).flatten)
 
     def retryAtFor(finishedAt: Instant, tracking: TrackingDb): IO[Option[Instant]] =
-      IO.blocking(
+      blockingAppCode(
         handler.retryAtFromJson(job.payload, ctx, finishedAt, tracking.db)
       ).attempt
         .map {
@@ -1085,7 +1083,7 @@ final class JobWorker[Ports](
                 completion,
                 _,
                 owner,
-                IO.blocking(effectivePrincipal(tracking.db))
+                blockingAppCode(effectivePrincipal(tracking.db))
               )
             )
             .flatMap(
@@ -1096,10 +1094,11 @@ final class JobWorker[Ports](
         case ReconciliationStep.Close(failure, incident) =>
           for
             expected <- ownedEffect(tracking)
-            principal <- IO.blocking(effectivePrincipal(tracking.db))
+            principal <- blockingAppCode(effectivePrincipal(tracking.db))
             settled <- settlement.settleFailed(
               failure,
-              db => IO.blocking(handler.closingHookFromJson(job.payload, ctx, failure.closing, db)),
+              db =>
+                blockingAppCode(handler.closingHookFromJson(job.payload, ctx, failure.closing, db)),
               Nil,
               expected,
               liveOwner,
@@ -1167,7 +1166,7 @@ final class JobWorker[Ports](
     ): IO[Unit] =
       def appendDrafts(drafts: List[EventDraft], rejected: CommandRejectedError => JobError) =
         (hooks.beforeOutcomeAppend *>
-          IO.blocking(effectivePrincipal(tracking.db)))
+          blockingAppCode(effectivePrincipal(tracking.db)))
           .flatMap { principal =>
             attempt.appendFenced(drafts, (), principal, tracking)
           }

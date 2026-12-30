@@ -1,9 +1,8 @@
 package marcel.effects
 
 import io.circe.Json
+import marcel.core.AppCodeFailure
 import marcel.server.SensitiveRedaction
-
-import scala.util.Try
 
 final case class PortCall(
     port: String,
@@ -23,8 +22,11 @@ object CallArgument:
   private val EncodingFailed = Json.fromString("<encoding-failed>")
 
   def encoded(name: String, encode: => Json): CallArgument =
-    CallArgument(name, Try(encode).getOrElse(EncodingFailed))
+    CallArgument(name, AppCodeFailure.caught(encode).getOrElse(EncodingFailed))
 
   /** Displays `toString`, so a value whose `toString` redacts stays redacted. */
   def fromToString(name: String, value: Any): CallArgument =
-    CallArgument(name, Try(Json.fromString(String.valueOf(value))).getOrElse(EncodingFailed))
+    CallArgument(
+      name,
+      AppCodeFailure.caught(Json.fromString(String.valueOf(value))).getOrElse(EncodingFailed)
+    )

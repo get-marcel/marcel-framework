@@ -640,7 +640,7 @@ private[marcel] final class EffectSettlement(
       completion: TypedDb[Any] => List[EventDraft],
       db: TypedDb[Any]
   ): IO[Either[String, List[EventDraft]]] =
-    IO.blocking(uploads.evaluate(completion(db))(identity)).attempt.map {
+    blockingAppCode(uploads.evaluate(completion(db))(identity)).attempt.map {
       case Left(thrown) =>
         Left(
           s"provider succeeded, but its local completion threw: ${JobError.formatThrown(thrown)}"
@@ -665,7 +665,7 @@ private[marcel] final class EffectSettlement(
       case DecisionHook.Completion(drafts) =>
         admitted(principal, db)(completionDrafts(uploads, drafts, db))
       case DecisionHook.Compensation(drafts) =>
-        admitted(principal, db)(JobError.terminalHookResult(IO.blocking(drafts(db))))
+        admitted(principal, db)(JobError.terminalHookResult(blockingAppCode(drafts(db))))
 
   private def admitted(principal: JobPrincipal, db: TypedDb[Any])(
       run: => IO[Either[String, List[EventDraft]]]

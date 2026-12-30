@@ -2,8 +2,10 @@ package marcel.server
 
 import cats.effect.IO
 import cats.syntax.all.*
+import marcel.core.AppCodeFailure
 import marcel.i18n.Messages
 import marcel.routes.{PublicPages, Routes}
+import marcel.runtime.blockingAppCode
 import marcel.runtime.publication.{
   PublishedIndex,
   ServedIndex,
@@ -62,9 +64,11 @@ private[marcel] object StaticPages:
 
     def documentOf(page: WrittenStaticPage): IO[Either[StaticPagesError, RevisedBody]] =
       def withHead(index: String): String =
-        publicSite
-          .flatMap(_.pageAt(page.path))
-          .fold(index)(_.writeInto(index, _ => None, messages))
+        AppCodeFailure.contained(
+          publicSite
+            .flatMap(_.pageAt(page.path))
+            .fold(index)(_.writeInto(index, _ => None, messages))
+        )
       servedIndex
         .page(messages.locale)
         .map(
@@ -96,7 +100,7 @@ private[marcel] object StaticPages:
       val site = views
         .flatMap(
           _.traverse(loaded =>
-            IO.blocking(loaded.staticSite(messages).left.map(StaticPagesError.Site(_)))
+            blockingAppCode(loaded.staticSite(messages).left.map(StaticPagesError.Site(_)))
           )
         )
         .attempt

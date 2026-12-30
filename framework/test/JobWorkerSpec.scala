@@ -128,11 +128,13 @@ class JobWorkerSpec extends CatsEffectSuite:
     ): Either[JobError, List[EventDraft]] =
       Left(JobError.Permanent("cron refused"))
 
-  class StartedDraftThrowingHandler extends SingleStepJobHandler[Any, Unit, ReportJob]("ReportJob"):
+  class StartedDraftThrowingHandler(
+      thrown: () => Throwable = () => new RuntimeException("started hook failed")
+  ) extends SingleStepJobHandler[Any, Unit, ReportJob]("ReportJob"):
     override def startedDrafts(job: ReportJob, ctx: JobCtx)(using
         db: TypedDb[Any]
     ): List[EventDraft] =
-      throw new RuntimeException("started hook failed")
+      throw thrown()
 
     def handle(job: ReportJob, ctx: JobCtx, ports: Unit)(using
         db: TypedDb[Any],
@@ -1668,6 +1670,9 @@ class JobWorkerSpec extends CatsEffectSuite:
   test("hook failures are persisted as JobFailed"):
     List(
       "startedDrafts" -> new StartedDraftThrowingHandler,
+      "recursiveStartedDrafts" -> new StartedDraftThrowingHandler(() =>
+        new StackOverflowError("deep")
+      ),
       "succeededDrafts" -> new SucceededDraftThrowingHandler,
       "failedDrafts" -> new FailedDraftThrowingHandler
     ).foldLeft(IO.unit) { case (acc, (name, handler)) =>

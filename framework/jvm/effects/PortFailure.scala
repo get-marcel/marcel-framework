@@ -1,5 +1,7 @@
 package marcel.effects
 
+import marcel.core.AppCodeFailure
+
 import java.net.{ConnectException, UnknownHostException}
 import java.net.http.{HttpClient, HttpConnectTimeoutException, HttpRequest, HttpResponse}
 import javax.net.ssl.SSLHandshakeException
@@ -58,10 +60,11 @@ object PortFailure:
   def exchange(client: HttpClient)(
       request: => HttpRequest
   ): Either[PortFailure[Nothing], HttpAnswer] =
-    val builtRequest =
-      try Right(request)
-      catch case NonFatal(failure) => Left(NotSent(describe(failure)))
-    builtRequest.flatMap(send(client, _))
+    AppCodeFailure
+      .caught(request)
+      .left
+      .map(failure => NotSent(describe(failure)))
+      .flatMap(send(client, _))
 
   private def send(
       client: HttpClient,

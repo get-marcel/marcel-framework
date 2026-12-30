@@ -77,7 +77,6 @@ import marcel.runtime.files.StoredFileUploads.LockedRound
 import java.nio.file.{Files, Path}
 import java.time.Instant
 import scala.concurrent.duration.*
-import scala.util.control.NonFatal
 
 /** Runtime over an effect type `F[_]` and the app's two ports registry types:
   *   - `CPorts` — command-handler effects, threaded into every `CommandHandler.handle`.
@@ -2932,7 +2931,7 @@ object Runtime:
               clientReqId = clientReqId,
               isSystemHandler = handler.system,
               overridesWritePolicy = handler.overridesWritePolicy,
-              serializationKey = handler.serializationKey(args),
+              serializationKey = AppCodeFailure.contained(handler.serializationKey(args)),
               asyncPrincipal = handler.asyncPrincipal(actor),
               kind = InvocationKind.Command(db =>
                 val (actorUser, authContext) = commandActor(db)
@@ -3033,10 +3032,10 @@ object Runtime:
           db: TypedDb[Any]
       ): Either[LiveQueryFault, AdmittedLiveQuery] =
         liveQueriesByName.get(key.name).toRight(LiveQueryFault.UnknownQuery).flatMap { handler =>
-          try
+          LiveQueryFault.caught {
             val (actor, authContext) = actorContext(subject, db)
             handler.admit(key, actor, authContext, db)
-          catch case NonFatal(error) => Left(LiveQueryFault.HandlerError(error))
+          }.flatten
         }
 
       private[marcel] def migrations: MigrationRegistry = registry
@@ -3103,7 +3102,7 @@ object Runtime:
               // body on the blocking pool: like a command handler, a query may block on HTTP/SDKs.
               // A throw becomes a QUERY_THREW rejection rather than a 500.
               currentDb.flatMap { db =>
-                IO.blocking {
+                blockingAppCode {
                   val (actorUser, authContext) = actorContext(actor, db)
                   query.runFromJsonErrors(
                     db,
@@ -3435,7 +3434,7 @@ object Runtime:
           checkAccess: TypedDb[Any] => Either[List[OperationError], Unit]
       ): IO[Unit] =
         publishedRef.get.flatMap { current =>
-          IO.blocking(checkAccess(current.db))
+          blockingAppCode(checkAccess(current.db))
             .handleErrorWith(thrown =>
               reportHandlerThrow(name, thrown, identity).map(error => Left(List(error)))
             )
@@ -3547,7 +3546,7 @@ object Runtime:
           heldIncidents: HeldIncidents
       ): IO[HandlerResult] =
         IO(invocation.startEvaluation()).flatMap { (evaluation, ports) =>
-          IO.blocking {
+          blockingAppCode {
             val (outcome, stagedPresence) = marcel.effects.PresenceStaging.scope(
               uploads
                 .evaluate(callHandle(db, ports, invocation.clock))(_.getOrElse(Nil))
@@ -4067,7 +4066,8 @@ object Runtime:
                 // commit without running the handler. Deliveries without a dedupeKey carry a
                 // fresh UUID, so the key never contends there.
                 serializationKey = Some(clientReqId.value),
-                asyncPrincipal = JobPrincipal.System(webhook.asyncWriteScope),
+                asyncPrincipal =
+                  JobPrincipal.System(AppCodeFailure.contained(webhook.asyncWriteScope)),
                 kind = InvocationKind.Webhook
               ).map(_.events)
 
@@ -5289,7 +5289,7 @@ object Runtime:
         val transactionClock = new marcel.effects.Clock:
           def now_!()(using marcel.effects.ReadEffect): java.time.Instant =
             transactionInstant
-        IO.blocking(migration.runOn(db, transactionClock, random))
+        blockingAppCode(migration.runOn(db, transactionClock, random))
       }.attempt.flatMap {
         case Right(d) => IO.pure(d)
         case Left(thr) =>
