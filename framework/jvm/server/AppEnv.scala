@@ -2,7 +2,8 @@ package marcel.server
 
 import cats.data.NonEmptySet
 import cats.effect.IO
-import com.comcast.ip4s.{Host, Port, host}
+import cats.syntax.all.*
+import com.comcast.ip4s.{Host, Ipv4Address, Ipv6Address, Port, host, ipv6}
 import io.circe.Json
 import io.circe.parser.decode
 import marcel.auth.{BrokerConfig, BrokerKeys, LoginMethod}
@@ -17,7 +18,7 @@ import marcel.effects.{
 import marcel.i18n.Locale
 import marcel.runtime.Promotion
 import marcel.runtime.publication.IndexRequirement
-import marcel.runtime.store.S3EventLogConfig
+import marcel.runtime.store.{FlyMachineId, MachineAddress, S3EventLogConfig}
 
 import java.net.URI
 import java.nio.file.{Path, Paths}
@@ -26,10 +27,59 @@ import java.time.Instant
 import scala.util.Try
 import scala.util.control.NonFatal
 
+/** Whether the app's machines hand it over among themselves. */
+enum HandoffSetup:
+  case On(address: MachineAddress)
+
+  /** Not on Fly, without a log in S3, or with a supervisor. */
+  case Off
+
+  /** `MARCEL_HOST` is `host`, which the other machines cannot reach. */
+  case Unreachable(host: Host)
+
+  def machine: Option[MachineAddress] = this match
+    case On(address) => Some(address)
+    case Off | Unreachable(_) => None
+
+  /** Where the app listens if `MARCEL_HOST` does not say. */
+  def defaultHost: Host = this match
+    // Fly's private network needs the IPv6 of "::".
+    case On(_) => ipv6"::"
+    case Off | Unreachable(_) => host"0.0.0.0"
+
+object HandoffSetup:
+  val EnvFlyMachineId = "FLY_MACHINE_ID"
+  val EnvFlyPrivateIp = "FLY_PRIVATE_IP"
+
+  /** For an app with an S3 log that no supervisor promotes. */
+  def parse(
+      env: Map[String, String],
+      port: Port,
+      host: Option[Host]
+  ): Either[String, HandoffSetup] =
+    (EnvParsing.trimmed(env, EnvFlyMachineId), EnvParsing.trimmed(env, EnvFlyPrivateIp)) match
+      case (None, None) => Right(Off)
+      case (Some(id), Some(rawIp)) =>
+        Ipv6Address
+          .fromString(rawIp)
+          .toRight(s"$EnvFlyPrivateIp is not an IPv6 address: '$rawIp'")
+          .map(ip =>
+            host.filterNot(isReachableOverIpv6) match
+              case Some(unreachable) => Unreachable(unreachable)
+              case None => On(MachineAddress(FlyMachineId(id), s"http://[$ip]:$port"))
+          )
+      case _ => Left(s"$EnvFlyMachineId and $EnvFlyPrivateIp must be set together, as Fly does")
+
+  private def isReachableOverIpv6(host: Host): Boolean = host match
+    case ip: Ipv6Address => !ip.isLoopback
+    case _: Ipv4Address => false
+    case name => name.toString != "localhost"
+
 /** The app runtime env boundary: variables are parsed here, once, at boot. */
 final case class AppEnv(
     host: Host,
     port: Port,
+    handoff: HandoffSetup,
     dbPath: Path,
     appName: String,
     webDir: fs2.io.file.Path,
@@ -47,6 +97,7 @@ final case class AppEnv(
     auth: AuthEnv
 )
 
+// The CLI loads this object without ip4s on its class path.
 object AppEnv:
   val EnvHost = "MARCEL_HOST"
   val EnvPort = "MARCEL_PORT"
@@ -67,7 +118,6 @@ object AppEnv:
 
   def parse(env: Map[String, String]): Either[String, AppEnv] =
     for
-      host <- parseHost(env)
       port <- parsePort(env)
       dbPath <- EnvParsing.required(env, EnvDbPath).map(Paths.get(_))
       appName <- EnvParsing.required(env, EnvAppName)
@@ -82,9 +132,16 @@ object AppEnv:
         .map(message => s"failed to parse ${SecretsEnv.EnvSecrets}: $message")
       auth <- AuthEnv.parse(env)
       promotion <- parsePromotion(env, auth.secretSource)
+      s3EventLog = S3EventLogEnv.parse(env)
+      configuredHost <- parseHost(env)
+      handoff <-
+        if s3EventLog.isEmpty || promotion != Promotion.AtBoot then Right(HandoffSetup.Off)
+        else HandoffSetup.parse(env, port, configuredHost)
+      host = configuredHost.getOrElse(handoff.defaultHost)
     yield AppEnv(
       host = host,
       port = port,
+      handoff = handoff,
       dbPath = dbPath,
       appName = appName,
       webDir = fs2.io.file.Path(webDir),
@@ -95,19 +152,19 @@ object AppEnv:
       appId = EnvParsing.trimmed(env, EnvAppId),
       secrets = secrets,
       fileStorage = FileStorageEnv.parse(env),
-      s3EventLog = S3EventLogEnv.parse(env),
+      s3EventLog = s3EventLog,
       httpSecurity = HttpSecurityEnv.parse(env),
       localeOverride = localeOverride,
       platformEmail = platformEmail,
       auth = auth
     )
 
-  // Unset listens on every interface, which a container needs.
-  private def parseHost(env: Map[String, String]): Either[String, Host] =
-    EnvParsing.trimmed(env, EnvHost) match
-      case None => Right(host"0.0.0.0")
-      case Some(raw) =>
+  private def parseHost(env: Map[String, String]): Either[String, Option[Host]] =
+    EnvParsing
+      .trimmed(env, EnvHost)
+      .traverse(raw =>
         Host.fromString(raw).toRight(s"$EnvHost is not a host or IP address: '$raw'")
+      )
 
   private def parsePort(env: Map[String, String]): Either[String, Port] =
     EnvParsing

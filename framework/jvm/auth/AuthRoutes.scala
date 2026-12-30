@@ -307,9 +307,12 @@ object AuthRoutes:
     def answering[Answer](operation: String)(
         answer: IO[Either[BootstrapErrorResponse, Answer]]
     ): IO[Either[BootstrapErrorResponse, Answer]] =
-      answer.handleErrorWith(failure =>
-        logInternalError(runtime, operation, failure).as(Left(internalErrorBody(messages)))
-      )
+      answer.handleErrorWith {
+        // The outermost route layer answers it, since it is not a bootstrap outcome.
+        case refusal @ WriteRefusal(_) => IO.raiseError(refusal)
+        case failure =>
+          logInternalError(runtime, operation, failure).as(Left(internalErrorBody(messages)))
+      }
 
     AppServedContract.routes(
       List(

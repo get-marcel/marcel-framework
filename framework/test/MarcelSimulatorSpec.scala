@@ -670,6 +670,8 @@ class SimulatorStorageIsolationSpec extends SalonScenarioSuite:
   import marcel.runtime.db.{EntityTableRepo, EntityTables, TableReads}
   import marcel.runtime.store.{
     EventStore,
+    FlyMachineId,
+    MachineAddress,
     Precondition,
     RetryDeadline,
     S3EventLog,
@@ -756,6 +758,7 @@ class SimulatorStorageIsolationSpec extends SalonScenarioSuite:
         appId = Some(liveAppId),
         s3EventLog = Some(S3EventLog.over(ForbiddenS3Ops)),
         s3LeaseConfig = Some(S3EventLogConfig()),
+        machine = Some(MachineAddress(FlyMachineId("live"), "http://live")),
         shipperOverride = Some(ForbiddenShipper),
         eventStoreOverride = Some(ForbiddenEventStore),
         fileStorage = Some(ForbiddenFileStorage),
@@ -788,6 +791,7 @@ class SimulatorStorageIsolationSpec extends SalonScenarioSuite:
     "dbPath",
     "s3EventLog",
     "s3LeaseConfig",
+    "machine",
     "appId",
     "shipperOverride",
     "eventStoreOverride",
@@ -810,6 +814,7 @@ class SimulatorStorageIsolationSpec extends SalonScenarioSuite:
     assertEquals(isolated.dbPath, logPath)
     assertEquals(isolated.s3EventLog, None)
     assertEquals(isolated.s3LeaseConfig, None)
+    assertEquals(isolated.machine, None)
     assertEquals(isolated.appId, None)
     assertEquals(isolated.shipperOverride, None)
     assertEquals(isolated.eventStoreOverride, None)
@@ -833,7 +838,7 @@ class SimulatorStorageIsolationSpec extends SalonScenarioSuite:
     val fieldNames = enriched.productElementNames.toList
     assertEquals(
       fieldNames.size,
-      54,
+      55,
       "RuntimeOptions gained or lost a field: decide whether a throwaway boot must clear it " +
         "(add it to detachedFromDurableStores and to detachedFieldNames) or whether it is the " +
         "app's own, then update this count"
