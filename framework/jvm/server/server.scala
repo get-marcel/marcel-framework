@@ -2951,7 +2951,9 @@ object MarcelServer:
             _.fold(error => IO.raiseError(new IllegalStateException(error.toString)), IO.pure)
           )
       )
-      runtime <- Runtime.create(opts.copy(i18n = i18nCatalogs), promotion)
+      // Promoted below, once the app is known to answer.
+      runtimePromotion = opts.machine.fold(promotion)(_ => Promotion.BySupervisor)
+      runtime <- Runtime.create(opts.copy(i18n = i18nCatalogs), runtimePromotion)
       runtimeT1 <- Resource.eval(IO.monotonic)
       _ <- Resource.eval(
         MarcelLog.line(
@@ -3076,60 +3078,67 @@ object MarcelServer:
           opts.authConfig.secret
         )
       )
+      appFor = (ws: WebSocketBuilder2[IO]) =>
+        // Reject cross-origin writes before parsing credentials.
+        secureApp(
+          security = httpSecurity,
+          inner = OriginGuard(httpSecurity.allowedOrigins, runtime.name)(
+            AuthMiddleware(opts.authConfig, runtime.currentDb)(
+              marcel.auth.AuthRoutes.routes(
+                runtime,
+                opts.authConfig,
+                webDir,
+                opts.readPolicy,
+                opts.authContextEncoder,
+                opts.scopeRegistry,
+                opts.hasAuthenticatedCommands,
+                opts.firstAdminScopes,
+                failureBudget,
+                httpSecurity.trustedProxyHops,
+                passwordResets,
+                invitationAcceptance,
+                signedInAccess,
+                managedPeople,
+                i18nCatalogs,
+                staticPages.signedInPath
+              ) <+>
+                routes(
+                  runtime,
+                  schema,
+                  opts.readPolicy,
+                  opts.authContextEncoder,
+                  visibilityDefs,
+                  opts.access,
+                  opts.scopeRegistry,
+                  opts.adminJobsEnabled,
+                  webDir,
+                  ws,
+                  opts.presenceTimeout,
+                  Some(presenceChannel),
+                  i18nCatalogs,
+                  servedIndex,
+                  publicSite,
+                  serverPages,
+                  staticPages,
+                  handoff.fold(Signal.constant[IO, Boolean](false))(_.shouldScreensReconnect)
+                )
+            )
+          )
+        )
+      _ <- Resource.eval(opts.machine.traverse_ { machine =>
+        val check = HomePageCheck.of(opts.name, machine, opts.authConfig.secret, runtime.liveLease)
+        WebSocketBuilder2[IO].flatMap(ws => check.requireServing(appFor(ws))) *>
+          runtime.promote.flatMap(
+            _.fold(failure => IO.raiseError(IllegalStateException(s"boot: $failure")), IO.pure)
+          )
+      })
       server <- httpServer(host, port)
         .withHttpWebSocketApp(ws =>
           val logged: HttpApp[IO] => HttpApp[IO] = HttpRequestLogging(
             HttpRequestLogging.ServerName.App,
             message => MarcelLog.line(None, message)
           )
-          handoff.fold(logged)(handoff => handoff(_, logged))(
-            // Reject cross-origin writes before parsing credentials.
-            secureApp(
-              security = httpSecurity,
-              inner = OriginGuard(httpSecurity.allowedOrigins, runtime.name)(
-                AuthMiddleware(opts.authConfig, runtime.currentDb)(
-                  marcel.auth.AuthRoutes.routes(
-                    runtime,
-                    opts.authConfig,
-                    webDir,
-                    opts.readPolicy,
-                    opts.authContextEncoder,
-                    opts.scopeRegistry,
-                    opts.hasAuthenticatedCommands,
-                    opts.firstAdminScopes,
-                    failureBudget,
-                    httpSecurity.trustedProxyHops,
-                    passwordResets,
-                    invitationAcceptance,
-                    signedInAccess,
-                    managedPeople,
-                    i18nCatalogs,
-                    staticPages.signedInPath
-                  ) <+>
-                    routes(
-                      runtime,
-                      schema,
-                      opts.readPolicy,
-                      opts.authContextEncoder,
-                      visibilityDefs,
-                      opts.access,
-                      opts.scopeRegistry,
-                      opts.adminJobsEnabled,
-                      webDir,
-                      ws,
-                      opts.presenceTimeout,
-                      Some(presenceChannel),
-                      i18nCatalogs,
-                      servedIndex,
-                      publicSite,
-                      serverPages,
-                      staticPages,
-                      handoff.fold(Signal.constant[IO, Boolean](false))(_.shouldScreensReconnect)
-                    )
-                )
-              )
-            )
-          )
+          handoff.fold(logged)(handoff => handoff(_, logged))(appFor(ws))
         )
         .build
       serverT1 <- Resource.eval(IO.monotonic)

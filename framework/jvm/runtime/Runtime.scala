@@ -1988,7 +1988,7 @@ object Runtime:
             case Left(failure) => IO.raiseError(new RuntimeException(s"boot: $failure"))
           }
         case Promotion.BySupervisor =>
-          MarcelLog.line(opts.name, "boot: awaiting promotion by the supervisor"))
+          MarcelLog.line(opts.name, "boot: awaiting promotion"))
       _ <- whenPromoted(
         opts.name,
         promoted,

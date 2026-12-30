@@ -79,10 +79,16 @@ class WriterHandoffSpec extends CatsEffectSuite:
   private def serve(
       machine: Option[MachineAddress],
       port: Port,
-      s3log: S3EventLog
+      s3log: S3EventLog,
+      hasHomePage: Boolean = true
   ): Resource[IO, Unit] =
     for
       dir <- Resource.eval(IO.blocking(JFiles.createTempDirectory("writer-handoff-spec-")))
+      _ <- Resource.eval(
+        IO.whenA(hasHomePage)(
+          IO.blocking(JFiles.writeString(dir.resolve("index.html"), "<html></html>")).void
+        )
+      )
       _ <- MarcelServer.run(
         RuntimeOptions[Unit, Unit, Unit](
           appPublicUrl = AppPublicUrl.forScenarios,
@@ -223,6 +229,59 @@ class WriterHandoffSpec extends CatsEffectSuite:
       assert(names.size > 1, names)
       assertEquals(logged.take(names.size).toVector, names)
       assertEquals(logged.distinct, logged)
+
+  test("a release whose home page fails gives the app back, and no write fails"):
+    for
+      (s3log, _) <- InMemoryS3Ops.fresh
+      oldPort <- freePort
+      nextPort <- freePort
+      old = machineAt("old", oldPort)
+      next = machineAt("next", nextPort)
+      (failure, statuses) <- serve(Some(old), oldPort, s3log).surround(
+        Resource.fromAutoCloseable(IO(HttpClient.newHttpClient())).use { client =>
+          def write(name: String): IO[Int] = throughProxy(
+            client,
+            old,
+            List(old, next),
+            "/__marcel/commands/add_member",
+            Some(addMember(name))
+          )
+          for
+            before <- write("before")
+            starting <- serve(Some(next), nextPort, s3log, hasHomePage = false).use_.attempt.start
+            _ <- (IO.sleep(20.millis) *> s3log.lastLease(uuid))
+              .iterateUntil(_.flatMap(_.machine).contains(next))
+            during <- write("during")
+            failure <- starting.joinWithNever
+            after <- write("after")
+          yield (failure, List(before, during, after))
+        }
+      )
+      members <- membersIn(s3log)
+    yield
+      assertEquals(
+        failure.left.toOption.map(_.getMessage),
+        Some("/ answered 404, so the previous machine keeps the app")
+      )
+      assertEquals(statuses, List(200, 200, 200))
+      assertEquals(members, List("before", "during", "after"))
+
+  test("a release whose home page fails serves when no previous machine can"):
+    for
+      (s3log, _) <- InMemoryS3Ops.fresh
+      port <- freePort
+      status <- serve(Some(machineAt("only", port)), port, s3log, hasHomePage = false).surround(
+        Resource
+          .fromAutoCloseable(IO(HttpClient.newHttpClient()))
+          .use(
+            send(
+              _,
+              s"http://127.0.0.1:$port/__marcel/commands/add_member",
+              Some(addMember("m"))
+            )
+          )
+      )
+    yield assertEquals(status.statusCode, 200)
 
   test("a caller without a token learns whether the machine can hand the app over"):
     def statusWith(handoff: Boolean): IO[Int] =
