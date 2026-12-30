@@ -22,6 +22,15 @@ hosts read their disk slowly. Each start expands it to about 112 MB in `/tmp`. O
 December 27, 2026, a blank app on a Fly `shared-cpu-1x` Machine with 1 GB started
 in about 11 s with the cache and 14 s without.
 
+With one CPU, Java runs with its quick compiler only
+(`-XX:TieredStopAtLevel=1`), because the slow one takes the CPU that the start
+needs. On December 30, 2026, a blank app on that kind of Machine started again in
+5.6 to 7.2 s this way, and in 9.6 to 18 s with both compilers. The price is slower code later:
+in a container with one core, preparing the tables again from 1 million events
+took 58 s instead of 39 s, and after a minute of constant load the app answered
+about 900 requests per second instead of 1,400. To use both compilers, remove
+`$compiler` from the `ENTRYPOINT` in your copy of the `Dockerfile`.
+
 Give `/tmp` at least 120 MB of free space. In a `tmpfs`, which needs the `exec`
 option, the expanded cache counts against the container's memory limit. To go
 without the cache, delete the `RUN` step that makes it from your copy of the
