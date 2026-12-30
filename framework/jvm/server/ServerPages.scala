@@ -9,13 +9,12 @@ import marcel.i18n.Messages
 import marcel.policy.{SettledRows, ViewerRows}
 import marcel.read.LiveQueryKey
 import marcel.routes.{StaticSite, StaticSiteProblem}
-import marcel.runtime.{MarcelLog, PublishedState}
+import marcel.runtime.{MarcelLog, PublishedState, blockingAppCode}
 
 import java.nio.file.attribute.{BasicFileAttributes, FileTime}
 import java.nio.file.{Files, NoSuchFileException, Path}
 import java.util.concurrent.{ExecutionException, FutureTask}
 import scala.concurrent.duration.*
-import scala.util.control.NonFatal
 
 /** Writes the content of public pages, so a visitor reads them before the app's JavaScript runs. */
 private[marcel] final class ServerPages private (
@@ -69,8 +68,7 @@ private[marcel] final class ServerPages private (
   private def rendered[A](started: IO[Unit])(render: => A): IO[A] =
     IO.uncancelable(poll =>
       poll(renderPermits.acquire) *> started *>
-        IO.blocking(attempt(render))
-          .rethrow
+        blockingAppCode(render)
           .guarantee(renderPermits.release)
           .start
           .flatMap(running => poll(running.joinWithNever))
@@ -137,7 +135,7 @@ private[marcel] object ServerPages:
       .eval(IO.blocking(ViewsLoader.isPackaged(server)))
       .flatMap(isPackaged =>
         Option
-          .when(isPackaged)(IO.blocking(attempt(ViewsLoader.load(server))).rethrow)
+          .when(isPackaged)(blockingAppCode(ViewsLoader.load(server)))
           .traverse(load =>
             Resource
               .eval(load.memoize)
@@ -148,9 +146,9 @@ private[marcel] object ServerPages:
   /** The views in the jar at `viewsJar`, which may be replaced or absent at any time. */
   private[marcel] def replaceableViews(viewsJar: Path): IO[IO[Option[PublicPageViews]]] =
     IO.ref(Option.empty[(JarVersion, LoadedViews)]).map { latest =>
-      val load = IO.blocking(attempt {
+      val load = blockingAppCode[PublicPageViews](
         OwnThreadViews(onOwnThread(ViewsLoader.loadJar(viewsJar, getClass.getClassLoader)))
-      }: Either[Throwable, PublicPageViews])
+      ).attempt
       IO.blocking(JarVersion.of(viewsJar))
         .flatMap(_.traverse { version =>
           IO.deferred[Either[Throwable, PublicPageViews]]
@@ -217,13 +215,6 @@ private[marcel] object ServerPages:
       loggedFailures
     )
 
-  // The runtime stops the process on errors that here only cost one page.
-  private def attempt[A](body: => A): Either[Throwable, A] =
-    try Right(body)
-    catch
-      case NonFatal(error) => Left(error)
-      case error: (LinkageError | StackOverflowError) => Left(ViewsUnusable(error))
-
   private enum Step:
     case LoadingViews
     case AwaitingPermit
@@ -237,9 +228,4 @@ private[marcel] object ServerPages:
 
   private final class PageUnwritten(lastStep: Step)
       extends RuntimeException(lastStep.toString, null, false, false):
-    override def toString: String = getMessage
-
-  private final class ViewsUnusable(cause: Throwable)
-      extends RuntimeException(cause.toString, cause):
-    setStackTrace(cause.getStackTrace)
     override def toString: String = getMessage

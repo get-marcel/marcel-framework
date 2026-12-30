@@ -20,7 +20,8 @@ class UsersSpec extends FunSuite:
   private def userRow(
       id: String,
       email: String,
-      isActive: Boolean = true
+      isActive: Boolean = true,
+      scopes: PermissionScopes = PermissionScopes.empty
   ): (Ref, EntityInstance) =
     val value = User(
       id = RefTo[User](id),
@@ -28,7 +29,7 @@ class UsersSpec extends FunSuite:
       updatedAt = Instant.EPOCH,
       email = Email.unsafe(email),
       isActive = isActive,
-      scopes = PermissionScopes.empty
+      scopes = scopes
     )
     Ref(id) -> (encodeAsMap(value)
       + (EntityRecord.CreatedAtField -> Json.fromLong(0L))
@@ -73,3 +74,20 @@ class UsersSpec extends FunSuite:
 
   test("findByEmail does not match on a prefix of the stored address"):
     assertEquals(Users.findByEmail(Email.unsafe("alice@example.com.br")), None)
+
+  test("activeHoldingAll lists the active users who hold every scope"):
+    val required = PermissionScopes(Set(PermissionScope("billing"), PermissionScope("reports")))
+    given TypedDb[Any] = dbOf(
+      userRow("u-all", "all@example.com", scopes = required),
+      userRow(
+        "u-one",
+        "one@example.com",
+        scopes = PermissionScopes(Set(PermissionScope("billing")))
+      ),
+      userRow("u-gone", "gone@example.com", isActive = false, scopes = required)
+    )
+    assertEquals(Users.activeHoldingAll(required).map(_.id.value).toList, List("u-all"))
+    assertEquals(
+      Users.activeHoldingAll(PermissionScopes.empty).map(_.id.value).toSet,
+      Set("u-all", "u-one")
+    )

@@ -662,19 +662,84 @@ class PromotionSpec extends CatsEffectSuite:
         .use(server => postAddMember(server.address.getPort))
     yield assertEquals(status, Status.Ok.code)
 
+  // Only an app with such a command needs a first administrator.
+  private object SignedInSpec extends CommandSpec[Any, Unit, AddMemberArgs, User]:
+    override val name: CommandName = CommandName("signed_in")
+    def access: AccessRule[Any, Unit, AddMemberArgs, User] =
+      AccessRule.authenticated[Any, AddMemberArgs]
+    def validate(args: AddMemberArgs, db: TypedDb[Any], clock: Clock): List[OperationError] = Nil
+    def optimisticHint(args: AddMemberArgs, db: TypedDb[Any]): List[EventDraft] = Nil
+
+  private object SignedInHandler
+      extends CommandHandler[Any, Unit, Any, AddMemberArgs, User](SignedInSpec):
+    def handle(args: AddMemberArgs, proof: User, ports: Any)(using
+        db: TypedDb[Any]
+    ): Either[OperationError, List[EventDraft]] = Right(Nil)
+
+  private def accountWriteBeforePromotion(
+      route: String,
+      allowPublicRegistration: Boolean
+  ): IO[(Int, Either[Throwable, String])] =
+    for
+      (s3log, _) <- InMemoryS3Ops.fresh
+      path <- freshPath
+      webDir <- IO.blocking(JFiles.createTempDirectory("promotion-spec-web-"))
+      answer <- MarcelServer
+        .run(
+          opts(path, Some(s3log)).copy(
+            handlers = List(SignedInHandler),
+            authConfig = AuthConfig(
+              authSecret,
+              allowPublicRegistration = allowPublicRegistration,
+              bootstrapToken = Some("token")
+            )
+          ),
+          fs2.io.file.Path.fromNioPath(webDir),
+          host"127.0.0.1",
+          port"0",
+          indexRequirement = IndexRequirement.PublishedOrSource,
+          promotion = Promotion.BySupervisor,
+          viewsJar = None
+        )
+        .use(server =>
+          post(
+            server.address.getPort,
+            s"/__marcel/auth/$route",
+            Json.obj(
+              "token" -> "token".asJson,
+              "email" -> "ada@example.com".asJson,
+              "password" -> "hunter2hunter2".asJson
+            )
+          )
+        )
+    yield (answer.statusCode, parse(answer.body).flatMap(_.hcursor.get[String]("error")))
+
+  test("account writes, too, answer AWAITING_PROMOTION until the promotion"):
+    for
+      signUp <- accountWriteBeforePromotion("register", allowPublicRegistration = true)
+      bootstrap <- accountWriteBeforePromotion("bootstrap", allowPublicRegistration = false)
+      link <- accountWriteBeforePromotion("administrator-link", allowPublicRegistration = false)
+    yield assertEquals(
+      List(signUp, bootstrap, link),
+      List.fill(3)((503, Right("AWAITING_PROMOTION")))
+    )
+
   private def postAddMember(portNumber: Int): IO[Int] =
     val body = CommandRequest(
       args = Json.obj("name" -> "A".asJson),
       clientReqId = ClientReqId.fresh().value
-    ).asJson.noSpaces
+    ).asJson
+    post(portNumber, "/__marcel/commands/add_member", body).map(_.statusCode)
+
+  private def post(portNumber: Int, path: String, body: Json): IO[HttpResponse[String]] =
     IO.blocking {
       val client = HttpClient.newHttpClient()
       try
         val request = HttpRequest
-          .newBuilder(JUri.create(s"http://127.0.0.1:$portNumber/__marcel/commands/add_member"))
+          .newBuilder(JUri.create(s"http://127.0.0.1:$portNumber$path"))
           .header("Content-Type", "application/json")
-          .POST(HttpRequest.BodyPublishers.ofString(body))
+          .POST(HttpRequest.BodyPublishers.ofString(body.noSpaces))
           .build()
-        client.send(request, HttpResponse.BodyHandlers.ofString()).statusCode()
+        client.send(request, HttpResponse.BodyHandlers.ofString())
       finally client.close()
     }

@@ -4,7 +4,7 @@ import java.nio.file.Files as JFiles
 import java.time.Instant
 
 import cats.effect.IO
-import io.circe.{Encoder, Json}
+import io.circe.{Decoder, Encoder, Json}
 import marcel.boot.*
 import marcel.codec.*
 import marcel.core.*
@@ -51,6 +51,18 @@ object LiveQueryHandlerFixture:
 
   object BrokenRuleHandler extends PublicLiveQueryHandler(BrokenRule):
     def run(args: StockArgs)(using db: TypedDb[Any]): Int = 0
+
+  final case class RecursiveArgs(depth: String)
+  object RecursiveArgs:
+    given Encoder[RecursiveArgs] = Encoder.encodeString.contramap(_.depth)
+    given Decoder[RecursiveArgs] =
+      Decoder.decodeString.map(_ => RecursiveArgs(EndlessRecursion.depth(0).toString))
+
+  object RecursiveArguments extends LiveQuerySpec[Any, Any, RecursiveArgs, Unit, Int]:
+    val access = AccessRule.public[Any, RecursiveArgs]
+
+  object RecursiveArgumentsHandler extends PublicLiveQueryHandler(RecursiveArguments):
+    def run(args: RecursiveArgs)(using db: TypedDb[Any]): Int = 0
 
   object SharedName extends QuerySpec[Any, Any, StockArgs, Unit, Int]:
     override val name: QueryName = QueryName("PublicStock")
@@ -192,6 +204,15 @@ class LiveQueryHandlerSpec extends CatsEffectSuite:
           Left(LiveQueryFault.UnknownQuery)
         )
       }
+    }
+
+  test("endless recursion in an arguments decoder fails that query"):
+    Runtime.create(options(List(RecursiveArgumentsHandler))).use { runtime =>
+      IO(
+        runtime.runLiveQuery(RecursiveArguments.key(RecursiveArgs("a")), None, db) match
+          case Left(LiveQueryFault.HandlerError(_: AppCodeFailure)) => ()
+          case other => fail(s"expected a handler error, got $other")
+      )
     }
 
   test("a recorded query throw becomes a query incident with its stack"):

@@ -42,13 +42,14 @@ import cats.syntax.traverse.*
 import scala.concurrent.duration.*
 import com.comcast.ip4s.*
 import fs2.Stream
+import fs2.concurrent.Signal
 import fs2.io.net.SocketOption
 import io.circe.{Decoder, DecodingFailure, Encoder, Error as JsonError, Json}
 import io.circe.parser.decode
 import io.circe.syntax.*
 import marcel.appaccess.{AppAccessOverview, DeclaredAccess, ManagedPeople, SignedInAccess}
 import marcel.auth.{AuthMiddleware, InvitationAcceptance, PasswordResets, SupervisorProof}
-import marcel.contracts.{AppServedContract, WireNames}
+import marcel.contracts.{AppServedContract, PromotionStatus, WireNames}
 import marcel.contracts.AppServedContract.RequestActor
 import marcel.effects.{
   EffectTraceTailLimit,
@@ -157,21 +158,28 @@ private final case class DrainImminentResponse(status: String, nextWakeAt: Insta
     derives MarcelCodec
 private final case class DrainQuiescedResponse(status: String) derives MarcelCodec
 
-private object WriteRefusal:
+private[marcel] object WriteRefusal:
+  private val Marker: Key[Unit] = Key.newKey[SyncIO, Unit].unsafeRunSync()
+
+  /** Whether the response refuses a write that this runtime did not apply. */
+  def isIn(response: Response[IO]): Boolean = response.attributes.contains(Marker)
+
   def unapply(error: Throwable): Option[Response[IO]] =
-    val refusal = error match
+    error match
       case Runtime.AwaitingPromotionException =>
-        Some(WriteRefusalCode.AwaitingPromotion -> "app is starting — retry shortly")
-      case Runtime.QuiescedException =>
-        Some(WriteRefusalCode.Reloading -> "app is reloading — retry shortly")
+        Some(refused(WriteRefusalCode.AwaitingPromotion, "app is starting — retry shortly"))
+      case Runtime.QuiescedException => Some(reloading)
       case Runtime.StopDrainingException =>
-        Some(WriteRefusalCode.Stopping -> "app is preparing to sleep — retry shortly")
+        Some(refused(WriteRefusalCode.Stopping, "app is preparing to sleep — retry shortly"))
       case _ => None
-    refusal.map((code, message) =>
-      Response[IO](Status.ServiceUnavailable).withEntity(
-        WriteRefusalResponse(code, message)
-      )
-    )
+
+  def reloading: Response[IO] =
+    refused(WriteRefusalCode.Reloading, "app is reloading — retry shortly")
+
+  private def refused(code: WriteRefusalCode, message: String): Response[IO] =
+    Response[IO](Status.ServiceUnavailable)
+      .withEntity(WriteRefusalResponse(code, message))
+      .withAttribute(Marker, ())
 
 object MarcelServer:
 
@@ -835,7 +843,8 @@ object MarcelServer:
       servedIndex: ServedIndex,
       publicSite: Option[PublicSite] = None,
       serverPages: Option[ServerPages] = None,
-      staticPages: StaticPages = StaticPages.none
+      staticPages: StaticPages = StaticPages.none,
+      shouldScreensReconnect: Signal[IO, Boolean] = Signal.constant(false)
   ): HttpRoutes[IO] =
     val dependencies = RouteDependencies(
       runtime,
@@ -855,7 +864,8 @@ object MarcelServer:
       publicSite,
       serverPages,
       staticPages,
-      WebhookGetHandshake(runtime)
+      WebhookGetHandshake(runtime),
+      shouldScreensReconnect
     )
     contractRoutes(dependencies) <+>
       staticPageRoutes(dependencies) <+>
@@ -890,7 +900,8 @@ object MarcelServer:
       publicSite: Option[PublicSite],
       serverPages: Option[ServerPages],
       staticPages: StaticPages,
-      handshakeWebhook: WebhookGetHandshake
+      handshakeWebhook: WebhookGetHandshake,
+      shouldScreensReconnect: Signal[IO, Boolean]
   ):
     val authorizedProjection =
       new AuthorizedProjection(readPolicy, appDefs, runtime.runLiveQuery, runtime.migrations)
@@ -1157,7 +1168,7 @@ object MarcelServer:
     anonymousRow
       // It may wait for a page being drawn to read the same rows.
       .flatMap(readRow =>
-        IO.blocking(RevisedBody.of(page.writeInto(index.body, readRow, messages)))
+        blockingAppCode(RevisedBody.of(page.writeInto(index.body, readRow, messages)))
       )
       // A read policy or a description that throws must not fail the page.
       .handleErrorWith(error =>
@@ -1398,7 +1409,7 @@ object MarcelServer:
                   req.headers.headers.map(h => h.name.toString -> h.value),
                   req.uri.query.params
                 )
-                webhook.verify.check(delivery) match
+                AppCodeFailure.contained(webhook.verify.check(delivery)) match
                   case Left(WebhookVerifyError.MissingSecret(secretName)) =>
                     missingSecretResponse(
                       runtime.name,
@@ -1426,7 +1437,10 @@ object MarcelServer:
                     webhookChallengeResponse(
                       runtime.name,
                       s"POST /webhooks/$hookName",
-                      WebhookChallenge.answerPost(webhook.challenge, delivery)
+                      WebhookChallenge.answerPost(
+                        AppCodeFailure.contained(webhook.challenge),
+                        delivery
+                      )
                     )(ordinaryRequest =
                       webhookDeliveryResponse(runtime, webhook, hookName, delivery)
                     )
@@ -1972,6 +1986,7 @@ object MarcelServer:
                 .merge(keepAlive)
                 .merge(Stream.fromQueueUnterminated(outCtl))
                 .interruptWhen(interrupt.get.attempt)
+                .interruptWhen(shouldScreensReconnect)
                 .concurrently(watchdog)
                 .onFinalize(onClose)
             receive =
@@ -2215,7 +2230,7 @@ object MarcelServer:
   private def runningSessionWork[T <: RanSessionWork](
       runtime: Runtime[IO, ?, ?, ?]
   )(work: => T): IO[T] =
-    IO.blocking(work)
+    blockingAppCode(work)
       .flatTap(_.incidents.traverse_ {
         case LiveQueryError(name, cause) => runtime.recordQueryThrow(name, cause)
         case HistoryReadError(key, failure) => runtime.recordHistoryFailure(key, failure)
@@ -2489,7 +2504,7 @@ object MarcelServer:
       hookName: String,
       delivery: WebhookRequest
   ): IO[Response[IO]] =
-    val clientReqId = webhook.dedupeKey(delivery) match
+    val clientReqId = AppCodeFailure.contained(webhook.dedupeKey(delivery)) match
       case Some(key) => ClientReqId(s"$WebhookClientReqIdPrefix$hookName:$key")
       case None => ClientReqId.fresh()
     MarcelLog.line(
@@ -2500,7 +2515,7 @@ object MarcelServer:
         .invokeWebhook(WebhookName(hookName), delivery, clientReqId)
         .attempt
         .flatMap {
-          case Right(_) => webhookResponse(webhook.accepted)
+          case Right(_) => webhookResponse(AppCodeFailure.contained(webhook.accepted))
           // Framework integrity rejection, NOT a handler outcome: the same dedupe
           // key arrived with a DIFFERENT body, so nothing ran and nothing was
           // committed. Fixed 409, outside the reach of the handler's `rejected`
@@ -2528,7 +2543,7 @@ object MarcelServer:
                 )
               )
           case Left(CommandRejectedError(errors)) =>
-            webhookResponse(webhook.rejected(errors))
+            webhookResponse(AppCodeFailure.contained(webhook.rejected(errors)))
           case Left(WriteRefusal(response)) => IO.pure(response)
           case Left(thr) =>
             // Transient failure (handler threw / storage error): nothing was
@@ -2554,7 +2569,7 @@ object MarcelServer:
     def unapply(hookName: String): Option[(String, WebhookChallenge)] =
       runtime
         .webhookByName(WebhookName(hookName))
-        .map(_.challenge)
+        .map(webhook => AppCodeFailure.contained(webhook.challenge))
         .filter(WebhookChallenge.canAnswerGet)
         .map(challenge => (hookName, challenge))
 
@@ -2890,7 +2905,8 @@ object MarcelServer:
     IO.blocking(MediaType.forExtension("js")).void
 
   /** Serves an app; under [[Promotion.AtBoot]] it listens only once its boot state is canonical.
-    * `viewsJar` replaces the views packaged with the app.
+    * `viewsJar` replaces the views packaged with the app. `haltProcess` runs when an app that must
+    * boot again does not end soon after its `fatalWriteSignal`.
     */
   def run[AuthContext, CPorts, EPorts](
       opts: RuntimeOptions[AuthContext, CPorts, EPorts],
@@ -2900,9 +2916,15 @@ object MarcelServer:
       httpSecurity: HttpSecurityEnv = HttpSecurityEnv.fromProcessEnv,
       indexRequirement: IndexRequirement,
       promotion: Promotion,
-      viewsJar: Option[JPath]
+      viewsJar: Option[JPath],
+      haltProcess: IO[Unit] = IO.unit
   ): Resource[IO, org.http4s.server.Server] =
     for
+      _ <- Resource.eval(
+        IO.raiseWhen(
+          opts.machine.isDefined && (opts.s3EventLog.isEmpty || promotion != Promotion.AtBoot)
+        )(IllegalStateException("machine needs an s3EventLog and Promotion.AtBoot"))
+      )
       bootT0 <- Resource.eval(IO.monotonic)
       // Load catalogs before Runtime.create supplies them to effect handlers.
       i18nCatalogs <- Resource.eval(
@@ -3038,12 +3060,29 @@ object MarcelServer:
           case Some(views) => ServerPages.of(opts.name, views, anonymousReads).map(Some(_))
           case None => ServerPages.packaged(opts.name, anonymousReads)
         }
+      handoff <- opts.machine.traverse(machine =>
+        WriterHandoff.create(
+          opts.name,
+          machine,
+          WriterHandoff.Writer(
+            isWriter = runtime.promotionStatus.map(_ == PromotionStatus.Promoted),
+            pauseJobs = runtime.pauseJobs,
+            quiesce = runtime.quiesce,
+            takeBack = runtime.takeBack,
+            liveLease = runtime.liveLease,
+            statusOf = OtherMachine(_, opts.authConfig.secret).handoffStatus,
+            endProcess = WriterHandoff.endProcess(opts.fatalWriteSignal, haltProcess)
+          ),
+          opts.authConfig.secret
+        )
+      )
       server <- httpServer(host, port)
         .withHttpWebSocketApp(ws =>
-          HttpRequestLogging(
+          val logged: HttpApp[IO] => HttpApp[IO] = HttpRequestLogging(
             HttpRequestLogging.ServerName.App,
             message => MarcelLog.line(None, message)
-          )(
+          )
+          handoff.fold(logged)(handoff => handoff(_, logged))(
             // Reject cross-origin writes before parsing credentials.
             secureApp(
               security = httpSecurity,
@@ -3084,7 +3123,8 @@ object MarcelServer:
                       servedIndex,
                       publicSite,
                       serverPages,
-                      staticPages
+                      staticPages,
+                      handoff.fold(Signal.constant[IO, Boolean](false))(_.shouldScreensReconnect)
                     )
                 )
               )

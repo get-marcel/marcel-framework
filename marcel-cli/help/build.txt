@@ -1,0 +1,8 @@
+Check the app against its contract, run its JVM tests and package it in dist/.
+
+Usage: marcel build [--workspace PATH] [--image TAG]
+
+  --workspace PATH   The app's folder (default: the current one)
+  --image TAG        Also build a Docker image with this tag
+
+dist/ is a Docker build context. marcel deploy runs this command for you.

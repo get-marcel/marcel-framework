@@ -58,6 +58,7 @@ class StaticPagesSpec extends CatsEffectSuite:
       Link(to = links.urlFor[LinkedPage.Year](7))(text("Year 7"))
     )
   )
+  private def recursiveView = p(EndlessRecursion.depth(0).toString)
   private val termsView = StaticView("/terms")(p("Be kind"))
 
   private def problemOf(app: RecipeApp, views: StaticView*): Option[StaticSiteProblem] =
@@ -346,6 +347,17 @@ class StaticPagesSpec extends CatsEffectSuite:
       assertEquals(missing.swap.toOption, expected)
       assertEquals(other.swap.toOption, expected)
 
+  test("endless recursion in a page's description fails that page's document"):
+    val recursive = PublicPages(
+      landing,
+      StaticPage("/terms")(PageInfo(EndlessRecursion.depth(0).toString, "Our terms"))
+    )
+    for
+      webDir <- webDirectory()
+      _ <- build(webDir, views)
+      pages <- settled(webDir, publicPages = recursive).attempt
+    yield assertEquals(pages.left.map(_.toString), Left("java.lang.StackOverflowError"))
+
   test("in development a page follows its views and says why it cannot open"):
     for
       webDir <- webDirectory()
@@ -358,12 +370,19 @@ class StaticPagesSpec extends CatsEffectSuite:
           None,
           Some(views),
           Some(Views(recipes, landingView)),
-          Some(Views(recipes, landingView, StaticView("/terms")(sys.error("a broken view"))))
+          Some(Views(recipes, landingView, StaticView("/terms")(sys.error("a broken view")))),
+          Some(Views(recipes, landingView, StaticView("/terms")(recursiveView)))
         ).traverse(visit)
       }
     yield answers match
-      case List((building, early), (ready, landing), (incomplete, _), (broken, _)) =>
-        List(building, incomplete, broken).foreach { answer =>
+      case List(
+            (building, early),
+            (ready, landing),
+            (incomplete, _),
+            (broken, _),
+            (recursive, _)
+          ) =>
+        List(building, incomplete, broken, recursive).foreach { answer =>
           assertEquals(answer.status, Status.ServiceUnavailable)
           assertEquals(answer.header("Refresh"), Some("1"))
           assertEquals(answer.header("CDN-Cache-Control"), None)
@@ -375,4 +394,5 @@ class StaticPagesSpec extends CatsEffectSuite:
         assert(ready.body.contains(StaticPageReload.ScriptPath), ready.body)
         assert(incomplete.body.contains("StaticPage(/terms) has no view"), incomplete.body)
         assert(broken.body.contains("a broken view"), broken.body)
+        assert(recursive.body.contains("StackOverflowError"), recursive.body)
       case other => fail(s"unexpected answers: $other")

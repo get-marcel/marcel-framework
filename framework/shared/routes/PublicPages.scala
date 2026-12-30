@@ -1,6 +1,6 @@
 package marcel.routes
 
-import marcel.core.{EntityDef, EntityInstance, EntityName, Ref, RefTo}
+import marcel.core.{AppCodeFailure, EntityDef, EntityInstance, EntityName, Ref, RefTo}
 import marcel.entity.StoredFileRef
 import marcel.i18n.{Message, Messages}
 import marcel.policy.RowKey
@@ -253,22 +253,26 @@ final class PublicPages private (entries: List[PublicPageEntry]):
     * [[visit]] does.
     */
   private[marcel] def staticPathAt(url: String): Option[String] =
-    entryAt(Routes.pathOf(url)).collect { case (page: StaticPage, _) => page.path }
+    AppCodeFailure.contained(
+      entryAt(Routes.pathOf(url)).collect { case (page: StaticPage, _) => page.path }
+    )
 
   private[marcel] def isStatic(url: String): Boolean = staticPathAt(url).isDefined
 
   /** Takes a URL relative to the app's base; ignores its query and fragment. */
   private[marcel] def visit(url: String): Option[PublicPageVisit] =
-    entryAt(Routes.pathOf(url)).collect {
+    AppCodeFailure.contained(entryAt(Routes.pathOf(url)).collect {
       case (page: DescribedPage, params) => page.visit(params)
       case (page: StaticPage, params) => page.described.visit(params)
-    }
+    })
 
   private[marcel] def listedPaths(refsOf: EntityName => List[Ref]): List[String] =
-    described.flatMap(page =>
-      page
-        .listedPaths(refsOf)
-        .filter(entryAt(_).exists((owner, _) => owner.pattern eq page.pattern))
+    AppCodeFailure.contained(
+      described.flatMap(page =>
+        page
+          .listedPaths(refsOf)
+          .filter(entryAt(_).exists((owner, _) => owner.pattern eq page.pattern))
+      )
     )
 
   private def entryAt(path: String): Option[(PublicPageEntry, List[Any])] =

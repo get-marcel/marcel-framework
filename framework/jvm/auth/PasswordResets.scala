@@ -20,14 +20,12 @@ enum PasswordResetRejection:
 final class PasswordResets private (
     runtime: Runtime[IO, ?, ?, ?],
     settings: PasswordResetSettings,
-    isEmailLoginEnabled: Boolean,
+    val isEmailLoginEnabled: Boolean,
     clock: Clock,
     val requestLimiter: PasswordLoginFailureBudgetLimiter
 ):
 
-  val canResetPassword: Boolean = isEmailLoginEnabled && (settings match
-    case PasswordResetSettings.Available(_, _) => true
-    case PasswordResetSettings.Unavailable => false)
+  val canResetPassword: Boolean = isEmailLoginEnabled && settings.emailedLinks.isDefined
 
   def requestLink(email: Email): IO[Unit] =
     runtime.currentDb.flatMap { currentDb =>
@@ -47,6 +45,22 @@ final class PasswordResets private (
         }
     }
 
+  /** A link where this account's owner chooses their first password. `None` when there is no such
+    * account, its standing forbids a reset, or it has a password or a social identity.
+    */
+  def firstPasswordLink(email: Email)(using TypedDb[Any]): IO[Option[String]] =
+    settings match
+      case PasswordResetSettings.Unavailable =>
+        IO.raiseError(new IllegalStateException("a password link needs a non-empty auth secret"))
+      case PasswordResetSettings.Enabled(links, _) =>
+        currentInstant.map(now =>
+          ResettableAccounts.findByEmail(email).collect {
+            case (user, state @ PasswordResetCredentialState.WithoutPassword)
+                if UserCredentials.externalIdentitiesOf(user.id).isEmpty =>
+              links.link(user.id, user.email, now.plus(PasswordResetSettings.LinkLifetime), state)
+          }
+        )
+
   def reset(
       token: EmailProofToken,
       newPassword: String
@@ -63,7 +77,7 @@ final class PasswordResets private (
   private def resolveLink(token: EmailProofToken): IO[Either[ResetLinkError, RefTo[User]]] =
     settings match
       case PasswordResetSettings.Unavailable => IO.pure(Left(ResetLinkError.Invalid))
-      case PasswordResetSettings.Available(key, _) =>
+      case PasswordResetSettings.Enabled(PasswordLinks(key, _), _) =>
         for
           currentDb <- runtime.currentDb
           now <- currentInstant

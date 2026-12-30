@@ -1,5 +1,6 @@
 package marcel.boot
 
+import marcel.core.AppCodeFailure
 import marcel.effects.*
 import marcel.entity.SchemaEntities
 import marcel.evolution.*
@@ -276,7 +277,8 @@ trait MarcelApp[S, AuthContext, CPorts, EPorts, H <: Tuple](using
       temporalRules = temporalRules,
       webhooks = webhooks,
       readPolicy = readPolicy,
-      authContextEncoder = authContextEncoder,
+      authContextEncoder =
+        Encoder.instance(context => AppCodeFailure.contained(authContextEncoder(context))),
       writePolicy = writePolicy,
       invariants = invariants,
       writeConstraints = writeConstraints,

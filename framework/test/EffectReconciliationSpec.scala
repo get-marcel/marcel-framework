@@ -79,22 +79,35 @@ class EffectReconciliationSpec extends CatsEffectSuite:
     final def charged: List[String] = chargeReferences.toArray(Array.empty[String]).toList
     final def lookedUp: List[String] = lookupReferences.toArray(Array.empty[String]).toList
 
+  enum RecursiveIn derives CanEqual:
+    case Declaration, Lookup, TerminalFailure, WriteScope
+
   final class ChargeHandler(
       isAutomatic: Boolean,
       policy: RetryPolicy = RetryPolicy.fixed(maxAttempts = 3, delayMs = 0L),
       doesLookupReadWallet: Boolean = false,
-      isDeclarationBroken: Boolean = false
+      isDeclarationBroken: Boolean = false,
+      recursiveIn: Option[RecursiveIn] = None
   ) extends CapturedEffectHandler[Any, Gateway, ChargeRequested, TestRefusal, String]:
     val parkReasons = new ConcurrentLinkedQueue[ManualParkReason]()
     val terminalFailures = new ConcurrentLinkedQueue[TerminalFailure[TestRefusal]]()
+
+    private def recurseIf(at: RecursiveIn): Unit =
+      if recursiveIn.contains(at) then EndlessRecursion.depth(0): Unit
+
+    override def systemWriteScope: AsyncWriteScope =
+      recurseIf(RecursiveIn.WriteScope)
+      AsyncWriteScope.none
 
     override def retryPolicy: RetryPolicy = RetryPolicy.none
 
     override def reconciliation
         : Reconciliation[Any, Gateway, ChargeRequested, TestRefusal, String] =
+      recurseIf(RecursiveIn.Declaration)
       if isDeclarationBroken then throw new IllegalStateException("no policy configured")
       else if isAutomatic then
         Reconciliation.automatic(policy) { (req, ctx, gateway) =>
+          recurseIf(RecursiveIn.Lookup)
           if doesLookupReadWallet then summon[TypedDb[Any]].view[Wallet].find(req.wallet): Unit
           gateway.payments.find_!(ctx.callReference)
         }
@@ -119,6 +132,7 @@ class EffectReconciliationSpec extends CatsEffectSuite:
     )(using
         db: TypedDb[Any]
     ): List[EventDraft] =
+      recurseIf(RecursiveIn.TerminalFailure)
       terminalFailures.add(failure): Unit
       stamp(req.wallet, s"failed:${TestRefusal.describe(failure)}")
 
@@ -1123,6 +1137,68 @@ class EffectReconciliationSpec extends CatsEffectSuite:
       assertEquals(provider.lookupCount, 0)
       assertEquals(walletLabel(state, wallet), Some("open|review"))
     }
+
+  test("endless recursion in a reconciliation declaration or lookup parks the effect"):
+    List(
+      (RecursiveIn.Declaration, GaveUp.CannotRunLookup),
+      (RecursiveIn.Lookup, GaveUp.PolicyEnded)
+    ).traverse_ { (recursiveIn, gaveUp) =>
+      val handler = ChargeHandler(
+        isAutomatic = true,
+        policy = RetryPolicy.fixed(maxAttempts = 2, delayMs = 0L),
+        recursiveIn = Some(recursiveIn)
+      )
+      scenario(FakeProvider(List(noAnswer), Nil), handler, ticksAfterCharge = 3)().map {
+        (state, _, wallet) =>
+          soleEffect(state).status match
+            case EffectStatus.NeedsManualReconciliation(parkReason, _, _) =>
+              assertEquals(
+                parkReason,
+                ManualParkReason.AutomaticGaveUp(ParkCause.NoAnswer, gaveUp)
+              )
+            case other => fail(s"expected NeedsManualReconciliation, got $other")
+          assertEquals(walletLabel(state, wallet), Some("open|review"))
+      }
+    }
+
+  test("endless recursion in onTerminalFailure settles a person's failure marked for repair"):
+    val provider = FakeProvider(List(noAnswer), Nil)
+    val handler =
+      ChargeHandler(isAutomatic = false, recursiveIn = Some(RecursiveIn.TerminalFailure))
+    scenario(provider, handler, ticksAfterCharge = 0) { (runtime, _) =>
+      operatorDecision(runtime, EffectReconciliationResolution.ConfirmedFailed)
+        .map(assertEquals(_, Right(OperatorResolution.Resolved.Settled)))
+    }.map { (state, _, wallet) =>
+      val effect = soleEffect(state)
+      assert(effect.status.isFailed, effect.status.toString)
+      val reason = effect.localCompletionFailure.map(_.reason).getOrElse("")
+      assert(reason.contains("StackOverflowError"), reason)
+      assertEquals(walletLabel(state, wallet), Some("open|review"))
+    }
+
+  test("endless recursion in a handler's write scope fails a person's resolution"):
+    val provider = FakeProvider(List(noAnswer), Nil)
+    val broken = ChargeHandler(isAutomatic = false, recursiveIn = Some(RecursiveIn.WriteScope))
+    val working = ChargeHandler(isAutomatic = false)
+    val system = JobPrincipal.System(
+      AsyncWriteScope(effects = Set(summon[EffectRequestedMeta[ChargeRequested]].effectType))
+    )
+    for
+      options <- opts(provider, List(broken))
+      (resolved, effect) <- Runtime.create[Unit, Unit, Gateway](options).use { runtime =>
+        for
+          (_, clock) <- fakeClock
+          wallet <- createWallet(runtime)
+          _ <- requestCharge(runtime, ChargeRequested(wallet, "order-1"), system)
+          _ <- worker(runtime, provider, List(working), clock).tick
+          resolved <-
+            operatorDecision(runtime, EffectReconciliationResolution.ConfirmedFailed).attempt
+          state <- runtime.state
+        yield (resolved, soleEffect(state))
+      }
+    yield
+      assertEquals(resolved.left.map(_.toString), Left("java.lang.StackOverflowError"))
+      assert(effect.status.isParkedForReconciliation, effect.status.toString)
 
   test("a reconciliation declaration that starts throwing parks the lookup it owned"):
     val provider = FakeProvider(List(noAnswer), Nil)

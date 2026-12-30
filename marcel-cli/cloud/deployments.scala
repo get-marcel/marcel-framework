@@ -3,31 +3,7 @@ package marcel.cli.cloud
 import io.circe.{Decoder, Encoder}
 import io.circe.derivation.{Configuration, ConfiguredDecoder, ConfiguredEnumDecoder}
 
-import java.security.SecureRandom
-import java.util.Base64
-
-/** The password offered for an app's first administrator; it prints only through `value`. */
-final case class AdministratorPassword(value: String):
-  override def toString: String = "AdministratorPassword(hidden)"
-
-object AdministratorPassword:
-  private val RandomBytes = 18
-
-  def random(): AdministratorPassword =
-    val bytes = new Array[Byte](RandomBytes)
-    SecureRandom().nextBytes(bytes)
-    AdministratorPassword(Base64.getUrlEncoder.withoutPadding.encodeToString(bytes))
-
-  given Encoder[AdministratorPassword] = Encoder[String].contramap(_.value)
-
-final case class NewDeployment(
-    bundle: BundleDescription,
-    administratorPassword: AdministratorPassword
-) derives Encoder
-
-/** `usesAdministratorOffer` says that the password may become the way into the app. */
-final case class RequestedDeployment(deployment: Deployment, usesAdministratorOffer: Boolean)
-    derives Decoder
+final case class NewDeployment(bundle: BundleDescription) derives Encoder
 
 final case class Deployment(id: DeploymentId, url: String, state: DeploymentState) derives Decoder
 
@@ -55,24 +31,53 @@ object DeploymentFailureCode:
     case code => Unknown(code)
   }
 
-/** The administrator that a deploy created: `CreatedWithoutPassword` when the app has no email
-  * sign-in, so that the offered password opens nothing.
-  */
-enum AdministratorOutcome:
-  case Created, CreatedWithoutPassword
+/** Opens the administrator's account to whoever has it, so it prints only through `value`. */
+final case class AdministratorLink(value: String):
+  override def toString: String = "AdministratorLink(hidden)"
 
-object AdministratorOutcome:
-  private given Configuration = Configuration.default.withSnakeCaseConstructorNames
-  given Decoder[AdministratorOutcome] = ConfiguredEnumDecoder.derived
+object AdministratorLink:
+  given Decoder[AdministratorLink] = Decoder[String].map(AdministratorLink(_))
+
+/** What a deploy did about the app's first administrator. */
+enum AdministratorOutcome:
+  /** The person is the administrator, and enters with the app's own sign-in method. */
+  case Created
+
+  /** Without `link`, only another deploy gives one. */
+  case AwaitingPassword(link: Option[AdministratorLink])
+  case Refused
 
 enum DeploymentState:
   case AwaitingBundle, Running
 
-  /** `administrator` is absent when this deploy created none. */
+  /** `administrator` is absent when the app needs none, or has one who can enter. */
   case Live(administrator: Option[AdministratorOutcome])
   case Failed(failure: DeploymentProblem)
 
 object DeploymentState:
+  private enum Administrator:
+    case Created, CreatedWithoutPassword, AwaitingPassword, Refused
+
+  private object Administrator:
+    private given Configuration = Configuration.default.withSnakeCaseConstructorNames
+    given Decoder[Administrator] = ConfiguredEnumDecoder.derived
+
+  private given Decoder[Live] =
+    Decoder
+      .forProduct2("administrator", "administratorLink")(
+        (administrator: Option[Administrator], link: Option[AdministratorLink]) =>
+          administrator -> link
+      )
+      .emap {
+        case (Some(Administrator.AwaitingPassword), link) =>
+          Right(Live(Some(AdministratorOutcome.AwaitingPassword(link))))
+        case (_, Some(_)) => Left("a link for an administrator who awaits no password")
+        case (Some(Administrator.Created | Administrator.CreatedWithoutPassword), None) =>
+          Right(Live(Some(AdministratorOutcome.Created)))
+        case (Some(Administrator.Refused), None) => Right(Live(Some(AdministratorOutcome.Refused)))
+        case (None, None) => Right(Live(None))
+      }
+
   private given Configuration =
     Configuration.default.withDiscriminator("kind").withSnakeCaseConstructorNames
   given Decoder[DeploymentState] = ConfiguredDecoder.derived

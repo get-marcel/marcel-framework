@@ -71,6 +71,17 @@ class PortFailureSpec extends FunSuite:
     assertEquals(exchangeWith(client), Right(HttpAnswer(200, "ok")))
     assertEquals(client.requests.map(_.uri.toString), List("https://provider.test/charge"))
 
+  test("exchange: endless recursion while building the request sends nothing"):
+    val client = RecordingHttpClient.respondingWith(200, "ok")
+    val result = PortFailure.exchange(client)(
+      HttpRequest.newBuilder(URI.create(s"/${EndlessRecursion.depth(0)}")).build()
+    )
+    assertEquals(
+      result,
+      Left(PortFailure.NotSent("AppCodeFailure: java.lang.StackOverflowError"))
+    )
+    assertEquals(client.requests, Nil)
+
   test("exchange: a connect-level failure never reached the provider"):
     List(
       new java.net.ConnectException("connection refused"),

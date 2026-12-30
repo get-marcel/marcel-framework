@@ -28,13 +28,17 @@ object Users:
   def isEmpty(using db: TypedDb[?]): Boolean =
     count == 0
 
-  /** True when some ACTIVE user already holds every scope in `scopes`.
+  /** True when some ACTIVE user already holds every scope in `scopes`. */
+  def existsHoldingAll(scopes: PermissionScopes)(using db: TypedDb[?]): Boolean =
+    activeHoldingAll(scopes).nonEmpty
+
+  /** The ACTIVE users who hold every scope in `scopes`.
     *
     * Soft-disabled users don't count: every login surface refuses `!isActive`, so a disabled owner
     * is not a usable one.
     */
-  def existsHoldingAll(scopes: PermissionScopes)(using db: TypedDb[?]): Boolean =
+  def activeHoldingAll(scopes: PermissionScopes)(using db: TypedDb[?]): Iterator[User] =
     val candidates = scopes.values.headOption.fold(db.view[User].iterator)(scope =>
       db.view[User].foundBy(UserKey.lookup, UserKey.Holding(scope)).iterator
     )
-    candidates.exists(user => user.isActive && user.scopes.hasAll(scopes.values.toSeq*))
+    candidates.filter(user => user.isActive && user.scopes.hasAll(scopes.values.toSeq*))

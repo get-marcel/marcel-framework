@@ -1,11 +1,9 @@
 package marcel.read
 
 import marcel.codec.MarcelCodec
-import marcel.core.{EntityDef, EntityInstance, FieldDef}
+import marcel.core.{AppCodeFailure, EntityDef, EntityInstance, FieldDef}
 
 import io.circe.{Encoder, Json, JsonObject}
-
-import scala.util.Try
 
 /** What the column of a field holds: `scalar`, which reads back as JSON equal to `json`. */
 private[marcel] final case class StoredField(json: Json, scalar: StoredScalar)
@@ -22,10 +20,12 @@ private[marcel] object StoredField:
       definition: EntityDef[A],
       instance: EntityInstance
   ): Either[UnstorableRecord, DecodedRecord[A]] =
-    Try(
-      decodeInstance(instance)(using definition.decoder)
-        .map(value => value -> definition.encoder(value))
-    ).fold(error => Left(CodecThrew(error)), _.left.map(Undecodable(_)))
+    AppCodeFailure
+      .caught(
+        decodeInstance(instance)(using definition.decoder)
+          .map(value => value -> definition.encoder(value))
+      )
+      .fold(error => Left(CodecThrew(error)), _.left.map(Undecodable(_)))
       .flatMap((value, encoded) =>
         encoded.asObject
           .toRight(EncodedToNoObject)

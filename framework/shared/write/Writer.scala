@@ -1775,7 +1775,8 @@ object Writer:
                   application.userId
                 )
               case _ => Nil
-            (ed.validator.validate(value) ++ identityErrors).map(WriterError.ValidationFailed.apply)
+            (AppCodeFailure.contained(ed.validator.validate(value)) ++ identityErrors)
+              .map(WriterError.ValidationFailed.apply)
 
   private def checkType(
       fname: String,

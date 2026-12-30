@@ -65,12 +65,12 @@ final class CloudClient(
       app: CloudAppSlug,
       deployment: NewDeployment,
       bearer: BearerToken
-  ): Either[CloudFailure, RequestedDeployment] =
+  ): Either[CloudFailure, Deployment] =
     sendAs(bearer, jsonRequest(deploymentsOf(app)).POST(json(deployment))).flatMap { answer =>
       answer.errorCode match
         case Some("APP_NOT_FOUND") => Left(CloudFailure.AppNotFound(app))
         case Some("DEPLOYMENT_RUNNING") => Left(CloudFailure.DeploymentRunning(app))
-        case _ => read[RequestedDeployment](answer)
+        case _ => read[DeploymentAnswer](answer).map(_.deployment)
     }
 
   def sendBundle(

@@ -27,7 +27,7 @@ kill_timeout = 30
   [[http_service.checks]]
     method = "GET"
     path = "/"
-    interval = "15s"
+    interval = "2s" # A deploy holds writes until the new Machine passes one
     timeout = "5s"
     grace_period = "60s"
 

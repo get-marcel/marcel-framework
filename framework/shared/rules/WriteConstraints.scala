@@ -6,7 +6,6 @@ import marcel.write.*
 
 import java.time.Instant
 import marcel.i18n.{CopyText, FrameworkCopy, Message}
-import scala.util.control.NonFatal
 
 /** Mutation kinds a [[WriteConstraint]] can own. They are metadata as well as an evaluation filter:
   * a constraint is skipped when its target entity was not touched by one of these mutations.
@@ -196,10 +195,9 @@ object WriteConstraints:
       entry: WriteConstraint,
       context: WriteConstraintContext
   ): Option[OperationError] =
-    try
-      entry
-        .evaluate(context)
-        .map(message =>
+    AppCodeFailure.caught(entry.evaluate(context)) match
+      case Right(rejection) =>
+        rejection.map(message =>
           OperationError.Conflict(
             field = None,
             code = entry.metadata.code,
@@ -207,8 +205,7 @@ object WriteConstraints:
             detail = Some(s"write constraint '${entry.metadata.ruleId}' rejected the batch")
           )
         )
-    catch
-      case NonFatal(error) =>
+      case Left(error) =>
         Some(
           OperationError.Conflict(
             field = None,

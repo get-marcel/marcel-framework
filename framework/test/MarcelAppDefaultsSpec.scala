@@ -1,6 +1,8 @@
 package marcel.test
 
+import io.circe.{Encoder, Json}
 import marcel.boot.*
+import marcel.core.AppCodeFailure
 import marcel.entity.*
 import marcel.policy.*
 import marcel.read.*
@@ -80,6 +82,10 @@ class MarcelAppDefaultsSpec extends FunSuite:
       Some(PermissionScopes(Set(PermissionScope.MarcelAdmin)))
     )
 
+  test("endless recursion in an AuthContext encoder is an app code failure"):
+    val _ = intercept[AppCodeFailure](RecursiveContextApp.opts.authContextEncoder(()))
+    assertEquals(BaselineApp.opts.authContextEncoder(()), Json.obj())
+
 object MarcelAppDefaultsSpec:
   val stripeSecret: Secret = Secret("STRIPE_API_KEY", "Stripe API key")
   val storageRoot: Path = Paths.get("target", "marcel-app-defaults", "files")
@@ -109,7 +115,7 @@ object DefaultsReadPolicy extends ReadPolicy[DefaultsSchema]:
 /** The smallest app a generated skeleton can be: everything below is REQUIRED by the trait, so
   * whatever the subclasses below do not override is exactly the framework's default surface.
   */
-abstract class DefaultsApp(using DeclaredAccess)
+abstract class DefaultsApp(using DeclaredAccess)(using Encoder[Unit])
     extends MarcelApp[DefaultsSchema, Unit, Unit, Unit, EmptyTuple]:
   val name: String = "defaults"
   val dbPath: Path = Paths.get("target", "marcel-app-defaults", "app.db")
@@ -131,6 +137,11 @@ object CustomizedApp extends DefaultsApp(using DeclaredAccess.inviteOnly):
   override def declaredSecrets: List[Secret] = List(MarcelAppDefaultsSpec.stripeSecret)
   override def fileStorageRoot: Option[Path] = Some(MarcelAppDefaultsSpec.storageRoot)
   override def presenceTimeout: FiniteDuration = 2.minutes
+
+object RecursiveContextApp
+    extends DefaultsApp(using DeclaredAccess.inviteOnly)(using
+      Encoder.instance(_ => Json.fromInt(EndlessRecursion.depth(0)))
+    )
 
 object ImpatientApp extends DefaultsApp(using DeclaredAccess.inviteOnly):
   override def presenceTimeout: FiniteDuration = 5.seconds

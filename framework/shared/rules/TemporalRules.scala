@@ -105,9 +105,11 @@ final class TemporalRule[E] private[marcel] (
     * already too late when they book, do not send it" means.
     */
   def desiredRunAt(ref: Ref, inst: EntityInstance): Option[Instant] =
-    decode(ref, inst).flatMap(row =>
-      if condition(row) then runAtOf(row).filter(isArmable(inst, _))
-      else None
+    AppCodeFailure.contained(
+      decode(ref, inst).flatMap(row =>
+        if condition(row) then runAtOf(row).filter(isArmable(inst, _))
+        else None
+      )
     )
 
   private def runAtOf(row: E): Option[Instant] = instantOf(row).map(EpochMillis.storable)

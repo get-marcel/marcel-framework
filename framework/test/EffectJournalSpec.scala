@@ -69,6 +69,16 @@ class EffectJournalSpec extends FunSuite:
     assertEquals(entry.outcomeLabel, "threw")
     assert(entry.outcome.left.exists(_ eq thrown))
 
+  test("a call that recurses endlessly is recorded"):
+    val journal = freshJournal()
+    val evaluation = journal.startEvaluation()
+    val thrown = intercept[AppCodeFailure](
+      evaluation.call(portCall("vendor", "lookup_!", "Int")())(EndlessRecursion.depth(0))(
+        Json.fromInt
+      )
+    )
+    assertEquals(callsOf(journal, evaluation).map(_.outcome), List(Left(thrown)))
+
   test("a result whose encoder throws is recorded as an encoding failure"):
     val journal = freshJournal()
     val evaluation = journal.startEvaluation()

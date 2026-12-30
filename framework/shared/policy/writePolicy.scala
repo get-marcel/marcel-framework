@@ -2,6 +2,7 @@ package marcel.policy
 
 import marcel.async.AsyncWriteScope
 import marcel.core.{
+  AppCodeFailure,
   EntityDef,
   EntityInstance,
   EntityName,
@@ -138,7 +139,7 @@ final case class WriteRuleEntry[-S, -AuthContext, A](
       row: EntityInstance,
       ctx: AccessCtx[S, AuthContext]
   ): List[OperationError] =
-    entity.decoder.decodeJson(Json.fromFields(row)) match
+    AppCodeFailure.contained(entity.decoder.decodeJson(Json.fromFields(row))) match
       case Left(err) =>
         List(
           OperationError.Form(

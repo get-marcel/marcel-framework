@@ -3,7 +3,7 @@ package marcel.test
 import java.time.Instant
 
 import cats.effect.IO
-import cats.syntax.parallel.*
+import cats.syntax.all.*
 import io.circe.Json
 import io.circe.syntax.*
 import marcel.boot.*
@@ -145,6 +145,24 @@ class WebhookRoutesSpec extends CatsEffectSuite:
   private def memberDraft(name: String): EventDraft =
     EventDraft.EntityCreated(EntityName("member"), Map("name" -> Json.fromString(name)))
 
+  private final class RecursiveWebhook(hook: String)
+      extends WebhookHandler[Any, Any](s"recursive-$hook"):
+    private def recursing[A](at: String)(answer: => A): A =
+      if at == hook then
+        val _ = EndlessRecursion.depth(0)
+      answer
+    def verify: WebhookVerifier = recursing("verify")(WebhookVerifier.none)
+    override def challenge: WebhookChallenge = recursing("challenge")(WebhookChallenge.none)
+    override def dedupeKey(req: WebhookRequest): Option[String] = recursing("dedupe")(None)
+    override def accepted: WebhookResult = recursing("accepted")(WebhookResult.ok)
+    override def rejected(errors: List[OperationError]): WebhookResult =
+      recursing("rejected")(WebhookResult.permanent(errors))
+    def handle(req: WebhookRequest, ports: Any)(using db: TypedDb[Any]) =
+      if hook == "rejected" then Left(OperationError.Form("NO", TestMessages.text("no")))
+      else Right(List(memberDraft(hook)))
+
+  private val recursiveHooks = List("verify", "challenge", "dedupe", "accepted", "rejected")
+
   private object OutOfScopeWebhook extends WebhookHandler[Any, Any]("out-of-scope"):
     def verify: WebhookVerifier = WebhookVerifier.none
     def handle(req: WebhookRequest, ports: Any)(using db: TypedDb[Any]) =
@@ -196,9 +214,12 @@ class WebhookRoutesSpec extends CatsEffectSuite:
   private val appDefs: Map[EntityName, EntityDef[?]] =
     (Runtime.systemEntities ++ List(memberDef)).map(e => e.name -> e).toMap
 
-  private def stand(): IO[(Runtime[IO, Unit, Unit, Unit], HttpApp[IO])] =
+  private def stand(
+      webhooks: List[WebhookHandler[?, Unit]] = Nil
+  ): IO[(Runtime[IO, Unit, Unit, Unit], HttpApp[IO])] =
     for
-      opts <- opts0
+      base <- opts0
+      opts = base.copy(webhooks = base.webhooks ++ webhooks)
       webDir <- IO(JFiles.createTempDirectory("webhook-spec-web-"))
       _ <- IO.blocking(JFiles.writeString(webDir.resolve("index.html"), "<!doctype html>"))
       ws <- WebSocketBuilder2[IO]
@@ -206,7 +227,8 @@ class WebhookRoutesSpec extends CatsEffectSuite:
       app = MarcelServer
         .routes(
           runtime,
-          MarcelServer.schemaDoc(opts),
+          // Boot reads each challenge for the schema, before any request.
+          MarcelServer.schemaDoc(base),
           ReadPolicy.unsafeUnfiltered,
           io.circe.Encoder.encodeUnit,
           appDefs,
@@ -284,6 +306,21 @@ class WebhookRoutesSpec extends CatsEffectSuite:
       assertEquals(resp.status, Status.Ok)
       assertEquals(json, Json.obj("ok" -> Json.True))
       assertEquals(members, 1)
+
+  test("endless recursion in a webhook's own hook fails that delivery, and the next one works"):
+    for
+      (rt, app) <- stand(recursiveHooks.map(RecursiveWebhook(_)))
+      failures <- recursiveHooks.traverse(hook => deliver(app, s"recursive-$hook", "{}").attempt)
+      handshake <- handshakeGet(app, "recursive-challenge", "").attempt
+      next <- deliver(app, "orders", """{"id":"evt_1","name":"Alice"}""")
+      members <- memberCount(rt)
+    yield
+      assertEquals(
+        (failures :+ handshake).map(_.left.map(_.toString)),
+        List.fill(6)(Left("java.lang.StackOverflowError"))
+      )
+      assertEquals(next.status, Status.Ok)
+      assertEquals(members, 2)
 
   test("webhook async scope bounds directly enqueued work"):
     for

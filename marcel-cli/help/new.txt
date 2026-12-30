@@ -1,0 +1,10 @@
+Create an app in a new folder.
+
+Usage: marcel new PATH
+
+PATH is a folder that does not exist yet, or an empty one.
+
+Example:
+  marcel new my-app
+  cd my-app
+  marcel dev
