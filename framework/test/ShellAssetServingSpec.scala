@@ -71,7 +71,7 @@ class ShellAssetServingSpec extends CatsEffectSuite:
             host"127.0.0.1",
             serverPort,
             indexRequirement = IndexRequirement.PublishedOrSource,
-            promotion = Promotion.BySupervisor,
+            promotion = Promotion.OnRequest,
             viewsJar = None
           )
           .use { _ =>

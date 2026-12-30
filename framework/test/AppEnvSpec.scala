@@ -121,8 +121,8 @@ class AppEnvSpec extends FunSuite:
       AppEnv
         .parse(serveEnv ++ Map("MARCEL_PROMOTION" -> value, "MARCEL_AUTH_SECRET" -> "c2VjcmV0"))
         .map(_.promotion)
-    assertEquals(AppEnv.parse(serveEnv).map(_.promotion), Right(Promotion.BySupervisor))
-    assertEquals(promotion("by-supervisor"), Right(Promotion.BySupervisor))
+    assertEquals(AppEnv.parse(serveEnv).map(_.promotion), Right(Promotion.OnRequest))
+    assertEquals(promotion("by-supervisor"), Right(Promotion.OnRequest))
     assertEquals(promotion(" at-boot "), Right(Promotion.AtBoot))
     assertEquals(
       promotion("yes"),

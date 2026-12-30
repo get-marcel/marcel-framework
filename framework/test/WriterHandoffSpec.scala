@@ -11,8 +11,9 @@ import marcel.contracts.HandoffStatus
 import marcel.boot.*
 import marcel.codec.*
 import marcel.core.*
-import marcel.effects.{Clock, CommandPortRegistry}
+import marcel.effects.{Clock, CommandPortRegistry, Random, ReadEffect}
 import marcel.entity.*
+import marcel.evolution.*
 import marcel.handlers.*
 import marcel.jobs.*
 import marcel.policy.*
@@ -30,7 +31,7 @@ import org.typelevel.ci.CIString
 import java.net.http.{HttpClient, HttpRequest, HttpResponse, WebSocket}
 import java.net.{ServerSocket, URI}
 import java.nio.file.{Files as JFiles, Path}
-import java.time.Instant
+import java.time.{Instant, LocalDate}
 import java.util.concurrent.atomic.AtomicReference
 import java.util.concurrent.{CompletableFuture, CompletionStage, CountDownLatch, TimeUnit}
 import scala.concurrent.duration.*
@@ -66,6 +67,17 @@ class WriterHandoffSpec extends CatsEffectSuite:
         )
       )
 
+  private object AddMemberMigration extends Migration[Any]:
+    override val slug: String = "add_migrated_member"
+    def date: LocalDate = LocalDate.of(2026, 11, 18)
+    override def run(using
+        db: TypedDb[Any],
+        clock: Clock,
+        random: Random,
+        cap: ReadEffect
+    ): List[EventDraft] =
+      List(EventDraft.EntityCreated(memberDef.name, Map("name" -> Json.fromString("migrated"))))
+
   // The servers must know their ports before they start.
   private val freePort: IO[Port] = IO.blocking {
     val socket = ServerSocket(0)
@@ -79,10 +91,17 @@ class WriterHandoffSpec extends CatsEffectSuite:
   private def serve(
       machine: Option[MachineAddress],
       port: Port,
-      s3log: S3EventLog
+      s3log: S3EventLog,
+      hasHomePage: Boolean = true,
+      migrations: List[Migration[?]] = Nil
   ): Resource[IO, Unit] =
     for
       dir <- Resource.eval(IO.blocking(JFiles.createTempDirectory("writer-handoff-spec-")))
+      _ <- Resource.eval(
+        IO.whenA(hasHomePage)(
+          IO.blocking(JFiles.writeString(dir.resolve("index.html"), "<html></html>")).void
+        )
+      )
       _ <- MarcelServer.run(
         RuntimeOptions[Unit, Unit, Unit](
           appPublicUrl = AppPublicUrl.forScenarios,
@@ -93,6 +112,7 @@ class WriterHandoffSpec extends CatsEffectSuite:
           entities = List(memberDef),
           ports = (),
           handlers = List(AddMemberHandler),
+          migrations = migrations,
           appId = Some(uuid),
           s3EventLog = Some(s3log),
           machine = machine,
@@ -223,6 +243,65 @@ class WriterHandoffSpec extends CatsEffectSuite:
       assert(names.size > 1, names)
       assertEquals(logged.take(names.size).toVector, names)
       assertEquals(logged.distinct, logged)
+
+  test("a release whose home page fails gives the app back before it writes its migration"):
+    for
+      (s3log, _) <- InMemoryS3Ops.fresh
+      oldPort <- freePort
+      nextPort <- freePort
+      old = machineAt("old", oldPort)
+      next = machineAt("next", nextPort)
+      (failure, statuses) <- serve(Some(old), oldPort, s3log).surround(
+        Resource.fromAutoCloseable(IO(HttpClient.newHttpClient())).use { client =>
+          def write(name: String): IO[Int] = throughProxy(
+            client,
+            old,
+            List(old, next),
+            "/__marcel/commands/add_member",
+            Some(addMember(name))
+          )
+          for
+            before <- write("before")
+            starting <- serve(
+              Some(next),
+              nextPort,
+              s3log,
+              hasHomePage = false,
+              migrations = List(AddMemberMigration)
+            ).use_.attempt.start
+            _ <- (IO.sleep(20.millis) *> s3log.lastLease(uuid))
+              .iterateUntil(_.flatMap(_.machine).contains(next))
+            during <- write("during")
+            failure <- starting.joinWithNever
+            after <- write("after")
+          yield (failure, List(before, during, after))
+        }
+      )
+      members <- membersIn(s3log)
+    yield
+      assertEquals(
+        failure.left.toOption.map(_.getMessage),
+        Some("/ answered 404, so the previous machine keeps the app")
+      )
+      assertEquals(statuses, List(200, 200, 200))
+      assertEquals(members, List("before", "during", "after"))
+
+  test("a release whose home page fails serves when no previous machine can"):
+    for
+      (s3log, _) <- InMemoryS3Ops.fresh
+      port <- freePort
+      status <- serve(Some(machineAt("only", port)), port, s3log, hasHomePage = false).surround(
+        Resource
+          .fromAutoCloseable(IO(HttpClient.newHttpClient()))
+          .use(
+            send(
+              _,
+              s"http://127.0.0.1:$port/__marcel/commands/add_member",
+              Some(addMember("m"))
+            )
+          )
+      )
+    yield assertEquals(status.statusCode, 200)
 
   test("a caller without a token learns whether the machine can hand the app over"):
     def statusWith(handoff: Boolean): IO[Int] =
@@ -761,7 +840,7 @@ class WriterHandoffSpec extends CatsEffectSuite:
           _ <- old.ask
           _ <- old.runtime.isQuiesced.iterateUntil(identity)
           waiting <- old.add("waited").start
-          waited <- nextRuntime(s3, Promotion.BySupervisor).use((_, die) =>
+          waited <- nextRuntime(s3, Promotion.OnRequest).use((_, die) =>
             die *> waiting.joinWithNever
           )
           after <- old.add("after")
@@ -829,7 +908,7 @@ class WriterHandoffSpec extends CatsEffectSuite:
             _ <- old.ask
             _ <- old.runtime.isQuiesced.iterateUntil(identity)
             waiting <- old.add("waited").start
-            _ <- nextRuntime(s3, Promotion.BySupervisor).use((_, die) => die)
+            _ <- nextRuntime(s3, Promotion.OnRequest).use((_, die) => die)
             startingAgain <- nextRuntime(s3).use((next, _) => next.append(member("next"))).start
             waited <- waiting.joinWithNever
             _ <- old.add("after")
@@ -932,7 +1011,7 @@ class WriterHandoffSpec extends CatsEffectSuite:
             .map(_.left.exists(_.getMessage == "machine needs an s3EventLog and Promotion.AtBoot"))
         )
       InMemoryS3Ops.fresh.flatMap((s3log, _) =>
-        (start(None, Promotion.AtBoot), start(Some(s3log), Promotion.BySupervisor))
+        (start(None, Promotion.AtBoot), start(Some(s3log), Promotion.OnRequest))
           .mapN(List(_, _))
           .assertEquals(List(true, true))
       )

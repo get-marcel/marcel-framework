@@ -858,7 +858,7 @@ class EntityTableRepoSpec extends CatsEffectSuite:
       path <- freshPath
       _ <- Runtime.create(optionsOf(path, "a")).use(_.append(newRoom(Some("before"))))
       _ <- markTables(path)
-      _ <- Runtime.create(optionsOf(path, "a"), Promotion.BySupervisor).use { candidate =>
+      _ <- Runtime.create(optionsOf(path, "a"), Promotion.OnRequest).use { candidate =>
         candidate.promote.map(result => assertEquals(result, Right(()))) *>
           candidate.append(newRoom(Some("after")))
       }

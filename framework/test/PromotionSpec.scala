@@ -114,7 +114,7 @@ class PromotionSpec extends CatsEffectSuite:
       .flatMap(path =>
         Runtime.create(
           opts(path, Some(s3log), List(AddMemberMigration), leaseConfig),
-          Promotion.BySupervisor
+          Promotion.OnRequest
         )
       )
 
@@ -398,7 +398,7 @@ class PromotionSpec extends CatsEffectSuite:
       directory <- IO(JFiles.createTempDirectory("promotion-spec-snapshot-"))
       snapshot <- IO(JFiles.writeString(directory.resolve("snapshot.json"), "{}"))
       isLeft <- Runtime
-        .create(opts(directory.resolve("app.db"), None), Promotion.BySupervisor)
+        .create(opts(directory.resolve("app.db"), None), Promotion.OnRequest)
         .use(_ => IO(JFiles.exists(snapshot)))
     yield assertEquals(isLeft, false)
 
@@ -549,7 +549,7 @@ class PromotionSpec extends CatsEffectSuite:
       path <- freshPath
       _ <- Runtime.create(opts(path, None)).use(_.append(member("A")).void)
       _ <- Runtime
-        .create(opts(path, None, List(AddMemberMigration)), Promotion.BySupervisor)
+        .create(opts(path, None, List(AddMemberMigration)), Promotion.OnRequest)
         .use { rt =>
           for
             beforePromote <- EventStore.readAll(path)
@@ -574,7 +574,7 @@ class PromotionSpec extends CatsEffectSuite:
       _ <- Runtime.create(opts(path, None)).use(_.append(member("A")).void)
       before <- EventStore.readAll(path)
       _ <- Runtime
-        .create(opts(path, None, List(AddMemberMigration)), Promotion.BySupervisor)
+        .create(opts(path, None, List(AddMemberMigration)), Promotion.OnRequest)
         .use(_ => IO.unit)
       after <- EventStore.readAll(path)
     yield assertEquals(after, before)
@@ -698,7 +698,7 @@ class PromotionSpec extends CatsEffectSuite:
           host"127.0.0.1",
           port"0",
           indexRequirement = IndexRequirement.PublishedOrSource,
-          promotion = Promotion.BySupervisor,
+          promotion = Promotion.OnRequest,
           viewsJar = None
         )
         .use(server =>

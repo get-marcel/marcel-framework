@@ -134,6 +134,15 @@ if that one had written, after about 40 seconds, the restart and a boot. As with
 return to an older release, that boot fails if the log holds a migration that the
 release does not know.
 
+**A release whose home page fails gives the app back before it writes.** The next
+machine can render `/` only once it has the lease, since its boot applies migrations
+to the state. So it renders `/` itself, before it listens and before the first write
+to the log. If the answer is an error, or takes over 10 seconds, and the previous
+machine still answers, the boot fails and gives the lease up. The log has not moved,
+so the previous machine takes the app back and runs the writes that wait. Without
+that check, writes failed until the deploy gave up on the health check. If no
+previous machine answers, the app starts anyway: a broken page is better than no app.
+
 The machine that had the app just before does not ask for it back, or two machines
 would exchange it forever. The lease remembers one machine only, so with three, the
 oldest can ask again.

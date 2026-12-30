@@ -2,13 +2,15 @@ package marcel.runtime
 
 import marcel.contracts.*
 
-/** Who makes a runtime the app's writer: the one process whose writes reach the canonical log. */
+/** When a runtime becomes the app's writer, the one process that writes the canonical log. */
 enum Promotion:
   /** Boot promotes the runtime: it runs in its caller's process, or serves with no supervisor. */
   case AtBoot
 
-  /** The runtime awaits promotion until its supervisor calls [[Runtime.promote]]. */
-  case BySupervisor
+  /** The runtime refuses writes until something calls [[Runtime.promote]]: a supervisor, or the
+    * server once the app answers.
+    */
+  case OnRequest
 
 /** The runtime still refuses writes after each failure. */
 enum PromotionFailure:

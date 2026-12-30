@@ -152,12 +152,13 @@ fly secrets set --stage --app my-app MARCEL_AUTH_SECRET="$(openssl rand -base64 
 marcel deploy
 ```
 
-**A release that fails.** If the new machine cannot start, the running one goes on, and
-the deploy fails after 15 minutes, or after your own `wait_timeout`. If it starts, but `/`
-answers with an error, it already has the app: reads go on, but writes fail until the
-deploy gives up and the old machine takes the app back. If the new release wrote
-something, the old machine first starts again. It cannot if the new release applied a
-migration that the old one does not know: then deploy a corrected release.
+**A release that fails.** If the new machine cannot start, or its `/` answers with an error,
+the running one goes on, and the deploy fails after 15 minutes, or after your own
+`wait_timeout`. The new machine checks `/` itself before it writes anything, and writes wait
+for some seconds meanwhile. `fly logs` says why it gave up. If the release fails later, after
+it wrote something, the old machine first starts again when it takes the app back. It cannot
+if the new release applied a migration that the old one does not know: then deploy a
+corrected release.
 
 **A volume for a large database.** Without one, every new machine downloads the database
 from the bucket. With one, each deploy copies the volume of the running machine, and the new
