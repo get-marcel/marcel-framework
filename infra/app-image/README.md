@@ -194,7 +194,9 @@ The first deploy that uses this framework over an older one needs the default `r
 strategy. From then on, `fly deploy --ha=false --strategy bluegreen --wait-timeout 10m`
 releases without refusing requests. It needs a Machine without a volume, since
 [Fly does not offer it for one that has a volume](https://docs.fly.io/reference/configuration),
-and a health check in `fly.toml`.
+and a health check in `fly.toml`. For an app with a volume, `marcel deploy` does the same:
+it gives a new Machine a copy of the volume, and removes the old Machine once the new one
+answers.
 
 To change `MARCEL_AUTH_SECRET` later, stage it, and then run `marcel deploy`, or
 `fly deploy --ha=false --strategy rolling` by hand:

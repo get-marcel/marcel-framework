@@ -56,7 +56,7 @@ config_value() { sed -n "s/^[[:space:]]*$1[[:space:]]*=[[:space:]]*[\"']\([^\"']
 [[ "$ADMIN" =~ ^([A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+)?$ ]] || die "--admin needs an email address"
 WAKE_EVERY=""
 # Pinned, because every Machine of an app receives the app's secrets.
-WAKER_IMAGE="curlimages/curl:8.24.0@sha256:7e4453d5b75226300a567e6b7b865d8c0da503d1550bbf5cd57849d69c8d9d4c"
+CURL_IMAGE="curlimages/curl:8.24.0@sha256:7e4453d5b75226300a567e6b7b865d8c0da503d1550bbf5cd57849d69c8d9d4c"
 
 if [ -f "$CONFIG" ]; then
   APP="$(config_value app)"
@@ -104,12 +104,10 @@ is_always_on() {
 # Matches the parsed fly.toml, since TOML can say one thing in several ways.
 fly_config_has() { grep -qE "$1" <<<"$FLY_CONFIG"; }
 
-# Prints nothing when the deploy can be blue-green.
+# Prints nothing when the running app can go on meanwhile.
 why_app_stops() {
   local answer
-  if fly_config_has '"mounts":\[\{'; then
-    echo "it has a volume"
-  elif ! fly_config_has '"((http|tcp)_)?checks":(\[\{|\{")'; then
+  if ! fly_config_has '"((http|tcp)_)?checks":(\[\{|\{")'; then
     echo "$CONFIG has no health check, which Fly needs to start the new machine first; add [[http_service.checks]]"
   elif fly_config_has '"MARCEL_HOST":"([0-9.]+|localhost|(0*:)+0*1)"'; then
     echo "MARCEL_HOST in $CONFIG keeps the new machine from reaching the running one; remove that line"
@@ -148,7 +146,7 @@ update_waker() {
     # The old waker keeps its name until it is destroyed below.
     name="cron-waker-$(random_suffix)"
     # The fly.dev address skips any CDN, which could answer for the app.
-    fly machine run "$WAKER_IMAGE" --app "$APP" --region "$REGION" --name "$name" \
+    fly machine run "$CURL_IMAGE" --app "$APP" --region "$REGION" --name "$name" \
       --schedule "$schedule" --restart no --vm-size shared-cpu-1x --vm-memory 256 --detach -- \
       sh -c "$(cat "$ROOT/infra/app-sdk/cron-waker.sh")" cron-waker \
       "https://$APP.fly.dev/__marcel/next-job" || return 1
@@ -160,6 +158,82 @@ update_waker() {
 tigris() {
   env -u AWS_PROFILE -u AWS_SESSION_TOKEN -u AWS_ENDPOINT_URL_S3 \
     npm_config_ignore_scripts=true npx --yes @tigrisdata/cli@3.21.1 "$@"
+}
+
+# Prints a line per volume: its id, its name and the Machine that has it.
+list_volumes() {
+  local volumes
+  volumes="$(fly volumes list --app "$APP" --json | tr -d '[:space:]')" || return 1
+  { grep -oE '\{[^{}]*\}' <<<"$volumes" || true; } \
+    | sed -nE 's/.*"id":"([^"]+)".*"name":"([^"]+)".*"attached_machine_id":("([^"]*)"|null).*/\1 \2 \4/p'
+}
+
+# The first value of `$2` in the first table `$1` of the parsed fly.toml.
+table_value() {
+  grep -oE "\"$1\":\[\{[^}]*" <<<"$FLY_CONFIG" | sed -nE "s/.*\"$2\":\"?([^\",]*).*/\1/p"
+}
+created_volume() { tr -d '[:space:]' | grep -oE '"id":"vol_[^"]+"' | cut -d'"' -f4; }
+
+# Fly has no blue-green for an app with a volume, so this does the same: a new
+# Machine with a copy of the volume prepares the release, then takes the app.
+create_next_machine() {
+  local volumes source path size vm_size vm_memory left_volume
+  volumes="$(list_volumes)" || die "could not list the volumes of $APP"
+  source="$(table_value mounts source)"
+  path="$(table_value mounts destination)"
+  # The last deploy can leave the volume that its copy still read.
+  left_volume="$(fly machine list --app "$APP" --json | tr -d '[:space:]' \
+    | sed -nE 's/.*"marcel_previous_volume":"(vol_[^"]+)".*/\1/p')" || die "could not list the machines of $APP"
+  if [ -n "$left_volume" ] && grep -qx "$left_volume $source " <<<"$volumes"; then
+    delete_volume "$left_volume" || step "could not delete the volume $left_volume of an earlier deploy"
+  fi
+  OLD_VOLUME="$(awk -v machine="$OLD_MACHINE" '$3 == machine { print $1 }' <<<"$volumes")"
+  if [ -n "$OLD_VOLUME" ]; then
+    step "copying the volume $OLD_VOLUME"
+    NEW_VOLUME="$(fly volumes fork "$OLD_VOLUME" --app "$APP" --require-unique-zone=false --json \
+      | created_volume)" || die "could not copy the volume of $APP"
+  else
+    size="$(table_value mounts initial_size)"
+    [[ "${size:=1}" =~ ^([0-9]+)([gG][bB])?$ ]] || die "write initial_size in $CONFIG in gigabytes, such as \"3gb\""
+    step "creating the volume $source"
+    NEW_VOLUME="$(fly volumes create "$source" --app "$APP" --region "$REGION" \
+      --size "${BASH_REMATCH[1]}" --yes --json | created_volume)" || die "could not create a volume for $APP"
+  fi
+  step "creating the next machine"
+  # Fly deploys only to a Machine that runs, so this one waits for the release.
+  vm_size="$(table_value vm size)"
+  vm_memory="$(table_value vm memory)"
+  fly machine run "$CURL_IMAGE" --app "$APP" --region "$REGION" --volume "$NEW_VOLUME:$path" \
+    --metadata fly_process_group=app --metadata fly_platform_version=v2 \
+    --metadata "marcel_previous_volume=${OLD_VOLUME:-none}" --restart no \
+    ${vm_size:+--vm-size "$vm_size"} ${vm_memory:+--vm-memory "$vm_memory"} -- sleep 1800 \
+    || die "could not create a machine for $APP"
+  NEW_MACHINE="$(list_volumes | awk -v volume="$NEW_VOLUME" '$1 == volume { print $3 }')"
+  [ -n "$NEW_MACHINE" ] || die "could not find the new machine of $APP"
+}
+
+# A copy can still read the old volume, and Fly refuses to delete it until then.
+delete_volume() {
+  local attempt
+  for attempt in 1 2 3 4 5 6; do
+    ! fly volumes destroy "$1" --app "$APP" --yes >/dev/null 2>&1 || return 0
+    sleep 5
+  done
+  return 1
+}
+
+# Until the new Machine has the app, a deploy that stops leaves nothing behind.
+clean_up() {
+  if [ -n "$STAGED_TOKEN" ]; then
+    fly secrets unset MARCEL_BOOTSTRAP_TOKEN --app "$APP" --stage >/dev/null \
+      || echo "marcel deploy: remove it yourself: fly secrets unset MARCEL_BOOTSTRAP_TOKEN --app $APP" >&2
+  fi
+  [ -n "$NEW_VOLUME" ] || return 0
+  step "deleting the new machine and its volume"
+  [ -z "$NEW_MACHINE" ] || fly machine destroy "$NEW_MACHINE" --app "$APP" --force >/dev/null \
+    || echo "marcel deploy: destroy it yourself: fly machine destroy $NEW_MACHINE --app $APP --force" >&2
+  delete_volume "$NEW_VOLUME" \
+    || echo "marcel deploy: destroy it yourself: fly volumes destroy $NEW_VOLUME --app $APP" >&2
 }
 
 START_OVER="To start over, which deletes the app and its bucket:
@@ -224,17 +298,23 @@ If Fly asks you to agree to Tigris's terms, read them, then run the same deploy 
     | fly secrets import --app "$APP" --stage
 fi
 
+NEW_MACHINE=""
+NEW_VOLUME=""
+OLD_MACHINE=""
+OLD_VOLUME=""
+STAGED_TOKEN=""
+trap clean_up EXIT
 if [ -n "$ADMIN" ]; then
   BOOTSTRAP_TOKEN="$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')"
   echo "MARCEL_BOOTSTRAP_TOKEN=$BOOTSTRAP_TOKEN" | fly secrets import --app "$APP" --stage
-  trap 'fly secrets unset MARCEL_BOOTSTRAP_TOKEN --app "$APP" --stage >/dev/null \
-    || echo "marcel deploy: remove it yourself: fly secrets unset MARCEL_BOOTSTRAP_TOKEN --app $APP" >&2' EXIT
+  STAGED_TOKEN=1
 fi
 
 BLUE_GREEN=""
 WAIT_TIMEOUT=""
 MACHINES="$(list_machines)" || die "could not list the machines of $APP"
-if grep -v ' cron-waker-' <<<"$MACHINES" | grep -q .; then
+APP_MACHINES="$(sed -nE '/ cron-waker-/!s/ .*//p' <<<"$MACHINES")"
+if [ -n "$APP_MACHINES" ]; then
   FLY_CONFIG="$(fly config show --local --config "$CONFIG" | tr -d '[:space:]')" \
     || die "fly could not read $CONFIG"
   if ! fly_config_has '"deploy":\{[^{}]*"strategy":"'; then
@@ -242,8 +322,16 @@ if grep -v ' cron-waker-' <<<"$MACHINES" | grep -q .; then
     if [ -n "$WHY_APP_STOPS" ]; then
       step "this deploy stops the app while its machine is replaced: $WHY_APP_STOPS"
     else
-      BLUE_GREEN=1
       step "the running app answers until the new one is ready"
+      if fly_config_has '"mounts":\[\{'; then
+        [ "$(wc -l <<<"$APP_MACHINES")" -eq 1 ] || die "$APP has several machines, maybe from an interrupted deploy.
+Find them: fly machine list --app $APP
+Destroy the newer one, or the older one if the newer one passes its checks, and its volume. Then deploy again."
+        OLD_MACHINE="$APP_MACHINES"
+        create_next_machine
+      else
+        BLUE_GREEN=1
+      fi
       # A new Machine can need minutes to prepare a large database.
       fly_config_has '"wait_timeout":"' || WAIT_TIMEOUT=10m
       # Only a health check has these keys, and an interval can be missing.
@@ -256,15 +344,33 @@ fi
 
 step "sending the app to Fly"
 if ! fly deploy "$WORKSPACE/dist" --app "$APP" --config "$CONFIG" --ha=false \
-  ${BLUE_GREEN:+--strategy bluegreen} ${WAIT_TIMEOUT:+--wait-timeout "$WAIT_TIMEOUT"} \
-  ${LOCAL_ONLY:+--local-only}; then
+  ${BLUE_GREEN:+--strategy bluegreen} \
+  ${NEW_MACHINE:+--strategy rolling --only-machines "$NEW_MACHINE" --dns-checks=false} \
+  ${WAIT_TIMEOUT:+--wait-timeout "$WAIT_TIMEOUT"} ${LOCAL_ONLY:+--local-only}; then
   FAILURE_HINTS="; if Fly's builder is the cause, use your own Docker: marcel deploy --local-only${ADMIN:+ --admin $ADMIN}"
   [ -z "$LOCAL_ONLY" ] || FAILURE_HINTS=""
-  [ -z "$BLUE_GREEN" ] || FAILURE_HINTS="$FAILURE_HINTS
+  [ -z "$BLUE_GREEN$NEW_MACHINE" ] || FAILURE_HINTS="$FAILURE_HINTS
 If the new machine was not healthy, the previous one keeps the app or takes it back. See: fly logs --app $APP
 If Fly found several images, an interrupted deploy left a machine. Find it: fly machine list --app $APP
 If neither helps, set strategy = \"rolling\" under [deploy] in $CONFIG for one deploy, which stops the app"
   die "fly deploy failed$FAILURE_HINTS"
+fi
+
+if [ -n "$NEW_MACHINE" ]; then
+  NEW_MACHINE=""
+  NEW_VOLUME=""
+  step "removing the previous machine"
+  # Fly's proxy needs a moment to learn each change, as in its own blue-green.
+  sleep 10
+  fly machine cordon "$OLD_MACHINE" --app "$APP" || true
+  sleep 10
+  { fly machine stop "$OLD_MACHINE" --app "$APP" --wait-timeout 60s \
+    && fly machine destroy "$OLD_MACHINE" --app "$APP" --force; } \
+    || die "the new release runs, but the previous machine is left. Destroy it: fly machine destroy $OLD_MACHINE --app $APP --force"
+  if [ -n "$OLD_VOLUME" ]; then
+    delete_volume "$OLD_VOLUME" \
+      || step "Fly still copies from the previous volume, $OLD_VOLUME; the next deploy deletes it"
+  fi
 fi
 
 step "waiting for $URL"

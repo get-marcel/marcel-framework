@@ -130,8 +130,8 @@ In these cases a deploy stops the app while its machine is replaced, and says wh
 - The running release has an older framework, which cannot hand the app over.
 - The running app does not answer.
 - `MARCEL_AUTH_SECRET` changed, or your `fly` cannot tell.
-- `fly.toml` has a volume, no health check, or a `MARCEL_HOST` that other machines cannot
-  reach, such as `0.0.0.0`.
+- `fly.toml` has no health check, or a `MARCEL_HOST` that other machines cannot reach, such
+  as `0.0.0.0`.
 
 With a `strategy` of your own under `[deploy]` in `fly.toml`, Fly follows that one.
 
@@ -150,6 +150,24 @@ answers with an error, it already has the app: reads go on, but writes fail unti
 deploy gives up and the old machine takes the app back. If the new release wrote
 something, the old machine first starts again. It cannot if the new release applied a
 migration that the old one does not know: then deploy a corrected release.
+
+**A volume for a large database.** Without one, every new machine downloads the database
+from the bucket. With one, each deploy copies the volume of the running machine, and the new
+machine reads only what was written since. Add this to `fly.toml` and deploy:
+
+```toml
+[[mounts]]
+  source = "data"
+  destination = "/data"
+  initial_size = "3gb"
+```
+
+Leave room for three times the database. The bucket stays the source of truth. A deploy
+creates a machine and a volume and removes the previous ones once the new release answers.
+If it fails, it removes the new ones. On December 30, 2026, with a million events and a 1 GB
+database, a deploy took 99 seconds and the slowest write waited 10. Fly refuses to delete a volume while its copy still
+reads it: then the next deploy does, and you pay for both until then. Do not deploy with
+`fly deploy`: it stops the app to update the machine in place.
 
 **The machine sleeps.** Fly suspends it when no connection is open, and the next visit
 wakes it. On December 28, 2026, a small app was suspended 6 to 8 minutes after the
