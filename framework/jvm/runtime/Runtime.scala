@@ -4043,7 +4043,7 @@ object Runtime:
           case Some(webhook) =>
             // Persist the delivery body as the command args: it is the external fact the log
             // records (audit + what replay explains), and args equality is what dedupe replay
-            // checks. Non-JSON bodies (form-encoded providers) are stored as a JSON string.
+            // checks. A body that `bodyJson` refuses is stored as a JSON string.
             val argsMap = Map(
               "body" -> request.bodyJson.toOption.getOrElse(Json.fromString(request.bodyString))
             )

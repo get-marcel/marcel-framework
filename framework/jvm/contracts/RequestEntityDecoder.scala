@@ -11,24 +11,21 @@ import org.http4s.{
 }
 import org.http4s.circe.jsonDecoder
 
-/** Decodes a request body that `RequestJson` accepts. */
+// Its failures must match those of http4s's circe decoder.
 private[marcel] object RequestEntityDecoder:
 
   given requestEntityDecoder[T: Decoder]: EntityDecoder[IO, T] =
-    jsonDecoder[IO].flatMapR(body =>
-      RequestJson
-        .withinLimit(body)
-        .fold(
-          tooDeep => DecodeResult.failureT(MalformedMessageBodyFailure(tooDeep.message)),
-          json =>
-            json
-              .as[T]
-              .fold(
-                failure =>
-                  DecodeResult.failureT(
-                    InvalidMessageBodyFailure(s"Could not decode JSON: $json", Some(failure))
-                  ),
-                DecodeResult.successT(_)
-              )
-        )
+    jsonDecoder[IO].flatMapR(json =>
+      if !RequestJson.isWithinLimit(json) then
+        DecodeResult.failureT(MalformedMessageBodyFailure("Invalid JSON"))
+      else
+        json
+          .as[T]
+          .fold(
+            failure =>
+              DecodeResult.failureT(
+                InvalidMessageBodyFailure(s"Could not decode JSON: $json", Some(failure))
+              ),
+            DecodeResult.successT(_)
+          )
     )

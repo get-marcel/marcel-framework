@@ -1680,6 +1680,30 @@ class ServerRoutesSpec extends CatsEffectSuite:
     yield ()
   }
 
+  test("GET /__marcel/ws/commits skips a frame nested beyond the level limit") {
+    val nested =
+      (1 to RequestJson.MaxLevels).foldLeft(Json.obj())((inner, _) => Json.obj("label" -> inner))
+    val nestedPing = Json.obj("ping" -> Json.True, "extra" -> nested).noSpaces
+    for
+      (opts, _) <- opts0
+      _ <- withLivePresenceApp(opts, schema) { (_, baseUri) =>
+        bidirectionalWsSession(wsUri(baseUri)) { session =>
+          for
+            _ <- session.next
+            _ <- session.send(nestedPing)
+            _ <- session.send(ClientWebSocketFrame.PresenceAnnounce("unknown").asJson.noSpaces)
+            answer <- session.next
+          yield
+            assertEquals(decode[ClientWebSocketFrame](nestedPing), Right(ClientWebSocketFrame.Ping))
+            assertEquals(
+              decode[ServerWebSocketFrame](answer),
+              Right(ServerWebSocketFrame.PresenceRejected)
+            )
+        }
+      }
+    yield ()
+  }
+
   test(
     "GET /__marcel/ws/commits applies presence announce, rebind, leave, reject, and close transitions"
   ) {

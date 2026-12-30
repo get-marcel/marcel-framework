@@ -472,6 +472,31 @@ class AuthRoutesSpec extends CatsEffectSuite:
       resp <- app.run(loginRequest("not-an-email", "hunter2hunter2"))
     yield assertEquals(resp.status, Status.BadRequest)
 
+  test("POST /__marcel/auth/login refuses a body nested beyond the level limit with 400"):
+    val nested =
+      (1 to RequestJson.MaxLevels).foldLeft(Json.obj())((inner, _) => Json.obj("extra" -> inner))
+    for
+      (app, _) <- stand(allowPublicRegistration = true)
+      resp <- app.run(
+        Request[IO](Method.POST, uri"/__marcel/auth/login").withEntity(
+          Json.obj(
+            "email" -> "user@x.com".asJson,
+            "password" -> "hunter2hunter2".asJson,
+            "extra" -> nested
+          )
+        )
+      )
+      json <- resp.as[Json]
+    yield
+      assertEquals(resp.status, Status.BadRequest)
+      assertEquals(
+        json,
+        Json.obj(
+          "error" -> "INVALID_REQUEST_BODY".asJson,
+          "message" -> "Malformed message body: Invalid JSON".asJson
+        )
+      )
+
   test("POST /__marcel/auth/register with duplicate email returns 422 UNIQUENESS_VIOLATION"):
     for
       (app, _) <- stand(allowPublicRegistration = true)

@@ -16,7 +16,6 @@ import marcel.appaccess.{
   PeopleOperation,
   RestorePersonRequest
 }
-import marcel.contracts.RequestEntityDecoder.given
 import marcel.i18n.Messages
 import org.http4s.{HttpRoutes, Request, Response}
 import org.http4s.circe.CirceEntityCodec.circeEntityEncoder

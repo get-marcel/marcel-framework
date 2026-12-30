@@ -33,9 +33,18 @@ class RequestJsonSpec extends CatsEffectSuite:
     tooDeep.foreach { text =>
       assert(RequestJson.parse(text).isLeft)
       assert(RequestJson.decode[Json](text).isLeft)
-      assert(JsonRequestBody.decode[Json](text).isLeft)
+      assertEquals(
+        JsonRequestBody.decode[Json](text),
+        Left("Malformed message body: Invalid JSON")
+      )
       assert(WebhookRequest.of(text.getBytes("UTF-8"), Nil, Map.empty).bodyJson.isLeft)
     }
+
+  test("parsed JSON is within the limit up to its last level and not beyond it"):
+    def isWithinLimit(text: String): Boolean =
+      io.circe.parser.parse(text).exists(RequestJson.isWithinLimit)
+    assertEquals(deepest.map(isWithinLimit), List(true, true))
+    assertEquals(tooDeep.map(isWithinLimit), List(false, false))
 
   test("a request body is read up to the level limit and refused beyond it"):
     for
@@ -44,12 +53,17 @@ class RequestJsonSpec extends CatsEffectSuite:
     yield
       assertEquals(read.map(_.toOption), deepest.map(io.circe.parser.parse(_).toOption))
       refused.foreach {
-        case Left(MalformedMessageBodyFailure(_, _)) => ()
+        case Left(failure: MalformedMessageBodyFailure) =>
+          assertEquals(failure.message, "Malformed message body: Invalid JSON")
         case other => fail(s"expected a malformed body, got $other")
       }
 
   test("a body its decoder cannot read is invalid, not malformed"):
     request("""{"name":1}""").attemptAs[Named].value.map {
-      case Left(InvalidMessageBodyFailure(_, Some(_))) => ()
+      case Left(failure: InvalidMessageBodyFailure) =>
+        assertEquals(
+          failure.message,
+          "Invalid message body: Could not decode JSON: {\n  \"name\" : 1\n}"
+        )
       case other => fail(s"expected an invalid body, got $other")
     }

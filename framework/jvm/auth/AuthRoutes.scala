@@ -22,7 +22,6 @@ import marcel.auth.RouteResponses.{
   rejected
 }
 import marcel.contracts.AppServedContract
-import marcel.contracts.RequestEntityDecoder.given
 import marcel.i18n.{CopyText, FrameworkCopy, I18nCatalogs, Locale, Locales, Message, Messages}
 import marcel.routes.Routes
 import marcel.transport.AuthMeResponse
