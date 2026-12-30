@@ -15,7 +15,7 @@ import marcel.forms.{FieldConstraint, FileContent, MarcelValidator, ValidationCo
 import marcel.jobs.{CarrierClose, TrackedJob}
 import marcel.macros.EventDraftMacro
 import marcel.policy.{AccessCtx, AccessRule, PermissionScope}
-import marcel.read.{CommittedLog, CommittedState, QueryDecodeFailure, SpecName, TypedDb}
+import marcel.read.{CommittedLog, CommittedState, SpecName, TypedDb, UnstorableRecord}
 import marcel.rules.{Transitions, WorkflowDef}
 import marcel.sync.PublicationSpan
 import marcel.values.{DateInterval, DateTimeInterval, IntervalEnd, MonthInterval, TimeOfDayInterval}
@@ -1000,9 +1000,9 @@ final case class FrameworkFieldNames(id: String, createdAt: String, updatedAt: S
   * from the uniqueness check (so multiple absent rows do not collide).
   *
   * `normalized = true` folds string values before comparison (trim + lowercase), so `"Bob@x.com "`
-  * and `"bob@x.com"` collide. Non-string values are compared raw either way. Normalization affects
-  * only the conflict check — the stored value keeps its original casing. Declared via
-  * `@uniqueKeysNormalized(...)`; the plain `@uniqueKeys(...)` compares raw values.
+  * and `"bob@x.com"` collide. Normalization affects only the conflict check — the stored value
+  * keeps its original casing. Declared via `@uniqueKeysNormalized(...)`. Both kinds compare the
+  * value that the app reads: `"Bob@x.com"` in the log of an `Email` is `"bob@x.com"`.
   */
 final case class UniqueKey(fields: List[String], normalized: Boolean = false)
 
@@ -1437,8 +1437,8 @@ object WriterError:
   final case class ValidationFailed(error: ValidationError)
       extends WriterError(error.code.value, error.message)
 
-  /** The projected record does not decode as its entity type. */
-  final case class UndecodableCandidate(entity: EntityName, failure: QueryDecodeFailure)
+  /** The projected record does not decode as its entity type, or its table cannot hold it. */
+  final case class UndecodableCandidate(entity: EntityName, failure: UnstorableRecord)
       extends WriterError(
         ValidationCode.InvalidForm.value,
         ValidationCode.InvalidForm.message

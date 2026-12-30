@@ -485,7 +485,7 @@ object WriterError:
   ) extends WriterError(...)
   final case class ValidationFailed(error: ValidationError)
       extends WriterError(...)
-  final case class UndecodableCandidate(entity: EntityName, failure: QueryDecodeFailure)
+  final case class UndecodableCandidate(entity: EntityName, failure: UnstorableRecord)
       extends WriterError(...)
   final case class IllegalTransition(entity: EntityName, field: String, from: String, to: String)
       extends WriterError(...)

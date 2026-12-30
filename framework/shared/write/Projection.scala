@@ -539,13 +539,19 @@ object Projection:
       case List(carrier) => ExecutionLink.Queued(carrier.id)
       case _ => ExecutionLink.Idle
 
-  /** Write a TrackedEffect into RawDb under its system entity name. Used for the initial create
-    * (`EffectRequested`). The lifecycle update path uses [[updateTrackedEffect]] instead.
-    */
   private def writeTrackedEffect(state: RawDb, te: TrackedEffect): RawDb =
-    val data = TrackedEffectCodec.encodeAsMap(te)
+    val data = withRecordTimestamps(TrackedEffectCodec.encodeAsMap(te), te.createdAt, te.updatedAt)
     val inner = state.getOrElse(TrackedEffectEntity, Map.empty).updated(te.id.toRef, data)
     state.updated(TrackedEffectEntity, inner)
+
+  private def withRecordTimestamps(
+      data: EntityInstance,
+      createdAt: Instant,
+      updatedAt: Instant
+  ): EntityInstance =
+    data
+      .updated(EntityRecord.CreatedAtField, EpochMillis.instantEncoder(createdAt))
+      .updated(EntityRecord.UpdatedAtField, EpochMillis.instantEncoder(updatedAt))
 
   /** Apply a scope delta to the user row's `scopes` field. Missing user → no-op: the writer rejects
     * grants to missing users at write time on every path (system/migration included), so this only
@@ -599,10 +605,7 @@ object Projection:
         TrackedEffectCodec.decodeFromMap(rawInstance) match
           case Left(_) => state
           case Right(te) =>
-            val updated = f(te).copy(updatedAt = now)
-            val data = TrackedEffectCodec.encodeAsMap(updated)
-            val inner = state.getOrElse(TrackedEffectEntity, Map.empty).updated(ref, data)
-            state.updated(TrackedEffectEntity, inner)
+            writeTrackedEffect(state, f(te).copy(updatedAt = now))
 
   /** Find the in-flight attempt with the given number and replace its `outcome`. If no matching
     * open attempt exists (couldn't happen on a well-formed event sequence), leaves the list
@@ -629,7 +632,7 @@ object Projection:
 
   private def writeTrackedJob(state: RawDb, job: TrackedJob): RawDb =
     val entityName = TrackedJobEntity
-    val data = TrackedJobCodec.encodeAsMap(job)
+    val data = withRecordTimestamps(TrackedJobCodec.encodeAsMap(job), job.createdAt, job.updatedAt)
     val ref = job.id.toRef
     val inner = state.getOrElse(entityName, Map.empty).updated(ref, data)
     state.updated(entityName, inner)
@@ -647,10 +650,7 @@ object Projection:
         TrackedJobCodec.decodeFromMap(rawInstance) match
           case Left(_) => state
           case Right(job) =>
-            val updated = f(job).copy(updatedAt = now)
-            val data = TrackedJobCodec.encodeAsMap(updated)
-            val inner = state.getOrElse(entityName, Map.empty).updated(ref, data)
-            state.updated(entityName, inner)
+            writeTrackedJob(state, f(job).copy(updatedAt = now))
 
   private def closeJobAttempt(
       attempts: List[JobAttempt],

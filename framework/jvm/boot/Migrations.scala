@@ -6,6 +6,7 @@ import marcel.evolution.*
 import marcel.read.*
 import marcel.rules.*
 import marcel.runtime.*
+import marcel.runtime.db.EntityTable
 
 import cats.effect.IO
 
@@ -15,6 +16,8 @@ object Migrations:
   /** Run a list of pending migrations against loose rows (a detached db), returning the
     * post-migration rows and the events emitted across all migrations. Skips migrations whose name
     * is already in `MigrationRecord.all` on the input db — same idempotency rule as the boot path.
+    * As at boot, a row that decodes reaches them with its declared fields alone, null where one has
+    * no value.
     *
     * Writes nothing to disk. Failures (handler IO error, structural rejection, uniqueness
     * violation) raise a `RuntimeException` exactly as in the boot path.
@@ -43,7 +46,7 @@ object Migrations:
     val registry = MigrationRegistry.fromMigrations(migrations)
     Runtime
       .foldPendingMigrations(
-        TypedDb.detached(initialDb),
+        TypedDb.detached(heldInTables(initialDb, defs)),
         defs,
         invariants,
         writeConstraints,
@@ -56,3 +59,11 @@ object Migrations:
         clock = clock,
         random = random
       )
+
+  private def heldInTables(db: RawDb, defs: Map[EntityName, EntityDef[?]]): RawDb =
+    db.map((entity, rows) =>
+      entity -> defs.get(entity).filterNot(_.ephemeral).fold(rows) { definition =>
+        val table = EntityTable(definition, groupings = Nil, lookup = None)
+        rows.map((ref, row) => ref -> table.held(ref, row))
+      }
+    )

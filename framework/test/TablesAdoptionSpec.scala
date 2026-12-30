@@ -17,7 +17,7 @@ import marcel.write.Projection
 import cats.effect.IO
 import cats.syntax.all.*
 import fs2.Stream
-import io.circe.Json
+import io.circe.{Decoder, Json}
 import io.circe.syntax.*
 import munit.CatsEffectSuite
 
@@ -189,18 +189,19 @@ class TablesAdoptionSpec extends CatsEffectSuite:
     startAfter(first, next, many)
       .map(assertEquals(_, Start.AtAdoptedTables(EventId("m10000"), List(note))))
 
-  test("a grouping of another build is computed again, for its entity alone"):
-    def byLength(offset: Int) = TestInvariants.grouping(
-      before,
-      RowGrouping.Measured(
-        note,
-        row =>
-          row
-            .get("title")
-            .flatMap(_.asString)
-            .map(title => RowMembership((title.length + offset).asJson, Some(1L)))
-      )
+  private def byLength(offset: Int): InvariantSet = TestInvariants.grouping(
+    before,
+    RowGrouping.Measured(
+      note,
+      row =>
+        row
+          .get("title")
+          .flatMap(_.asString)
+          .map(title => RowMembership((title.length + offset).asJson, Some(1L)))
     )
+  )
+
+  test("a grouping of another build is computed again, for its entity alone"):
     val both = Release(List(before, tag), invariants = byLength(0))
     val edited = both.copy(invariants = byLength(10), build = "second")
     val ungrouped = both.copy(invariants = InvariantSet.empty, build = "second")
@@ -398,11 +399,15 @@ class TablesAdoptionSpec extends CatsEffectSuite:
     ).sequence.map(assertEquals(_, List(adopted(note), otherCode, adopted(note), otherCode)))
 
   private def withDefault(default: Option[Double]): Release =
-    val size = FieldDef.Num(required = true, NumberKind.Decimal, default)
+    val size = FieldDef.Num(required = false, NumberKind.Decimal, default)
     Release(List(EntityDef[Json](note, Map("size" -> size))))
 
-  test("a field's new default reaches the stored rows, and an edited one rebuilds them"):
+  test("a new field's default reaches the stored rows, and another default rebuilds them"):
+    val sized = notes :+ created("n6", note, "size" -> 3.asJson)
     List(
+      startAfter(Release(List(EntityDef[Json](note, Map.empty))), withDefault(Some(1.0))),
+      startAfter(Release(List(EntityDef[Json](note, Map.empty))), withDefault(Some(1.0)), sized),
+      startAfter(withDefault(None), withDefault(Some(1.0)), sized.takeRight(1)),
       startAfter(withDefault(None), withDefault(Some(1.0))),
       startAfter(withDefault(Some(1.0)), withDefault(Some(2.0))),
       startAfter(withDefault(Some(1.0)), withDefault(None))
@@ -411,11 +416,120 @@ class TablesAdoptionSpec extends CatsEffectSuite:
         _,
         List(
           adopted(note),
+          rebuilt(Obstacle.EarlierValues(note)),
+          Start.AtAdoptedTables(EventId("n6"), List(note)),
+          rebuilt(Obstacle.OtherDefaults(note)),
           rebuilt(Obstacle.OtherDefaults(note)),
           rebuilt(Obstacle.OtherDefaults(note))
         )
       )
     )
+
+  private def raw(fields: (String, FieldDef)*): EntityDef[Json] =
+    EntityDef[Json](note, fields.toMap)
+
+  private val text = FieldDef.Str(required = false)
+
+  test("new fields only add columns, and rows that already hold their defaults stay untouched"):
+    val quoted = "it's new"
+    val previous = Release(List(raw("title" -> text)))
+    val next = Release(
+      List(
+        raw(
+          "title" -> text,
+          "label" -> FieldDef.Str(required = false, Some(quoted)),
+          "size" -> FieldDef.Num(required = false, NumberKind.Decimal),
+          "weight" -> FieldDef.Num(required = false, NumberKind.Decimal)
+        )
+      ),
+      List(notesMigration(1)(addsWeight))
+    )
+    val refuseWrites = "CREATE TRIGGER refuse_writes BEFORE INSERT ON entity_note " +
+      "BEGIN SELECT RAISE(ABORT, 'refused'); END"
+    for
+      path <- freshPath
+      _ <- EventStore.appendTo(path)(notes)
+      _ <- bootLikeReplay(path, previous)
+      _ <- IO.blocking(execute(path, refuseWrites))
+      start <- bootLikeReplay(path, next)
+    yield
+      assertEquals(start, adopted(note))
+      assertEquals(
+        query(path, "SELECT title, label, size, weight FROM entity_note ORDER BY title"),
+        List(List[Any]("changed", quoted, null, 1.0), List[Any]("five", quoted, null, 1.0))
+      )
+
+  test("a removed field or another type moves the rows to a new table"):
+    val previous = Release(List(raw("title" -> text, "color" -> text)))
+    List(
+      raw("title" -> text),
+      raw("title" -> text, "color" -> FieldDef.Json(required = false))
+    ).traverse(next => startAfter(previous, Release(List(next))))
+      .map(assertEquals(_, List.fill(2)(adopted(note))))
+
+  test("a new field that an event or an applied evolution may have written rebuilds the tables"):
+    val titled = Release(List(raw("title" -> text)))
+    val both = List(raw("title" -> text, "color" -> text))
+    val weighed = titled.copy(migrations = List(notesMigration(1)(addsWeight)))
+    val withWeight = raw("title" -> text, "weight" -> FieldDef.Num(false, NumberKind.Decimal))
+    List(
+      startAfter(titled, titled.copy(entities = both)),
+      startAfter(weighed, weighed.copy(entities = List(withWeight)))
+    ).sequence.map(assertEquals(_, List.fill(2)(rebuilt(Obstacle.EarlierValues(note)))))
+
+  test("a value that the log writes otherwise than its column is read again from the log"):
+    given Decoder[Json] = Decoder.decodeJson.map(json =>
+      json.mapObject(_.mapValues(value => value.asString.fold(value)(_.trim.asJson)))
+    )
+    def trimmed(others: (String, FieldDef)*) =
+      Release(List(EntityDef[Json](note, (others :+ ("title" -> text)).toMap)))
+    val next = trimmed("size" -> FieldDef.Num(required = false, NumberKind.Decimal))
+    val padded = created("n1", note, "title" -> " one".asJson)
+    val plain = created("n5", note, "title" -> "one".asJson)
+    List(
+      startAfter(trimmed(), next, List(plain)),
+      startAfter(trimmed(), next, List(padded, plain)),
+      startAfter(trimmed(), next, List(padded, changed("n5", "n1", "size" -> Json.Null)))
+    ).sequence.map(
+      assertEquals(
+        _,
+        List(
+          adopted(note),
+          rebuilt(Obstacle.RestatedRows(note)),
+          rebuilt(Obstacle.RestatedRows(note))
+        )
+      )
+    )
+
+  test("a row without a value for a field that is now required is read again from the log"):
+    val optional = Release(List(MarcelEntity.of[Optional.Note]))
+    val required = Release(List(MarcelEntity.of[Required.Note]), build = "second")
+    val whole = created("n1", note, "size" -> 1.5.asJson, "body" -> "one".asJson)
+    val incomplete = List(
+      created("n2", note, "body" -> "two".asJson),
+      created("n2", note, "body" -> "two".asJson, "size" -> Json.Null),
+      created("n2", note, "size" -> 2.5.asJson)
+    )
+    startAfter(optional, required, List(whole))
+      .map(assertEquals(_, Start.AtAdoptedTables(EventId("n1"), List(note)))) *>
+      incomplete
+        .traverse(event => startAfter(optional, required, List(whole, event)))
+        .map(assertEquals(_, List.fill(3)(rebuilt(Obstacle.IncompleteRows(note)))))
+
+  test("a row that no longer decodes is read again from the log, and one that never did is not"):
+    val size = FieldDef.Num(required = false, NumberKind.Decimal)
+    val colored = raw("title" -> text, "color" -> text)
+    val typed = EntityDef[Before.Note](note, colored.fields)
+    val sized = EntityDef[Before.Note](
+      note,
+      before.fields.updated("size", size),
+      frameworkFields = before.frameworkFields
+    )
+    val uncolored = List(created("n5", note, "title" -> "one".asJson))
+    List(
+      startAfter(Release(List(colored)), Release(List(typed), build = "second"), uncolored),
+      startAfter(first, Release(List(sized), build = "second"), uncolored)
+    ).sequence.map(assertEquals(_, List(rebuilt(Obstacle.IncompleteRows(note)), adopted(note))))
 
   test("an adopted row is always the one that a replay gives"):
     val random = scala.util.Random(752L)
@@ -454,18 +568,30 @@ class TablesAdoptionSpec extends CatsEffectSuite:
       def rowOf(release: Release) =
         Try(Projection.projectAll(events, release.defs, release.registry)(note)(Ref("n1")))
       for
-        stored <- rowOf(previous).toOption
+        replayed <- rowOf(previous).toOption
+        stored = previous.tables.tableOf(note).get.row(Ref("n1"), replayed)
         update <- next.tables.updateFrom(stampOf(previous)).toOption
         change <- update.changes.headOption
         if !change.newestVersion.exists(newest => events.exists(versionOf(_) > newest.value))
-        adopted <- change.evolution(stored).toOption
+        if !change.addedFields.exists(events.flatMap(fieldsOf).contains)
+        record = recordIn(previous.tables.tableOf(note).get, stored)
+        adopted <- change.adopted(Ref("n1"), record, isWhole = false).toOption
       yield assertEquals(
-        Success(EntityTable.instanceText(adopted)),
-        rowOf(next).map(EntityTable.instanceText),
-        (previous.migrations, next.migrations)
+        Success(adopted),
+        rowOf(next).map(change.table.row(Ref("n1"), _)),
+        (events, previous.migrations, next.migrations)
       )
     }
-    assert(outcomes.flatten.sizeIs > 1_000, outcomes.flatten.size)
+    assert(outcomes.flatten.sizeIs > 400, outcomes.flatten.size)
+
+  private def recordIn(table: EntityTable, row: EntityTable.Row): EntityInstance =
+    val values = table.columns.zip(row.values).toMap
+    table.record.instanceOf(Ref("n1"), table.record.names.map(values))
+
+  private def fieldsOf(event: Event): Set[String] = event match
+    case Event.EntityCreated(_, _, _, data, _) => data.keySet
+    case Event.FieldUpdated(_, _, _, data, _, _) => data.keySet
+    case _ => Set.empty
 
   private def versionOf(event: Event): Int = event match
     case Event.EntityCreated(_, _, _, _, version) => version.value
@@ -569,11 +695,12 @@ class TablesAdoptionSpec extends CatsEffectSuite:
     starts.sequence_
 
   test("a boot that stopped while it adopted the tables is followed by a rebuild"):
-    val next = first.copy(migrations = List(notesMigration(1)(addsWeight)))
+    val grouped = first.copy(invariants = byLength(0))
+    val next = grouped.copy(invariants = byLength(10), build = "second")
     for
       path <- freshPath
       _ <- EventStore.appendTo(path)(notes)
-      _ <- bootLikeReplay(path, first)
+      _ <- bootLikeReplay(path, grouped)
       _ <- IO.blocking(execute(path, refuse))
       stopped <- EventStore
         .open(path)
@@ -612,6 +739,24 @@ object TablesAdoptionSpec:
         title: String,
         stars: Int,
         pinned: Option[Boolean]
+    ) extends Entity[Note] derives MarcelCodec, MarcelEntity
+
+  object Optional:
+    final case class Note(
+        id: RefTo[Note],
+        createdAt: Instant,
+        updatedAt: Instant,
+        size: Option[Double],
+        body: Option[Json]
+    ) extends Entity[Note] derives MarcelCodec, MarcelEntity
+
+  object Required:
+    final case class Note(
+        id: RefTo[Note],
+        createdAt: Instant,
+        updatedAt: Instant,
+        size: Double,
+        body: Json
     ) extends Entity[Note] derives MarcelCodec, MarcelEntity
 
   object Renamed:

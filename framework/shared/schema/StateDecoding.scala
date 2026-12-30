@@ -3,7 +3,7 @@ package marcel.schema
 import marcel.core.*
 import marcel.read.*
 
-final case class StateDecodeFailure(entity: EntityName, ref: Ref, cause: QueryDecodeFailure):
+final case class StateDecodeFailure(entity: EntityName, ref: Ref, cause: UnstorableRecord):
   def message: String =
     s"${entity.value}/${ref.value}: ${cause.toString}"
 

@@ -146,12 +146,12 @@ private[marcel] object EntityRows:
   def undecodable[A](
       definition: EntityDef[A],
       rows: Map[Ref, EntityInstance]
-  ): List[(Ref, QueryDecodeFailure)] =
+  ): List[(Ref, UnstorableRecord)] =
     val suspects = current(rows) match
       case indexed: IndexedRows => indexed.undecoded
       case inMemory => inMemory
     suspects.iterator.flatMap { (ref, row) =>
-      encodedInstance(definition, row).left.toOption.map(ref -> _)
+      StoredField.allOf(definition, row).left.toOption.map(ref -> _)
     }.toList
 
   /** Two rows that hold the same values, as `valuesOf` gives them, in the fields of `key`. */

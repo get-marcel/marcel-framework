@@ -37,12 +37,15 @@ private[marcel] final case class EntityTables private (
       stored: TablesStamp,
       current: TablesStamp
   ): Either[Obstacle, TablesUpdate] =
-    val (kept, added) = tables.partition(table => stored.hasTable(table.entity))
+    val (added, kept) =
+      tables.partitionMap(table => stored.tableOf(table.entity).map(table -> _).toRight(table))
     val withoutRows = onlyWithoutRows(stored, current)
     for
       _ <- Either.cond(stored.libraries == current.libraries, (), Obstacle.OtherLibraries)
       _ <- withoutRows.keys.toList.traverse_(checkEventsAlone(_, stored, current))
-      changes <- kept.flatTraverse(table => changeOf(table, stored, current).map(_.toList))
+      changes <- kept.flatTraverse((table, before) =>
+        changeOf(table, before, stored, current).map(_.toList)
+      )
     yield TablesUpdate(
       added,
       stored.entities.keysIterator
@@ -91,6 +94,7 @@ private[marcel] final case class EntityTables private (
 
   private def changeOf(
       table: EntityTable,
+      storedTable: TablesStamp.Table,
       stored: TablesStamp,
       current: TablesStamp
   ): Either[Obstacle, Option[Change]] =
@@ -101,11 +105,19 @@ private[marcel] final case class EntityTables private (
     val evolution = RowEvolution(
       entity,
       newSteps,
-      after.defaults,
-      legacyFrameworkFields ++
+      previousDefaults = before.defaults,
+      defaults = after.defaults,
+      frameworkFields = legacyFrameworkFields ++
         after.frameworkFields.toList.flatMap(names =>
           List(names.id, names.createdAt, names.updatedAt)
-        )
+        ),
+      requiredFields = table.requiredFields
+    )
+    val change = Change(
+      table,
+      RecordColumns(storedTable.forms, before.frameworkFields),
+      evolution,
+      Option.when(newSteps.nonEmpty)(Version(1 + applied.size))
     )
     val areRowsEqual = applied == declared && before.defaults == after.defaults
     for
@@ -116,15 +128,19 @@ private[marcel] final case class EntityTables private (
         Obstacle.OtherFrameworkFields(entity)
       )
       _ <- Either.cond(areRowsEqual || table.keys.isEmpty, (), Obstacle.RowsWithKeys(entity))
-      _ <- evolution.checkDefaults(before.defaults)
-    yield Option.unless(areRowsEqual && before == after)(
-      Change(
-        table,
-        isSameShape = before.table.map(_.shape) == after.table.map(_.shape),
-        evolution,
-        Option.when(newSteps.nonEmpty)(Version(1 + applied.size))
+      _ <- evolution.checkDefaults
+      _ <- Either.cond(
+        change.addedFields.isEmpty || !applied.flatten.exists(mayWrite(_, change.addedFields)),
+        (),
+        Obstacle.EarlierValues(entity)
       )
-    )
+    yield Option.unless(areRowsEqual && before == after)(change)
+
+  private def mayWrite(step: Step, fields: List[String]): Boolean = step match
+    case Step.AddField(name, _) => fields.contains(name)
+    case Step.RenameField(_, to) => fields.contains(to)
+    case Step.Custom(_) => true
+    case Step.RemoveField(_) | Step.TransformField(_, _) => false
 
   private def checkApplied(
       entity: EntityName,
@@ -204,7 +220,8 @@ private[marcel] object EntityTables:
       code = Digest.of(
         (codeTexts ::: entity.uniqueness.map(_.toString) :::
           entity.fields.toList.sortBy(_._1).map((field, shape) => s"$field=$shape"))*
-      )
+      ),
+      forms = table.record.forms
     )
 
   private def evolutionStamps(

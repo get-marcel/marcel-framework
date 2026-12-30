@@ -1,15 +1,11 @@
 package marcel.entity
 
 import marcel.core.*
-import marcel.forms.*
 import marcel.policy.RowKey
-import marcel.read.EntityRows
-import marcel.values.*
+import marcel.read.{EntityRows, StoredField}
 import marcel.write.*
 
 import io.circe.Json
-import io.circe.syntax.*
-import java.time.{LocalTime, YearMonth}
 import marcel.i18n.{FrameworkCopy, Message}
 
 /** Pure cross-platform validator for `EntityDef.uniqueness` constraints.
@@ -21,13 +17,14 @@ import marcel.i18n.{FrameworkCopy, Message}
   *   - Postgres-default null handling: rows where any field of the key is missing or `Json.Null`
   *     are skipped from the conflict-set, so multiple "absent" rows never collide.
   *   - On `FieldUpdated`, the entity being updated is excluded from the conflict-set so unchanged
-  *     values do not appear to conflict with themselves. The merged instance (existing data ⊕
-  *     patch) is what gets checked.
+  *     values do not appear to conflict with themselves.
+  *   - What gets checked is the row that the event leaves, with the defaults of its fields.
   *   - On `EntityDeleted`, the value is freed for reuse later in the same batch — handled by
   *     folding events into state via `Projection.applyEvent`.
   *   - In-batch duplicates are caught because we apply each event before checking the next.
-  *   - `LocalTime`, `YearMonth` and `YearWeek` fields compare by decoded value: `09:30` collides
-  *     with `09:30:00`.
+  *   - Fields compare by the value the app reads, in its encoded form: `09:30` collides with
+  *     `09:30:00`, and `Bob@x.com` with `bob@x.com` in an `Email`. A record that does not decode is
+  *     compared as it was written.
   *
   * Returned error is a `OperationError.Conflict` — user-facing. The runtime persists it as a
   * `CommandRejected` event mirroring the handler-rejection path.
@@ -42,9 +39,7 @@ object Uniqueness:
     events
       .foldLeft[Either[OperationError, CheckedBatch]](
         Right(CheckedBatch(state, state, Map.empty))
-      ) { (accE, ev) =>
-        accE.flatMap(checked => checkEvent(defs, checked, ev).map(_ => checked.advance(defs, ev)))
-      }
+      )((checked, event) => checked.flatMap(_.checking(defs, event)))
       .map(_ => ())
 
   // A ref found here may be stale, so its row must be tested in `currentState`.
@@ -53,40 +48,61 @@ object Uniqueness:
       currentState: RawDb,
       writtenRefs: Map[UniqueKeyValues, Set[Ref]]
   ):
-    def row(entity: EntityName, ref: Ref): Option[EntityInstance] =
-      currentState.get(entity).flatMap(_.get(ref))
-
-    def holder(
-        ed: EntityDef[?],
-        key: UniqueKey,
-        values: List[Json],
-        exceptRef: Ref
-    ): Option[Ref] =
-      def holds(row: EntityInstance): Boolean = keyValues(ed, key, row).contains(values)
-      val olderRefs = EntityRows
-        .candidates(stateBeforeBatch.getOrElse(ed.name, Map.empty), key, values)
-        .iterator
-        .collect { case (ref, row) if holds(row) => ref }
-      (olderRefs ++ writtenRefs.getOrElse(UniqueKeyValues(ed.name, key, values), Set.empty))
-        .find(ref => ref != exceptRef && row(ed.name, ref).exists(holds))
-
-    def advance(defs: Map[EntityName, EntityDef[?]], event: Event): CheckedBatch =
+    def checking(
+        defs: Map[EntityName, EntityDef[?]],
+        event: Event
+    ): Either[OperationError, CheckedBatch] =
       val projected = copy(currentState = Projection.applyEvent(currentState, event, defs))
-      Projection.changedRows(event).foldLeft(projected)(_.withWritten(defs, _))
+      val written = Projection.changedRows(event).flatMap(projected.keysOf(defs, _))
+      written.iterator
+        .flatMap((definition, held, ref) =>
+          projected.otherHolder(definition, held, ref).map(conflict(held, _, None))
+        )
+        .nextOption()
+        .toLeft(projected.copy(writtenRefs = written.foldLeft(writtenRefs) {
+          case (refs, (_, held, ref)) =>
+            refs.updated(held, refs.getOrElse(held, Set.empty) + ref)
+        }))
 
-    private def withWritten(
+    private def keysOf(
         defs: Map[EntityName, EntityDef[?]],
         written: RowKey
-    ): CheckedBatch =
-      val heldValues = for
-        ed <- defs.get(written.entity).toList
-        key <- ed.uniqueness
-        instance <- row(written.entity, written.ref)
-        values <- keyValues(ed, key, instance)
-      yield UniqueKeyValues(written.entity, key, values)
-      copy(writtenRefs = heldValues.foldLeft(writtenRefs) { (refs, held) =>
-        refs.updated(held, refs.getOrElse(held, Set.empty) + written.ref)
-      })
+    ): List[(EntityDef[?], UniqueKeyValues, Ref)] =
+      for
+        definition <- defs.get(written.entity).filter(_.uniqueness.nonEmpty).toList
+        instance <- row(written.entity, written.ref).toList
+        record = comparable(definition, instance)
+        key <- definition.uniqueness
+        values <- valuesIn(key, record)
+      yield (definition, UniqueKeyValues(written.entity, key, values), written.ref)
+
+    private def row(entity: EntityName, ref: Ref): Option[EntityInstance] =
+      currentState.get(entity).flatMap(_.get(ref))
+
+    private def otherHolder(
+        definition: EntityDef[?],
+        held: UniqueKeyValues,
+        writtenRef: Ref
+    ): Option[Ref] =
+      val olderRefs = EntityRows
+        .candidates(stateBeforeBatch.getOrElse(held.entity, Map.empty), held.key, held.values)
+        .iterator
+        .map(_._1)
+      val holds = holderTest(definition, held)
+      (olderRefs ++ writtenRefs.getOrElse(held, Set.empty))
+        .find(ref => ref != writtenRef && row(held.entity, ref).exists(holds))
+
+  // Decodes the whole record only of a row that may hold the values.
+  private def holderTest(
+      definition: EntityDef[?],
+      held: UniqueKeyValues
+  ): EntityInstance => Boolean =
+    val (key, wanted) = (held.key, Some(held.values))
+    val keyAlone = StoredField.partialDefinition(definition, key.fields)
+    row =>
+      val written = row.filter((name, _) => key.fields.contains(name))
+      (valuesIn(key, written) == wanted || keyAlone.forall(keyValues(_, key, written) == wanted)) &&
+      keyValues(definition, key, row) == wanted
 
   private final case class UniqueKeyValues(
       entity: EntityName,
@@ -127,53 +143,24 @@ object Uniqueness:
       .left
       .map((first, second) =>
         val shared = instances.get(first).flatMap(keyValues(ed, key, _)).getOrElse(Nil)
-        conflict(ed.name, key, shared, first, Some(second))
+        conflict(UniqueKeyValues(ed.name, key, shared), first, Some(second))
       )
 
-  private def checkEvent(
-      defs: Map[EntityName, EntityDef[?]],
-      checked: CheckedBatch,
-      ev: Event
-  ): Either[OperationError, Unit] = ev match
-    case Event.EntityCreated(_, entity, ref, data, _) =>
-      defs.get(entity).fold(Right(()))(checkInstance(_, checked, ref, data))
-
-    case Event.FieldUpdated(_, entity, ref, patch, _, _) =>
-      defs.get(entity).filter(_.uniqueness.nonEmpty).fold(Right(())) { ed =>
-        checkInstance(ed, checked, ref, checked.row(entity, ref).getOrElse(Map.empty) ++ patch)
-      }
-
-    case _ => Right(())
-
-  private def checkInstance(
-      ed: EntityDef[?],
-      checked: CheckedBatch,
-      candidateRef: Ref,
-      candidate: EntityInstance
-  ): Either[OperationError, Unit] =
-    val conflicts = for
-      key <- ed.uniqueness.iterator
-      values <- keyValues(ed, key, candidate)
-      other <- checked.holder(ed, key, values, exceptRef = candidateRef)
-    yield conflict(ed.name, key, values, other, None)
-    conflicts.nextOption().toLeft(())
-
   private def conflict(
-      entity: EntityName,
-      key: UniqueKey,
-      tuple: List[Json],
+      held: UniqueKeyValues,
       conflictsWith: Ref,
       alsoConflicting: Option[Ref]
   ): OperationError =
+    val key = held.key
     val keyDesc = key.fields.mkString(", ")
-    val valDesc = tuple.map(_.noSpaces).mkString(", ")
+    val valDesc = held.values.map(_.noSpaces).mkString(", ")
     val fieldHint = if key.fields.size == 1 then Some(key.fields.head) else None
     val msg =
       if key.fields.size == 1 then
         Message(FrameworkCopy.fieldAlreadyTaken, "field" -> key.fields.head)
       else Message(FrameworkCopy.keyAlreadyTaken, "fields" -> keyDesc)
     val detailBase =
-      s"entity=${entity.value} key=($keyDesc) values=($valDesc) " +
+      s"entity=${held.entity.value} key=($keyDesc) values=($valDesc) " +
         s"conflictsWith=${conflictsWith.value}"
     val detail = alsoConflicting match
       case Some(b) => detailBase + s" and ${b.value}"
@@ -189,28 +176,24 @@ object Uniqueness:
   private[marcel] def keyValues(
       ed: EntityDef[?],
       key: UniqueKey,
-      data: Map[String, Json]
-  ): Option[List[Json]] =
+      data: EntityInstance
+  ): Option[List[Json]] = valuesIn(key, comparable(ed, data))
+
+  private def comparable(ed: EntityDef[?], data: EntityInstance): EntityInstance =
+    StoredField.allOf(ed, data).fold(_ => data, _.view.mapValues(_.json).toMap)
+
+  /** [[keyValues]] of a `record` that has the encoded form of its decoded values, or that does not
+    * decode.
+    */
+  private[marcel] def valuesIn(key: UniqueKey, record: EntityInstance): Option[List[Json]] =
     key.fields.foldRight[Option[List[Json]]](Some(Nil)) { (f, accO) =>
       accO.flatMap { acc =>
-        data.get(f) match
+        record.get(f) match
           case None => None
           case Some(j) if j.isNull => None
-          case Some(j) =>
-            Some(normalize(key, decodedValue(ed.fieldConstraints.getOrElse(f, Nil), j)) :: acc)
+          case Some(j) => Some(normalize(key, j) :: acc)
       }
     }
-
-  private def decodedValue(constraints: List[FieldConstraint], value: Json): Json =
-    val decoded =
-      if constraints.contains(FieldConstraint.LocalTime) then
-        value.as[LocalTime].toOption.map(_.asJson)
-      else if constraints.contains(FieldConstraint.YearMonth) then
-        value.as[YearMonth].toOption.map(_.asJson)
-      else if constraints.contains(FieldConstraint.YearWeek) then
-        value.as[YearWeek].toOption.map(_.asJson)
-      else None
-    decoded.getOrElse(value)
 
   /** For `normalized` keys, fold string values (trim + lowercase) so casing/whitespace variants
     * collide. Non-strings are compared raw — numbers and booleans have no casing to fold.

@@ -576,7 +576,12 @@ class DomainValidationSpec extends FunSuite:
       Projection.applyEvent(Map.empty, created(validBookingData - "name"), bookingDefs)
     val guestsUpdate = updated("booking-1", Map("guests" -> Json.fromInt(3)))
     Writer.validateBatch(bookingDefs, TypedDb.detached(namelessBooking), List(guestsUpdate)) match
-      case Left(rejection @ WriterError.UndecodableCandidate(entity, failure)) =>
+      case Left(
+            rejection @ WriterError.UndecodableCandidate(
+              entity,
+              UnstorableRecord.Undecodable(failure)
+            )
+          ) =>
         assertEquals(entity, EntityName("booking"))
         assertEquals(failure.cause.history, List(CursorOp.DownField("name")))
         assertEquals(
@@ -587,6 +592,29 @@ class DomainValidationSpec extends FunSuite:
             Some("DecodingFailure at .name: Missing required field")
           )
         )
+      case other => fail(s"expected UndecodableCandidate, got $other")
+
+  test("writer rejects a value that its codec writes in a form the field's column cannot hold"):
+    val entity = EntityName("seat")
+    val seat = EntityDef[Json](
+      entity,
+      Map("size" -> FieldDef.Num(required = true, NumberKind.Integer))
+    )(using
+      Decoder.decodeJson.map(_.deepMerge(Json.obj("size" -> Json.fromString("1")))),
+      Encoder.encodeJson
+    )
+    val event = Event.EntityCreated(
+      EventEnvelope(EventId("e1"), Instant.EPOCH, TxnId("t1"), None),
+      entity,
+      Ref("s1"),
+      Map("size" -> Json.fromInt(1)),
+      Version(1)
+    )
+    Writer.validateBatch(Map(entity -> seat), TypedDb.detached(Map.empty), List(event)) match
+      case Left(
+            WriterError.UndecodableCandidate(rejected, UnstorableRecord.ValueUnheld(field))
+          ) =>
+        assertEquals((rejected, field), (entity, "size"))
       case other => fail(s"expected UndecodableCandidate, got $other")
 
   test("command handler rejects primitive arg decode failures before handle runs"):
