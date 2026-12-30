@@ -237,6 +237,15 @@ Application state has one canonical logical source: the append-only event histor
   the file: it holds `DatabaseLock` from before its first look at the lease until its store is open.
   From then on `DatabaseFile.isOpen` tells the others, which prepare only once the file is closed.
   Do not hold the lock longer, since a quiesced process stays alive beside its replacement.
+- **Handoff:** on Fly, a machine that waits for the lease asks its holder for the app once it is
+  prepared (`LeaseRequest`). The holder lets running jobs finish, quiesces, goes on with reads, holds
+  writes, and has the Fly proxy send writes to the machine with the lease once that one is promoted,
+  and reads once the proxy reaches it (`WriterHandoff`). It watches both from then on: when the lease
+  is free it writes again, or ends the process if the log moved past it. The machine that had the app
+  just before must not ask for it back: `LeaseBody.previousMachine` names it. A machine that restarts
+  while it had the app leaves the lease to that one first, if it is up. Two releases speak this
+  protocol, so `SupervisorControlContract.handoff`, `handoffStatus` and the JSON of `LeaseBody` must
+  stay readable by both.
 - **Commits in flight:** commits that arrive during a ship leave together in the next one, so the
   number of writes per second does not stop at one per ship. A command reads the writer's newest
   state, which may hold commits that S3 can still refuse. Its own commit ships after them, and a
@@ -407,13 +416,18 @@ re-checks the marker before rotating the password. The request command mints
 the token, and the persisted `MarcelPasswordResetEmailRequested.resetLink`
 carries it in the fragment URL, so the event log holds a live reset link until
 it expires or the marker changes. Reset is available when email login and
-platform email are on and the auth secret is non-empty; the link is built from
-the app public URL, which every serving process has. An eligible passwordless
-account can set its first password through this flow. A passwordless builder
-bootstrap requests `MarcelFirstPasswordEmailRequested` in the same batch as the
-account, Active membership, and bootstrap marker; that effect persists no
-link and derives the token when it sends. Unknown addresses and accounts whose
-membership standing forbids reset create no event.
+platform email are on and the auth secret is non-empty; without platform
+email a link still works, but only the administrator link below hands one
+out. It is built from the app public URL, which every serving process has.
+An eligible passwordless account can set its first password through this
+flow. A passwordless builder bootstrap requests
+`MarcelFirstPasswordEmailRequested` in the same batch as the account, Active
+membership, and bootstrap marker; that effect persists no link and derives
+the token when it sends. `POST /__marcel/auth/administrator-link` takes the
+bootstrap token, makes the same bootstrap, and answers that first-password
+link instead of logging it, until an administrator can enter. Where platform
+email is on, the bootstrap still emails a link too. Unknown addresses and
+accounts whose membership standing forbids reset create no event.
 
 The app process requires `MARCEL_APP_PUBLIC_URL` and stops at boot when it is
 missing or not an absolute http(s) URL. Platform email is

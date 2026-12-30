@@ -90,7 +90,7 @@ done
 fly auth whoami >/dev/null || die "sign in to Fly first: fly auth login"
 
 SECRETS=""
-[ ! -f "$CONFIG" ] || SECRETS="$(fly secrets list --app "$APP" --json)" \
+[ ! -f "$CONFIG" ] || SECRETS="$(fly secrets list --app "$APP" --json | tr -d '[:space:]')" \
   || die "could not read the secrets of $APP"
 has_secret() { grep -q "\"$1\"" <<<"$SECRETS"; }
 
@@ -101,13 +101,48 @@ is_always_on() {
   grep -qE "^[[:space:]]*auto_stop_machines[[:space:]]*=[[:space:]]*(false|[\"']off[\"'])" "$CONFIG"
 }
 
+# Matches the parsed fly.toml, since TOML can say one thing in several ways.
+fly_config_has() { grep -qE "$1" <<<"$FLY_CONFIG"; }
+
+# Prints nothing when the deploy can be blue-green.
+why_app_stops() {
+  local answer
+  if fly_config_has '"mounts":\[\{'; then
+    echo "it has a volume"
+  elif ! fly_config_has '"((http|tcp)_)?checks":(\[\{|\{")'; then
+    echo "$CONFIG has no health check, which Fly needs to start the new machine first; add [[http_service.checks]]"
+  elif fly_config_has '"MARCEL_HOST":"([0-9.]+|localhost|(0*:)+0*1)"'; then
+    echo "MARCEL_HOST in $CONFIG keeps the new machine from reaching the running one; remove that line"
+  elif ! grep -qE '"name":"MARCEL_AUTH_SECRET"[^}]*"status":' <<<"$SECRETS"; then
+    echo "fly did not say whether MARCEL_AUTH_SECRET changed; if the next deploy says this too, run: fly version upgrade"
+  elif ! grep -qE '"name":"MARCEL_AUTH_SECRET"[^}]*"status":"Deployed"' <<<"$SECRETS"; then
+    echo "the running machine may have another MARCEL_AUTH_SECRET, and would refuse the new machine"
+  else
+    # A start from zero takes about 15 s, so the retry finds the app awake.
+    answer="$(curl -s --retry 3 --retry-delay 2 --retry-max-time 20 --max-time 15 -o /dev/null \
+      -w '%{http_code}' -H 'Authorization: Bearer none' \
+      "https://$APP.fly.dev/__marcel/admin/handoff")" || true
+    case "$answer" in
+      401) ;;
+      404) echo "the running release cannot hand it over to a new machine; the next deploy need not stop it" ;;
+      *) echo "it did not say whether it can go on meanwhile (HTTP $answer); see: fly logs --app $APP" ;;
+    esac
+  fi
+}
+
+# Prints a line per Machine: its id and its name.
+list_machines() {
+  local machines
+  machines="$(fly machine list --app "$APP" --json | tr -d '[:space:]')" || return 1
+  { grep -oE '"id":"[0-9a-z]+","name":"[^"]+"' <<<"$machines" || true; } | cut -d'"' -f4,8 | tr '"' ' '
+}
+
 # Fly cannot suspend a Machine that has a schedule, so another one has it.
 update_waker() {
   local schedule="${WAKE_EVERY:-hourly}" machines old_waker_ids name id
   if ! has_crons || is_always_on; then schedule=off; fi
-  machines="$(fly machine list --app "$APP" --json)" || return 1
-  old_waker_ids="$(tr -d '[:space:]' <<<"$machines" \
-    | grep -oE "\"id\":\"[0-9a-z]+\",\"name\":\"cron-waker-[0-9a-f]{8}\"" | cut -d'"' -f4)" || true
+  machines="$(list_machines)" || return 1
+  old_waker_ids="$(sed -nE 's/ cron-waker-[0-9a-f]{8}$//p' <<<"$machines")"
   if [ "$schedule" != off ]; then
     step "waking the app for its crons: $schedule"
     # The old waker keeps its name until it is destroyed below.
@@ -139,7 +174,7 @@ if [ -n "$NEEDS_SETUP" ]; then
   ! has_secret AWS_ACCESS_KEY_ID || die "$APP has a bucket, but no MARCEL_AUTH_SECRET.
 If it never ran, an earlier deploy stopped halfway. $START_OVER
 If it has data, set a new secret, which signs everyone out, and deploy again:
-  fly secrets set --app $APP MARCEL_AUTH_SECRET=\"\$(openssl rand -base64 32)\""
+  fly secrets set --stage --app $APP MARCEL_AUTH_SECRET=\"\$(openssl rand -base64 32)\""
 
   # These are the only regions where Tigris keeps a bucket in one place.
   [[ "$REGION" =~ ^(ams|fra|gru|iad|jnb|lhr|nrt|ord|sin|sjc|syd)$ ]] \
@@ -196,10 +231,40 @@ if [ -n "$ADMIN" ]; then
     || echo "marcel deploy: remove it yourself: fly secrets unset MARCEL_BOOTSTRAP_TOKEN --app $APP" >&2' EXIT
 fi
 
+BLUE_GREEN=""
+WAIT_TIMEOUT=""
+MACHINES="$(list_machines)" || die "could not list the machines of $APP"
+if grep -v ' cron-waker-' <<<"$MACHINES" | grep -q .; then
+  FLY_CONFIG="$(fly config show --local --config "$CONFIG" | tr -d '[:space:]')" \
+    || die "fly could not read $CONFIG"
+  if ! fly_config_has '"deploy":\{[^{}]*"strategy":"'; then
+    WHY_APP_STOPS="$(why_app_stops)"
+    if [ -n "$WHY_APP_STOPS" ]; then
+      step "this deploy stops the app while its machine is replaced: $WHY_APP_STOPS"
+    else
+      BLUE_GREEN=1
+      step "the running app answers until the new one is ready"
+      # A new Machine can need minutes to prepare a large database.
+      fly_config_has '"wait_timeout":"' || WAIT_TIMEOUT=10m
+      # Only a health check has these keys, and an interval can be missing.
+      ! grep -oE '\{[^{}]*' <<<"$FLY_CONFIG" | grep -E '"(interval|timeout|grace_period|method)":' \
+        | grep -qvE '"interval":"([0-9]+ms|1(\.[0-9]+)?s|2s)"' \
+        || step "writes wait for every health check, and can fail; set each interval to \"2s\" in $CONFIG"
+    fi
+  fi
+fi
+
 step "sending the app to Fly"
-if ! fly deploy "$WORKSPACE/dist" --app "$APP" --config "$CONFIG" --ha=false ${LOCAL_ONLY:+--local-only}; then
-  [ -z "$LOCAL_ONLY" ] || die "fly deploy failed"
-  die "fly deploy failed; if Fly's builder is the cause, use your own Docker: marcel deploy --local-only${ADMIN:+ --admin $ADMIN}"
+if ! fly deploy "$WORKSPACE/dist" --app "$APP" --config "$CONFIG" --ha=false \
+  ${BLUE_GREEN:+--strategy bluegreen} ${WAIT_TIMEOUT:+--wait-timeout "$WAIT_TIMEOUT"} \
+  ${LOCAL_ONLY:+--local-only}; then
+  FAILURE_HINTS="; if Fly's builder is the cause, use your own Docker: marcel deploy --local-only${ADMIN:+ --admin $ADMIN}"
+  [ -z "$LOCAL_ONLY" ] || FAILURE_HINTS=""
+  [ -z "$BLUE_GREEN" ] || FAILURE_HINTS="$FAILURE_HINTS
+If the new machine was not healthy, the previous one keeps the app or takes it back. See: fly logs --app $APP
+If Fly found several images, an interrupted deploy left a machine. Find it: fly machine list --app $APP
+If neither helps, set strategy = \"rolling\" under [deploy] in $CONFIG for one deploy, which stops the app"
+  die "fly deploy failed$FAILURE_HINTS"
 fi
 
 step "waiting for $URL"
@@ -214,31 +279,47 @@ STATUS="$(curl -fsS --max-time 60 "${URL%/}/__marcel/auth/bootstrap-status")" \
   || die "$URL answers, but could not say whether it has an administrator$WAKER_FAILURE"
 status_is_true() { grep -q "\"$1\" *: *true" <<<"$STATUS"; }
 
-if ! status_is_true needsFirstAdmin; then
-  [ -z "$ADMIN" ] || echo "The app needs no first administrator, so this run did not add $ADMIN."
-elif [ -z "$ADMIN" ]; then
-  echo "This app has no administrator. Before you sign up in it, run: marcel deploy --admin EMAIL"
-else
-  PASSWORD=""
-  PASSWORD_FIELD=""
-  PASSWORD_NOTE=""
-  # The app refuses any password while email sign-in is off.
-  if status_is_true emailEnabled; then
-    PASSWORD="$(head -c 18 /dev/urandom | base64)"
-    PASSWORD_FIELD=",\"password\":\"$PASSWORD\""
-    PASSWORD_NOTE="
-Password, shown only now and only for a new account: $PASSWORD"
-  fi
-  # The HTTP status follows the body, after a space; 000 means no answer.
-  ANSWER="$(printf '{"token":"%s","email":"%s"%s}' "$BOOTSTRAP_TOKEN" "$ADMIN" "$PASSWORD_FIELD" \
+unknown_administrator() {
+  die "the app is running, but it is unknown whether $ADMIN is its administrator.
+Run this again: marcel deploy --admin $ADMIN$WAKER_FAILURE"
+}
+# The HTTP status follows the body, after a space; 000 means no answer.
+send_administrator() {
+  ANSWER="$(printf '{"token":"%s","email":"%s"}' "$BOOTSTRAP_TOKEN" "$ADMIN" \
     | curl -sS --max-time 60 -w ' %{http_code}' -H 'Content-Type: application/json' \
-      --data-binary @- "${URL%/}/__marcel/auth/bootstrap")" || true
+      --data-binary @- "${URL%/}/__marcel/auth/$1")" || true
   case "${ANSWER##* }" in
-    2??) echo "Administrator: $ADMIN$PASSWORD_NOTE" ;;
+    2??) ;;
     4??) die "the app is running, but refused the administrator: ${ANSWER% *}$WAKER_FAILURE" ;;
-    *) die "the app is running, but it is unknown whether $ADMIN is its administrator.$PASSWORD_NOTE
-If you cannot sign in, run this: marcel deploy --admin $ADMIN$WAKER_FAILURE" ;;
+    *) unknown_administrator ;;
   esac
+}
+
+ADMIN_LINK=""
+NOTHING_ADDED="The app needs no first administrator, so this run did not add $ADMIN."
+if [ -z "$ADMIN" ]; then
+  ! status_is_true needsFirstAdmin \
+    || echo "This app has no administrator. Before you sign up in it, run: marcel deploy --admin EMAIL"
+elif status_is_true emailEnabled; then
+  send_administrator administrator-link
+  OUTCOME="$(sed -nE 's/.*"administrator" *: *"([^"]*)".*/\1/p' <<<"$ANSWER")"
+  LINK="$(sed -nE 's/.*"link" *: *(null|"[^"]+").*/\1/p' <<<"$ANSWER")"
+  case "$OUTCOME $LINK" in
+    'awaiting_password "'*) ADMIN_LINK="$(tr -d '"' <<<"$LINK")" ;;
+    "added null") echo "Administrator: $ADMIN" ;;
+    "not_needed null") echo "$NOTHING_ADDED" ;;
+    *) unknown_administrator ;;
+  esac
+elif status_is_true needsFirstAdmin; then
+  send_administrator bootstrap
+  echo "Administrator: $ADMIN"
+else
+  echo "$NOTHING_ADDED"
 fi
+[ -z "$ADMIN_LINK" ] || echo "Create the administrator account, $ADMIN, by choosing its password:
+
+    $ADMIN_LINK
+
+The link works once, for an hour. If it expires, get another: marcel deploy --admin $ADMIN"
 [ -z "$WAKER_FAILURE" ] || die "the app is running, but the deploy is not complete.$WAKER_FAILURE"
 echo "Running at $URL"

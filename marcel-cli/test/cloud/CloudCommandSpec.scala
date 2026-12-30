@@ -1,6 +1,7 @@
 package marcel.cli.cloud
 
 import cats.data.NonEmptyList
+import io.circe.parser.decode
 import com.sun.net.httpserver.{HttpExchange, HttpServer}
 import munit.FunSuite
 
@@ -47,14 +48,10 @@ class CloudCommandSpec extends FunSuite:
 
   private class RecordingTerminal extends CloudTerminal:
     private val waits = AtomicReference(List.empty[FiniteDuration])
-    private val offers = AtomicReference(List.empty[(String, AdministratorPassword)])
     val deviceName = "ana's laptop"
-    def administrators: List[(String, AdministratorPassword)] = offers.get
     def pauses: List[FiniteDuration] = waits.get.reverse
     def showLogin(login: DeviceLogin, address: CloudAddress): Unit = ()
     def showStep(text: String): Unit = ()
-    def showAdministrator(email: String, password: AdministratorPassword): Unit =
-      offers.updateAndGet(email -> password :: _): Unit
     def pause(duration: FiniteDuration): Unit = waits.updateAndGet(duration :: _): Unit
     def now: Deadline = Deadline(pauses.foldLeft(Duration.Zero)(_ + _))
 
@@ -739,15 +736,14 @@ class CloudCommandSpec extends FunSuite:
   private val running = 200 -> s"""{"deployment":${deploymentIn("""{"kind":"running"}""")}}"""
   private val awaitingBundle =
     200 -> s"""{"deployment":${deploymentIn("""{"kind":"awaiting_bundle"}""")}}"""
-  private def live(administrator: String) =
-    val state = s"""{"kind":"live","administrator":$administrator}"""
+  private def live(administrator: String, link: String = "null") =
+    val state =
+      s"""{"kind":"live","administrator":$administrator,"administratorLink":$link}"""
     200 -> s"""{"deployment":${deploymentIn(state)}}"""
   private def failed(code: String, detail: String) =
     val state = s"""{"kind":"failed","failure":{"code":"$code","detail":"$detail"}}"""
     200 -> s"""{"deployment":${deploymentIn(state)}}"""
-  private def requested(usesOffer: Boolean) =
-    201 -> s"""{"deployment":${deploymentIn("""{"kind":"awaiting_bundle"}""")},
-               "usesAdministratorOffer":$usesOffer}"""
+  private val requested = 201 -> awaitingBundle._2
 
   private def bundleIn(home: Path): Path =
     Files.writeString(home.resolve("app.tar.gz"), "hello")
@@ -812,78 +808,118 @@ class CloudCommandSpec extends FunSuite:
       }
   }
 
-  fixture.test("publishing sends the bundle, offers a password and waits through an outage") {
+  fixture.test(
+    "publishing sends the bundle, shows the administrator's link and waits through an outage"
+  ) { (terminal, home) =>
+    val link = "https://loja.fly.dev/auth/reset-password#token=secret"
+    withCloud(
+      "GET /api/access" -> List(identity),
+      s"POST $deployments" -> List(requested),
+      s"PUT $deployments/d1/bundle" -> List(202 -> ""),
+      s"GET $deployments/d1" -> List(
+        running,
+        503 -> "",
+        live("\"awaiting_password\"", s"\"$link\"")
+      )
+    ) { cloud =>
+      val bundle = bundleIn(home)
+      val publish = CloudCommand.AppPublish(workspaceOf(loja), bundle)
+      val result = runner(signedIn(cloud, home), terminal).run(publish)
+      assertEquals(result.map(_.output), Right("Running at https://loja.fly.dev/"))
+      assertEquals(
+        result.map(_.notices),
+        Right(
+          List(
+            "Create your administrator account, ana@example.com, by choosing its password:\n\n" +
+              s"    $link\n\n" +
+              "The link works once, for an hour. If it expires, deploy again to get another."
+          )
+        )
+      )
+      assert(!result.toString.contains(link), result)
+      val sha256 = "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"
+      assertEquals(
+        cloud.received.map(_.body).slice(1, 3),
+        List(
+          s"""{"bundle":{"bytes":5,"sha256":"$sha256"}}""",
+          "hello"
+        )
+      )
+      assertEquals(terminal.pauses, List.fill(3)(3.seconds))
+    }
+  }
+
+  fixture.test("a deploy without a link says what the administrator does, if there is one") {
     (terminal, home) =>
       withCloud(
-        "GET /api/access" -> List(identity),
-        s"POST $deployments" -> List(requested(usesOffer = true)),
-        s"PUT $deployments/d1/bundle" -> List(202 -> ""),
-        s"GET $deployments/d1" -> List(running, 503 -> "", live("\"created\""))
+        "GET /api/access" -> List.fill(4)(identity),
+        s"POST $deployments" -> List.fill(4)(requested),
+        s"PUT $deployments/d1/bundle" -> List.fill(4)(202 -> ""),
+        s"GET $deployments/d1" -> List(
+          live("\"created_without_password\""),
+          live("\"awaiting_password\""),
+          live("\"refused\""),
+          live("null")
+        )
       ) { cloud =>
-        val bundle = bundleIn(home)
-        val publish = CloudCommand.AppPublish(workspaceOf(loja), bundle)
-        val result = runner(signedIn(cloud, home), terminal).run(publish)
-        assertEquals(result.map(_.output), Right("Running at https://loja.fly.dev/"))
+        val run = runner(signedIn(cloud, home), terminal).run
+        val publish = CloudCommand.AppPublish(workspaceOf(loja), bundleIn(home))
+        def notices() = run(publish).map(_.notices)
         assertEquals(
-          result.map(_.notices),
+          notices(),
           Right(
-            List("Your account is the app's first administrator, with the password shown above.")
+            List(
+              "Your account is the app's first administrator. Sign in to the app as " +
+                "ana@example.com."
+            )
           )
         )
-        val (email, password) = terminal.administrators.head
-        assertEquals(email, "ana@example.com")
-        val sha256 = "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"
         assertEquals(
-          cloud.received.map(_.body).slice(1, 3),
-          List(
-            s"""{"bundle":{"bytes":5,"sha256":"$sha256"},""" +
-              s""""administratorPassword":"${password.value}"}""",
-            "hello"
+          notices(),
+          Right(
+            List(
+              "The app's administrator, ana@example.com, has no password yet. Deploy again to " +
+                "get a link to choose one."
+            )
           )
         )
-        assertEquals(terminal.pauses, List.fill(3)(3.seconds))
+        assertEquals(
+          notices(),
+          Right(
+            List(
+              "The app is running, but it refused to make your account, ana@example.com, its " +
+                "administrator. That can happen when the email is already registered in the " +
+                "app, or when the app offers no sign-in method that this account can use."
+            )
+          )
+        )
+        assertEquals(notices(), Right(Nil))
       }
   }
 
-  fixture.test("a deploy says when the password it showed opens nothing") { (terminal, home) =>
-    withCloud(
-      "GET /api/access" -> List.fill(3)(identity),
-      s"POST $deployments" -> List(requested(true), requested(true), requested(false)),
-      s"PUT $deployments/d1/bundle" -> List.fill(3)(202 -> ""),
-      s"GET $deployments/d1" ->
-        List(live("\"created_without_password\""), live("null"), live("null"))
-    ) { cloud =>
-      val run = runner(signedIn(cloud, home), terminal).run
-      val publish = CloudCommand.AppPublish(workspaceOf(loja), bundleIn(home))
-      def notices() = run(publish).map(_.notices)
-      assertEquals(
-        notices(),
-        Right(
-          List(
-            "Your account is the app's first administrator. The app has no email sign-in, so " +
-              "the password shown above opens nothing."
-          )
-        )
-      )
-      assertEquals(
-        notices(),
-        Right(
-          List(
-            "This deploy created no administrator, so the password shown above opens nothing. " +
-              "One that an earlier deploy showed may still work."
-          )
-        )
-      )
-      assertEquals(notices(), Right(Nil))
-      assertEquals(terminal.administrators.size, 2)
-    }
+  test("a live state carries its link only for an administrator who awaits a password") {
+    def stateOf(fields: String) =
+      decode[DeploymentState](s"""{"kind":"live"$fields}""").left.map(_ => "unreadable")
+    val link = AdministratorLink("https://loja.fly.dev/#token=t")
+    val linkField = s""","administratorLink":"${link.value}""""
+    assertEquals(
+      stateOf(s""","administrator":"awaiting_password"$linkField"""),
+      Right(DeploymentState.Live(Some(AdministratorOutcome.AwaitingPassword(Some(link)))))
+    )
+    assertEquals(stateOf(""","administrator":null"""), Right(DeploymentState.Live(None)))
+    assertEquals(
+      stateOf(""","administrator":"created""""),
+      Right(DeploymentState.Live(Some(AdministratorOutcome.Created)))
+    )
+    List(s""","administrator":null$linkField""", s""","administrator":"refused"$linkField""")
+      .foreach(fields => assertEquals(stateOf(fields), Left("unreadable"), fields))
   }
 
   fixture.test("an upload without a clear answer ends as its deployment does") { (terminal, home) =>
     val refused = 409 -> """{"error":"BUNDLE_NOT_EXPECTED"}"""
     withCloud(
       "GET /api/access" -> List.fill(3)(identity),
-      s"POST $deployments" -> List.fill(3)(requested(usesOffer = false)),
+      s"POST $deployments" -> List.fill(3)(requested),
       s"PUT $deployments/d1/bundle" -> List(dropped, refused, 503 -> ""),
       s"GET $deployments/d1" ->
         List(503 -> "", running, live("null"), failed("SUPERSEDED", ""), awaitingBundle)
@@ -902,7 +938,7 @@ class CloudCommandSpec extends FunSuite:
   home.test("a deploy that never ends is given up, however long each request takes") { home =>
     withCloud(
       "GET /api/access" -> List(identity),
-      s"POST $deployments" -> List(requested(usesOffer = false)),
+      s"POST $deployments" -> List(requested),
       s"PUT $deployments/d1/bundle" -> List(202 -> ""),
       s"GET $deployments/d1" -> List.fill(700)(running)
     ) { cloud =>
@@ -957,7 +993,7 @@ class CloudCommandSpec extends FunSuite:
     withCloud(
       "GET /api/access" -> List.fill(2)(identity),
       s"POST $apps" -> List(400 -> """{"error":"INVALID_REQUEST","detail":"bad\n  at slug"}"""),
-      s"POST $deployments" -> List.fill(2)(requested(usesOffer = false)),
+      s"POST $deployments" -> List.fill(2)(requested),
       s"PUT $deployments/d1/bundle" -> List.fill(2)(202 -> ""),
       s"GET $deployments/d1" -> List(failed("PUBLISH_FAILED", log), failed("NEWER_CODE", ""))
     ) { cloud =>
@@ -981,25 +1017,23 @@ class CloudCommandSpec extends FunSuite:
     }
   }
 
-  fixture.test("a failed deploy says why, and shows no password that nothing uses") {
-    (terminal, home) =>
-      withCloud(
-        "GET /api/access" -> List(identity, identity),
-        s"POST $deployments" ->
-          List(requested(usesOffer = false), 409 -> """{"error":"DEPLOYMENT_RUNNING"}"""),
-        s"PUT $deployments/d1/bundle" -> List(202 -> ""),
-        s"GET $deployments/d1" -> List(failed("PUBLISH_FAILED", "no space"))
-      ) { cloud =>
-        val bundle = bundleIn(home)
-        val publish = CloudCommand.AppPublish(workspaceOf(loja), bundle)
-        val run = runner(signedIn(cloud, home), terminal).run
-        val problem = DeploymentProblem(DeploymentFailureCode.PublishFailed, "no space")
-        assertEquals(run(publish), Left(CloudFailure.DeploymentFailed(loja, problem)))
-        assertEquals(
-          CloudFailure.DeploymentFailed(loja, problem).toString,
-          "loja could not be built or started.\n    no space"
-        )
-        assertEquals(terminal.administrators, Nil)
-        assertEquals(run(publish), Left(CloudFailure.DeploymentRunning(loja)))
-      }
+  fixture.test("a failed deploy says why") { (terminal, home) =>
+    withCloud(
+      "GET /api/access" -> List(identity, identity),
+      s"POST $deployments" ->
+        List(requested, 409 -> """{"error":"DEPLOYMENT_RUNNING"}"""),
+      s"PUT $deployments/d1/bundle" -> List(202 -> ""),
+      s"GET $deployments/d1" -> List(failed("PUBLISH_FAILED", "no space"))
+    ) { cloud =>
+      val bundle = bundleIn(home)
+      val publish = CloudCommand.AppPublish(workspaceOf(loja), bundle)
+      val run = runner(signedIn(cloud, home), terminal).run
+      val problem = DeploymentProblem(DeploymentFailureCode.PublishFailed, "no space")
+      assertEquals(run(publish), Left(CloudFailure.DeploymentFailed(loja, problem)))
+      assertEquals(
+        CloudFailure.DeploymentFailed(loja, problem).toString,
+        "loja could not be built or started.\n    no space"
+      )
+      assertEquals(run(publish), Left(CloudFailure.DeploymentRunning(loja)))
+    }
   }

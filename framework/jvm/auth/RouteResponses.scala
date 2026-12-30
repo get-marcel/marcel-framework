@@ -29,8 +29,11 @@ private[auth] object RouteResponses:
       req: Request[IO],
       error: Throwable
   ): IO[Response[IO]] =
-    logInternalError(runtime, s"${req.method} ${req.uri.path}", error) *>
-      InternalServerError(internalErrorBody(messages))
+    error match
+      case WriteRefusal(refusal) => IO.pure(refusal)
+      case _ =>
+        logInternalError(runtime, s"${req.method} ${req.uri.path}", error) *>
+          InternalServerError(internalErrorBody(messages))
 
   def internalErrorBody(messages: Messages): InternalErrorResponse =
     InternalErrorResponse(

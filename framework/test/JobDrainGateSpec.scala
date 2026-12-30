@@ -28,6 +28,30 @@ class JobDrainGateSpec extends CatsEffectSuite:
       assertEquals(drained, Some(()))
       assert(resumed)
 
+  test("a hold that admits writes waits for the jobs alone"):
+    for
+      gate <- JobDrainGate.create(IO.pure(Instant.ofEpochMilli(100L)))
+      _ <- gate.tryEnter
+      _ <- gate.tryEnterWrite
+      ticket <- gate
+        .beginTemporary(holdUntil = Instant.ofEpochMilli(1000L), admitsWrites = true)
+        .map(_.get)
+      job <- gate.tryEnter
+      write <- gate.tryEnterWrite
+      areClaimsAllowed <- gate.claimsAllowed(Instant.ofEpochMilli(100L))
+      whileJobRuns <- ticket.empty.tryGet
+      _ <- gate.leave
+      drained <- ticket.empty.tryGet
+      closed <- gate.closePermanently
+      whileWritesRun <- closed.tryGet
+      _ <- gate.leaveWrite *> gate.leaveWrite
+      afterWrites <- closed.tryGet
+    yield
+      assertEquals((job, write), (false, JobDrainGate.Admission.Accepted))
+      assert(!areClaimsAllowed)
+      assertEquals((whileJobRuns, drained), (None, Some(())))
+      assertEquals((whileWritesRun, afterWrites), (None, Some(())))
+
   test("an expired hold reopens and signals a coordinator sleeping on ready work"):
     for
       now <- Ref.of[IO, Instant](Instant.ofEpochMilli(100L))

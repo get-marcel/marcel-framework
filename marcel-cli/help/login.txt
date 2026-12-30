@@ -1,0 +1,13 @@
+Sign this machine in to Marcel Cloud, or out of it.
+
+Usage:
+  marcel login    Open the browser, where you confirm a code
+  marcel logout   End the sign-in
+  marcel whoami   Show who is signed in
+
+Where no browser opens, such as in CI, set MARCEL_TOKEN to a token instead. It
+wins over the sign-in. 'marcel help token' shows how to make one.
+
+MARCEL_CLOUD_URL chooses another Marcel Cloud than https://marcel-cloud.fly.dev.
+
+These commands exit with 8 when they need a new sign-in or token.

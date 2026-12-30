@@ -6,13 +6,7 @@ import marcel.core.{EventDraft, RefTo}
 import marcel.entity.{User, Users}
 import marcel.read.TypedDb
 import marcel.values.Email
-import marcel.auth.{
-  PasswordResetCredentialState,
-  PasswordResetLink,
-  PasswordResetSettings,
-  PasswordResetToken,
-  ResettableAccounts
-}
+import marcel.auth.{PasswordResetCredentialState, PasswordResetSettings, ResettableAccounts}
 import marcel.i18n.{FrameworkCopy, Message, Messages}
 
 import java.time.{Duration, Instant}
@@ -114,23 +108,20 @@ final class MarcelFirstPasswordEmailHandler(settings: PasswordResetSettings)
       req: MarcelFirstPasswordEmailRequested,
       ctx: EffectCtx
   ): Either[FrameworkEmailError, FrameworkEmailMessage] =
-    settings match
-      case PasswordResetSettings.Unavailable =>
-        Left(FrameworkEmailError.PasswordResetUnavailable)
-      case PasswordResetSettings.Available(key, publicUrl) =>
+    settings.emailedLinks match
+      case None => Left(FrameworkEmailError.PasswordResetUnavailable)
+      case Some(links) =>
         val proofExpiresAt = req.expiresAt.truncatedTo(ChronoUnit.SECONDS)
         Either.cond(
           ctx.startedAt.isBefore(proofExpiresAt), {
-            val token = PasswordResetToken.sign(
-              req.userId,
-              req.to,
-              proofExpiresAt,
-              PasswordResetCredentialState.WithoutPassword,
-              key
-            )
             val email = PasswordResetEmail.render(
               ctx.i18n.default,
-              PasswordResetLink.of(publicUrl, token),
+              links.link(
+                req.userId,
+                req.to,
+                proofExpiresAt,
+                PasswordResetCredentialState.WithoutPassword
+              ),
               PasswordResetSettings.LinkLifetime
             )
             FrameworkEmailMessage(req.to, email.subject, email.html, email.text)

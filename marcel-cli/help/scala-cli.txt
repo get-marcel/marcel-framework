@@ -1,0 +1,8 @@
+Run Marcel's own scala-cli, with the framework's libraries.
+
+Usage: marcel scala-cli ARGUMENTS
+
+Run the app's tests, from its folder:
+  marcel scala-cli test . --platform jvm
+
+'marcel scala-cli --help' shows scala-cli's own help.

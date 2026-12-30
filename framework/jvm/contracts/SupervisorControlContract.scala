@@ -65,6 +65,10 @@ object PromotionStatus extends WireNames[PromotionStatus]:
 )
 final case class PromotionResponse(status: PromotionStatus) derives MarcelCodec, Schema
 
+final case class HandoffStatus(isWriter: Boolean, hasProxyRequests: Boolean)
+    derives MarcelCodec,
+      Schema
+
 enum PromotionFailureCode:
   case QuiescedBeforePromotion, Quiesced, NotWritten, OutcomeUnknown, WriterFailed
 
@@ -167,6 +171,26 @@ object SupervisorControlContract:
         "Make the app its writer: write its boot state to the canonical log, then admit writes " +
           "and start jobs. Repeating it after success writes nothing."
       )
+
+  // Machines of two releases can call each other here; supervisors never do.
+  private val handoffEndpoint: Endpoint[String, Unit, Unit, Unit, Any] =
+    endpoint
+      .securityIn(auth.bearer[String]())
+      .in(stringToPath("__marcel") / "admin" / "handoff")
+      // `marcel deploy` relies on this 401, and on 404 without the handoff.
+      .errorOut(statusCode(StatusCode.Unauthorized))
+
+  val handoffStatus: Endpoint[String, Unit, Unit, HandoffStatus, Any] =
+    handoffEndpoint.get
+      .out(jsonBody[HandoffStatus])
+      .name("handoffStatus")
+      .description("How far this machine has taken the app over.")
+
+  val handoff: Endpoint[String, Unit, Unit, Unit, Any] =
+    handoffEndpoint.post
+      .out(statusCode(StatusCode.Accepted))
+      .name("handoff")
+      .description("Hand the app over to the machine that takes its lease next.")
 
   val endpoints: List[AnyEndpoint] =
     List(

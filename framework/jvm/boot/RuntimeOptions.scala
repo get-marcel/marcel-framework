@@ -9,7 +9,14 @@ import marcel.rules.*
 import marcel.runtime.RecentCommands
 import marcel.runtime.db.BuildFingerprint
 import marcel.runtime.files.StoredFileSweep
-import marcel.runtime.store.{EventStore, S3EventLog, S3EventLogConfig, ShipQueue, Shipper}
+import marcel.runtime.store.{
+  EventStore,
+  MachineAddress,
+  S3EventLog,
+  S3EventLogConfig,
+  ShipQueue,
+  Shipper
+}
 import marcel.server.*
 import marcel.webhooks.*
 
@@ -85,6 +92,8 @@ final case class RuntimeOptions[AuthContext, CPorts, EPorts](
     appId: Option[String] = None,
     s3EventLog: Option[S3EventLog] = None,
     s3LeaseConfig: Option[S3EventLogConfig] = None,
+    /** This machine, where the app's machines hand it over among themselves. */
+    machine: Option[MachineAddress] = None,
     private[marcel] shipperOverride: Option[Shipper] = None,
     private[marcel] eventStoreOverride: Option[EventStore] = None,
     /** Decides whether boot trusts the entity tables that an earlier process left. It takes the
@@ -126,6 +135,7 @@ final case class RuntimeOptions[AuthContext, CPorts, EPorts](
       dbPath = throwawayDbPath,
       s3EventLog = None,
       s3LeaseConfig = None,
+      machine = None,
       appId = None,
       shipperOverride = None,
       eventStoreOverride = None,

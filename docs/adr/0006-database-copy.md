@@ -60,6 +60,77 @@ to release its lease, should do so after the boot log says `standby: ready`. A
 machine whose preparation failed logs `standby: another process holds the lease;
 waiting without preparing` instead, and `ready` never comes.
 
+**On Fly, the prepared machine asks for the app itself.** The lease names the
+address of the machine that holds it, on the app's private network. A machine that
+is ready asks the holder to hand the app over, in a call signed with the app's auth
+secret. One that cannot prepare logs `standby: could not prepare the database`,
+tries again after a pause and does not ask, so a broken release leaves the old
+machine serving. The holder first starts no more jobs and lets the running ones
+finish, for at most 20 seconds, while it still writes. If one takes longer, the app
+stays where it is, and the next machine asks again. The wait is that short because a
+command can wait for the effect of a job. Such a command can report a timeout at a
+switch, although the new machine runs the effect later. Then the holder stops
+writing: new writes wait, commands that already run finish, with no limit on their
+time, and the lease is given up. So one slow command can make the others wait too
+long. The holder goes on answering reads. It holds each new write until the machine
+that has the lease serves the app, and then answers it with `fly-replay`, so the Fly
+proxy sends it to that machine. The status is 503, so that a caller that does not
+pass the proxy does not take it for a done write. Nobody else gets a refusal, except
+for a write that waits longer than 25 seconds, for a request body over 1 MB that
+arrives after the old machine stopped writing, which the proxy cannot send again,
+and for a write that arrives while the bodies of those that wait take 32 MB. A
+browser gives a write up after 30 seconds, so the refusal still reaches it.
+
+**Reads move last.** The proxy sends nothing to the new machine before its health
+check passes, so a read sent there earlier would wait. The old machine answers reads
+until the new one has received a request through the proxy, which it knows from the
+`Fly-Forwarded-Port` header. Then open screens are disconnected and connect again
+there. While that request does not come, they are disconnected once a minute, since
+their new connection can be the one that reaches the new machine. Until the old
+machine notices, at most a moment later, a read can lack the first write that ran on
+the new one. Reads that do not come through the proxy, such as Fly's health checks,
+are answered where they arrive.
+
+A replayed request reached the new machine only after its Fly health check had
+passed. On December 29, 2026, with `shared-cpu-1x` machines of 1 GB, a small app and
+`fly deploy --strategy bluegreen`, three releases answered every write and read sent
+during them, 6,286 in all, with no error. The slowest write took 22.8 s with a check
+every 15 seconds, and 7.3 and 9.3 s with one every 2 seconds.
+
+The machine that gave the app away watches the lease and the other machine for as
+long as it lives. When the other one stops answering, the old one answers reads and
+holds writes again. If the other one had already written, these reads lack what it
+acknowledged, for as long as it does not answer or until the old one has booted
+again. If the other machine died, its lease expires within 30 seconds. When the
+lease stays free for 5 seconds, the old machine takes it back and runs the writes
+that wait. It cannot do that once the other machine wrote to the log, because its
+own state lacks those events, so it reads HEAD before it claims anything. It then
+ends with a failure, so that the host starts it again and it boots from the log. The
+end takes at most 5 seconds: after that the process is halted, whatever connections
+are open. So the app writes again about 35 seconds after the other machine died, or,
+if that one had written, after about 40 seconds, the restart and a boot. As with any
+return to an older release, that boot fails if the log holds a migration that the
+release does not know.
+
+The machine that had the app just before does not ask for it back, or two machines
+would exchange it forever. The lease remembers one machine only, so with three, the
+oldest can ask again.
+
+A new machine that dies and restarts must not win the race for its own lease each
+time, or a broken release would keep the app. When a machine finds a free lease that
+names itself, it asks whether the machine before it still answers. If so, it leaves
+the lease free for 20 seconds: the 5 that the other one waits, the 5 in which its
+process ends, and 10 for the host to start it again. If the other one needs longer,
+the new machine takes the app. If the other one does not answer, it takes the lease
+at once.
+
+The lease of a release from before this handoff names no address, so nobody can ask
+its machine for the app. That machine must be stopped once, after `standby: ready`.
+
+All this needs Fly, S3 and `MARCEL_PROMOTION=at-boot`, and a `MARCEL_HOST`, if set,
+that listens on IPv6. Elsewhere no machine has an address, and whoever runs the
+release stops the old process.
+
 **The disk can be a copy of the old machine's.** The copy must be a snapshot of
 the whole volume at one instant. `cp` or `rsync` on the files of a running app is
 not safe: the main file and its `-wal` can come from different moments, and boot

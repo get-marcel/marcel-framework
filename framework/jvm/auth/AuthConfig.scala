@@ -80,10 +80,10 @@ final case class BrokerConfig(
   *     re-login when expired.
   *   - `allowPublicRegistration`: if `false`, `POST /__marcel/auth/register` returns 403.
   *     `MarcelApp` opens it only for an open sign-up entry policy.
-  *   - `bootstrapToken`: one-time-ish secret guarding `POST /__marcel/auth/bootstrap` (first-admin
-  *     creation). Injected via env, exactly like `secret`. `None` in tests / single-app dev mode —
-  *     the bootstrap endpoint then refuses every call (no token configured). The token only ever
-  *     lives server-side; it never reaches the browser.
+  *   - `bootstrapToken`: one-time-ish secret guarding `POST /__marcel/auth/bootstrap` and `POST
+  *     /__marcel/auth/administrator-link` (first-admin creation). Injected via env, exactly like
+  *     `secret`. `None` in tests / single-app dev mode — both endpoints then refuse every call (no
+  *     token configured). The token only ever lives server-side; it never reaches the browser.
   *   - `enabledLoginMethods`: which sign-in methods the app offers — an OPERATOR decision, injected
   *     via `MARCEL_ENABLED_LOGIN_METHODS`. `EmailPassword` is NOT implied: a social-only app omits
   *     it and the password routes refuse with `METHOD_NOT_ENABLED`. Social methods count only when
