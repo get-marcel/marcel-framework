@@ -132,6 +132,7 @@ In these cases a deploy stops the app while its machine is replaced, and says wh
 - `MARCEL_AUTH_SECRET` changed, or your `fly` cannot tell.
 - The app has a volume and keeps uploaded files there, because it runs without
   `MARCEL_S3_FILE_STORAGE_BUCKET`: a copy of the volume would miss the last ones.
+- The app has a volume and several process groups.
 - `fly.toml` has no health check, or a `MARCEL_HOST` that other machines cannot reach, such
   as `0.0.0.0`.
 
@@ -166,8 +167,11 @@ machine reads only what was written since. Add this to `fly.toml` and deploy:
 
 Leave room for three times the database. The bucket stays the source of truth. A deploy
 creates a machine and a volume and removes the previous ones once the new release answers.
-If it fails, it removes the new ones. The new machine gets the size and the region of the
-running one.
+If it fails, or the new machine does not pass its health checks, it removes the new ones.
+If it was interrupted after the switch, the next deploy first removes the previous machine.
+The new machine gets the size and the region of the running one. The new volume does not get
+`snapshot_retention` or `scheduled_snapshots` from `[[mounts]]`. An app with several machines
+and a volume needs `strategy = "rolling"` under `[deploy]`, which stops it.
 
 On December 30, 2026, one deploy with a million events and a 1 GB database took 99 seconds,
 with an image that was already built, and the slowest write waited 10 seconds. Fly can

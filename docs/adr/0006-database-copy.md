@@ -136,6 +136,18 @@ the whole volume at one instant. `cp` or `rsync` on the files of a running app i
 not safe: the main file and its `-wal` can come from different moments, and boot
 does not detect that.
 
+**On Fly, `marcel deploy` makes that copy.** Fly has no blue-green for an app with a
+volume, and `fly deploy` stops a machine to update it in place. So the script copies
+the volume, creates a second machine that only sleeps, and points `fly deploy` at that
+one. The machine must run beforehand: Fly can skip the start and the health check of one
+that is stopped, and still reports success. For the same reason the script reads back
+that the new machine runs and passes its checks before it removes anything. The new
+machine keeps the id of the volume that it replaced. By it, the next deploy finds a
+volume that Fly refused to delete while the copy still read it, and tells the new
+machine from the previous one when a deploy was interrupted. The previous machine
+leaves Fly's proxy before it stops, since the proxy learns of a stop a moment late and
+would still send it requests.
+
 **On one disk, one process at a time prepares and opens the file.** With a bucket,
 a process locks `app.db.lock` before it looks at the lease, and waits for the
 lock if another one has it. It unlocks the file once its store is open. From then
