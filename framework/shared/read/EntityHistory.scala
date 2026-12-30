@@ -13,7 +13,6 @@ import java.time.Instant
 
 import cats.data.NonEmptyList
 import cats.syntax.all.*
-import scala.util.control.NonFatal
 
 /** One committed transaction's effect on one record. `event` is the record's last event in that
   * transaction; `at` is the transaction's commit time; `transitions` are the workflow transitions
@@ -152,8 +151,11 @@ private[marcel] object EntityHistory:
       origins: OriginIndex,
       migrations: MigrationRegistry
   ): Either[EntityHistoryError, List[HistoryEntry[E]]] =
-    try AppCodeFailure.contained(fold(entityDef, ref, start, events, origins, migrations))
-    catch case NonFatal(cause) => Left(EntityHistoryError.FoldFailed(cause))
+    AppCodeFailure
+      .caught(fold(entityDef, ref, start, events, origins, migrations))
+      .left
+      .map(EntityHistoryError.FoldFailed(_))
+      .flatten
 
   private def fold[E](
       entityDef: EntityDef[E],

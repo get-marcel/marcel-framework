@@ -56,8 +56,9 @@ These conventions apply to all repository Scala.
   `/apps/<uuid>/...` or another spelling.
 - **Contain app code.** Cats Effect stops the process on a `StackOverflowError`
   or `LinkageError`, even inside `attempt`. Call code an app wrote through
-  `AppCodeFailure.contained`, or `blockingAppCode` where it runs in its own
-  `IO`, so that a bug in it fails one run.
+  `blockingAppCode` where it runs in its own `IO`, `AppCodeFailure.caught`
+  instead of a `try` with `NonFatal`, or `AppCodeFailure.contained`, so that a
+  bug in it fails one run.
 
 Framework builds use `-Wvalue-discard` and `-Wnonunit-statement` under
 `-Wconf:any:error` in `project/FrameworkBuild.scala`, so silently dropping a `Left` is a

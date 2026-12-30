@@ -81,6 +81,13 @@ class HandlerThrewSpec extends CatsEffectSuite:
         db: TypedDb[Any]
     ): Either[OperationError, List[EventDraft]] = Right(Nil)
 
+  object RecursiveKey extends CommandHandler[Any, Unit, Any, ExplodeArgs, Unit](DenySpec):
+    override def serializationKey(args: ExplodeArgs): Option[String] =
+      Some(EndlessRecursion.depth(0).toString)
+    def handle(args: ExplodeArgs, proof: Unit, ports: Any)(using
+        db: TypedDb[Any]
+    ): Either[OperationError, List[EventDraft]] = Right(Nil)
+
   private val thingDef = EntityDef[Json](
     name = EntityName("thing"),
     fields = Map("name" -> FieldDef.Str(required = true))
@@ -164,6 +171,30 @@ class HandlerThrewSpec extends CatsEffectSuite:
           )
       }
     yield ()
+  }
+
+  test("endless recursion in a serialization key fails its command, typed or by name") {
+    freshOpts.flatMap(opts =>
+      Runtime.create(opts.copy(handlers = List(RecursiveKey))).use { runtime =>
+        for
+          typed <- runtime
+            .invoke(RecursiveKey, ExplodeArgs("a"), clientReqId = ClientReqId("client-A"))
+            .attempt
+          named <- runtime
+            .invokeByName(
+              RecursiveKey.name,
+              Json.obj("message" -> Json.fromString("b")),
+              clientReqId = ClientReqId("client-B")
+            )
+            .attempt
+        yield List(typed, named).foreach(outcome =>
+          assertEquals(
+            outcome.left.map(_.toString),
+            Left("java.lang.StackOverflowError")
+          )
+        )
+      }
+    )
   }
 
   private def defectLines(outcome: Either[Throwable, Any]): List[String] = outcome match

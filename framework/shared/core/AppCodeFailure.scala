@@ -1,8 +1,8 @@
 package marcel.core
 
-/** An error of app code that the runtime takes for a broken process, such as endless recursion, as
-  * an exception that fails only the run it came from.
-  */
+import scala.util.control.NonFatal
+
+/** Endless recursion or a broken class of the app, as a failure of one run. */
 private[marcel] final class AppCodeFailure private (cause: Throwable)
     extends RuntimeException(AppCodeFailure.describe(cause), cause):
   setStackTrace(cause.getStackTrace)
@@ -10,12 +10,15 @@ private[marcel] final class AppCodeFailure private (cause: Throwable)
 
 private[marcel] object AppCodeFailure:
 
-  /** Runs `body`, which is app code or calls it, so that no error of the app stops the process:
-    * Cats Effect stops it on a `StackOverflowError` or `LinkageError`, even one inside `attempt`.
-    */
+  /** Throws a `StackOverflowError` or `LinkageError` as an `AppCodeFailure`. */
   inline def contained[A](inline body: A): A =
     try body
     catch case error: (StackOverflowError | LinkageError) => throw wrapping(error)
+
+  /** [[contained]], with a nonfatal throw of `body` as a `Left`. */
+  def caught[A](body: => A): Either[Throwable, A] =
+    try Right(contained(body))
+    catch case NonFatal(error) => Left(error)
 
   private[marcel] def wrapping(error: Throwable): AppCodeFailure = new AppCodeFailure(error)
 

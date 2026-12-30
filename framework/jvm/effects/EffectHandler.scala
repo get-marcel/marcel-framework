@@ -7,7 +7,6 @@ import marcel.async.*
 import marcel.core.*
 import marcel.read.*
 import scala.annotation.unused
-import scala.util.control.NonFatal
 
 abstract class EffectHandler[-S, -Ports, E <: EffectRequested[Err], Err] private[marcel] (using
     val meta: EffectRequestedMeta[E]
@@ -197,9 +196,9 @@ abstract class CapturedEffectHandler[-S, -Ports, E <: EffectRequested[Err], Err,
           case CurrentGuard.Proceed => Nil
           case CurrentGuard.Skip(reason) =>
             val appDrafts =
-              try AppCodeFailure.contained(onSkipped(req, ctx, reason))
-              catch
-                case NonFatal(error) =>
+              AppCodeFailure.caught(onSkipped(req, ctx, reason)) match
+                case Right(drafts) => drafts
+                case Left(error) =>
                   System.err.println(
                     s"[marcel] async hook failed effect=${meta.effectType} hook=onSkipped error=${error.getClass.getName}: ${error.getMessage}"
                   )
@@ -305,9 +304,9 @@ abstract class MaterializedEffectHandler[
               )
             case Preparation.Skip(reason) =>
               val appDrafts =
-                try AppCodeFailure.contained(onSkipped(req, ctx, reason))
-                catch
-                  case NonFatal(error) =>
+                AppCodeFailure.caught(onSkipped(req, ctx, reason)) match
+                  case Right(drafts) => drafts
+                  case Left(error) =>
                     System.err.println(
                       s"[marcel] async hook failed effect=${meta.effectType} hook=onSkipped error=${error.getClass.getName}: ${error.getMessage}"
                     )
@@ -315,16 +314,15 @@ abstract class MaterializedEffectHandler[
               EventDraft.EffectSkipped(effect.id, reason, preparedAt) :: appDrafts
             case Preparation.Fail(knownError) =>
               val appDrafts =
-                try
-                  AppCodeFailure.contained(
-                    onTerminalFailure(
-                      req,
-                      ctx,
-                      TerminalFailure.Known(knownError)(effect.attempts.size)
-                    )
+                AppCodeFailure.caught(
+                  onTerminalFailure(
+                    req,
+                    ctx,
+                    TerminalFailure.Known(knownError)(effect.attempts.size)
                   )
-                catch
-                  case NonFatal(error) =>
+                ) match
+                  case Right(drafts) => drafts
+                  case Left(error) =>
                     System.err.println(
                       s"[marcel] async hook failed effect=${meta.effectType} hook=onTerminalFailure error=${error.getClass.getName}: ${error.getMessage}"
                     )

@@ -75,7 +75,6 @@ import marcel.runtime.files.StoredFileUploads.LockedRound
 import java.nio.file.{Files, Path}
 import java.time.Instant
 import scala.concurrent.duration.*
-import scala.util.control.NonFatal
 
 /** Runtime over an effect type `F[_]` and the app's two ports registry types:
   *   - `CPorts` — command-handler effects, threaded into every `CommandHandler.handle`.
@@ -2858,7 +2857,7 @@ object Runtime:
               clientReqId = clientReqId,
               isSystemHandler = handler.system,
               overridesWritePolicy = handler.overridesWritePolicy,
-              serializationKey = handler.serializationKey(args),
+              serializationKey = AppCodeFailure.contained(handler.serializationKey(args)),
               asyncPrincipal = handler.asyncPrincipal(actor),
               kind = InvocationKind.Command(db =>
                 val (actorUser, authContext) = commandActor(db)
@@ -2959,10 +2958,10 @@ object Runtime:
           db: TypedDb[Any]
       ): Either[LiveQueryFault, AdmittedLiveQuery] =
         liveQueriesByName.get(key.name).toRight(LiveQueryFault.UnknownQuery).flatMap { handler =>
-          try
+          LiveQueryFault.caught {
             val (actor, authContext) = actorContext(subject, db)
             handler.admit(key, actor, authContext, db)
-          catch case NonFatal(error) => Left(LiveQueryFault.HandlerError(error))
+          }.flatten
         }
 
       private[marcel] def migrations: MigrationRegistry = registry
@@ -3993,7 +3992,8 @@ object Runtime:
                 // commit without running the handler. Deliveries without a dedupeKey carry a
                 // fresh UUID, so the key never contends there.
                 serializationKey = Some(clientReqId.value),
-                asyncPrincipal = JobPrincipal.System(webhook.asyncWriteScope),
+                asyncPrincipal =
+                  JobPrincipal.System(AppCodeFailure.contained(webhook.asyncWriteScope)),
                 kind = InvocationKind.Webhook
               ).map(_.events)
 
@@ -5215,7 +5215,7 @@ object Runtime:
         val transactionClock = new marcel.effects.Clock:
           def now_!()(using marcel.effects.ReadEffect): java.time.Instant =
             transactionInstant
-        IO.blocking(migration.runOn(db, transactionClock, random))
+        blockingAppCode(migration.runOn(db, transactionClock, random))
       }.attempt.flatMap {
         case Right(d) => IO.pure(d)
         case Left(thr) =>

@@ -11,7 +11,6 @@ import marcel.write.*
 
 import java.time.Instant
 import scala.math.Ordering.Implicits.infixOrderingOps
-import scala.util.control.NonFatal
 
 private[marcel] final case class AuthorizedBaseline[A](
     view: SessionView[A],
@@ -217,9 +216,9 @@ private[marcel] final class AuthorizedProjection[A](
       viewer: AuthorizedViewer[A],
       db: TypedDb[Any]
   ): HeldHistory.Read[E] =
-    val visible =
-      try Right(policy.readableHistory(viewer, db, read.entityDef, read.committed))
-      catch case NonFatal(cause) => Left(cause)
+    val visible = AppCodeFailure.caught(
+      policy.readableHistory(viewer, db, read.entityDef, read.committed)
+    )
     read.copy(visible = visible)
 
   private def withCovers(

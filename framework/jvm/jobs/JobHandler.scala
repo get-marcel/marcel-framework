@@ -14,7 +14,6 @@ import marcel.effects.{
   RetryPolicy
 }
 import scala.annotation.unused
-import scala.util.control.NonFatal
 
 abstract class JobHandler[-S, -Ports, J] private[marcel] (val jobType: String)(using
     val decoder: Decoder[J]
@@ -288,9 +287,9 @@ abstract class CapturedJobHandler[-S, -Ports, J <: JobRequested, Result](using
       case CurrentGuard.Proceed => Nil
       case CurrentGuard.Skip(reason) =>
         val appDrafts =
-          try AppCodeFailure.contained(onSkipped(job, reason))
-          catch
-            case NonFatal(error) =>
+          AppCodeFailure.caught(onSkipped(job, reason)) match
+            case Right(drafts) => drafts
+            case Left(error) =>
               System.err.println(
                 s"[marcel] async hook failed job=$jobType hook=onSkipped error=${error.getClass.getName}: ${error.getMessage}"
               )
@@ -359,9 +358,9 @@ abstract class MaterializedJobHandler[-S, -Ports, J <: JobRequested, Prepared, R
           )
         case Preparation.Skip(reason) =>
           val appDrafts =
-            try AppCodeFailure.contained(onSkipped(job, reason))
-            catch
-              case NonFatal(error) =>
+            AppCodeFailure.caught(onSkipped(job, reason)) match
+              case Right(drafts) => drafts
+              case Left(error) =>
                 System.err.println(
                   s"[marcel] async hook failed job=${meta.jobType} hook=onSkipped error=${error.getClass.getName}: ${error.getMessage}"
                 )
@@ -468,9 +467,9 @@ abstract class LatestJobHandler[-S, -Ports, J <: JobRequested, Prepared, Result]
         execute(prepared, ctx, ports).map(result => onSucceeded(job, ctx, prepared, result))
       case Preparation.Skip(reason) =>
         val appDrafts =
-          try AppCodeFailure.contained(onSkipped(job, reason))
-          catch
-            case NonFatal(error) =>
+          AppCodeFailure.caught(onSkipped(job, reason)) match
+            case Right(drafts) => drafts
+            case Left(error) =>
               System.err.println(
                 s"[marcel] async hook failed job=${meta.jobType} hook=onSkipped error=${error.getClass.getName}: ${error.getMessage}"
               )

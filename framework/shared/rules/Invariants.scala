@@ -22,7 +22,6 @@ import io.circe.{Decoder, Encoder, Json}
 import marcel.i18n.{CopyText, FrameworkCopy, Message}
 
 import scala.annotation.{publicInBinary, targetName}
-import scala.util.control.NonFatal
 
 /** Declared cross-entity invariants, enforced in the writer on every write path.
   *
@@ -603,10 +602,12 @@ private def groupedRows[A](ed: EntityDef[?], db: TypedDb[Any], grouping: RowGrou
 private def decodedMembership[E, A](ed: EntityDef[E], keyOf: E => Option[Json])(
     contributionOf: E => Option[A]
 )(data: EntityInstance): Option[RowMembership[A]] =
-  for
-    row <- ed.decoder.decodeJson(Json.fromFields(data)).toOption
-    key <- AppCodeFailure.contained(keyOf(row))
-  yield RowMembership(key, AppCodeFailure.contained(contributionOf(row)))
+  AppCodeFailure.contained(
+    for
+      row <- ed.decoder.decodeJson(Json.fromFields(data)).toOption
+      key <- keyOf(row)
+    yield RowMembership(key, AppCodeFailure.contained(contributionOf(row)))
+  )
 
 object AggregateBuilder:
   private[marcel] def make[E, K](
@@ -767,9 +768,9 @@ object Invariants:
   private def guarded(
       eval: => Either[OperationError, Unit]
   ): Either[OperationError, Unit] =
-    try AppCodeFailure.contained(eval)
-    catch
-      case NonFatal(e) =>
+    AppCodeFailure.caught(eval) match
+      case Right(checked) => checked
+      case Left(e) =>
         Left(
           OperationError.Conflict(
             field = None,

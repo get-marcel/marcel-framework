@@ -4,17 +4,19 @@ import marcel.async.*
 import marcel.codec.*
 import marcel.core.*
 import marcel.entity.*
+import marcel.forms.*
 import marcel.handlers.LiveQueryFault
 import marcel.i18n.TestMessages
 import marcel.policy.*
 import marcel.read.*
 import marcel.rules.*
+import marcel.write.*
 
+import io.circe.Decoder
 import munit.FunSuite
 
 import java.time.Instant
 
-/** Each place that calls app code turns an error that would stop the process into a failed run. */
 class AppCodeFailureSpec extends FunSuite:
 
   case class Sheet(id: RefTo[Sheet], createdAt: Instant, updatedAt: Instant, title: String)
@@ -33,7 +35,13 @@ class AppCodeFailureSpec extends FunSuite:
     Version(1)
   )
 
+  private val brokenDecoder: EntityDef[Sheet] = new EntityDef[Sheet](
+    name = entityDef.name,
+    fields = entityDef.fields
+  )(using Decoder.instance(_ => endless), entityDef.encoder)
+
   private def recurses: Boolean = EndlessRecursion.depth(0) < 0
+  private def endless[A]: A = identity(endless[A])
 
   test("an error that stops the process becomes a failure that keeps its stack"):
     val failure = intercept[AppCodeFailure](AppCodeFailure.contained(recurses))
@@ -43,6 +51,12 @@ class AppCodeFailureSpec extends FunSuite:
   test("a failed initializer names its cause"):
     val failure = intercept[AppCodeFailure](AppCodeFailure.contained(BrokenInitializer.title))
     assert(failure.getMessage.contains("caused by java.util.NoSuchElementException"), failure)
+
+  test("a caught error is a value"):
+    val refusal = new IllegalStateException("no")
+    assertEquals(AppCodeFailure.caught(3), Right(3))
+    assertEquals(AppCodeFailure.caught(throw refusal), Left(refusal))
+    assert(AppCodeFailure.caught(recurses).left.exists(_.isInstanceOf[AppCodeFailure]))
 
   test("a result and any other error pass unchanged"):
     val refusal = new IllegalStateException("no")
@@ -70,6 +84,57 @@ class AppCodeFailureSpec extends FunSuite:
     val _ = intercept[AppCodeFailure](brokenRule.visibleDb(None, db, defs))
     val _ = intercept[AppCodeFailure](brokenContext.visibleDb(None, db, defs))
     val _ = intercept[AppCodeFailure](brokenContext.buildAuthContextFor(None, db))
+
+  test("a read rule's list and the refs that invalidate it"):
+    def policyOf(readRules: => ReadRules[Any, Unit]): ReadPolicy.Aux[Any, Unit] =
+      new ReadPolicy[Any]:
+        type AuthContext = Unit
+        def buildAuthContext(actor: Option[User])(using db: TypedDb[Any]): Unit = ()
+        def rules = readRules
+    val unlisted = policyOf(endless)
+    val invalidated = policyOf(
+      ReadRules.unsafePartial(
+        ReadRuleEntry.of(
+          ReadRule.public[Any, Unit, Sheet].invalidatedBy[Sheet](_ => endless)
+        )
+      )
+    )
+    val commit =
+      Commit(List(created), db.rawDb, db.rawDb, EventId("0"), created.envelope.id)
+    val _ = intercept[AppCodeFailure](unlisted.visibleDb(None, db, defs))
+    val _ = intercept[AppCodeFailure](invalidated.patchForCommit(None, commit, defs))
+
+  test("a row's decoder, for the rules that read it"):
+    val context = AccessCtx(None, db, ())
+    val readRule = ReadRuleEntry.of(ReadRule.public[Any, Unit, Sheet])(using brokenDecoder)
+    val writeRule = WriteRule.public[Sheet](using brokenDecoder)
+    val _ = intercept[AppCodeFailure](readRule.allowsJson(row, context))
+    val _ = intercept[AppCodeFailure](writeRule.authorizeJson(WriteVerb.Create, row, context))
+
+  test("an entity's validator"):
+    val validated = new EntityDef[Sheet](
+      name = entityDef.name,
+      fields = entityDef.fields,
+      frameworkFields = entityDef.frameworkFields,
+      validator = MarcelValidator[Sheet](_ => endless)
+    )(using entityDef.decoder, entityDef.encoder)
+    val valid = Event.EntityCreated(
+      EventEnvelope(EventId("1"), Instant.parse("2026-01-01T00:00:00Z"), TxnId("txn")),
+      entityDef.name,
+      sheet.id.toRef,
+      row.filter((field, _) => field == "title"),
+      Version(1)
+    )
+    val _ = intercept[AppCodeFailure](
+      WriteValidation.validateAll(
+        Map(validated.name -> validated),
+        InvariantSet.empty,
+        WriteConstraintSet.empty,
+        TypedDb.detached(Map.empty),
+        List(valid),
+        WriteRowGate.system
+      )
+    )
 
   test("an invariant and the key it groups by"):
     List(

@@ -16,7 +16,6 @@ import java.nio.file.attribute.{BasicFileAttributes, FileTime}
 import java.nio.file.{Files, NoSuchFileException, Path}
 import java.util.concurrent.{ExecutionException, FutureTask}
 import scala.concurrent.duration.*
-import scala.util.control.NonFatal
 
 /** Writes the content of public pages, so a visitor reads them before the app's JavaScript runs. */
 private[marcel] final class ServerPages private (
@@ -70,7 +69,7 @@ private[marcel] final class ServerPages private (
   private def rendered[A](started: IO[Unit])(render: => A): IO[A] =
     IO.uncancelable(poll =>
       poll(renderPermits.acquire) *> started *>
-        IO.blocking(attempt(render))
+        IO.blocking(AppCodeFailure.caught(render))
           .rethrow
           .guarantee(renderPermits.release)
           .start
@@ -138,7 +137,7 @@ private[marcel] object ServerPages:
       .eval(IO.blocking(ViewsLoader.isPackaged(server)))
       .flatMap(isPackaged =>
         Option
-          .when(isPackaged)(IO.blocking(attempt(ViewsLoader.load(server))).rethrow)
+          .when(isPackaged)(IO.blocking(AppCodeFailure.caught(ViewsLoader.load(server))).rethrow)
           .traverse(load =>
             Resource
               .eval(load.memoize)
@@ -149,7 +148,7 @@ private[marcel] object ServerPages:
   /** The views in the jar at `viewsJar`, which may be replaced or absent at any time. */
   private[marcel] def replaceableViews(viewsJar: Path): IO[IO[Option[PublicPageViews]]] =
     IO.ref(Option.empty[(JarVersion, LoadedViews)]).map { latest =>
-      val load = IO.blocking(attempt {
+      val load = IO.blocking(AppCodeFailure.caught {
         OwnThreadViews(onOwnThread(ViewsLoader.loadJar(viewsJar, getClass.getClassLoader)))
       }: Either[Throwable, PublicPageViews])
       IO.blocking(JarVersion.of(viewsJar))
@@ -217,10 +216,6 @@ private[marcel] object ServerPages:
       latestInputs,
       loggedFailures
     )
-
-  private def attempt[A](body: => A): Either[Throwable, A] =
-    try Right(AppCodeFailure.contained(body))
-    catch case NonFatal(error) => Left(error)
 
   private enum Step:
     case LoadingViews

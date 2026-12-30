@@ -2500,7 +2500,7 @@ object MarcelServer:
         .invokeWebhook(WebhookName(hookName), delivery, clientReqId)
         .attempt
         .flatMap {
-          case Right(_) => webhookResponse(webhook.accepted)
+          case Right(_) => webhookResponse(AppCodeFailure.contained(webhook.accepted))
           // Framework integrity rejection, NOT a handler outcome: the same dedupe
           // key arrived with a DIFFERENT body, so nothing ran and nothing was
           // committed. Fixed 409, outside the reach of the handler's `rejected`

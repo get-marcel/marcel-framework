@@ -68,8 +68,9 @@ private[marcel] object OperatorResolution:
           runtime.currentTransactionTime.flatMap { resolvedAt =>
             def confirm(confirmed: Confirmed) =
               val handler = handlers.handlerFor(effect.effectType)
-              val chosen = of(effect, confirmed, explanation, resolvedBy, resolvedAt, handler, i18n)
-              settle(effect, expected, chosen, runtime)
+              blockingAppCode(
+                of(effect, confirmed, explanation, resolvedBy, resolvedAt, handler, i18n)
+              ).flatMap(settle(effect, expected, _, runtime))
             resolution match
               case EffectReconciliationResolution.Refire =>
                 refire(effect, expected, explanation, resolvedBy, resolvedAt, runtime)

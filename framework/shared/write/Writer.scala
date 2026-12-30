@@ -1760,7 +1760,7 @@ object Writer:
     candidate match
       case None => Nil
       case Some((entity, data)) =>
-        decodeInstance(data)(using ed.decoder) match
+        AppCodeFailure.contained(decodeInstance(data)(using ed.decoder)) match
           case Left(failure) => List(WriterError.UndecodableCandidate(entity, failure))
           case Right(value) =>
             val identityErrors = value match
@@ -1775,7 +1775,8 @@ object Writer:
                   application.userId
                 )
               case _ => Nil
-            (ed.validator.validate(value) ++ identityErrors).map(WriterError.ValidationFailed.apply)
+            (AppCodeFailure.contained(ed.validator.validate(value)) ++ identityErrors)
+              .map(WriterError.ValidationFailed.apply)
 
   private def checkType(
       fname: String,

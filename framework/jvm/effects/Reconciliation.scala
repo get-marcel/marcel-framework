@@ -1,7 +1,7 @@
 package marcel.effects
 
+import marcel.core.AppCodeFailure
 import marcel.read.TypedDb
-import scala.util.control.NonFatal
 
 /** How a handler settles an attempt whose provider outcome is unknown; handlers default to
   * `Manual`.
@@ -49,7 +49,7 @@ object Reconciliation:
   ): Reconciliation[S, Ports, Call, Err, Result] =
     Automatic(policy, find)
 
-  /** `declared` with the stored `call` it looks up; a nonfatal throw from either cannot run. */
+  /** `declared` with the stored `call` it looks up; a throw from either cannot run. */
   private[marcel] def resolved[S, Ports, Call, Err, Result](
       declared: => Reconciliation[S, Ports, Call, Err, Result],
       call: => Either[HandlerFailure.Unrunnable, Call],
@@ -77,7 +77,7 @@ object Reconciliation:
   )(onFound: (Call, Result, EffectCtx) => LocalCompletion): LookupAnswer =
     given TypedDb[S] = db.as[S]
     given ReadEffect = new ReadEffect()
-    try
+    val answer = AppCodeFailure.caught:
       find(made, ctx, ports) match
         case Right(Some(ReconciledOutcome.Succeeded(result))) =>
           LookupAnswer.Succeeded(onFound(made, result, ctx))
@@ -85,7 +85,7 @@ object Reconciliation:
           LookupAnswer.Failed(described(encode(error)))
         case Right(None) => LookupAnswer.NoRecord
         case Left(failure) => LookupAnswer.Unanswered(failure.mapKnown(encode))
-    catch case NonFatal(thrown) => LookupAnswer.Threw(thrown)
+    answer.fold(LookupAnswer.Threw(_), identity)
 
   // The writer requires a nonblank provider failure.
   private def described(error: EncodedKnownError): EncodedKnownError =
@@ -93,13 +93,13 @@ object Reconciliation:
     else error.copy(description = "the provider reported that the call failed")
 
   private def evaluated[A](what: String, value: => A): Either[String, A] =
-    try Right(value)
-    catch
-      case NonFatal(thrown) =>
-        Left(
-          s"$what threw ${thrown.getClass.getSimpleName}: " +
-            Option(thrown.getMessage).getOrElse("")
-        )
+    AppCodeFailure
+      .caught(value)
+      .left
+      .map(thrown =>
+        s"$what threw ${thrown.getClass.getSimpleName}: " +
+          Option(thrown.getMessage).getOrElse("")
+      )
 
 /** What a handler can do about one stored effect's unknown outcome, resolved once per attempt. */
 private[marcel] enum ReconciliationMode[-Ports]:

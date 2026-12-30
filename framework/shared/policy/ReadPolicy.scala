@@ -342,7 +342,9 @@ final case class ReadRuleEntry[S, AuthContext, A](
       ctx: AccessCtx[S, AuthContext],
       verdicts: TargetVerdicts
   ): Boolean =
-    entity.decoder.decodeJson(Json.fromFields(row)).exists(rule.allowsWith(_, ctx, verdicts))
+    AppCodeFailure.contained(
+      entity.decoder.decodeJson(Json.fromFields(row)).exists(rule.allowsWith(_, ctx, verdicts))
+    )
 
   def affectedByDependencies(
       touched: Map[EntityName, Set[Ref]],
@@ -482,7 +484,7 @@ trait ReadPolicy[S]:
   ): ViewerRows[AuthContext] =
     ViewerRows(access.db.rawDb, AuthorizedViewer.of(access.actor, access.authContext)) { () =>
       // An app may build its rules anew on each call, and sessions keep ViewerRows.
-      val (readRules, verdicts) = (rules, TargetVerdicts())
+      val (readRules, verdicts) = (currentRules, TargetVerdicts())
       readRules.visible(_, _, access, defs, verdicts)
     }
 
@@ -542,7 +544,7 @@ trait ReadPolicy[S]:
       entityDef: EntityDef[E],
       history: List[HistoryEntry[E]]
   ): List[HistoryEntry[E]] =
-    def isAllowed(version: E): Boolean = rules.isVisibleAs(entityDef, version, access)
+    def isAllowed(version: E): Boolean = currentRules.isVisibleAs(entityDef, version, access)
     def versions(change: EntityChange[E]): NonEmptyList[E] = change match
       case EntityChange.Created(after) => NonEmptyList.one(after)
       case EntityChange.Updated(before, after) => NonEmptyList.of(before, after)
@@ -559,7 +561,7 @@ trait ReadPolicy[S]:
       commit: Commit
   ): Boolean =
     val touched = touchedRefs(commit.events).keySet
-    rules.entry(entity).exists(_.rule.dependencies.exists(_.entities.exists(touched)))
+    currentRules.entry(entity).exists(_.rule.dependencies.exists(_.entities.exists(touched)))
 
   /** Stateless catch-up patch for `GET /__marcel/db?since=<cursor>`: rows the `tail` of events may
     * have affected, classified against ONLY the current state — visible now → upsert, not visible
@@ -664,7 +666,7 @@ trait ReadPolicy[S]:
     val entities =
       if after.actor != before.actor then rows.keySet
       else if after.authContext != before.authContext then
-        rules.entries.filter(_.rule.dependsOnAuthContext).map(_.entityName).toSet
+        currentRules.entries.filter(_.rule.dependsOnAuthContext).map(_.entityName).toSet
       else Set.empty
     entities.filter(defs.get(_).forall(!_.system))
 
@@ -679,7 +681,9 @@ trait ReadPolicy[S]:
     }.toSet
 
     val dependencyCandidates =
-      rules.entries.flatMap(_.affectedByDependencies(touched, before, after)).toSet
+      AppCodeFailure.contained(
+        rules.entries.flatMap(_.affectedByDependencies(touched, before, after)).toSet
+      )
 
     (direct ++ dependencyCandidates).filter { key =>
       defs.get(key.entity).forall(!_.system)
@@ -711,6 +715,8 @@ trait ReadPolicy[S]:
 
   private def actorUser(actor: Option[RefTo[User]], db: TypedDb[S]): Option[User] =
     actor.flatMap(AdmittedUsers.find(_)(using db))
+
+  private def currentRules: ReadRules[S, AuthContext] = AppCodeFailure.contained(rules)
 
   private def accessAt(actor: Option[RefTo[User]], db: TypedDb[Any]): AccessCtx[S, AuthContext] =
     val typedDb = db.as[S]

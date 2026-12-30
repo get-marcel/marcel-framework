@@ -7,8 +7,6 @@ import marcel.read.*
 
 import io.circe.Json
 
-import scala.util.control.NonFatal
-
 /** A [[LiveQuerySpec]] plus the computation of its result from the full published state.
   *
   * `run` receives the proof the spec's `access` rule returned and reads only `db`: it has no ports
@@ -65,8 +63,7 @@ private[marcel] enum LiveQueryFault:
 
 private[marcel] object LiveQueryFault:
   def caught[A](body: => A): Either[LiveQueryFault, A] =
-    try Right(AppCodeFailure.contained(body))
-    catch case NonFatal(error) => Left(HandlerError(error))
+    AppCodeFailure.caught(body).left.map(HandlerError(_))
 
   /** The wire outcome of a run: a denial stays distinct, every other fault is `Failed`. */
   def outcomeOf(result: Either[LiveQueryFault, Json]): LiveQueryOutcome =
