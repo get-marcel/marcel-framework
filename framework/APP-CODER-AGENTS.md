@@ -948,6 +948,9 @@ commands. A create carries the whole value and rejects if the row already
 exists. An edit names the row by its ref and carries a patch, so it can
 never bring back a deleted row or overwrite a field nobody changed.
 
+The runtime checks this only by ref: for one row per email or per person,
+declare `@uniqueKeys` (`unique-keys`).
+
 A single create-or-update command means "this is now the whole value,
 whatever was there before". Use it only when that is the intent: an RSVP, a
 preference, an import. Never use it to edit part of a row.
@@ -979,7 +982,7 @@ object EditTaskCommand extends Authed[EditTaskCommand]:
 
 - Every command that edits an existing row takes a patch, even for one field.
   `row.update(_.copy(...))` stays for values the command decides itself
-  (`done = true`).
+  (`done = true`) and for the whole value a create-or-update command writes.
 - A command may take several patch arguments, and plain arguments beside
   them (the checkbox above).
 - The owner field, the lifecycle status, `SensitiveValue` and `file` fields
