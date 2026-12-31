@@ -5,6 +5,7 @@ import java.time.Instant
 import marcel.codec.*
 import marcel.core.*
 import marcel.entity.*
+import marcel.i18n.Message
 import marcel.read.*
 import marcel.rules.*
 import munit.FunSuite
@@ -37,9 +38,13 @@ class InvariantsExhaustiveSpec extends FunSuite:
     val set = Invariants.exhaustive[Schema](
       Invariant.none[Project],
       Invariant.count[Task](_.projectId).atMost(100),
-      Invariant.count[Task](_.projectId).atLeast(0)
+      Invariant.count[Task](_.projectId).atLeast(0),
+      Invariant
+        .count[Task](_.projectId)
+        .atMost(100)
+        .message(violation => Message(app.Copy.atMost, "max" -> violation.limit))
     )
-    assertEquals(set.entries.size, 3)
+    assertEquals(set.entries.size, 4)
 
   test("names the object that declares the set, unless a caller or an instance has a say in it"):
     def definer(set: InvariantSet) = set.definition.map(_.in)

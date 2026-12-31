@@ -3,14 +3,15 @@ package marcel.cli
 import io.circe.parser.{decode, parse}
 import io.circe.syntax.*
 import marcel.cli.cloud.{CloudFailure, CloudResult, CreatedToken}
-import marcel.cli.inspection.inventory.AppContractSnapshot
+import marcel.cli.inspection.inventory.{ActualSchemaLabel, AppContractSnapshot}
 import marcel.cli.Main.Outcome
 import marcel.cli.report.{ContractReport, ReportStatus, ReportSubject}
 import munit.FunSuite
 
 class MainOutcomeSpec extends FunSuite:
 
-  private val snapshot = AppContractSnapshot(schemaEntities = List("Lead"))
+  private val snapshot =
+    AppContractSnapshot(schemaLabels = List(ActualSchemaLabel("Lead", "leads")))
 
   test("app snapshot answers the snapshot itself, as JSON in both modes") {
     val outcome = Outcome.Snapshot(snapshot)
@@ -19,6 +20,10 @@ class MainOutcomeSpec extends FunSuite:
     assertEquals(
       parse(outcome.render(isJson = true)).flatMap(_.as[AppContractSnapshot]),
       Right(snapshot)
+    )
+    assertEquals(
+      snapshot.asJson.hcursor.get[List[String]]("schemaEntities"),
+      Right(List("Lead"))
     )
   }
 

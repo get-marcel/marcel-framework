@@ -71,7 +71,7 @@ Declares: AccessCtx, CommandAccessCtx, AccessRule, RowKey, DbPatch, DependencyHo
 Writer rules: invariants, write constraints, workflows, temporal rules
 Sources: `shared/rules/Invariants.scala`, `shared/rules/WriteConstraints.scala`, `shared/rules/workflow.scala`, `shared/rules/WorkflowCommands.scala`, `shared/rules/TemporalRules.scala`
 Import: `import marcel.rules.*`
-Declares: GroupKey, CompiledInvariant, InvariantEntry, InvariantSet, Invariant, AggregateBuilder, NoOverlapBuilder, Invariants, MutationVerb, WriteConstraintMetadata, WriteConstraintContext, WriteConstraint, WriteConstraintSet, WriteConstraints, TransitionDef, WorkflowDef, EntityWorkflow, WorkflowTransition, Transitions, Workflow, TransitionArgs, WorkflowCommands, TemporalField, TemporalStep, Step, AlreadyPast, TemporalRule, AtBuilder, TemporalRuleBuilder, TemporalRuleTerminal, TemporalRuleGroup, TemporalRuleSet, TemporalRules
+Declares: GroupKey, CompiledInvariant, InvariantEntry, AggregateViolation, AggregateEntry, InvariantSet, Invariant, AggregateBuilder, NoOverlapBuilder, Invariants, MutationVerb, WriteConstraintMetadata, WriteConstraintContext, WriteConstraint, WriteConstraintSet, WriteConstraints, TransitionDef, WorkflowDef, EntityWorkflow, WorkflowTransition, Transitions, Workflow, TransitionArgs, WorkflowCommands, TemporalField, TemporalStep, Step, AlreadyPast, TemporalRule, AtBuilder, TemporalRuleBuilder, TemporalRuleTerminal, TemporalRuleGroup, TemporalRuleSet, TemporalRules
 
 ## `framework/api-cheatsheet/pages.md`
 Page wiring: MarcelTyrianApp, PageModel, PageEffect, routes and links, handles, UI messages

@@ -48,7 +48,7 @@ final class LifecycleDriftSpec extends FunSuite:
       ActualEntity("Ticket", List(ActualField("status", "TicketStatus", "TicketStatus")), source)
     ),
     enums = List(ActualEnum("TicketStatus", List("Draft", "Archived"), source)),
-    schemaEntities = List("Ticket")
+    schemaLabels = List(ActualSchemaLabel("Ticket", "tickets"))
   )
 
   private def missingLifecycleHints(contract: Contract): List[Option[String]] =
@@ -165,7 +165,7 @@ final class LifecycleDriftSpec extends FunSuite:
     val actual = AppContractSnapshot(
       entities = List(ActualEntity("Ghost", Nil, source)),
       enums = List(ActualEnum("TicketStatus", List("Draft", "Archived"), source)),
-      schemaEntities = List("Ticket")
+      schemaLabels = List(ActualSchemaLabel("Ticket", "tickets"))
     )
     assertEquals(
       ContractDiff
@@ -289,7 +289,7 @@ final class LifecycleDriftSpec extends FunSuite:
           source
         )
       ),
-      schemaEntities = List("Ticket")
+      schemaLabels = List(ActualSchemaLabel("Ticket", "tickets"))
     )
     ContractDiff.compare(ContractFixtures.loadedContract(documentWithReview), snapshot).map(_.code)
 
@@ -324,7 +324,7 @@ final class LifecycleDriftSpec extends FunSuite:
           source
         )
       ),
-      schemaEntities = List("Ticket")
+      schemaLabels = List(ActualSchemaLabel("Ticket", "tickets"))
     )
     val found =
       ContractDiff.compare(
@@ -370,7 +370,7 @@ final class LifecycleDriftSpec extends FunSuite:
         UnreadableLifecycleReason.FromNotCase,
         UnreadableLifecycleReason.ToNotCase
       ).map(UnreadableLifecycleDeclaration("Ticket", "TicketStatus", "archive", _, source)),
-      schemaEntities = List("Ticket")
+      schemaLabels = List(ActualSchemaLabel("Ticket", "tickets"))
     )
     val hints = ContractDiff
       .compare(ContractFixtures.loadedContract(documentWithLifecycle(archive)), snapshot)
@@ -402,7 +402,7 @@ final class LifecycleDriftSpec extends FunSuite:
           source
         )
       ),
-      schemaEntities = List("Ticket")
+      schemaLabels = List(ActualSchemaLabel("Ticket", "tickets"))
     )
     val unreadable = ContractDiff
       .compare(ContractFixtures.loadedContract(documentWithLifecycle(archive)), snapshot)
@@ -437,7 +437,7 @@ final class LifecycleDriftSpec extends FunSuite:
           source
         )
       ),
-      schemaEntities = List("Ticket")
+      schemaLabels = List(ActualSchemaLabel("Ticket", "tickets"))
     )
     val hints = ContractDiff
       .compare(ContractFixtures.loadedContract(documentWithLifecycle(archive)), snapshot)
@@ -479,7 +479,7 @@ final class LifecycleDriftSpec extends FunSuite:
           source
         )
       ),
-      schemaEntities = List("Ticket")
+      schemaLabels = List(ActualSchemaLabel("Ticket", "tickets"))
     )
     val codes =
       ContractDiff
@@ -507,7 +507,7 @@ final class LifecycleDriftSpec extends FunSuite:
           source
         )
       ),
-      schemaEntities = List("Ticket")
+      schemaLabels = List(ActualSchemaLabel("Ticket", "tickets"))
     )
     val codes =
       ContractDiff

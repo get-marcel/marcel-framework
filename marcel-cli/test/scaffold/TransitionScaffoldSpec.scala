@@ -184,7 +184,7 @@ final class TransitionScaffoldSpec extends FunSuite:
         )
       ),
       operations = operations,
-      schemaEntities = List("Appointment"),
+      schemaLabels = List(ActualSchemaLabel("Appointment", "appointments")),
       lifecycles = List(
         ActualLifecycle(
           "Appointment",
@@ -846,7 +846,7 @@ ${scaffolded.substring(start, end)}"""
       registrations = List(
         ActualRegistration("CloseTicketCommand", SourceLocation("jvm/AppMain.scala", 1))
       ),
-      schemaEntities = List("Ticket"),
+      schemaLabels = List(ActualSchemaLabel("Ticket", "tickets")),
       lifecycles = lifecycles
     )
     assertEquals(ContractDiff.compare(ContractFixtures.loadedContract(contract), actual), Nil)

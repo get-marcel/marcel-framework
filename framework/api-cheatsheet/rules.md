@@ -24,14 +24,21 @@ object GroupKey:
   given refKey[P](using ed: EntityDef[P]): GroupKey.Aux[RefTo[P], P]
   given optRefKey[P](using ed: EntityDef[P]): GroupKey.Aux[Option[RefTo[P]], P]
 final class CompiledInvariant[A] private[marcel] (...)
-final class InvariantEntry[A] private[marcel] (...):
-  def message(msg: CopyText[EmptyTuple]): InvariantEntry[A]
-  def message(msg: Message): InvariantEntry[A]
-  inline def dependsOn[T](inline ref: A => RefTo[T])(using t: EntityDef[T]): InvariantEntry[A]
+sealed trait InvariantEntry[A]:
+  val entity: EntityDef[A]
+  val invariants: List[CompiledInvariant[A]]
+  type Self <: InvariantEntry[A]
+  def message(msg: CopyText[EmptyTuple]): Self = …
+  def message(msg: Message): Self = …
+  inline def dependsOn[T](inline ref: A => RefTo[T])(using t: EntityDef[T]): Self
   inline def dependsOnOptional[T](inline ref: A => Option[RefTo[T]])(using
       t: EntityDef[T]
-  ): InvariantEntry[A]
-  def dependsOnAll[T](using t: EntityDef[T]): InvariantEntry[A]
+  ): Self
+  def dependsOnAll[T](using t: EntityDef[T]): Self = …
+final case class AggregateViolation[B](group: B, limit: Long, measured: Long)
+final class AggregateEntry[A, B] private[marcel] (...) extends InvariantEntry[A]:
+  type Self = AggregateEntry[A, B]
+  def message(messageOf: AggregateViolation[B] => Message): AggregateEntry[A, B]
 final class InvariantSet private[marcel] (...):
   val isEmpty: Boolean
 object InvariantSet:
@@ -66,10 +73,10 @@ object Invariant:
     def apply[K](key: E => K)(using gk: GroupKey[K]): NoOverlapBuilder[E]
 final class AggregateBuilder[E, B] private (...):
   def where(p: E => Boolean): AggregateBuilder[E, B]
-  def atMost(limit: Long): InvariantEntry[E]
-  def atMost(limit: (B, TypedDb[Any]) => Long): InvariantEntry[E]
-  def atLeast(limit: Long): InvariantEntry[E]
-  def atLeast(limit: (B, TypedDb[Any]) => Long): InvariantEntry[E]
+  def atMost(limit: Long): AggregateEntry[E, B]
+  def atMost(limit: (B, TypedDb[Any]) => Long): AggregateEntry[E, B]
+  def atLeast(limit: Long): AggregateEntry[E, B]
+  def atLeast(limit: (B, TypedDb[Any]) => Long): AggregateEntry[E, B]
 final class NoOverlapBuilder[E] private[marcel] (...):
   def where(p: E => Boolean): NoOverlapBuilder[E]
   def range(intervalOf: E => DateInterval): InvariantEntry[E]

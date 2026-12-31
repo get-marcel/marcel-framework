@@ -117,6 +117,29 @@ class ActiveSourceScaffolderSpec extends FunSuite:
     Enforcement.Validation("MEMO_CLOSED")
   )
 
+  test("a delete hint reads the label the Schema gives the entity") {
+    val source = SourceLocation("shared/Entities.scala", 5)
+    val root = scaffoldNotes(
+      ContractModel(entities = List(note)),
+      List(noteCommand("delete-note", "DeleteNoteCommand", List(noteId), Effect.Delete("note"))),
+      AppContractSnapshot(
+        entities = List(ActualEntity("Note", Nil, source)),
+        schemaLabels = List(ActualSchemaLabel("Note", "memos")),
+        declarations = List(
+          ActualDeclaration(
+            "Note",
+            "app.Note",
+            DeclarationKind.CaseClass,
+            source,
+            isTopLevel = true
+          )
+        )
+      )
+    )
+    val commands = Files.readString(root.resolve("shared/Commands.scala"))
+    assert(commands.contains("db.memos.find(args.noteId).map(_.delete).toList"), commands)
+  }
+
   private def notesContract(model: ContractModel, commands: List[UseCase]): Contract =
     val rules = commands.collect {
       case command: UseCase.Command if command.rules.nonEmpty => memoStillOpen

@@ -15,7 +15,7 @@ final case class AppContractSnapshot(
     operations: List[ActualOperation] = Nil,
     navigations: List[ActualNavigation] = Nil,
     registrations: List[ActualRegistration] = Nil,
-    schemaEntities: List[String] = Nil,
+    schemaLabels: List[ActualSchemaLabel] = Nil,
     products: List[ActualProduct] = Nil,
     lifecycles: List[ActualLifecycle] = Nil,
     lifecycleIssues: List[ActualLifecycleIssue] = Nil,
@@ -34,7 +34,9 @@ final case class AppContractSnapshot(
     /** The addresses of the static pages in `PublicPages(...)`. */
     staticPageRoutes: List[String] = Nil,
     access: List[ActualAccessDeclaration] = Nil
-) derives Codec.AsObject:
+):
+
+  def schemaEntities: List[String] = schemaLabels.map(_.entityRef)
 
   lazy val productsByRef: Map[String, ActualProduct] =
     products
@@ -76,7 +78,7 @@ final case class AppContractSnapshot(
       operations = operations ++ other.operations,
       navigations = navigations ++ other.navigations,
       registrations = registrations ++ other.registrations,
-      schemaEntities = schemaEntities ++ other.schemaEntities,
+      schemaLabels = schemaLabels ++ other.schemaLabels,
       products = products ++ other.products,
       lifecycles = lifecycles ++ other.lifecycles,
       lifecycleIssues = lifecycleIssues ++ other.lifecycleIssues,
@@ -119,6 +121,17 @@ final case class AppContractSnapshot(
       handlers = handlers.filter(value => root.contains(value.source)),
       pageWirings = pageWirings.filter(value => root.contains(value.source)),
       access = access.filter(value => root.contains(value.source))
+    )
+
+object AppContractSnapshot:
+  /** The JSON also lists `schemaEntities`, which decoding ignores. */
+  given Codec.AsObject[AppContractSnapshot] =
+    val fields = Codec.AsObject.derived[AppContractSnapshot]
+    Codec.AsObject.from(
+      fields,
+      Encoder.AsObject.instance(snapshot =>
+        fields.encodeObject(snapshot).add("schemaEntities", snapshot.schemaEntities.asJson)
+      )
     )
 
 /** Why the inspector cannot read the access `AppMain` is given. */
@@ -220,6 +233,9 @@ object ActualVisibility extends KebabWireNameCodecs[ActualVisibility]:
     case Visibility.Owner => Owner
     case Visibility.Hidden => Hidden
     case Visibility.Custom(_) => Custom
+
+/** The collection `db.<label>` that `Schema` gives an entity. */
+final case class ActualSchemaLabel(entityRef: String, label: String) derives Codec.AsObject
 
 final case class ActualUnique(fields: List[String], normalized: Boolean) derives Codec.AsObject
 

@@ -396,7 +396,7 @@ private[cli] object ActiveSourceScaffolder:
           entities.foldLeftM(inserted)((source, entity) =>
             SourceEdit.addSchemaEntity(
               source,
-              ScalaIdentifier.render(ScalaIdentifier.schemaLabel(entity)),
+              ScalaIdentifier.render(ScalaIdentifier.schemaLabel(entity, scaffoldContext.snapshot)),
               entity.ref
             )
           )
@@ -582,7 +582,8 @@ ${declarations.mkString("\n")}
 
   private def renderCrud(value: Crud, scaffoldContext: ScaffoldContext): String =
     val command = value.command
-    val entityLabel = ScalaIdentifier.render(ScalaIdentifier.schemaLabel(value.entity))
+    val entityLabel =
+      ScalaIdentifier.render(ScalaIdentifier.schemaLabel(value.entity, scaffoldContext.snapshot))
     val hint = value.kind match
       case CrudKind.Create =>
         val args =
