@@ -41,6 +41,10 @@ After a framework upgrade, if Month reset code still compiles but leaves native 
 segments, cached initial state is reused as a reset, or styling expects a direct-child month input,
 follow `UPGRADING-MONTH-RESETS.md` beside this skill.
 
+After a framework upgrade, if a button with `busy` still compiles but no longer reacts to
+clicks, or a `disabled:` style no longer applies while a form submits, follow
+`UPGRADING-BUSY-BUTTONS.md` beside this skill.
+
 ## Auth tiers and the loading gate (framework-owned)
 
 Every `Page` case binds its model type and extends exactly one tier
@@ -245,11 +249,13 @@ row with `setValue`, follow `UPGRADING-PER-FIELD-PATCHES.md` beside the
 minimum accessibility a form needs — so you never hand-roll it wrong.
 `FormUi.input`/`select`/`textarea` derive the field `id`/`name`, set
 `aria-invalid` + `aria-describedby` when that field has an error, and
-disable themselves while submitting; `FormUi.fieldErrors`/`formErrors`
+lock themselves while submitting; `FormUi.fieldErrors`/`formErrors`
 render into a `role="alert"` container whose `id` matches the
-`aria-describedby`; `FormUi.submitButton` disables + sets `aria-busy` and
-swaps in a spinner while in flight. Use it as the DEFAULT. The view of the
-page above:
+`aria-describedby`; `FormUi.submitButton` ignores clicks, sets `aria-busy` and
+swaps in a spinner while in flight. The keyboard focus stays in the form, and
+a refusal moves it to the first field with an error. Color, file, slider and
+select controls are disabled while in flight, so they lose the focus and get it
+back afterwards. Use it as the DEFAULT. The view of the page above:
 
 <!-- compile-check-js -->
 ```scala
@@ -1380,10 +1386,10 @@ components would have given you:
    error container's `id` (automatic with `FormUi.input`).
 3. **Async actions communicate pending.** A button that dispatches a
    command sets `aria-busy="true"` while `handle.submitting`/`pending`,
-   so the in-flight state is announced. `marcel.ui.Button` takes `busy`
-   (and `disabled`); `FormUi.submitButton` wires both. Disabling too is
-   good, but optional — the handle lock already makes a double-tap a
-   no-op, and the click-through pattern deliberately leaves it enabled.
+   so the in-flight state is announced. Pass that state to `busy` of
+   `marcel.ui.Button`, as `FormUi.submitButton` does: the button ignores
+   clicks and keeps the keyboard focus. Do not use `disabled` for it, since
+   a disabled button loses the focus.
 4. **Every control has an accessible name.** Inputs are label-associated
    (previous section). An icon-only button (no visible text) needs
    `attribute("aria-label", "…")` — e.g. a ✕ close or 🗑 delete.
@@ -1395,7 +1401,13 @@ components would have given you:
 6. **Keyboard works.** Anything clickable is a real `button`/`a`
    (focusable + Enter/Space), never an `onClick` on a `div`/`span`. Don't
    remove the focus ring without replacing it (see the `ui-design`
-   skill).
+   skill). When the focused button leaves the page, alone or with its row,
+   form, dialog or popover, the framework moves the focus to a near place:
+   the next or previous row, a heading in what replaced the button, what had
+   the focus when the form, dialog or popover appeared, what replaced the
+   button, the row it was in, a control beside it, or the heading above, so
+   give each section a heading. Opening another page is the exception: it
+   starts with no focus.
 
 This is a floor, not a full audit — no ARIA authoring beyond the above,
 and no automated a11y test suite is required.

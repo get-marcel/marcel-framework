@@ -32,7 +32,7 @@ import marcel.values.{
   YearWeek
 }
 import marcel.i18n.{EnumCopy, FrameworkCopy, I18n, Locale, enumCopy, t}
-import marcel.ui.Internal.{isDisplaying, nativeInvalidListener, nonEmptyAttr, value}
+import marcel.ui.Internal.{boolAttr, isDisplaying, nativeInvalidListener, nonEmptyAttr, value}
 import scala.annotation.{implicitNotFound, unused}
 import scala.deriving.Mirror
 import scala.util.NotGiven
@@ -123,8 +123,12 @@ object EnumField:
   * Money observations also use `setInput`; typed money initialization uses `setValue`.
   * `fieldErrors` renders a linked assertive alert; `formErrors` announces form-level feedback.
   * `sliderPath` includes its own field alert and takes `setSliderInput` observations.
-  * `submitButton` disables and sets `aria-busy` while submitting, with a spinner and the supplied
-  * busy label.
+  * `submitButton` ignores clicks and sets `aria-busy` while submitting, with a spinner and the
+  * supplied busy label. Submitting keeps the keyboard focus, and a refusal moves it to the first
+  * field with an error. Color, file, slider and select controls are disabled while submitting, so
+  * they lose the focus and get it back afterwards. On the other controls,
+  * `shouldDisableWhenSubmitting = true` means read-only, not disabled; `false` keeps the control
+  * editable while the form submits.
   *
   * ```scala
   * Html.form(onSubmit(Msg.SubmitNewItem))(
@@ -215,8 +219,8 @@ object FormUi:
       fieldNameOr(name, field.name),
       NumberHints.of(definition.kind, constraints),
       definition.required,
-      isDisabled || form.isFieldLocked(),
-      fieldErrorAttrs(controlId, form.errorsOf(field)),
+      isDisabled,
+      lockAttrs(form) ++ fieldErrorAttrs(controlId, form.errorsOf(field)),
       ariaLabel,
       placeholder,
       cls
@@ -311,12 +315,13 @@ object FormUi:
       placeholder = placeholder,
       name = fieldNameOr(name, fieldName),
       elemId = id,
-      disabled = isDisabled || form.isFieldLocked(shouldDisableWhenSubmitting),
+      disabled = isDisabled,
       required = isRequired,
       boundValue = Some(draft),
       cls = cls,
       onInput = Some(raw => onInput(Input.Observation(raw))),
-      attrs = observedAttrs(form, id, errors, revision, draft, draft, onInput, attrs)
+      attrs = lockAttrs(form, shouldDisableWhenSubmitting) ++
+        observedAttrs(form, id, errors, revision, draft, draft, onInput, attrs)
     )
 
     keyedObserved(form, fieldName, id, revision, draft, draft, control, onInput)
@@ -386,12 +391,13 @@ object FormUi:
       onChange = onInput,
       bounds = bounds,
       required = isRequired,
-      disabled = isDisabled || form.isFieldLocked(shouldDisableWhenSubmitting),
+      disabled = isDisabled,
       name = fieldNameOr(name, fieldName),
       elemId = id,
       ariaLabel = ariaLabel,
       cls = cls,
-      attrs = fieldErrorAttrs(id, errors) ++ attrs
+      attrs = lockAttrs(form, shouldDisableWhenSubmitting) ++
+        fieldErrorAttrs(id, errors) ++ attrs
     )
 
   inline def date[M, A](
@@ -444,12 +450,13 @@ object FormUi:
       inputRevision = form.handle.inputRevisions.current(fieldName),
       onChange = onInput,
       isRequired = isRequired,
-      isDisabled = isDisabled || form.isFieldLocked(shouldDisableWhenSubmitting),
+      isDisabled = isDisabled,
       name = fieldNameOr(name, fieldName),
       elemId = id,
       ariaLabel = ariaLabel,
       cls = cls,
-      attrs = fieldErrorAttrs(id, form.errorsOf(field)) ++ attrs
+      attrs = lockAttrs(form, shouldDisableWhenSubmitting) ++
+        fieldErrorAttrs(id, form.errorsOf(field)) ++ attrs
     )
 
   inline def dateTime[M, A](
@@ -502,12 +509,13 @@ object FormUi:
       onChange = onInput,
       bounds = form.handle.monthBoundsOf(fieldName),
       required = isRequired,
-      disabled = isDisabled || form.isFieldLocked(shouldDisableWhenSubmitting),
+      disabled = isDisabled,
       name = fieldNameOr(name, fieldName),
       elemId = id,
       ariaLabel = ariaLabel,
       cls = cls,
-      attrs = fieldErrorAttrs(id, errors) ++ attrs
+      attrs = lockAttrs(form, shouldDisableWhenSubmitting) ++
+        fieldErrorAttrs(id, errors) ++ attrs
     )
 
   inline def month[M, A](
@@ -559,12 +567,13 @@ object FormUi:
       inputRevision = form.handle.inputRevisions.current(fieldName),
       onChange = onInput,
       isRequired = isRequired,
-      isDisabled = isDisabled || form.isFieldLocked(shouldDisableWhenSubmitting),
+      isDisabled = isDisabled,
       name = fieldNameOr(name, fieldName),
       elemId = id,
       ariaLabel = ariaLabel,
       cls = cls,
-      attrs = fieldErrorAttrs(id, errors) ++ attrs
+      attrs = lockAttrs(form, shouldDisableWhenSubmitting) ++
+        fieldErrorAttrs(id, errors) ++ attrs
     )
 
   inline def week[M, A](
@@ -621,11 +630,12 @@ object FormUi:
       elemId = id,
       rules = form.handle.timeRulesOf(fieldName),
       isRequired = isRequired,
-      isDisabled = isDisabled || form.isFieldLocked(shouldDisableWhenSubmitting),
+      isDisabled = isDisabled,
       name = fieldNameOr(name, fieldName),
       ariaLabel = ariaLabel,
       cls = cls,
-      attrs = fieldErrorAttrs(id, errors) ++ attrs
+      attrs = lockAttrs(form, shouldDisableWhenSubmitting) ++
+        fieldErrorAttrs(id, errors) ++ attrs
     )
     span(_class := "contents")(control).setKey(s"$id-time-field")
 
@@ -930,11 +940,10 @@ object FormUi:
       (Option.when(errors.nonEmpty)(fieldErrorId(id)) ++ hint.map(_ => IntervalInput.hintId(id)))
         .mkString(" ")
     val attrs: List[Attr[M]] =
-      Option.when(errors.nonEmpty)(attribute("aria-invalid", "true")).toList ++
+      lockAttrs(form, shouldDisableWhenSubmitting) ++
+        Option.when(errors.nonEmpty)(attribute("aria-invalid", "true")).toList ++
         nonEmptyAttr(describedBy)(attribute("aria-describedby", _))
-    val disabled =
-      isDisabled || form.isFieldLocked(shouldDisableWhenSubmitting)
-    IntervalInput.render(id, label, cls, endpointBasis, keyOf, hint, disabled, attrs)(control)
+    IntervalInput.render(id, label, cls, endpointBasis, keyOf, hint, isDisabled, attrs)(control)
 
   inline def input[M, A, B](
       form: CommandFormHandle[?, ?, A],
@@ -1066,12 +1075,13 @@ object FormUi:
       onInput = raw => onInput(Input.Observation(raw)),
       placeholder = placeholder,
       isRequired = isRequired,
-      isDisabled = isDisabled || form.isFieldLocked(shouldDisableWhenSubmitting),
+      isDisabled = isDisabled,
       name = fieldNameOr(name, fieldName),
       elemId = id,
       ariaLabel = ariaLabel,
       cls = cls,
-      attrs = observedAttrs(form, id, errors, revision, draft, draft, onInput, attrs)
+      attrs = lockAttrs(form, shouldDisableWhenSubmitting) ++
+        observedAttrs(form, id, errors, revision, draft, draft, onInput, attrs)
     )
 
     keyedObserved(form, fieldName, id, revision, draft, draft, control, onInput)
@@ -1149,13 +1159,14 @@ object FormUi:
       placeholder = placeholder,
       name = fieldNameOr(name, fieldName),
       elemId = id,
-      disabled = isDisabled || form.isFieldLocked(shouldDisableWhenSubmitting),
+      disabled = isDisabled,
       required = isRequired,
       boundValue = Some(shown),
       cls = cls,
       onInput = Some(raw => onInput(Input.Observation(DurationText.draft(raw, unit)))),
       attrs = List(attribute("inputmode", "decimal")) ++
         nonEmptyAttr(ariaLabel)(attribute("aria-label", _)) ++
+        lockAttrs(form, shouldDisableWhenSubmitting) ++
         observedAttrs(form, id, errors, revision, draft, shown, onInput, attrs)
     )
 
@@ -1224,11 +1235,12 @@ object FormUi:
       elemId = id,
       rows = rows,
       isRequired = isRequired,
-      isDisabled = isDisabled || form.isFieldLocked(shouldDisableWhenSubmitting),
+      isDisabled = isDisabled,
       value = draft,
       cls = cls,
       onInput = Some(raw => onInput(Input.Observation(raw))),
-      attrs = observedAttrs(form, id, errors, revision, draft, draft, onInput, attrs)
+      attrs = lockAttrs(form, shouldDisableWhenSubmitting) ++
+        observedAttrs(form, id, errors, revision, draft, draft, onInput, attrs)
     )
 
     keyedObserved(form, fieldName, id, revision, draft, draft, control, onInput)
@@ -1441,7 +1453,6 @@ object FormUi:
       variant = variant,
       size = size,
       buttonType = ButtonType.Submit,
-      disabled = form.submitting,
       busy = form.submitting,
       elemId = elemId,
       cls = cls,
@@ -1450,6 +1461,14 @@ object FormUi:
       (if form.submitting then List(Spinner[M](size = SpinnerSize.Sm, cls = "mr-2"), text(busy))
        else List(text(idle)))*
     )
+
+  // A disabled control loses the focus, so a text control locks as read-only.
+  private def lockAttrs[M](
+      form: CommandFormHandle[?, ?, ?],
+      shouldDisableWhenSubmitting: Boolean = true
+  ): List[Attr[M]] =
+    val isLocked = form.isFieldLocked(shouldDisableWhenSubmitting)
+    boolAttr(isLocked, "readonly") ++ boolAttr(isLocked, "aria-disabled", "true")
 
   private def fieldNameOr(name: String, fieldName: String): String =
     if name.nonEmpty then name else fieldName

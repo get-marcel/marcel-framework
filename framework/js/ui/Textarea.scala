@@ -25,6 +25,7 @@ object Textarea:
       "placeholder:text-muted-foreground " +
       "focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 " +
       "disabled:cursor-not-allowed disabled:opacity-50 " +
+      "aria-disabled:cursor-not-allowed aria-disabled:opacity-50 " +
       "aria-invalid:border-destructive aria-invalid:ring-destructive/20 " +
       "md:text-body dark:bg-input/30 dark:aria-invalid:ring-destructive/40"
 

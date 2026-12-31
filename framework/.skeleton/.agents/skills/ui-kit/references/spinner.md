@@ -11,7 +11,7 @@ form's submit button is `FormUi.submitButton`, which already shows it; compose i
 yourself only for another async action:
 
 ```scala
-Button(disabled = m.isSyncing, busy = m.isSyncing, onClick = Some(Msg.SyncClicked))(
+Button(busy = m.isSyncing, onClick = Some(Msg.SyncClicked))(
   if m.isSyncing then Spinner(size = SpinnerSize.Sm, cls = "mr-2") else Html.empty,
   text("Sync")
 )

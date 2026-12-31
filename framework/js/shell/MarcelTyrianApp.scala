@@ -37,6 +37,7 @@ import marcel.runtime.stores.{I18nPayloadStore, StoredCatalog}
 import marcel.transport.*
 import marcel.ui.{
   empty,
+  BusyButtons,
   LoadingView,
   NotFoundView,
   Toaster,
@@ -289,6 +290,7 @@ abstract class MarcelTyrianApp[Page[+_], PageMsg, AppState, AppMsg, S, AuthConte
     schemaEntities.list.map(e => e.name -> e).toMap
 
   private val cacheReadBudget = 100.millis
+  private val pageFocus = PageFocus()
 
   private lazy val schemaHash: SyncSchemaHash = SyncSchema.hash(entityDefs)
   private lazy val ephemeralEntityNames: Set[EntityName] =
@@ -976,6 +978,10 @@ abstract class MarcelTyrianApp[Page[+_], PageMsg, AppState, AppMsg, S, AuthConte
     msg =>
       try
         val (next, command) = shellUpdate(model)(msg)
+        if next.pageEpoch != model.pageEpoch then pageFocus.pageEntered()
+        msg match
+          case Msg.Page(_, _) | Msg.Session(_, Msg.App(_)) => pageFocus.messageHandled()
+          case _ => ()
         val (modelWithTitle, titleCommand) = retitle(
           recordConnectionNotice(
             discardAbandonedCommands(next),
@@ -2002,6 +2008,14 @@ abstract class MarcelTyrianApp[Page[+_], PageMsg, AppState, AppMsg, S, AuthConte
           releaseResumed <- BrowserListener.on(document, "resume")(_ => wake())
         yield releaseVisible *> releaseShown *> releaseResumed
       )(release => release)
+    val busyButtonsSub: Sub[IO, Msg[PageMsg, AppMsg, AuthContext, AppPage]] =
+      Sub.make[IO, Msg[PageMsg, AppMsg, AuthContext, AppPage], IO[Unit]]("busy-buttons")(_ =>
+        BusyButtons.ignoreClicks
+      )(release => release)
+    val pageFocusSub: Sub[IO, Msg[PageMsg, AppMsg, AuthContext, AppPage]] =
+      Sub.make[IO, Msg[PageMsg, AppMsg, AuthContext, AppPage], IO[Unit]]("page-focus")(_ =>
+        pageFocus.install
+      )(release => release)
     val pageReadSub: Sub[IO, Msg[PageMsg, AppMsg, AuthContext, AppPage]] =
       val session = model.sync.session
       Sub.make[IO, Msg[PageMsg, AppMsg, AuthContext, AppPage], () => Unit](
@@ -2055,6 +2069,8 @@ abstract class MarcelTyrianApp[Page[+_], PageMsg, AppState, AppMsg, S, AuthConte
     else
       Sub.Batch(
         identitySub,
+        busyButtonsSub,
+        pageFocusSub,
         liveQuerySub,
         wsSub,
         linkTimers,

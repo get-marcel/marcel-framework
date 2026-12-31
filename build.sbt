@@ -60,6 +60,8 @@ lazy val nativeInputFeedbackBrowser =
 
 lazy val serverPageBrowser = browserFixture("serverPageBrowser", "server-page-browser")
 
+lazy val pageFocusBrowser = browserFixture("pageFocusBrowser", "page-focus-browser")
+
 lazy val scalaComplexity =
   project.in(file("scripts/complexity")).settings(scalaComplexitySettings)
 
@@ -94,6 +96,7 @@ lazy val root = project
     pageModelNavigationBrowser,
     nativeInputFeedbackBrowser,
     serverPageBrowser,
+    pageFocusBrowser,
     scalaComplexity,
     coverageReport,
     skillBlocks

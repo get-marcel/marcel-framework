@@ -8,9 +8,11 @@ import scala.scalajs.js
 private[marcel] object BrowserListener:
   // `removeEventListener` only removes the exact function object that was added, so the release
   // has to close over the one this registered.
-  def on(target: dom.EventTarget, name: String)(onEvent: dom.Event => Unit): IO[IO[Unit]] =
+  def on(target: dom.EventTarget, name: String, useCapture: Boolean = false)(
+      onEvent: dom.Event => Unit
+  ): IO[IO[Unit]] =
     IO {
       val listener: js.Function1[dom.Event, Unit] = onEvent(_)
-      target.addEventListener(name, listener)
-      IO(target.removeEventListener(name, listener))
+      target.addEventListener(name, listener, useCapture)
+      IO(target.removeEventListener(name, listener, useCapture))
     }

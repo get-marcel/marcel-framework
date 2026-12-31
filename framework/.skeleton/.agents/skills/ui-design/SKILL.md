@@ -161,8 +161,8 @@ the `frontend-tyrian` skill's "Minimum accessibility" section):
 
 - Error messages carry `role="alert"` so they are announced; a field with an
   error sets `aria-invalid` + `aria-describedby`.
-- A button that runs an async command reflects the pending state — disabled +
-  `aria-busy` — not just a spinner.
+- A button that runs an async command reflects the pending state with `busy`,
+  not just a spinner.
 - Selection state (chosen toggle/tab/option) is exposed via
   `aria-pressed`/`aria-selected`/`aria-current`, not color alone.
 - Every control has an accessible name (label or `aria-label` for icon-only
