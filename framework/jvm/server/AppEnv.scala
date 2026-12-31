@@ -389,9 +389,9 @@ object S3EventLogEnv:
   val EnvLeaseTtlMs = "MARCEL_S3_EVENT_LOG_TTL_MS"
   val EnvLeaseRenewMs = "MARCEL_S3_EVENT_LOG_RENEW_MS"
 
-  /** Concurrency cap for the boot-time segment GETs and for compaction's repack reads. This is NOT
-    * an S3 throttle (S3 sustains 5,500 GET/s per prefix); it bounds THIS process — the number of
-    * segment bodies held in flight (heap) and the SDK's HTTP connection pool.
+  /** Concurrency cap for the segment GETs of a boot or a standby machine. This is NOT an S3
+    * throttle (S3 sustains 5,500 GET/s per prefix); it bounds THIS process — the number of segment
+    * bodies held in flight (heap) and the SDK's HTTP connection pool.
     */
   val DefaultSegmentReadConcurrency = 48
 
