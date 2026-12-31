@@ -301,8 +301,7 @@ Order:
      "single-entity aggregate; no children yet"), then `object <E>Repository`
      with the helpers. Even one-entity aggregates get their own file.
 3. **`shared/Errors.scala`** — `val` for each rejection code the spec
-   will produce (parameterized errors as `def` returning
-   `OperationError.Reference`).
+   will produce, or `def` when the error carries a value.
 4. **`shared/Commands.scala`** — `case class XCommand(...)` (args) +
    `object XCommand extends Authed[XCommand]` (or `Public[XCommand]`) with
    `validate(args, db: Db, clock: Clock)` (returns `List[OperationError]`) and

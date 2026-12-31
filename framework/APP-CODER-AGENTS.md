@@ -864,8 +864,8 @@ object Copy:
   `Copy.reviewMonth.message(month)` is the `Message` (`i18n` skill, "Months
   and dates in a sentence");
 - an amount in a server sentence is a placeholder filled with
-  `Arg.Money(cents, currency)` in the amount's own currency code, which the
-  build does not check;
+  `Arg.Money(cents, currency)` in the amount's own currency code; the build
+  checks none of this;
 - a `{placeholder}` carries data (a name, number, date, amount), never a
   word: wording that changes with a value is one `copy` per case, picked
   with `match`. A helper that returns translated text declares
@@ -1686,14 +1686,14 @@ computed a value the person needs and may see, the refusal carries it.
 A code that already HAS a `val` is never retyped as a literal. A blocking
 contract rule's code is a `val` in `shared/RuleErrors.scala`, which
 `marcel app scaffold` regenerates from `.studio/app-contract.json`
-(`RuleErrors.CancelWindowClosed`), and names one reason (`app-contract`
-skill); a framework condition's code is a
+(`RuleErrors.CancelWindowClosed`); a framework condition's code is a
 `val` in `marcel.core.FrameworkErrors` (`FrameworkErrors.Forbidden`,
 `FrameworkErrors.RequiresLogin`). Reference them — a test written before
 the handler names the same `val`, so a typo is a compile error instead
 of a rejection nobody matches. A code the contract does not declare and
 the framework does not own is the app's own: give it a name in
-`Errors.scala` like any other.
+`Errors.scala` like any other. A code has one reason, and every refusal
+that uses it gives that reason (`app-contract` skill).
 
 The SENTENCE inside an error is not written here: it is a definition in
 `shared/Copy.scala`, because that manifest is what gets translated.
