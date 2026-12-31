@@ -126,7 +126,7 @@ class PromotionSpec extends CatsEffectSuite:
   private def headLastSeq(s3: InMemoryS3Ops): IO[Long] =
     s3.stored(s"$uuid/HEAD").map { stored =>
       val (bytes, _) = stored.getOrElse(fail("HEAD is missing"))
-      HeadBody.parse(bytes).toTry.get.lastSeq
+      usableHead(bytes).lastSeq
     }
 
   private val storingSegments = S3EventLogConfig(headCapacity = NoHeadCapacity)

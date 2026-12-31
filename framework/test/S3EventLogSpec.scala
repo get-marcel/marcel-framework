@@ -484,24 +484,18 @@ class S3EventLogSpec extends CatsEffectSuite:
 
   // segments + read round-trip
 
-  test("shipSegment is write-once: a repeat answers that the segment is already stored"):
+  test("shipSegment is write-once: a repeat succeeds and keeps the first segment"):
+    val (first, second) = (evt("a"), evt("b"))
     for
-      (log, _) <- freshLog
-      r1 <- log.seedSegment(
-        uuid,
-        epoch = 1,
-        firstSeq = 1,
-        lastSeq = 1,
-        List(evt("019ecc8f-c1cd-7fc2-ace1-f9f0231638fd"))
+      (log, ops) <- freshLog
+      writes <- List(first, second).traverse(event => log.seedSegment(uuid, 1, 1, 1, List(event)))
+      stored <- ops.stored(s"$uuid/1/seg-1-1.ndjson")
+    yield
+      assertEquals(writes, List(Right(()), Right(())))
+      assertEquals(
+        stored.map((bytes, _) => EventLines.parse(bytes)),
+        Some(EventLines.of(List(first)))
       )
-      r2 <- log.seedSegment(
-        uuid,
-        epoch = 1,
-        firstSeq = 1,
-        lastSeq = 1,
-        List(evt("019ecc8f-c1cd-7fc2-ace1-f9f0231638fd"))
-      )
-    yield assertEquals((r1, r2), (Right(SegmentWrite.Stored), Right(SegmentWrite.AlreadyStored)))
 
   test("segmentBytes counts the stored segment, with a line break for each event"):
     val events = NonEmptyList.of(evt("a"), evt("\u00e7"))
@@ -599,7 +593,6 @@ class S3EventLogSpec extends CatsEffectSuite:
 
   private val threeEvents = HeadCapacity(events = 3, bytes = 10_000)
 
-  /** A shipper of the epoch, once it claimed HEAD. */
   private def shipperOf(
       log: S3EventLog,
       epoch: Long,
@@ -614,7 +607,7 @@ class S3EventLogSpec extends CatsEffectSuite:
   private def storedHead(ops: InMemoryS3Ops): IO[HeadBody] =
     ops
       .stored(s"$uuid/HEAD")
-      .map(_.fold(fail("HEAD is missing"))((bytes, _) => HeadBody.parse(bytes).toTry.get))
+      .map(_.fold(fail("HEAD is missing"))((bytes, _) => usableHead(bytes)))
 
   test("commits stay in HEAD while they fit, and the one that does not stores them all"):
     val events = eventsOf(1 to 8)
@@ -751,6 +744,22 @@ class S3EventLogSpec extends CatsEffectSuite:
       assertEquals(before, events.take(4))
       assertEquals(claimed, HeadBody.ofSegments(2, segmentsEnd = 4))
       assertEquals(after, events)
+
+  test("a HEAD of a later log format fails the claim and names the app, and stays as it is"):
+    val later = """{"format":3,"epoch":1,"lastSeq":4,"recentEvents":0}"""
+    for
+      (log, ops) <- freshLog
+      _ <- ops.put(s"$uuid/HEAD", later.getBytes("UTF-8"), Precondition.IfAbsent)
+      claim <- log.claimHead(uuid, epoch = 2).attempt
+      stored <- ops.stored(s"$uuid/HEAD")
+    yield
+      assertEquals(
+        claim.left.map(_.getMessage),
+        Left(
+          s"[s3-event-log] cannot use $uuid/HEAD: this release reads log format 2, and S3 has 3"
+        )
+      )
+      assertEquals(stored.map((bytes, _) => String(bytes, "UTF-8")), Some(later))
 
   test("a log with segments but no HEAD refuses to be read"):
     for

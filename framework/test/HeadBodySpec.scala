@@ -1,12 +1,12 @@
 package marcel.test
 
-import io.circe.Codec
+import io.circe.{Codec, ParsingFailure}
 import io.circe.parser.decode
 import marcel.core.*
 import marcel.runtime.store.*
 import munit.FunSuite
 
-import java.io.ByteArrayInputStream
+import java.io.{ByteArrayInputStream, EOFException}
 import java.time.Instant
 import java.util.zip.InflaterInputStream
 
@@ -21,8 +21,8 @@ class HeadBodySpec extends FunSuite:
 
   private val twoEvents = EventLines.of(List(event("1"), event("2")))
 
-  private def parse(text: String): Either[String, HeadBody] =
-    HeadBody.parse(text.getBytes("UTF-8")).left.map(_.getMessage)
+  private def parse(text: String): Either[UnusableHead, HeadBody] =
+    HeadBody.parse(text.getBytes("UTF-8"))
 
   test("HEAD is a line about the log, then the recent events, deflated"):
     val bytes = HeadBody(epoch = 3L, segmentsEnd = 40L, twoEvents).toBytes
@@ -57,28 +57,46 @@ class HeadBodySpec extends FunSuite:
   test("parse refuses a format this release does not know, even one with the fields it knows"):
     assertEquals(
       parse("""{"format":3,"epoch":7,"lastSeq":12,"recentEvents":0}"""),
-      Left("DecodingFailure at : this release reads log format 2, and S3 has 3")
+      Left(UnusableHead.UnknownFormat(3))
     )
 
   test("parse refuses a HEAD whose events were cut or do not match its line"):
     val stored = HeadBody(3L, 40L, twoEvents).toBytes
-    assert(HeadBody.parse(stored.dropRight(9)).isLeft)
-    assert(HeadBody.parse(stored.takeWhile(_ != '\n')).isLeft)
+    HeadBody.parse(stored.dropRight(9)) match
+      case Left(UnusableHead.Malformed(_: EOFException)) => ()
+      case other => fail(s"a cut HEAD parsed as $other")
+    assertEquals(
+      HeadBody.parse(stored.takeWhile(_ != '\n')),
+      Left(UnusableHead.EventCountMismatch(named = 2, held = 0))
+    )
     val oneMore = String(stored, "ISO-8859-1").replace("\"recentEvents\":2", "\"recentEvents\":3")
     assertEquals(
-      HeadBody.parse(oneMore.getBytes("ISO-8859-1")).left.map(_.getMessage),
-      Left("DecodingFailure at : HEAD names 3 recent events and holds 2")
+      HeadBody.parse(oneMore.getBytes("ISO-8859-1")),
+      Left(UnusableHead.EventCountMismatch(named = 3, held = 2))
     )
 
   test("parse refuses an empty HEAD"):
-    assert(parse("").isLeft)
+    parse("") match
+      case Left(UnusableHead.Malformed(_: ParsingFailure)) => ()
+      case other => fail(s"an empty HEAD parsed as $other")
+
+  test("UnusableHead says what an operator reads, and keeps the cause of a decoding failure"):
+    val cut = EOFException("cut")
+    val reasons = List(
+      UnusableHead.UnknownFormat(3) -> "this release reads log format 2, and S3 has 3",
+      UnusableHead.EventCountMismatch(3, 2) -> "it names 3 recent events and holds 2",
+      UnusableHead.EndsBeforeItsEvents(1L, 2) -> "it ends at seq 1 and holds 2 events",
+      UnusableHead.Malformed(cut) -> "it does not decode: java.io.EOFException: cut"
+    )
+    assertEquals(reasons.map((reason, _) => reason.toString), reasons.map((_, text) => text))
+    assertEquals(reasons.flatMap((reason, _) => reason.cause), List(cut))
 
   test("parse refuses a HEAD that holds more events than its log"):
     val stored = String(HeadBody(3L, 0L, twoEvents).toBytes, "ISO-8859-1")
     val shorter = stored.replace("\"lastSeq\":2", "\"lastSeq\":1")
     assertEquals(
-      HeadBody.parse(shorter.getBytes("ISO-8859-1")).left.map(_.getMessage),
-      Left("DecodingFailure at : HEAD ends at seq 1 and holds 2 events")
+      HeadBody.parse(shorter.getBytes("ISO-8859-1")),
+      Left(UnusableHead.EndsBeforeItsEvents(lastSeq = 1L, held = 2))
     )
 
   test("a claim and a new segment keep where the log ends, and a commit moves it"):
@@ -88,6 +106,24 @@ class HeadBodySpec extends FunSuite:
     assertEquals(body.inSegments, HeadBody(3L, 42L, EventLines.empty))
     assertEquals(body.withRecent(added), HeadBody(3L, 40L, twoEvents ++ added))
     assertEquals(body.withRecent(added).lastSeq, 43L)
+
+  test("HEAD ends with a commit only while it holds all of its events, as the last ones"):
+    val body = HeadBody(3L, segmentsEnd = 40L, twoEvents)
+    assert(body.endsWith(logged(41L, List(event("1"), event("2")))))
+    assert(body.endsWith(logged(42L, List(event("2")))))
+    assert(!body.endsWith(logged(41L, List(event("1")))))
+    assert(!body.endsWith(logged(41L, List(event("1"), event("3")))))
+    assert(!body.endsWith(logged(40L, List(event("0"), event("1"), event("2")))))
+    assert(!body.inSegments.endsWith(logged(42L, List(event("2")))))
+
+  test("a segment ends at its last event, and takes earlier events before its own"):
+    val own = SegmentBody.of(logged(43L, List(event("3"), event("4"))))
+    assertEquals((own.firstSeq, own.lastSeq), (43L, 44L))
+    assertEquals(own.events, EventLines.of(List(event("3"), event("4"))))
+    assertEquals(
+      own.startingWith(twoEvents),
+      SegmentBody.of(logged(41L, List("1", "2", "3", "4").map(event(_))))
+    )
 
   test("byteCount counts UTF-8 bytes and a line break for each line"):
     assertEquals(EventLines(Vector("ação", "b")).byteCount, 9L)

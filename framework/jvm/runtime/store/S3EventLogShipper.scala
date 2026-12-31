@@ -66,7 +66,6 @@ object ShipStoppedException:
       case CommitOutcome.NotCommitted(stop) => s"did not commit: $stop"
       case CommitOutcome.Unknown(stop) => s"may have committed: $stop"
 
-/** How one commit to the log in S3 ended. */
 enum CommitOutcome:
   case Committed(head: Head)
 
@@ -84,7 +83,7 @@ final class S3EventLogShipper(
 ) extends Shipper:
   import S3EventLogShipper.*
 
-  // The ETag of the HEAD that a write of ours may still replace.
+  // The ETag our last HEAD write was conditional on, unless it surely failed.
   private val unsettledEtag = Ref.unsafe[IO, Option[String]](None)
 
   def ship(logged: LoggedEvents): IO[Unit] =
@@ -98,18 +97,22 @@ final class S3EventLogShipper(
     * policy's budget ends. After `Unknown`, committing the same events again can settle it.
     */
   def commit(logged: LoggedEvents): IO[CommitOutcome] =
+    head.get.flatMap { current =>
+      // A promotion cancelled after its commit asks for the same commit again.
+      if current.body.endsWith(logged) then IO.pure(CommitOutcome.Committed(current))
+      else commitNew(logged)
+    }
+
+  private def commitNew(logged: LoggedEvents): IO[CommitOutcome] =
     headAtChainEnd(logged.firstSeq - 1).flatMap {
       case Left(stop) => IO.pure(CommitOutcome.NotCommitted(stop))
       case Right(expected) =>
         for
           retry <- retryPolicy
           leftUnsettled <- unsettledEtag.getAndSet(Some(expected.etag))
-          outcome <- commitFrom(
-            expected,
-            logged,
-            Progress(isSegmentStored = false, canHeadCover = leftUnsettled.contains(expected.etag)),
-            retry
-          )
+          plan = CommitPlan.of(expected.body, SegmentBody.of(logged), headCapacity)
+          initial = Progress(plan, canHeadCover = leftUnsettled.contains(expected.etag))
+          outcome <- commitFrom(expected, logged, initial, retry)
           _ <- outcome match
             case CommitOutcome.Committed(advanced) => head.set(advanced)
             case CommitOutcome.NotCommitted(_) => unsettledEtag.set(None)
@@ -123,13 +126,12 @@ final class S3EventLogShipper(
       initial: Progress,
       retry: ShipRetryPolicy
   ): IO[CommitOutcome] =
-    val plan = CommitPlan.of(expected.body, EventLines.of(logged.events.toList), headCapacity)
     retry
       .retrying[Unsettled, CommitOutcome](
         s"[ship] $uuid seq ${logged.firstSeq}..${logged.lastSeq}"
       ) { (previous, deadline) =>
         val progress = previous.fold(initial)(_.progress)
-        attempt(expected, plan, progress, s3log.until(deadline))
+        attempt(expected, progress, s3log.until(deadline))
           .map(_.left.map(_.after(previous)))
       }
       .map(
@@ -142,21 +144,17 @@ final class S3EventLogShipper(
 
   private def attempt(
       expected: Head,
-      plan: CommitPlan,
       progress: Progress,
       calls: ShipCalls
   ): IO[Either[Unsettled, CommitOutcome]] =
-    plan match
-      case CommitPlan.InSegment(next, firstSeq, events) if !progress.isSegmentStored =>
-        calls.shipSegment(uuid, expected.epoch, firstSeq, next.lastSeq, events).flatMap {
-          case Right(SegmentWrite.Stored) =>
-            moveHead(expected, next, progress.copy(isSegmentStored = true), calls)
-          case Right(SegmentWrite.AlreadyStored) =>
-            moveHead(expected, next, Progress(isSegmentStored = true, canHeadCover = true), calls)
+    progress.plan match
+      case CommitPlan.SegmentThenHead(segment, next) =>
+        calls.shipSegment(uuid, expected.epoch, segment).flatMap {
+          case Right(()) =>
+            moveHead(expected, next, progress.copy(plan = CommitPlan.OnlyHead(next)), calls)
           case Left(failure) => IO.pure(progress.failed(failure))
         }
-      case CommitPlan.InSegment(next, _, _) => moveHead(expected, next, progress, calls)
-      case CommitPlan.InHead(next) => moveHead(expected, next, progress, calls)
+      case CommitPlan.OnlyHead(next) => moveHead(expected, next, progress, calls)
 
   private def moveHead(
       expected: Head,
@@ -189,18 +187,18 @@ final class S3EventLogShipper(
     }
 
 object S3EventLogShipper:
-  /** The writes of a commit; HEAD becomes `next` in the last one. */
+  // The writes a commit still needs, of which the last makes HEAD `next`.
   private enum CommitPlan:
-    case InHead(next: HeadBody)
+    case OnlyHead(next: HeadBody)
 
-    /** `events` start with the recent ones of HEAD, before the commit's own. */
-    case InSegment(next: HeadBody, firstSeq: Long, events: EventLines)
+    // `segment` has the recent events of HEAD before the commit's own.
+    case SegmentThenHead(segment: SegmentBody, next: HeadBody)
 
   private object CommitPlan:
-    def of(head: HeadBody, added: EventLines, capacity: HeadCapacity): CommitPlan =
-      val inHead = head.withRecent(added)
-      if capacity.fits(inHead) then InHead(inHead)
-      else InSegment(inHead.inSegments, head.segmentsEnd + 1, inHead.recent)
+    def of(head: HeadBody, added: SegmentBody, capacity: HeadCapacity): CommitPlan =
+      val inHead = head.withRecent(added.events)
+      if capacity.fits(inHead) then OnlyHead(inHead)
+      else SegmentThenHead(added.startingWith(head.recent), inHead.inSegments)
 
   private final case class Unsettled(failure: S3Failure, progress: Progress):
     def after(previous: Option[Unsettled]): Unsettled = (failure, previous) match
@@ -209,8 +207,8 @@ object S3EventLogShipper:
 
     override def toString: String = failure.toString
 
-  /** `canHeadCover` once a HEAD write of ours may have landed or may still land. */
-  private final case class Progress(isSegmentStored: Boolean, canHeadCover: Boolean):
+  // `canHeadCover` once a HEAD write of ours may have landed or may yet land.
+  private final case class Progress(plan: CommitPlan, canHeadCover: Boolean):
     def stopped(stop: ShipStop): CommitOutcome =
       if canHeadCover then CommitOutcome.Unknown(stop) else CommitOutcome.NotCommitted(stop)
 

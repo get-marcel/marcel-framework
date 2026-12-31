@@ -343,7 +343,7 @@ class ShipQueueSpec extends CatsEffectSuite:
         publish,
         publish,
         maxInflight = 8,
-        segmentBytes = S3EventLog.segmentBytes
+        shipBytes = S3EventLog.segmentBytes
       )
     yield HeldFirst(queue, opened.complete(()).void, shipments.get, published.get)
 
@@ -493,8 +493,8 @@ class ShipQueueSpec extends CatsEffectSuite:
       yield assertEquals(waited, Left(refused))
     }
 
-  test("a group larger than one segment ships in several, in order"):
-    val heavy = "x" * (ShipQueue.MaxSegmentBytes / 2).toInt
+  test("a group larger than one ship leaves in several, in order"):
+    val heavy = "x" * (ShipQueue.MaxShipBytes / 2).toInt
     heldFirst().use { held =>
       for
         _ <- held.log("first", 1)

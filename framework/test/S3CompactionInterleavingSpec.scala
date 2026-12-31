@@ -164,7 +164,7 @@ object S3CompactionInterleavingSpec:
   private def legacyChain(ops: S3Ops): IO[List[SegMeta]] =
     def readHead: IO[HeadBody] = ops.get(s"$Uuid/HEAD").flatMap {
       case Right(Some((bytes, _))) =>
-        IO.fromEither(HeadBody.parse(bytes))
+        IO(usableHead(bytes))
       case missing => IO.raiseError(AssertionError(s"HEAD: $missing"))
     }
     for

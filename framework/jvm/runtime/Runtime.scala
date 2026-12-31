@@ -1955,7 +1955,7 @@ object Runtime:
         poisonFromBackground = Some(error => lock.permit.use(_ => writePoison.trip(error))),
         onLive = publish,
         maxInflight = opts.shipQueueMaxInflight,
-        segmentBytes = if s3State.isDefined then S3EventLog.segmentBytes else _ => 0L
+        shipBytes = if s3State.isDefined then S3EventLog.segmentBytes else _ => 0L
       )
       runtimeImpl <- Resource.pure[IO, Runtime[IO, AuthContext, CPorts, EPorts]](
         newRuntimeImpl[AuthContext, CPorts, EPorts](

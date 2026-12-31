@@ -244,12 +244,12 @@ class AwsS3OpsIntegrationSpec extends CatsEffectSuite:
         // epoch 1 ships 1..2, then 3..3; epoch 2 (after a move) ships 4..4.
         _ <- log.seedSegment(uuid, 1, 1, 2, List(evt(ids(0)), evt(ids(1))))
         _ <- log.seedSegment(uuid, 1, 3, 3, List(evt(ids(2))))
-        dup <- log.seedSegment(uuid, 1, 3, 3, List(evt(ids(2)))) // self-retry on a unique key
+        dup <- log.seedSegment(uuid, 1, 3, 3, List(evt(ids(0))))
         _ <- log.seedSegment(uuid, 2, 4, 4, List(evt(ids(3))))
         _ <- log.claimHeadAt(uuid, epoch = 2, durableTailSeq = 4)
         tail <- log.readContiguousTail(uuid)
       yield
-        assertEquals(dup, Right(SegmentWrite.AlreadyStored))
+        assertEquals(dup, Right(()))
         assertEquals(
           tail.map(_.envelope.id.value),
           ids,

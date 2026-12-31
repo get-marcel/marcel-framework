@@ -31,8 +31,8 @@ private final case class ShipEntry[A](
 )
 
 /** Bounded admission and FIFO publication for durable and live-only writer handoffs. Logged commits
-  * that arrive while one ships leave together in the next ship, up to `MaxSegmentBytes`, and none
-  * is published unless that ship succeeds.
+  * that arrive while one ships leave together in the next ship, up to `MaxShipBytes`, and none is
+  * published unless that ship succeeds.
   */
 final class ShipQueue[A] private (
     queue: Queue[IO, ShipEntry[A]],
@@ -45,7 +45,7 @@ final class ShipQueue[A] private (
     onDurable: Commit => IO[A],
     onLive: Commit => IO[A],
     maxInflight: Int,
-    segmentBytes: NonEmptyList[Event] => Long
+    shipBytes: NonEmptyList[Event] => Long
 ):
 
   /** Acquire before taking the writer lock. */
@@ -112,7 +112,7 @@ final class ShipQueue[A] private (
     }.flatMap(_ => loop)
 
   private def processGroup(group: NonEmptyList[ShipEntry[A]]): IO[Unit] =
-    ShipQueue.segments(group, segmentBytes).traverse_(processSegment).handleErrorWith { err =>
+    ShipQueue.ships(group, shipBytes).traverse_(processShip).handleErrorWith { err =>
       // Poison is serialized with the writer before admission reopens.
       (poisonFromBackground(err) *>
         dead.set(Some(err)) *>
@@ -121,10 +121,10 @@ final class ShipQueue[A] private (
         IO.raiseError(err)).uncancelable
     }
 
-  private def processSegment(segment: NonEmptyList[ShipEntry[A]]): IO[Unit] =
+  private def processShip(ship: NonEmptyList[ShipEntry[A]]): IO[Unit] =
 
     // Live-only commits ahead of every logged one have nothing to wait for.
-    val (unblocked, behindShip) = segment.toList.span(_.logged.isEmpty)
+    val (unblocked, behindShip) = ship.toList.span(_.logged.isEmpty)
     unblocked.traverse_(publish) *> shipTogether(behindShip.flatMap(_.logged)) *>
       behindShip.traverse_(publish)
 
@@ -163,15 +163,14 @@ object ShipQueue:
   val DefaultMaxInflight = 256
 
   /** A ship holds more only when one commit alone does. */
-  val MaxSegmentBytes: Long = 1024L * 1024L
+  val MaxShipBytes: Long = 1024L * 1024L
 
-  private def segments[A](
+  private def ships[A](
       group: NonEmptyList[ShipEntry[A]],
-      segmentBytes: NonEmptyList[Event] => Long
+      shipBytes: NonEmptyList[Event] => Long
   ): NonEmptyList[NonEmptyList[ShipEntry[A]]] =
     if group.tail.isEmpty then NonEmptyList.one(group)
-    else
-      splitByWeight(group, MaxSegmentBytes)(_.logged.foldMap(entry => segmentBytes(entry.events)))
+    else splitByWeight(group, MaxShipBytes)(_.logged.foldMap(entry => shipBytes(entry.events)))
 
   /** Splits `items` in order into runs that weigh at most `maxWeight`; a heavier item is alone but
     * for weightless ones after it.
@@ -194,15 +193,15 @@ object ShipQueue:
   val Cancelled: Throwable =
     new java.util.concurrent.CancellationException("ship queue shut down with a batch in flight")
 
-  /** Owns the FIFO publisher fiber; callbacks finish before waiters succeed. `segmentBytes` weighs
-    * a commit's events against `MaxSegmentBytes`.
+  /** Owns the FIFO publisher fiber; callbacks finish before waiters succeed. `shipBytes` weighs a
+    * commit's events against `MaxShipBytes`.
     */
   def start[A](
       shipper: Shipper,
       onDurable: Commit => IO[A],
       onLive: Commit => IO[A],
       maxInflight: Int = DefaultMaxInflight,
-      segmentBytes: NonEmptyList[Event] => Long = _ => 0L,
+      shipBytes: NonEmptyList[Event] => Long = _ => 0L,
       sharedPoison: Option[RuntimeWritePoison] = None,
       poisonFromBackground: Option[Throwable => IO[Unit]] = None
   ): Resource[IO, ShipQueue[A]] =
@@ -224,7 +223,7 @@ object ShipQueue:
         onDurable,
         onLive,
         maxInflight,
-        segmentBytes
+        shipBytes
       )
       _ <- sq.loop.onCancel(dead.set(Some(Cancelled)) *> sq.drainFailing(Cancelled)).background
     yield sq

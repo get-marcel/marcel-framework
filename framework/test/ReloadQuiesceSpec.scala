@@ -7,7 +7,7 @@ import marcel.boot.*
 import marcel.core.*
 import marcel.policy.*
 import marcel.runtime.*
-import marcel.runtime.store.{HeadBody, AcquireOutcome, S3EventLog, S3EventLogConfig}
+import marcel.runtime.store.{AcquireOutcome, S3EventLog, S3EventLogConfig}
 import marcel.server.*
 import marcel.codec.Codecs.given
 import marcel.effects.CommandPortRegistry
@@ -149,7 +149,7 @@ class ReloadQuiesceSpec extends CatsEffectSuite:
           tail <- s3log.readContiguousTail(uuid)
           head <- s3
             .stored(s"$uuid/HEAD")
-            .map(_.flatMap((bytes, _) => HeadBody.parse(bytes).toOption))
+            .map(_.map((bytes, _) => usableHead(bytes)))
           heldNow <- IO.realTime.map(_.toMillis)
           held <- s3log.acquireOrFail(uuid, "other", heldNow, 30000L)
         yield

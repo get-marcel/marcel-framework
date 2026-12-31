@@ -53,6 +53,9 @@ private[test] val NoHeadCapacity: HeadCapacity = HeadCapacity(events = 0, bytes 
 private[test] def logged(firstSeq: Long, events: List[Event]): LoggedEvents =
   LoggedEvents(firstSeq, NonEmptyList.fromListUnsafe(events))
 
+private[test] def usableHead(bytes: Array[Byte]): HeadBody =
+  HeadBody.parse(bytes).fold(reason => throw AssertionError(s"HEAD: $reason"), identity)
+
 extension (log: S3EventLog)
   private[test] def shipPath: IO[ShipCalls] =
     IO.monotonic.map(now => log.until(RetryDeadline(now + 1.minute)))
@@ -60,7 +63,6 @@ extension (log: S3EventLog)
   private[test] def readContiguousTail(uuid: String): IO[List[Event]] =
     log.canonicalEvents(uuid).compile.toList
 
-  // Never moves HEAD back.
   private[test] def claimHeadAt(
       uuid: String,
       epoch: Long,
@@ -78,10 +80,11 @@ extension (log: S3EventLog)
       firstSeq: Long,
       lastSeq: Long,
       events: List[Event]
-  ): IO[Either[S3Failure, SegmentWrite]] =
-    shipPath.flatMap(_.shipSegment(uuid, epoch, firstSeq, lastSeq, EventLines.of(events)))
+  ): IO[Either[S3Failure, Unit]] =
+    val segment = SegmentBody.of(logged(firstSeq, events))
+    require(segment.lastSeq == lastSeq, s"${events.size} events do not end at seq $lastSeq")
+    shipPath.flatMap(_.shipSegment(uuid, epoch, segment))
 
-  /** Makes HEAD cover the segments up to `lastSeq`. */
   private[test] def advanceHead(
       uuid: String,
       head: Head,

@@ -34,7 +34,7 @@ import scala.concurrent.duration.*
 import scala.jdk.CollectionConverters.*
 import scala.jdk.DurationConverters.*
 
-// HEAD alone says what is in the log; readers ignore segments past its end.
+// HEAD alone says what the log is; readers cut segments at its `segmentsEnd`.
 
 enum S3Failure:
   /** No answer settles the request: it may have been applied. */
@@ -158,11 +158,6 @@ final case class Lease(body: LeaseBody, etag: String):
 
   def isSameTenure(other: Lease): Boolean = holder == other.holder && epoch == other.epoch
 
-enum SegmentWrite:
-  case Stored
-
-  case AlreadyStored
-
 enum LeaseWrite:
   case Written(lease: Lease)
 
@@ -174,13 +169,8 @@ enum LeaseWrite:
   case Unsettled(failure: S3Failure, readFailure: S3Failure)
 
 trait ShipCalls:
-  def shipSegment(
-      uuid: String,
-      epoch: Long,
-      firstSeq: Long,
-      lastSeq: Long,
-      events: EventLines
-  ): IO[Either[S3Failure, SegmentWrite]]
+  /** Stores `segment` once: a repeat succeeds and changes nothing. */
+  def shipSegment(uuid: String, epoch: Long, segment: SegmentBody): IO[Either[S3Failure, Unit]]
 
   /** Stores `next` if HEAD is still `head`. */
   def replaceHead(uuid: String, head: Head, next: HeadBody): IO[Either[S3Failure, Head]]
@@ -449,11 +439,8 @@ final class S3EventLog private (
       def shipSegment(
           uuid: String,
           epoch: Long,
-          firstSeq: Long,
-          lastSeq: Long,
-          events: EventLines
-      ): IO[Either[S3Failure, SegmentWrite]] =
-        putSegment(ops, uuid, epoch, firstSeq, lastSeq, events)
+          segment: SegmentBody
+      ): IO[Either[S3Failure, Unit]] = putSegment(ops, uuid, epoch, segment)
       def replaceHead(uuid: String, head: Head, next: HeadBody): IO[Either[S3Failure, Head]] =
         putHead(ops, uuid, head, next)
       def readHead(uuid: String): IO[Either[S3Failure, Option[Head]]] = getHead(ops, uuid)
@@ -562,7 +549,8 @@ final class S3EventLog private (
     ops
       .get(headKey(uuid))
       .flatMap(_.traverse(_.traverse { (bytes, etag) =>
-        IO.fromEither(HeadBody.parse(bytes)).map(Head(_, etag))
+        IO.fromEither(HeadBody.parse(bytes).left.map(UnusableHeadException(headKey(uuid), _)))
+          .map(Head(_, etag))
       }))
 
   /** Moves HEAD to `epoch` with the log it covers, or starts an empty log. A HEAD of a later epoch
@@ -614,14 +602,11 @@ final class S3EventLog private (
       ops: S3Ops,
       uuid: String,
       epoch: Long,
-      firstSeq: Long,
-      lastSeq: Long,
-      events: EventLines
-  ): IO[Either[S3Failure, SegmentWrite]] =
-    val key = segKey(uuid, epoch, firstSeq, lastSeq)
-    ops.put(key, events.toBytes, Precondition.IfAbsent).map {
-      case Right(_) => Right(SegmentWrite.Stored)
-      case Left(S3Failure.PreconditionFailed) => Right(SegmentWrite.AlreadyStored)
+      segment: SegmentBody
+  ): IO[Either[S3Failure, Unit]] =
+    val key = segKey(uuid, epoch, segment.firstSeq, segment.lastSeq)
+    ops.put(key, segment.events.toBytes, Precondition.IfAbsent).map {
+      case Right(_) | Left(S3Failure.PreconditionFailed) => Right(())
       case Left(failure) => Left(failure)
     }
 

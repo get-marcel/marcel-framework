@@ -1,9 +1,10 @@
 package marcel.runtime.store
 
+import cats.data.NonEmptyVector
 import cats.syntax.all.*
 import io.circe.parser.decode
 import io.circe.syntax.*
-import io.circe.{Codec, DecodingFailure, Error, ParsingFailure}
+import io.circe.{Codec, Decoder}
 import marcel.codec.Codecs.given
 import marcel.core.Event
 
@@ -26,12 +27,30 @@ final case class EventLines(lines: Vector[String]):
 object EventLines:
   val empty: EventLines = EventLines(Vector.empty)
 
-  def of(events: List[Event]): EventLines = EventLines(events.toVector.map(_.asJson.noSpaces))
+  def of(events: List[Event]): EventLines = EventLines(events.toVector.map(lineOf))
+  def lineOf(event: Event): String = event.asJson.noSpaces
   def parse(bytes: Array[Byte]): EventLines = EventLines(String(bytes, UTF_8).split('\n').toVector)
+
+/** The events one segment stores, the first of them at `firstSeq`. */
+final case class SegmentBody(firstSeq: Long, lines: NonEmptyVector[String]):
+  def lastSeq: Long = firstSeq + lines.length - 1
+  def events: EventLines = EventLines(lines.toVector)
+
+  /** One segment with `earlier`, which end right before `firstSeq`, and these events. */
+  def startingWith(earlier: EventLines): SegmentBody =
+    SegmentBody(firstSeq - earlier.size, lines.prependVector(earlier.lines))
+
+object SegmentBody:
+  def of(logged: LoggedEvents): SegmentBody =
+    SegmentBody(logged.firstSeq, logged.events.toNev.map(EventLines.lineOf))
 
 /** What HEAD stores: the log is the segments up to `segmentsEnd`, then `recent`. */
 final case class HeadBody(epoch: Long, segmentsEnd: Long, recent: EventLines):
   def lastSeq: Long = segmentsEnd + recent.size
+
+  /** Whether HEAD itself holds `logged`, as the last events of the log. */
+  def endsWith(logged: LoggedEvents): Boolean =
+    lastSeq == logged.lastSeq && recent.lines.endsWith(SegmentBody.of(logged).events.lines)
 
   def claimedBy(epoch: Long): HeadBody = copy(epoch = epoch)
 
@@ -51,12 +70,11 @@ object HeadBody:
   private val LineBreak: Byte = '\n'
 
   // The version of the whole log's layout in S3, not only of HEAD.
-  private val Format = 2
+  private[store] val Format = 2
 
   private final case class Header(format: Int, epoch: Long, lastSeq: Long, recentEvents: Int)
       derives Codec.AsObject
 
-  // Logs from before HEAD had a format.
   private final case class UnversionedHead(epoch: Long, lastSeq: Long) derives Codec.AsObject
 
   private final case class HeadFormat(format: Option[Int]) derives Codec.AsObject
@@ -66,43 +84,65 @@ object HeadBody:
     Using.resource(DeflaterOutputStream(out))(_.write(bytes))
     out.toByteArray
 
-  private def inflated(bytes: Array[Byte]): Either[Error, Array[Byte]] =
-    Using(InflaterInputStream(ByteArrayInputStream(bytes)))(_.readAllBytes()).toEither.left
-      .map(error => ParsingFailure(s"HEAD's recent events do not inflate: $error", error))
+  private def inflated(bytes: Array[Byte]): Either[Throwable, Array[Byte]] =
+    Using(InflaterInputStream(ByteArrayInputStream(bytes)))(_.readAllBytes()).toEither
+
+  private def decoded[A: Decoder](header: String): Either[UnusableHead, A] =
+    decode[A](header).left.map(UnusableHead.Malformed(_))
 
   def ofSegments(epoch: Long, segmentsEnd: Long): HeadBody =
     HeadBody(epoch, segmentsEnd, EventLines.empty)
 
-  def parse(bytes: Array[Byte]): Either[Error, HeadBody] =
+  def parse(bytes: Array[Byte]): Either[UnusableHead, HeadBody] =
     val (line, rest) = bytes.span(_ != LineBreak)
     val header = String(line, UTF_8)
-    decode[HeadFormat](header).flatMap(_.format match
-      case None => decode[UnversionedHead](header).map(old => ofSegments(old.epoch, old.lastSeq))
+    decoded[HeadFormat](header).flatMap(_.format match
+      case None => decoded[UnversionedHead](header).map(old => ofSegments(old.epoch, old.lastSeq))
       case Some(Format) =>
         for
-          about <- decode[Header](header)
+          about <- decoded[Header](header)
           recent <-
             if rest.isEmpty then Right(EventLines.empty)
-            else inflated(rest.tail).map(EventLines.parse)
+            else inflated(rest.tail).bimap(UnusableHead.Malformed(_), EventLines.parse)
           _ <- Either.cond(
             about.recentEvents == recent.size,
             (),
-            DecodingFailure(
-              s"HEAD names ${about.recentEvents} recent events and holds ${recent.size}",
-              Nil
-            )
+            UnusableHead.EventCountMismatch(about.recentEvents, recent.size)
           )
           _ <- Either.cond(
             about.lastSeq >= recent.size,
             (),
-            DecodingFailure(
-              s"HEAD ends at seq ${about.lastSeq} and holds ${recent.size} events",
-              Nil
-            )
+            UnusableHead.EndsBeforeItsEvents(about.lastSeq, recent.size)
           )
         yield HeadBody(about.epoch, about.lastSeq - recent.size, recent)
-      case Some(other) =>
-        Left(DecodingFailure(s"this release reads log format $Format, and S3 has $other", Nil)))
+      case Some(unknown) => Left(UnusableHead.UnknownFormat(unknown)))
+
+/** Why this release cannot use the HEAD that S3 has. */
+enum UnusableHead:
+  case UnknownFormat(format: Int)
+
+  case EventCountMismatch(named: Int, held: Int)
+
+  case EndsBeforeItsEvents(lastSeq: Long, held: Int)
+
+  case Malformed(error: Throwable)
+
+  def cause: Option[Throwable] = this match
+    case Malformed(error) => Some(error)
+    case UnknownFormat(_) | EventCountMismatch(_, _) | EndsBeforeItsEvents(_, _) => None
+
+  override def toString: String = this match
+    case UnknownFormat(format) =>
+      s"this release reads log format ${HeadBody.Format}, and S3 has $format"
+    case EventCountMismatch(named, held) => s"it names $named recent events and holds $held"
+    case EndsBeforeItsEvents(lastSeq, held) => s"it ends at seq $lastSeq and holds $held events"
+    case Malformed(error) => s"it does not decode: $error"
+
+final class UnusableHeadException(key: String, val reason: UnusableHead)
+    extends IllegalStateException(
+      s"[s3-event-log] cannot use $key: $reason",
+      reason.cause.orNull
+    )
 
 /** HEAD as one version of its S3 object, which `etag` names. */
 final case class Head(body: HeadBody, etag: String):
@@ -116,5 +156,4 @@ final case class HeadCapacity(events: Int, bytes: Int):
   def fits(head: HeadBody): Boolean = head.recent.size <= events && head.toBytes.length <= bytes
 
 object HeadCapacity:
-  // Tigris answers a PUT of up to 1 KB in half the time of a larger one.
   val Default: HeadCapacity = HeadCapacity(events = 32, bytes = 1024)

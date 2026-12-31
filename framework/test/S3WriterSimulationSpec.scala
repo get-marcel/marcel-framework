@@ -8,7 +8,9 @@ import marcel.core.*
 import marcel.runtime.store.*
 import munit.CatsEffectSuite
 
+import java.nio.charset.StandardCharsets.UTF_8
 import java.time.Instant
+import java.util.Base64
 import scala.concurrent.duration.*
 import scala.util.Random
 
@@ -20,11 +22,10 @@ class S3WriterSimulationSpec extends CatsEffectSuite:
 
   test("no schedule of writers, merges and lost answers loses, invents or reorders an event"):
     (FirstSeed until FirstSeed + SeedCount).toList
-      .parTraverseN(4)(seed => TestControl.executeEmbed(run(seed)))
+      .parTraverseN(4)(simulated)
       .map { reports =>
         val counts = reports.foldMap(_.counts)
         assertEquals(reports.filter(_.problems.nonEmpty), Nil)
-        // Without these the schedules would not test what they are for.
         List(
           "commits",
           "commits refused",
@@ -37,13 +38,25 @@ class S3WriterSimulationSpec extends CatsEffectSuite:
           .foreach(what => assert(counts.getOrElse(what, 0) > 0, s"no $what in $counts"))
       }
 
+  test("a seed gives the same schedule each time"):
+    List.fill(2)(FirstSeed).traverse(simulated).map { reports =>
+      assertEquals(reports.map(_.log.size > 5), List(true, true))
+      assertEquals(reports.distinct.size, 1)
+    }
+
 object S3WriterSimulationSpec:
   private val FirstSeed = 1
   private val SeedCount = 150
   private val RepeatedCommit = "commits repeated"
   private val LatePut = "head put applied after its writer gave up on it"
 
-  private final case class Report(seed: Int, problems: List[String], counts: Map[String, Int])
+  private final case class Report(
+      seed: Int,
+      problems: List[String],
+      counts: Map[String, Int],
+      log: List[String]
+  )
+
   private val Uuid = "app"
 
   private def event(id: String): Event = Event.CommandInvoked(
@@ -62,7 +75,6 @@ object S3WriterSimulationSpec:
     val problems: Ref[IO, List[String]] = Ref.unsafe(Nil)
     def count(what: String): IO[Unit] = counts.update(_ |+| Map(what -> 1))
     def problem(what: String): IO[Unit] = problems.update(what :: _)
-    // Mostly quick; now and then a pause longer than whole generations.
     val pause: IO[Unit] = int(100).flatMap {
       case roll if roll < 80 => int(30).flatMap(ms => IO.sleep(ms.millis))
       case roll if roll < 97 => int(1_000).flatMap(ms => IO.sleep(ms.millis))
@@ -91,7 +103,6 @@ object S3WriterSimulationSpec:
         pause.as(Left(lost)),
         pause *> inner.get(key) <* pause
       )
-      // Two pages, with a pause between them.
       def list(prefix: String) =
         for
           before <- pause *> inner.list(prefix)
@@ -108,6 +119,11 @@ object S3WriterSimulationSpec:
           )
         )
       def until(deadline: RetryDeadline) = this
+
+  // TestControl reads its seed as the Base64 of a decimal number.
+  private def simulated(seed: Int): IO[Report] =
+    val schedulerSeed = Base64.getEncoder.encodeToString(seed.toString.getBytes(UTF_8))
+    TestControl.executeEmbed(run(seed), seed = Some(schedulerSeed))
 
   private def run(seed: Int): IO[Report] =
     InMemoryS3Ops.fresh.flatMap { (cleanLog, clean) =>
@@ -229,7 +245,6 @@ object S3WriterSimulationSpec:
 
       val old = List.tabulate(5)(i => event(s"old:${i + 1}"))
       for
-        // An app of the previous format.
         _ <- cleanLog.seedSegment(Uuid, 1, 1, 2, old.take(2))
         _ <- cleanLog.seedSegment(Uuid, 1, 3, 5, old.drop(2))
         _ <- cleanLog.seedSegment(Uuid, 1, 6, 7, List(event("never:6"), event("never:7")))
@@ -269,5 +284,5 @@ object S3WriterSimulationSpec:
           .unlessA(head.exists((bytes, _) => String(bytes, "UTF-8").contains("\"format\":2")))
         found <- problems.get
         totals <- counts.get
-      yield Report(seed, found, totals |+| Map("events" -> ends.size))
+      yield Report(seed, found, totals, ends)
     }

@@ -29,6 +29,11 @@ On December 31, 2026, an app on a Fly `shared-cpu-1x` Machine, with a single-reg
 Tigris bucket in the same region and one write at a time, answered its median
 write in 74 to 79 ms before and 42 to 49 ms after, over four runs of each.
 
+**The slowest writes got slower.** In the same runs, about one small commit in eight
+did not fit in HEAD and still took two requests, so p95 is the time of such a commit.
+It went from 88 to 128 ms before to 119 to 135 ms after: the segment also stores the
+events of HEAD, which takes it over the 1 KB below.
+
 **HEAD has to stay under 1 KB for that.** The same day, Tigris took 31 ms for a
 PUT of up to 1,024 bytes and 69 ms for a larger one, whether the key was new or
 not. A small segment and a small HEAD took 62 ms, so the first version, with up to
@@ -64,8 +69,10 @@ a writer that was replaced long ago could store one and take it for a commit.
 
 ## Consequences
 
-- S3 has the recent events only in HEAD. Losing or rewriting that object loses up
-  to 32 confirmed events, where before it lost only the position.
+- S3 has the recent events only in HEAD, so deleting or rewriting that object
+  destroys up to 32 confirmed events. Before, the segments still held them all.
+- A writer that finds no HEAD starts an empty log, even when there are segments. The
+  app then boots without any of its data and without an error, as before this change.
 - A single commit without an answer from S3 may have been stored, so it ends as
   unknown where a failed segment PUT ended as not committed. The writer stops in
   both cases, and the next boot reads what S3 has.

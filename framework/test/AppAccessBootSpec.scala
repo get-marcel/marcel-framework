@@ -144,7 +144,7 @@ class AppAccessBootSpec extends CatsEffectSuite:
         .copy(
           s3EventLog = Some(s3log),
           appId = Some(s3AppId),
-          // Tells the segments these tests fail from the HEAD claim.
+          // A failed segment PUT must stop the commit and not the HEAD claim.
           s3LeaseConfig = Some(S3EventLogConfig(headCapacity = NoHeadCapacity))
         )
       people <- PeopleRuntime.started(options, clock, promotion)

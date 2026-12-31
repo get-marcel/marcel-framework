@@ -226,9 +226,11 @@ class AwsS3OpsTimeoutSpec extends CatsEffectSuite:
     ).fold(error => throw RuntimeException(error.toString), identity)
     withLog(answerAfterBareAttempt) { (endpoint, log) =>
       shipPathOf(log)
-        .flatMap(calls => timed(calls.shipSegment("app", 1L, 1L, 1L, EventLines.of(List(event)))))
+        .flatMap(calls =>
+          timed(calls.shipSegment("app", 1L, SegmentBody.of(logged(1L, List(event)))))
+        )
         .map { (stored, elapsed) =>
-          assertEquals(stored, Right(SegmentWrite.Stored))
+          assertEquals(stored, Right(()))
           assert(elapsed > bound, s"the upload finished in $elapsed, inside one bare attempt")
           assertEquals(endpoint.requests.get, 1)
         }
