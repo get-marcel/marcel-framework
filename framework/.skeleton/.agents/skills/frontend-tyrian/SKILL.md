@@ -252,8 +252,9 @@ lock themselves while submitting; `FormUi.fieldErrors`/`formErrors`
 render into a `role="alert"` container whose `id` matches the
 `aria-describedby`; `FormUi.submitButton` ignores clicks, sets `aria-busy` and
 swaps in a spinner while in flight. The keyboard focus stays in the form, and
-a refusal moves it to the first field with an error. Use it as the DEFAULT. The view of the
-page above:
+a refusal moves it to the first field with an error. Color, file, slider and
+select controls are disabled while in flight, so they lose the focus and get it
+back afterwards. Use it as the DEFAULT. The view of the page above:
 
 <!-- compile-check-js -->
 ```scala
@@ -1399,10 +1400,12 @@ components would have given you:
 6. **Keyboard works.** Anything clickable is a real `button`/`a`
    (focusable + Enter/Space), never an `onClick` on a `div`/`span`. Don't
    remove the focus ring without replacing it (see the `ui-design`
-   skill). When the focused button leaves the page with its row, form or
-   dialog, the framework moves the focus to the next row, to the heading of
-   what replaced it, to what opened the form or dialog, or to the heading
-   above, so give each section a heading.
+   skill). When the focused button leaves the page, alone or with its row,
+   form, dialog or popover, the framework moves the focus to a near place:
+   the next row, what replaced the button, what opened the form, dialog or
+   popover, the row it was in, a control beside it, or the heading above, so
+   give each section a heading. Opening another page is the exception: it
+   starts with no focus.
 
 This is a floor, not a full audit — no ARIA authoring beyond the above,
 and no automated a11y test suite is required.

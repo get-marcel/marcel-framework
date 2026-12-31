@@ -544,6 +544,7 @@ final case class CommandFormHandle[S, AuthContext, A](
           if updated == current then this
           else copy(handle = handle.captureTimeFocus(key, updated))
         case TimeInput.Event.Edited(_) => observed
+        case TimeInput.Event.Validated(_) if isAsSent(key) => this
         case TimeInput.Event.Validated(_) =>
           val checked = if isStaleCheck(key, updated.hasBadInput) then this else observed
           val next = checked.settledField(key.field)
@@ -676,7 +677,7 @@ final case class CommandFormHandle[S, AuthContext, A](
       mode: Option[NativeDraftMode],
       shouldValidate: Boolean
   )(using FormSchema[A]): CommandFormHandle[S, AuthContext, A] =
-    if isAwaitingVerification then return this
+    if isAwaitingVerification || (shouldValidate && isAsSent(key)) then return this
     val hasBadInput = mode.contains(NativeDraftMode.BadInput)
     val isKept =
       isUnchanged && (shouldValidate || !hasBadInput || handle.errorsOf(key.field).isEmpty)
@@ -687,6 +688,13 @@ final case class CommandFormHandle[S, AuthContext, A](
       val settled = observed.settledField(key.field)
       settled.copy(handle = settled.handle.leaveEndpoint(key).validateField(key.field))
     else observed
+
+  // A locked field still reports Enter and blur, and may already be cleared.
+  private def isAsSent(key: DraftKey): Boolean =
+    submitting && submission.exists { sent =>
+      val sentEdits = if resetOnConfirm then Map.empty else sent.edits
+      handle.edits.get(key.toString) == sentEdits.get(key.toString)
+    }
 
   // An unedited row field's blur may report a stale row value, not an edit
   private def isStaleCheck(key: DraftKey, hasBadInput: Boolean)(using FormSchema[A]): Boolean =

@@ -8,7 +8,6 @@ import org.scalajs.dom
 
 import scala.scalajs.js
 
-/** Keeps the keyboard's place on the page when a render takes the focused element away. */
 private[shell] final class PageFocus:
   import PageFocus.*
 
@@ -16,7 +15,7 @@ private[shell] final class PageFocus:
   private var last: Option[LastFocus] = None
   private var entrances: List[Entrance] = Nil
   private var submission: Option[Submission] = None
-  private var hasEnteredPage: Boolean = false
+  private var pagesBeingDrawn: Int = 0
 
   /** Follows the document's focus until the returned release runs. */
   def install: IO[IO[Unit]] =
@@ -28,8 +27,7 @@ private[shell] final class PageFocus:
         "input" -> (_ => submission = None),
         "submit" -> (event =>
           submission = elementOf(event.target).map(Submission(_, Progress.Sent))
-        ),
-        "click" -> ignoreWhenBusy
+        )
       ).traverse((name, onEvent) =>
         BrowserListener.on(dom.document, name, useCapture = true)(onEvent)
       )
@@ -47,7 +45,10 @@ private[shell] final class PageFocus:
     }
 
   /** The next render draws another page, which starts with no focus. */
-  def pageEntered(): Unit = hasEnteredPage = true
+  def pageEntered(): Unit =
+    if last.nonEmpty then
+      pagesBeingDrawn += 1
+      afterFrames(2)(pagesBeingDrawn -= 1)
 
   private def watchRenders: IO[IO[Unit]] = IO {
     val observer =
@@ -62,11 +63,6 @@ private[shell] final class PageFocus:
     )
     IO(observer.disconnect())
   }
-
-  private def ignoreWhenBusy(event: dom.Event): Unit =
-    if elementOf(event.target).exists(_.closest(Button.busySelector) != null) then
-      event.preventDefault()
-      event.stopImmediatePropagation()
 
   private def focused(element: dom.Element): Unit =
     if !last.exists(_.element eq element) then submission = None
@@ -86,21 +82,22 @@ private[shell] final class PageFocus:
     dom.window.queueMicrotask { () =>
       if last.contains(LastFocus(element, Standing.Focused)) && element.isConnected &&
         !isActive(element)
-      then
-        if isDisabled(element) then last = Some(LastFocus(element, Standing.Disabled))
-        else leave()
+      then if isDisabled(element) then awaitEnabled(element) else leave()
     }
 
   private def pressed(): Unit =
     if !last.exists(_.standing == Standing.Focused) then leave()
+
+  // Only a submission gives the focus back to what it disabled.
+  private def awaitEnabled(element: dom.Element): Unit =
+    if submission.isEmpty then leave()
+    else last = Some(LastFocus(element, Standing.Disabled))
 
   private def leave(): Unit =
     last = last.map(_.copy(standing = Standing.Left))
     submission = None
 
   private def rendered(records: List[dom.MutationRecord]): Unit =
-    val isNewPage = hasEnteredPage
-    hasEnteredPage = false
     entrances = entrances.map(entrance =>
       if entrance.opener.isConnected then entrance
       else
@@ -110,19 +107,19 @@ private[shell] final class PageFocus:
     )
     settleSubmission()
     last.foreach { place =>
-      if isNewPage && !place.element.isConnected then last = None
+      if pagesBeingDrawn > 0 && !place.element.isConnected then last = None
       else
         place.standing match
           case Standing.Focused | Standing.Disabled if !place.element.isConnected =>
             replace(place.element, records)
           case Standing.Disabled if !isDisabled(place.element) => focus(place.element)
+          case Standing.Disabled if submission.isEmpty => leave()
           case _ => ()
     }
 
   private def replace(gone: dom.Element, records: List[dom.MutationRecord]): Unit =
     Option.when(gone.id.nonEmpty)(dom.document.getElementById(gone.id)).filter(_ != null) match
-      case Some(redrawn) if isDisabled(redrawn) =>
-        last = Some(LastFocus(redrawn, Standing.Disabled))
+      case Some(redrawn) if isDisabled(redrawn) => awaitEnabled(redrawn)
       case Some(redrawn) => focus(redrawn)
       case None =>
         val successors = successorsOf(gone, records, entrances)
@@ -178,7 +175,8 @@ private object PageFocus:
   private val focusable =
     "a[href], button, input, select, textarea, summary, [tabindex]:not([tabindex='-1'])"
   private val row = "li, tr, [role='row'], [role='listitem']"
-  private val surface = "form, dialog, [role='dialog'], [role='alertdialog']"
+  private val surface =
+    "form, dialog, [role='dialog'], [role='alertdialog'], [role='menu'], [data-slot='popover']"
   private val heading = "h1, h2, h3, h4, h5, h6, [role='heading']"
   private val headingScope = "dialog, [role='dialog'], [role='alertdialog'], main"
   private val watchedAttributes = js.Array("disabled", "aria-invalid", "aria-busy")
@@ -215,10 +213,11 @@ private object PageFocus:
       records: List[dom.MutationRecord],
       entrances: List[Entrance]
   ): List[dom.Element] =
-    gapOf(gone, records).toList.flatMap(gap =>
-      rowsNear(gap) ++ headingsOfReplacement(gap, records) ++
-        openersOf(gone, records, entrances) ++ headingsAbove(gap)
-    )
+    gapOf(gone, records).toList.flatMap { gap =>
+      val replacements = replacementsOf(gap, records)
+      rowsNear(gap) ++ replacements.flatMap(headingsIn) ++ openersOf(gone, records, entrances) ++
+        replacements ++ rowAround(gap) ++ controlsBeside(gap) ++ headingsAbove(gap)
+    }
 
   private def gapOf(gone: dom.Element, records: List[dom.MutationRecord]): Option[Gap] =
     records.reverseIterator
@@ -233,25 +232,31 @@ private object PageFocus:
       .find(_.parent.isConnected)
 
   private def rowsNear(gap: Gap): List[dom.Element] =
-    if !gap.removed.matches(row) then Nil
-    else
-      (gap.next.toList.flatMap(nodesFrom(_, _.nextSibling)) ++
-        gap.previous.toList.flatMap(nodesFrom(_, _.previousSibling))).collect {
-        case near: dom.Element if near.matches(row) => near
-      }
+    if gap.removed.matches(row) then after(gap, row) ++ before(gap, row) else Nil
 
-  private def headingsOfReplacement(
-      gap: Gap,
-      records: List[dom.MutationRecord]
-  ): List[dom.Element] =
+  private def rowAround(gap: Gap): Option[dom.Element] =
+    Option(gap.parent.closest(s"$row, $headingScope")).filter(_.matches(row))
+
+  private def controlsBeside(gap: Gap): List[dom.Element] =
+    before(gap, focusable) ++ after(gap, focusable)
+
+  private def after(gap: Gap, selector: String): List[dom.Element] =
+    matching(gap.next.toList.flatMap(nodesFrom(_, _.nextSibling)), selector)
+
+  private def before(gap: Gap, selector: String): List[dom.Element] =
+    matching(gap.previous.toList.flatMap(nodesFrom(_, _.previousSibling)), selector)
+
+  private def matching(nodes: List[dom.Node], selector: String): List[dom.Element] =
+    nodes.collect { case element: dom.Element if element.matches(selector) => element }
+
+  private def replacementsOf(gap: Gap, records: List[dom.MutationRecord]): List[dom.Element] =
     val added = records.flatMap(_.addedNodes.toList)
-    (gap.previous.toList ++ gap.next)
-      .collect {
-        case near: dom.Element if added.exists(_ eq near) => near
-      }
-      .flatMap(near =>
-        if near.matches(heading) then List(near) else near.querySelectorAll(heading).toList
-      )
+    (gap.previous.toList ++ gap.next).collect {
+      case near: dom.Element if added.exists(_ eq near) => near
+    }
+
+  private def headingsIn(element: dom.Element): List[dom.Element] =
+    if element.matches(heading) then List(element) else element.querySelectorAll(heading).toList
 
   private def openersOf(
       gone: dom.Element,

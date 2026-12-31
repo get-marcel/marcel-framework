@@ -92,14 +92,16 @@ const send = async (...inputs: RealInput[]): Promise<void> => {
   await until("the real input", () => document.body.dataset.input === undefined);
   await settled();
 };
-const pressEnter = (): Promise<void> => {
-  const key = { key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 };
+const pressKey = (name: string, windowsVirtualKeyCode: number, text: string): Promise<void> => {
+  const key = { key: name, code: name, windowsVirtualKeyCode };
   const method = "Input.dispatchKeyEvent";
   return send(
-    { method, params: { ...key, type: "keyDown", text: "\r" } },
+    { method, params: { ...key, type: "keyDown", text } },
     { method, params: { ...key, type: "keyUp" } },
   );
 };
+const pressEnter = () => pressKey("Enter", 13, "\r");
+const pressTab = () => pressKey("Tab", 9, "");
 const clickBlankPage = (): Promise<void> => {
   const { clientWidth, clientHeight } = document.documentElement;
   const at = { x: clientWidth - 5, y: clientHeight - 5, button: "left", clickCount: 1 };
@@ -229,6 +231,19 @@ const run = async (): Promise<void> => {
   await answer(accepted);
   check("and once accepted", [focused(), input("tag").value], ["tag", ""]);
 
+  type("limit", "5");
+  await settled();
+  await pressEnter();
+  await sent();
+  await pressEnter();
+  await pressTab();
+  check(
+    "Enter and Tab in a field being saved show no error",
+    [focused(), document.querySelectorAll("[aria-invalid='true']").length],
+    ["set-limit", 0],
+  );
+  await answer(accepted);
+
   type("tag", "home");
   await settled();
   await press("add-tag");
@@ -246,6 +261,46 @@ const run = async (): Promise<void> => {
   input("open").disabled = false;
   await settled();
   check("an unrelated change does not bring the focus back", focused(), "nothing");
+
+  const resend = document.createElement("button");
+  resend.id = "resend";
+  document.body.append(resend);
+  resend.focus();
+  resend.disabled = true;
+  await settled();
+  resend.disabled = false;
+  await settled();
+  check("nor does a control disabled outside a submission", focused(), "nothing");
+  resend.remove();
+
+  await press("approve-rent");
+  check("a button replaced by text leaves the focus on its row", focused(), "rent");
+  await pressTab();
+  check("and Tab goes on in the row", focused(), "undo-rent");
+
+  await press("more-rent");
+  await pressTab();
+  check("Tab enters the popover", focused(), "mute-rent");
+  await pressEnter();
+  check("a popover that closes returns the focus to its button", focused(), "more-rent");
+  await pressTab();
+  check("and Tab goes on after it", focused(), "approve-power");
+
+  const toolbar = document.createElement("div");
+  toolbar.innerHTML = "<button id='archive'></button><button id='publish'></button>";
+  document.body.append(toolbar);
+  element("publish").focus();
+  element("publish").remove();
+  await settled();
+  check("a lone button passes the focus to the one beside it", focused(), "archive");
+  const published = document.createElement("span");
+  published.id = "published";
+  element("archive").before(published);
+  element("archive").remove();
+  await settled();
+  check("and to what replaces it", focused(), "published");
+  toolbar.remove();
+  await settled();
 
   await press("delete-phone");
   await press("confirm-delete");
@@ -298,6 +353,11 @@ const run = async (): Promise<void> => {
   await until("the new page", () => document.getElementById("entry-form") === null);
   await settled();
   check("a new page starts with no focus", focused(), "nothing");
+
+  location.hash = "same";
+  await settled();
+  await press("close");
+  check("a page that draws nothing new does not stop the next recovery", focused(), "closed");
 };
 
 const finish = (status: "passed" | "failed", text: string): void => {

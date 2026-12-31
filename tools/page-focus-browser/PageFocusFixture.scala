@@ -13,7 +13,17 @@ import marcel.read.*
 import marcel.routes.*
 import marcel.rules.*
 import marcel.transport.OperationRejectedResponse
-import marcel.ui.{AlertDialog, AlertDialogContent, Button, Checkbox, FormUi, Input}
+import marcel.ui.{
+  AlertDialog,
+  AlertDialogContent,
+  Button,
+  Checkbox,
+  FormUi,
+  Input,
+  NumberInput,
+  Popover,
+  PopoverContent
+}
 import tyrian.*
 import tyrian.Html.*
 
@@ -36,6 +46,9 @@ object PageFocusFixture
   final case class AddTagCommand(tag: String) derives MarcelCodec
   object AddTagCommand extends PublicSpec[AddTagCommand]
 
+  final case class SetLimitCommand(limit: Int) derives MarcelCodec
+  object SetLimitCommand extends PublicSpec[SetLimitCommand]
+
   final case class UndoLinkCommand(link: String) derives MarcelCodec
   object UndoLinkCommand extends PublicSpec[UndoLinkCommand]
 
@@ -49,7 +62,10 @@ object PageFocusFixture
       entry: CommandFormHandle[Any, Unit, SaveEntryCommand] = SaveEntryCommand.form,
       saves: Int = 0,
       addTag: CommandFormHandle[Any, Unit, AddTagCommand] = AddTagCommand.form.clearOnConfirm,
+      setLimit: CommandFormHandle[Any, Unit, SetLimitCommand] = SetLimitCommand.form.clearOnConfirm,
       links: List[String] = List("phone", "rent", "power", "water"),
+      approved: Set[String] = Set.empty,
+      menuOf: Option[String] = None,
       deleting: Option[String] = None,
       isClosed: Boolean = false,
       undoing: String = "",
@@ -66,6 +82,10 @@ object PageFocusFixture
     case SaveClicked
     case TagEdited(observation: Input.Observation)
     case TagSubmitted
+    case LimitEdited(event: NumberInput.Event)
+    case LimitSubmitted
+    case ApproveClicked(link: String)
+    case MenuToggled(link: String)
     case DeleteClicked(link: String)
     case CloseClicked
     case UndoClicked(link: String)
@@ -108,6 +128,7 @@ object PageFocusFixture
         output(id := "saves")(text(model.saves.toString)),
         div(id := "entry")(if model.isEntryOpen then entryForm(model) else Empty),
         tagForm(model),
+        limitForm(model),
         h2(id := "links-title")(text("Links")),
         ul(model.links.map(link => linkRow(link, model))*),
         h2(text("Archive")),
@@ -142,6 +163,13 @@ object PageFocusFixture
       FormUi.submitButton(model.addTag, idle = "Add", busy = "Adding", elemId = "add-tag")
     )
 
+  private def limitForm(model: LedgerModel): Html[PageMsg] =
+    Html.form(id := "limit-form", onSubmit(PageMsg.LimitSubmitted))(
+      FormUi.number(model.setLimit, _.limit, onInput = PageMsg.LimitEdited(_)),
+      FormUi.fieldErrors(model.setLimit, _.limit),
+      FormUi.submitButton(model.setLimit, idle = "Set", busy = "Setting", elemId = "set-limit")
+    )
+
   private def deleteDialog(link: String, model: LedgerModel): Html[PageMsg] =
     AlertDialog()(
       AlertDialogContent()(
@@ -157,6 +185,12 @@ object PageFocusFixture
   private def linkRow(link: String, model: LedgerModel): Html[PageMsg] =
     li(id := link)(
       span(text(link)),
+      if model.approved.contains(link) then text("Approved")
+      else
+        Button(elemId = s"approve-$link", onClick = Some(PageMsg.ApproveClicked(link)))(
+          text("Approve")
+        )
+      ,
       Button(
         elemId = s"undo-$link",
         busy = model.undo.pending && model.undoing == link,
@@ -164,6 +198,18 @@ object PageFocusFixture
       )(text("Undo")),
       Button(elemId = s"delete-$link", onClick = Some(PageMsg.DeleteClicked(link)))(
         text("Delete")
+      ),
+      div(
+        Button(elemId = s"more-$link", onClick = Some(PageMsg.MenuToggled(link)))(text("More")),
+        if model.menuOf.contains(link) then
+          Popover(onClose = PageMsg.MenuToggled(link))(
+            PopoverContent()(
+              Button(elemId = s"mute-$link", onClick = Some(PageMsg.MenuToggled(link)))(
+                text("Mute")
+              )
+            )
+          )
+        else Empty
       )
     ).setKey(link)
 
@@ -199,6 +245,15 @@ object PageFocusFixture
         case PageMsg.TagSubmitted =>
           val (addTag, effect) = model.addTag.submit(viewer.actor, db, authContext)
           (model.copy(addTag = addTag), effect)
+        case PageMsg.LimitEdited(event) =>
+          (model.copy(setLimit = model.setLimit.setNumberInput(_.limit, event)), PageEffect.None)
+        case PageMsg.LimitSubmitted =>
+          val (setLimit, effect) = model.setLimit.submit(viewer.actor, db, authContext)
+          (model.copy(setLimit = setLimit), effect)
+        case PageMsg.ApproveClicked(link) =>
+          (model.copy(approved = model.approved + link), PageEffect.None)
+        case PageMsg.MenuToggled(link) =>
+          (model.copy(menuOf = Option.unless(model.menuOf.contains(link))(link)), PageEffect.None)
         case PageMsg.DeleteClicked(link) => (model.copy(deleting = Some(link)), PageEffect.None)
         case PageMsg.CloseClicked => (model.copy(isClosed = true), PageEffect.None)
         case PageMsg.UndoClicked(link) =>

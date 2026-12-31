@@ -18,7 +18,8 @@ Money observations also use `setInput`; typed money initialization uses `setValu
 `sliderPath` includes its own field alert and takes `setSliderInput` observations.
 `submitButton` ignores clicks and sets `aria-busy` while submitting, with a spinner and the
 supplied busy label. Submitting keeps the keyboard focus, and a refusal moves it to the first
-field with an error.
+field with an error. Color, file, slider and select controls are disabled while submitting, so
+they lose the focus and get it back afterwards.
 
 ```scala
 Html.form(onSubmit(Msg.SubmitNewItem))(

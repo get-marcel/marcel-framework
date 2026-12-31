@@ -357,6 +357,19 @@ class NumberFormUiSpec extends FunSuite:
       assertEquals(replaced.errorsOf(optional), Nil)
       assertEquals(commandArgs(replaced.submit._2).optional, Some(7.0))
 
+  test("Enter or blur in a number being saved shows no error, and an edit is still checked"):
+    for form <- List(initial, initial.clearOnConfirm) do
+      val saving = form.submit._1
+      for name <- List("blur", "keydown") do
+        val left = entered(saving, amount, name, saving.valueOf(amount), key = "Enter")
+        assertEquals(left, saving)
+      val edited = entered(saving, count, "input", "2.5")
+      assertEquals(edited.valueOf(count), "2.5")
+      assertEquals(
+        entered(edited, count, "blur", "2.5").errorsOf(count).map(_.code.value),
+        List("MUST_BE_WHOLE_NUMBER")
+      )
+
   test("native key classification ignores composition and navigation but captures editing"):
     val html = control(initial, optional)
     for key <- List("Backspace", "Delete", "ArrowUp", "ArrowDown", "-") do
