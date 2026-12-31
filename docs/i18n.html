@@ -340,7 +340,7 @@ after <code>withLabels</code>. It is compiled into the artifact like any other v
 <strong>Whoever writes the app owns the JSON side</strong>, person or agent.
 <code>marcel i18n</code> prepares the file and says what is missing, and never translates. It reads
 the manifest and the app's languages out of the compiled app:
-<code>marcel.i18n.CopyCatalogPrinter</code> runs in a separate JVM and prints a versioned document.
+<code>marcel.i18n.CopyCatalogPrinter</code> runs in a separate JVM and prints one JSON document.
 So a change to translations alone needs no new build to check.
 </p>
 

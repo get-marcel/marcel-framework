@@ -3,7 +3,6 @@ package marcel.cli.i18n
 import marcel.cli.report.*
 import marcel.cli.workspace.WorkspaceLayout
 
-/** What the app's catalogs and the contract's translation share as files people edit. */
 private[i18n] object TranslationFiles:
 
   /** An unreadable file may hold translations, so nothing replaces it. */

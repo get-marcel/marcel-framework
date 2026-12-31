@@ -31,9 +31,6 @@ class AppCopyReaderSpec extends FunSuite:
       |{"id":"status","kind":"enum","key":"enums.Status","enumName":"Status","cases":[{"case":"Open","label":"Open"}]}
       |]}}""".stripMargin.replace("\n", "")
 
-  test("the real printer command requests UTF-8 from packaged printers"):
-    assert(AppCopyReader.printerCommand("app.jar").contains("-Dstdout.encoding=UTF-8"))
-
   test("a printed manifest decodes into the definitions the app declares"):
     val copy =
       read(s"cat <<'JSON'\n$document\nJSON").fold(failure => fail(failure.render), identity)

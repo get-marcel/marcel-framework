@@ -5,8 +5,6 @@ import marcel.core.EnumName
 import marcel.i18n.*
 import munit.FunSuite
 
-/** `web/i18n/<tag>.json` as people and `marcel i18n` edit it, and what its recorded English says.
-  */
 class CatalogFileSpec extends FunSuite:
 
   private val status = EnumName("Status")
@@ -55,6 +53,16 @@ class CatalogFileSpec extends FunSuite:
     assertEquals(parsed(file.render), file)
     assertEquals(io.circe.parser.decode[Catalog](file.render), Right(translated))
 
+  test("a source text section may leave out plurals or enums"):
+    assertEquals(
+      parsed("""{"locale":"pt-BR","sourceTexts":{"plurals":{"a":"b"}}}""").sourceTexts,
+      SourceTexts(Map("a" -> "b"), Map.empty)
+    )
+    assertEquals(
+      parsed("""{"locale":"pt-BR","sourceTexts":{"enums":{}}}""").sourceTexts,
+      SourceTexts.empty
+    )
+
   test("a file with nothing to record keeps the plain catalog format"):
     val empty = CatalogFile.empty(Locale.PtBr)
     assertEquals(
@@ -83,9 +91,9 @@ class CatalogFileSpec extends FunSuite:
     assertEquals(CatalogCoverage.of(source, translated, SourceTexts.of(source)), Nil)
 
   test("a translation with no recorded English counts as current"):
-    assertEquals(CatalogCoverage.of(source, translated), Nil)
+    assertEquals(CatalogCoverage.of(source, translated, SourceTexts.empty), Nil)
 
-  test("a plural and a label translated from other English are stale, which is an error"):
+  test("a plural and a label translated from other English are stale"):
     val before = SourceTexts(
       Map("{n} booking" -> "{n} reservations"),
       Map(status -> Map("Open" -> "Open"))
@@ -98,7 +106,6 @@ class CatalogFileSpec extends FunSuite:
         CatalogCoverage.Stale("enums.Status.Open", "status", "Open", "Open now")
       )
     )
-    assert(coverage.forall(_.isError))
     assert(coverage.head.render.contains("{n} reservations"), coverage.head.render)
 
   test("a plural with other placeholders is reported while its English is the current one"):
@@ -115,17 +122,21 @@ class CatalogFileSpec extends FunSuite:
       )
     )
 
-  test("only an entry that nothing uses leaves an app complete"):
-    val findings = CatalogCoverage.of(
-      source,
-      Catalog(
-        Locale.PtBr,
-        Map("Sign in" -> CatalogEntry.Pending, "Gone" -> CatalogEntry.Text("Sumiu")),
-        Map.empty
+  test("findings follow the order of the definitions, then the entries nothing uses"):
+    val catalog = Catalog(
+      Locale.PtBr,
+      Map("Sign in" -> CatalogEntry.Pending, "Gone" -> CatalogEntry.Text("Sumiu")),
+      Map.empty
+    )
+    assertEquals(
+      CatalogCoverage.of(source, catalog, SourceTexts.empty),
+      List(
+        CatalogCoverage.Pending("Sign in", "signIn"),
+        CatalogCoverage.Missing("{n} booking", "bookings"),
+        CatalogCoverage.Missing("enums.Status.Open", "status"),
+        CatalogCoverage.Orphan("Gone")
       )
     )
-    assertEquals(findings.filterNot(_.isError), List(CatalogCoverage.Orphan("Gone")))
-    assertEquals(findings.count(_.isError), 3)
 
   test("an app's copy reads back from its document"):
     val copy = AppCopy(NonEmptyList.of(Locale.PtBr, Locale.En), source)

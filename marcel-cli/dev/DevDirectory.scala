@@ -1,8 +1,9 @@
 package marcel.cli.dev
 
 import io.circe.Codec
-import io.circe.parser.{decode, parse}
+import io.circe.parser.decode
 import io.circe.syntax.*
+import marcel.cli.i18n.{AppCopyReader, I18nFailure}
 import marcel.cli.workspace.WorkspaceLayout
 import marcel.i18n.AppCopy
 
@@ -95,9 +96,12 @@ final class DevDirectory(workspace: WorkspaceLayout):
   def deleteState(): Unit =
     val _ = Files.deleteIfExists(workspace.resolve(stateFile))
 
-  /** What the running app says, for `marcel i18n`; `None` when it could not be read. */
-  def readAppCopy(): Option[AppCopy] =
-    workspace.read(appCopyFile).flatMap(parse(_).flatMap(AppCopy.decode).toOption)
+  /** What the running app says, as [[DevTranslations]] left it. */
+  def readAppCopy(): Either[I18nFailure, AppCopy] =
+    workspace
+      .read(appCopyFile)
+      .toRight(I18nFailure.AppArtifactUnreadable(appCopyFile, "is not a file"))
+      .flatMap(AppCopyReader.decode(appCopyFile, _))
 
   def writeAppCopy(copy: AppCopy): Unit =
     workspace.write(appCopyFile, AppCopy.encode(copy).noSpaces)

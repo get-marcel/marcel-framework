@@ -13,6 +13,7 @@ Usage:
 sync gives each text of the app an entry in web/i18n/<language>.json, for each
 language the app declares besides English. It empties the entries whose English
 changed, removes the unused ones and keeps every other translation. It does not
-translate: write what it lists in the file.
+translate: write what it lists in the file, after it has run.
 
-check never writes. Both exit with 2 while a translation is missing.
+check never writes. Both exit with 2 while a text of the app has no translation.
+With --contract-only, an entry left empty is only a warning.

@@ -150,7 +150,7 @@ class I18nCatalogSpec extends FunSuite:
     assert(decode("""{"locale":"pt-BR","messages":{"{n} guest":{"one":"{n} convidado"}}}""").isLeft)
 
   test("Pending encodes as null and a zero-less plural omits the zero key"):
-    // `marcel i18n sync` writes these files back, so the shape it emits is the format.
+    // `marcel i18n sync` writes this shape, so it is the file format.
     assertEquals((CatalogEntry.Pending: CatalogEntry).asJson, io.circe.Json.Null)
     assertEquals(
       (CatalogEntry.Plural("um", "muitos", None): CatalogEntry).asJson.hcursor.keys.map(_.toSet),
@@ -222,10 +222,6 @@ class I18nCatalogSpec extends FunSuite:
       )
     )
 
-  /** "Pending" is the state a half-translated app legitimately sits in, and three different shapes
-    * mean it: the two `sync` writes, and a blank someone left. The merge rule and every "still to
-    * translate" report read this one function, so each shape has a case here.
-    */
   test("the two scaffolded shapes are pending"):
     assert(Catalog.isPendingEntry(CatalogEntry.Pending))
     assert(Catalog.isPendingEntry(CatalogEntry.PendingPlural))

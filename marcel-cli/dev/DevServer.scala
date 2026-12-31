@@ -120,7 +120,7 @@ final class DevServer(workspace: WorkspaceLayout, port: Int, sdkRoot: Path, http
     val (parts, outcome) = update(snapshot, previous)
     publish(
       snapshot,
-      outcome.fold(DevOutcome.Failed(_), ready => DevOutcome.Ready(ready.translationFindings))
+      outcome.fold(DevOutcome.Failed(_), ready => DevOutcome.Ready(ready.translations))
     )
     outcome match
       case Left(problems) => sayFailed(problems)
@@ -128,8 +128,8 @@ final class DevServer(workspace: WorkspaceLayout, port: Int, sdkRoot: Path, http
         val seconds = (System.nanoTime() - startedAt) / 1e9
         say(f"ready at $url ($seconds%.1f s)")
         if directory.hasDevAccount && !isAccountKnown then say(DevAccount.signInHint)
-        if ready.translationFindings.nonEmpty then
-          say("the translations are not complete: marcel dev status lists what is missing")
+        if !ready.translations.isEmpty then
+          say("marcel build would refuse the app's texts: marcel dev status says why")
         running.get.foreach(_.process.echoOutput())
         views.buildAfterwards(ready.app)(say)
     val next = awaitChange(snapshot, outcome.fold(_.toList, _ => Nil))
@@ -144,19 +144,19 @@ final class DevServer(workspace: WorkspaceLayout, port: Int, sdkRoot: Path, http
       val (parts, built) = build.update(snapshot, previous)
       parts -> built.flatMap { app =>
         views.withdrawUnlessFrom(app)
-        serveWithFindings(AppVersion.of(snapshot), app)
+        serveAndCheck(AppVersion.of(snapshot), app)
       }
     catch
       case NonFatal(error) =>
         BuiltParts() -> Left(NonEmptyList.one(DevProblem(DevStep.RunBuild, error.toString)))
 
   // Reading the app's texts starts a process, so it runs beside the start.
-  private def serveWithFindings(
+  private def serveAndCheck(
       version: AppVersion,
       app: BuiltApp
   ): Either[NonEmptyList[DevProblem], ReadyApp] =
     Using.resource(Executors.newVirtualThreadPerTaskExecutor()) { executor =>
-      val checking = executor.submit(() => translations.findings(app.server))
+      val checking = executor.submit(() => translations.problems(app.server))
       serve(version, app).map(_ => ReadyApp(app, checking.get()))
     }
 
@@ -287,7 +287,7 @@ object DevServer:
   private val LoopbackAddresses = List("127.0.0.1", "::1")
   private val ConnectMillis = 500
 
-  private final case class ReadyApp(app: BuiltApp, translationFindings: List[String])
+  private final case class ReadyApp(app: BuiltApp, translations: TranslationProblems)
 
   private final case class RunningApp(process: AppProcess, version: AppVersion)
 

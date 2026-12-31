@@ -116,20 +116,28 @@ object ContractTranslationAnalysis:
           case Some(problems) =>
             ContractTranslationStatus.Nonconforming(translation, translationCoverage, problems)
 
+  /** The file holds `value` for `entry`, where `Some(None)` is a `null`. */
+  private[i18n] def statusOf(
+      entry: ContractEntry,
+      value: Option[Option[String]],
+      translatedFrom: Option[String]
+  ): ContractKeyStatus = value match
+    case None => ContractKeyStatus.Missing
+    case Some(text) if text.forall(NonBlankText.isBlank) => ContractKeyStatus.Pending
+    case Some(_) if translatedFrom.contains(entry.english) => ContractKeyStatus.Translated
+    case Some(_) => ContractKeyStatus.Stale
+
   def coverage(
       contractEntries: List[ContractEntry],
       translation: ContractTranslation
   ): ContractTranslationCoverage =
     val valuesByPath = translation.entries.toMap
     val requiredKeys = contractEntries.filter(_.isRequired).map { entry =>
-      val status = valuesByPath.get(entry.path) match
-        case Some(Some(value)) if !NonBlankText.isBlank(value) =>
-          if translation.sourceTexts.get(entry.path.render).contains(entry.english) then
-            ContractKeyStatus.Translated
-          else ContractKeyStatus.Stale
-        case Some(_) => ContractKeyStatus.Pending
-        case None => ContractKeyStatus.Missing
-      ContractKeyCoverage(entry.path, status)
+      val translatedFrom = translation.sourceTexts.get(entry.path.render)
+      ContractKeyCoverage(
+        entry.path,
+        statusOf(entry, valuesByPath.get(entry.path), translatedFrom)
+      )
     }
     val expectedPaths = contractEntries.map(_.path).toSet
     val orphanedKeys = translation.entries
@@ -159,17 +167,28 @@ object ContractTranslationAnalysis:
       I18nCode.TranslationMissing,
       relativePath,
       s"contract entry '${path.render}' is not in the translation file",
-      hint = Some("Run marcel i18n sync --contract-only, then translate it.")
+      hint = Some(SyncHint)
     )
 
   private[cli] def translationPending(relativePath: String, path: ContractKey): Diagnostic =
-    pendingDiagnostic(relativePath, path, "is scaffolded but not translated yet")
+    pendingDiagnostic(
+      relativePath,
+      path,
+      "is not translated yet",
+      hint = s"Write its translation in $relativePath."
+    )
 
   private[cli] def translationStale(relativePath: String, path: ContractKey): Diagnostic =
-    pendingDiagnostic(relativePath, path, "is stale because its English source changed")
+    pendingDiagnostic(
+      relativePath,
+      path,
+      "is stale because its English source changed",
+      hint =
+        "Run marcel i18n sync --contract-only, which empties it, before you translate it again."
+    )
 
   private[cli] def translationUnstarted(relativePath: String, path: ContractKey): Diagnostic =
-    pendingDiagnostic(relativePath, path, "has no translation file yet")
+    pendingDiagnostic(relativePath, path, "has no translation file yet", SyncHint)
 
   private[cli] def translationOrphan(relativePath: String, path: ContractKey): Diagnostic =
     Diagnostic(
@@ -182,14 +201,17 @@ object ContractTranslationAnalysis:
   private def pendingDiagnostic(
       relativePath: String,
       path: ContractKey,
-      reason: String
+      reason: String,
+      hint: String
   ): Diagnostic =
     Diagnostic(
       I18nCode.TranslationPending,
       relativePath,
       s"contract entry '${path.render}' $reason",
-      hint = Some("Run marcel i18n sync --contract-only, then translate it.")
+      hint = Some(hint)
     )
+
+  private val SyncHint = "Run marcel i18n sync --contract-only, then translate it."
 
   private def schemaProblems(
       workspace: WorkspaceLayout,

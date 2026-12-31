@@ -1,6 +1,6 @@
 package marcel.cli.i18n
 
-/** Structured failures for unreadable translations and model responses. */
+/** Why a translation, or the texts of an app, could not be read. */
 enum I18nFailure:
   case MalformedJson(source: String, detail: String)
   case UnexpectedShape(source: String, detail: String)

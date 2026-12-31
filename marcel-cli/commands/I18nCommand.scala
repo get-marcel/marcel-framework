@@ -1,6 +1,6 @@
 package marcel.cli.commands
 
-import marcel.cli.dev.{DevDirectory, DevStatus}
+import marcel.cli.dev.{DevDirectory, DevStatus, TranslationProblems}
 import marcel.cli.i18n.*
 import marcel.cli.report.*
 import marcel.cli.workspace.*
@@ -8,7 +8,6 @@ import marcel.i18n.AppCopy
 
 import java.nio.file.Path
 
-/** What `marcel i18n` works on. */
 enum I18nScope:
   case PackagedApp(jar: Path)
 
@@ -16,7 +15,6 @@ enum I18nScope:
   case RunningApp
   case ContractOnly
 
-/** `marcel i18n check|sync`: the app's catalogs, or the contract's translation. */
 object I18nCommand:
 
   def run(workspace: WorkspaceLayout, mode: I18nMode, scope: I18nScope): ContractReport =
@@ -37,15 +35,18 @@ object I18nCommand:
       case DevStatus.NotRunning =>
         Left("marcel dev is not running for this app. Start it, or pass --jar PATH.")
       case failed: DevStatus.Failed => Left(failed.toString)
-      case _: DevStatus.Ready =>
-        DevDirectory(workspace)
-          .readAppCopy()
-          .toRight("marcel dev could not read the app's texts. marcel dev status says why.")
+      case DevStatus.Ready(_, _, _, TranslationProblems.TextsUnreadable(reason)) => Left(reason)
+      case DevStatus.Ready(_, _, _, TranslationProblems.Findings(_)) =>
+        DevDirectory(workspace).readAppCopy().left.map(_.render)
 
   private def unreadable(jar: Path, failure: I18nFailure): Diagnostic =
+    val hint = failure match
+      case _: I18nFailure.UnexpectedShape =>
+        "Another version of Marcel packaged this app. Package it again, then pass the new jar."
+      case _ => "Package the app first, then pass --jar <candidate.jar>."
     Diagnostic(
       I18nCode.I18nFileInvalid,
       jar.toString,
       failure.render,
-      hint = Some("Package the app first, then pass --jar <candidate.jar>.")
+      hint = Some(hint)
     )

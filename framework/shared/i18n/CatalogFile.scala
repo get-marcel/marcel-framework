@@ -1,5 +1,6 @@
 package marcel.i18n
 
+import io.circe.derivation.{Configuration, ConfiguredDecoder}
 import io.circe.syntax.*
 import io.circe.{Decoder, Json}
 import marcel.core.EnumName
@@ -8,14 +9,14 @@ import marcel.core.EnumName
   * `other` form and an enum label.
   */
 final case class SourceTexts(
-    plurals: Map[String, String],
-    enums: Map[EnumName, Map[String, String]]
+    plurals: Map[String, String] = Map.empty,
+    enums: Map[EnumName, Map[String, String]] = Map.empty
 )
 
 object SourceTexts:
   private[i18n] val Section = "sourceTexts"
 
-  val empty: SourceTexts = SourceTexts(Map.empty, Map.empty)
+  val empty: SourceTexts = SourceTexts()
 
   def of(source: CopyCatalog): SourceTexts =
     SourceTexts(
@@ -27,12 +28,8 @@ object SourceTexts:
         .toMap
     )
 
-  given Decoder[SourceTexts] = Decoder.instance(cursor =>
-    for
-      plurals <- cursor.getOrElse[Map[String, String]]("plurals")(Map.empty)
-      enums <- cursor.getOrElse[Map[EnumName, Map[String, String]]]("enums")(Map.empty)
-    yield SourceTexts(plurals, enums)
-  )
+  private given Configuration = Configuration.default.withDefaults
+  given Decoder[SourceTexts] = ConfiguredDecoder.derived
 
 /** Why a locale file is unreadable; `marcel i18n sync` must not overwrite it. */
 enum CatalogUnreadable:

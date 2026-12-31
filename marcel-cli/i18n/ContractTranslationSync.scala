@@ -1,15 +1,13 @@
 package marcel.cli.i18n
 
-import marcel.cli.contract.model.NonBlankText
 import marcel.cli.report.*
 import marcel.cli.workspace.*
 import marcel.i18n.Locale
 
-/** Reconciles a contract's translation file with the contract. */
 object ContractTranslationSync:
 
-  /** Leaves the file as it is when it does not decode, or when two entries claim one path, which it
-    * reports.
+  /** Never replaces a file that does not decode. Reports two entries on one path, and then writes
+    * nothing.
     */
   def run(
       workspace: WorkspaceLayout,
@@ -32,16 +30,15 @@ object ContractTranslationSync:
       existing: Option[ContractTranslation],
       locale: Locale
   ): ContractTranslation =
-    val translated = existing.fold(Map.empty[String, Option[String]])(_.byPath)
+    val values = existing.fold(Map.empty[String, Option[String]])(_.byPath)
     val sourceTexts = existing.fold(Map.empty[String, String])(_.sourceTexts)
     ContractTranslation(
       locale,
       contractEntries.map { entry =>
         val path = entry.path.render
-        entry.path -> translated
-          .getOrElse(path, None)
-          .filterNot(NonBlankText.isBlank)
-          .filter(_ => sourceTexts.get(path).contains(entry.english))
+        val value = values.get(path)
+        val status = ContractTranslationAnalysis.statusOf(entry, value, sourceTexts.get(path))
+        entry.path -> value.flatten.filter(_ => status == ContractKeyStatus.Translated)
       },
       contractEntries.map(entry => entry.path.render -> entry.english).toMap
     )

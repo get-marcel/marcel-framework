@@ -2,11 +2,8 @@ package marcel.cli.i18n
 
 import marcel.cli.report.Diagnostic
 
-/** Absence and decode failure have different recovery semantics. */
+/** A translation file as read. `marcel i18n sync` may create an absent one. */
 enum FileStatus[+A]:
   case Absent
-
-  /** Carries the single diagnostic for an unreadable file. */
   case Invalid(issue: Diagnostic)
-
   case Loaded(value: A)

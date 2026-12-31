@@ -2,6 +2,7 @@ package marcel.cli.dev
 
 import cats.data.NonEmptyList
 import io.circe.Codec
+import marcel.cli.report.Diagnostic
 
 enum DevStep(val description: String) derives Codec.AsObject:
   case CompileServer extends DevStep("The server does not compile")
@@ -14,13 +15,19 @@ enum DevStep(val description: String) derives Codec.AsObject:
 final case class DevProblem(step: DevStep, output: String) derives Codec.AsObject:
   override def toString: String = s"${step.description}:\n$output"
 
+/** What `marcel build` would refuse in the app's translations. */
+enum TranslationProblems derives Codec.AsObject:
+  /** The app could not be asked for its texts. */
+  case TextsUnreadable(reason: String)
+  case Findings(errors: List[Diagnostic])
+
+  def isEmpty: Boolean = this match
+    case TextsUnreadable(_) => false
+    case Findings(errors) => errors.isEmpty
+
 enum DevOutcome derives Codec.AsObject:
   case Building
-
-  /** @param translationFindings
-    *   what `marcel build` would refuse in the app's translations
-    */
-  case Ready(translationFindings: List[String])
+  case Ready(translations: TranslationProblems)
   case Failed(problems: NonEmptyList[DevProblem])
 
 /** What a running `marcel dev` tells `marcel dev status` and the open pages.

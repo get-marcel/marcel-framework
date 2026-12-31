@@ -28,15 +28,6 @@ enum CatalogCoverage:
       found: Set[String]
   )
 
-  /** Whether this stops a build. An app never ships a text its reader's language lacks; an entry
-    * nothing reads any more is harmless.
-    */
-  def isError: Boolean = this match
-    case Orphan(_) => false
-    case Missing(_, _) | Pending(_, _) | Stale(_, _, _, _) | ShapeMismatch(_, _, _) |
-        PlaceholderMismatch(_, _, _, _) =>
-      true
-
   def render: String = this match
     case Missing(key, id) => s"'$key' (Copy.$id) has no entry"
     case Pending(key, id) => s"'$key' (Copy.$id) is not translated yet"
@@ -61,7 +52,7 @@ object CatalogCoverage:
   def of(
       source: CopyCatalog,
       catalog: Catalog,
-      sourceTexts: SourceTexts = SourceTexts.empty
+      sourceTexts: SourceTexts
   ): List[CatalogCoverage] =
     val declared = source.entries.flatMap(entry => coverageOf(entry, catalog, sourceTexts))
     val claimedKeys = source.entries.flatMap(claimedKeysOf).toSet

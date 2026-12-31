@@ -31,14 +31,11 @@ object AppCopyReader:
   def printerCommand(classpath: String): List[String] =
     List(
       javaExecutable.toString,
-      // Older printers may write their manifest to stdout.
-      "-Dstdout.encoding=UTF-8",
       "-cp",
       classpath,
       PrinterMainClass
     )
 
-  /** Reads a packaged app. */
   def readJar(
       appJar: Path,
       timeout: Duration = Timeout,
@@ -113,8 +110,8 @@ object AppCopyReader:
     try drained.get(drainGrace.toMillis, TimeUnit.MILLISECONDS)
     catch case NonFatal(_) => ""
 
-  private def decode(source: String, stdout: String): Either[I18nFailure, AppCopy] =
-    parser.parse(stdout) match
+  private[cli] def decode(source: String, printed: String): Either[I18nFailure, AppCopy] =
+    parser.parse(printed) match
       case Left(failure) =>
         Left(I18nFailure.UnexpectedShape(source, s"printed output is not JSON: ${failure.message}"))
       case Right(json) =>

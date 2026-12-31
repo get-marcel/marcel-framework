@@ -15,8 +15,8 @@ object AppCatalogs:
       findings(locale, load(workspace, locale), copy.definitions)
     ) ++ AuthPageCopyCheck.check(workspace, copy.definitions)
 
-  /** Gives each text an entry, empties the ones whose English changed and drops the unused ones. A
-    * file that does not decode stays as it is.
+  /** Gives each text an entry, empties the ones whose English changed and drops the unused ones.
+    * Never replaces a file that does not decode.
     */
   def sync(workspace: WorkspaceLayout, copy: AppCopy): List[FileChange] =
     copy.translatedLocales.flatMap { locale =>
@@ -55,38 +55,48 @@ object AppCatalogs:
           TranslationFiles.invalid(path, s"could not be read: ${error.getMessage}")
         )
 
-  /** The file as `source` needs it, with every translation that still applies. */
+  /** The file `source` needs, with each translation that still applies. */
   private[i18n] def reconciled(source: CopyCatalog, existing: CatalogFile): CatalogFile =
-    val translatedFrom = existing.sourceTexts
-    val messages = source.messages.collect {
-      case entry: CopyEntry.Text =>
-        entry.key -> existing.catalog.messages
-          .get(entry.key)
-          .collect { case text: CatalogEntry.Text if !Catalog.isPendingEntry(text) => text }
-          .getOrElse(CatalogEntry.Pending)
-      case entry: CopyEntry.Plural =>
-        entry.key -> existing.catalog.messages
-          .get(entry.key)
-          .filter(_ => translatedFrom.plurals.get(entry.key).forall(_ == entry.other))
-          .collect {
-            case plural: CatalogEntry.Plural if !Catalog.isPendingEntry(plural) =>
-              plural.copy(zero = plural.zero.filterNot(_.isBlank))
-          }
-          .getOrElse(CatalogEntry.PendingPlural)
+    val catalog = withoutBlankZeroForms(existing.catalog)
+    val untranslated = CatalogCoverage
+      .of(source, catalog, existing.sourceTexts)
+      .filter {
+        case _: CatalogCoverage.Missing | _: CatalogCoverage.Pending | _: CatalogCoverage.Stale |
+            _: CatalogCoverage.ShapeMismatch =>
+          true
+        case _: CatalogCoverage.Orphan | _: CatalogCoverage.PlaceholderMismatch => false
+      }
+      .map(_.key)
+      .toSet
+    val messages = source.messages.map { entry =>
+      entry.key -> catalog.messages
+        .get(entry.key)
+        .filterNot(_ => untranslated(entry.key))
+        .getOrElse(emptyEntry(entry))
     }
     val enums = source.enums.map { section =>
-      val labels = existing.catalog.enums.getOrElse(section.enumName, Map.empty)
-      val english = translatedFrom.enums.getOrElse(section.enumName, Map.empty)
+      val labels = catalog.enums.getOrElse(section.enumName, Map.empty)
       section.enumName -> section.cases.map { value =>
-        val isCurrent = english.get(value.caseName).forall(_ == value.label)
-        val label = labels.get(value.caseName).filter(label => isCurrent && !label.isBlank)
-        value.caseName -> label.getOrElse("")
+        val isUntranslated = untranslated(CopyKey.enumCase(section.enumName, value.caseName))
+        value.caseName -> labels.get(value.caseName).filterNot(_ => isUntranslated).getOrElse("")
       }.toMap
     }
     CatalogFile(
-      Catalog(existing.catalog.locale, messages.toMap, enums.toMap),
+      Catalog(catalog.locale, messages.toMap, enums.toMap),
       SourceTexts.of(source)
     )
+
+  private def emptyEntry(entry: CopyEntry): CatalogEntry = entry match
+    case _: CopyEntry.Plural => CatalogEntry.PendingPlural
+    case _: CopyEntry.Text | _: CopyEntry.Enum => CatalogEntry.Pending
+
+  /** A blank `zero` is a form left out, not a plural to translate again. */
+  private def withoutBlankZeroForms(catalog: Catalog): Catalog =
+    catalog.copy(messages = catalog.messages.map {
+      case (key, plural: CatalogEntry.Plural) =>
+        key -> plural.copy(zero = plural.zero.filterNot(_.isBlank))
+      case entry => entry
+    })
 
   private[i18n] def findings(
       locale: Locale,
@@ -118,7 +128,13 @@ object AppCatalogs:
           hint = Some(s"Write its ${locale.tag} translation in $path.")
         )
       case stale: CatalogCoverage.Stale =>
-        Diagnostic(I18nCode.I18nStale, path, stale.render, hint = Some(SyncHint))
+        Diagnostic(
+          I18nCode.I18nStale,
+          path,
+          stale.render,
+          hint =
+            Some("Run marcel i18n sync, which empties this entry, before you translate it again.")
+        )
       case orphan: CatalogCoverage.Orphan =>
         Diagnostic(
           I18nCode.I18nOrphan,

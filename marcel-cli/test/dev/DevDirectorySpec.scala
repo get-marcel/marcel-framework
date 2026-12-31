@@ -1,6 +1,8 @@
 package marcel.cli.dev
 
 import cats.data.NonEmptyList
+import marcel.cli.i18n.I18nFailure
+import marcel.cli.report.{Diagnostic, I18nCode}
 import marcel.cli.workspace.WorkspaceLayout
 import munit.FunSuite
 
@@ -72,7 +74,12 @@ class DevDirectorySpec extends FunSuite:
     assertEquals(dev.readState(), None)
     List(
       DevOutcome.Building,
-      DevOutcome.Ready(List("a finding")),
+      DevOutcome.Ready(TranslationProblems.TextsUnreadable("boom")),
+      DevOutcome.Ready(
+        TranslationProblems.Findings(
+          List(Diagnostic(I18nCode.I18nPending, "web/i18n/pt-BR.json", "'Book'", Some("Write it.")))
+        )
+      ),
       DevOutcome.Failed(NonEmptyList.one(DevProblem(DevStep.CompileServer, "[error] no")))
     ).foreach { outcome =>
       val sources = Fingerprint.of(Nil)
@@ -83,6 +90,20 @@ class DevDirectorySpec extends FunSuite:
     }
     dev.deleteState()
     assertEquals(dev.readState(), None)
+  }
+
+  test("texts that are absent and texts that do not decode are different failures") {
+    val workspace = WorkspaceLayout(Files.createTempDirectory("marcel-dev-directory"))
+    val dev = DevDirectory(workspace)
+    val path = "data/dev/build/app-copy.json"
+    assertEquals(
+      dev.readAppCopy().left.toOption,
+      Some(I18nFailure.AppArtifactUnreadable(path, "is not a file"))
+    )
+    workspace.write(path, "{}")
+    dev.readAppCopy() match
+      case Left(I18nFailure.UnexpectedShape(source, _)) => assertEquals(source, path)
+      case other => fail(s"expected an unexpected shape, got $other")
   }
 
   test("the auth secret survives a restart") {

@@ -60,7 +60,13 @@ class DevAppClientSpec extends FunSuite:
 
   test("the served state is read back, and another server has none") {
     val state =
-      DevState("http://localhost:1/", "log", Fingerprint.of(Nil), None, DevOutcome.Ready(Nil))
+      DevState(
+        "http://localhost:1/",
+        "log",
+        Fingerprint.of(Nil),
+        None,
+        DevOutcome.Ready(TranslationProblems.Findings(Nil))
+      )
     val _ = bootstrapBodySentTo(state.asJson.noSpaces)(client =>
       assertEquals(client.servedState, Some(state))
     )

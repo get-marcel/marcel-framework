@@ -1,25 +1,13 @@
 package marcel.i18n
 
 import marcel.boot.MarcelApp
+import marcel.core.AppCodeFailure
 
+import java.lang.reflect.InvocationTargetException
 import java.nio.charset.StandardCharsets
+import scala.annotation.tailrec
 
-/** Prints an app's English copy and its languages as JSON, from the packaged app artifact.
-  *
-  * This is the whole bridge between a compiled app and `marcel i18n`. The CLI runs it in a separate
-  * JVM against the app's classpath:
-  *
-  * {{{
-  * java -cp <candidate-app.jar> marcel.i18n.CopyCatalogPrinter
-  * }}}
-  *
-  * A subprocess rather than a classloader, because the CLI carries its own copy of the framework
-  * classes and the app carries another: loading the app's `Copy` in-process would either pick the
-  * wrong `CopyCatalog` or fail on a linkage error.
-  *
-  * It reads `app.Copy.definitions` and `app.AppMain.locales`. Loading `AppMain` opens no database
-  * and starts nothing, as when the build prints the app's schema.
-  */
+/** Prints `app.Copy.definitions` and `app.AppMain.locales` as one JSON document. */
 object CopyCatalogPrinter:
 
   /** What the CLI reads off the exit code. Anything non-zero comes with a line on stderr. */
@@ -51,7 +39,6 @@ object CopyCatalogPrinter:
       locales <- localesOf()
     yield AppCopy(locales.supported, definitions)
 
-  /** Everything but the printing, so the whole path is unit-testable against a fixture app. */
   private[marcel] def catalogOf(): Either[CopyManifestUnreadable, CopyCatalog] =
     loading("app.Copy") {
       try
@@ -77,28 +64,30 @@ object CopyCatalogPrinter:
           Left(CopyManifestUnreadable.NoApp)
     }
 
-  /** An exception thrown while the object initializes names its cause, not the wrapper. */
   private def loading[A](objectName: String)(
       load: => Either[CopyManifestUnreadable, A]
   ): Either[CopyManifestUnreadable, A] =
-    try load
-    catch
-      case error @ (_: ReflectiveOperationException | _: ExceptionInInitializerError) =>
-        val cause = Option(error.getCause).getOrElse(error)
-        Left(
-          CopyManifestUnreadable.InitializerThrew(
-            objectName,
-            cause.getClass.getName,
-            Option(cause.getMessage).getOrElse("")
-          )
+    AppCodeFailure
+      .caught(load)
+      .left
+      .map { error =>
+        val cause = thrownByApp(error)
+        CopyManifestUnreadable.InitializerThrew(
+          objectName,
+          cause.getClass.getName,
+          Option(cause.getMessage).getOrElse("")
         )
+      }
+      .flatten
 
-/** Why the packaged app could not be asked what it says.
-  *
-  * The cases are the different things a caller has to DO about it — write a `Copy.scala`, finish it
-  * with the manifest, assign the manifest what `CopyCatalog.complete` returns, or fix a definition
-  * that throws — so they stay apart rather than collapsing into one line of prose.
-  */
+  @tailrec
+  private def thrownByApp(error: Throwable): Throwable = error match
+    case _: AppCodeFailure | _: InvocationTargetException | _: ExceptionInInitializerError
+        if error.getCause != null =>
+      thrownByApp(error.getCause)
+    case _ => error
+
+/** Why an app could not be asked what it says and in which languages. */
 enum CopyManifestUnreadable:
   case NoCopyObject
   case NoManifestField

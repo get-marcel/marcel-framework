@@ -60,9 +60,7 @@ final case class Catalog(
 object Catalog:
   def empty(locale: Locale): Catalog = Catalog(locale, Map.empty, Map.empty)
 
-  /** Whether an entry is still waiting for a translation — the two scaffolded shapes, and the blank
-    * string a rejected translation leaves behind.
-    */
+  /** Whether an entry has no translation yet: either empty shape, or blank text. */
   def isPendingEntry(entry: CatalogEntry): Boolean = entry match
     case CatalogEntry.Pending | CatalogEntry.PendingPlural => true
     case CatalogEntry.Text(value) => value.isBlank
@@ -70,10 +68,7 @@ object Catalog:
 
   private val KnownSections = Set("locale", "messages", "enums", SourceTexts.Section)
 
-  /** Strict on purpose: an unknown top-level section is almost always a typo (`message`,
-    * `enumLabels`) that would otherwise silently translate nothing. [[SourceTexts]] is accepted and
-    * left out: only the tools that write the file read it.
-    */
+  /** Rejects an unknown top-level section. Accepts [[SourceTexts]] and leaves it out. */
   given Codec[Catalog] = Codec.from(
     (cursor: HCursor) =>
       for
@@ -190,12 +185,7 @@ enum CatalogProblem:
   case EmptyTranslation(key: String)
   case EmptyEnumLabel(enumName: EnumName, caseName: String)
 
-  /** Whether this is "not translated YET" rather than a defect. The two are different states and
-    * only the second may stop the app: an empty value is an entry `marcel i18n sync` just wrote,
-    * and an app that is still being translated renders English and must still boot. A placeholder
-    * mismatch is the opposite — it renders a literal `{name}` or silently drops information, and no
-    * fallback repairs it.
-    */
+  /** Whether the entry is only untranslated, which never stops the app from booting. */
   def isPending: Boolean = this match
     case PlaceholderMismatch(_, _, _) => false
     case EmptyTranslation(_) => true

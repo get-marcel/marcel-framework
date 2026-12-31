@@ -187,6 +187,7 @@ class AppCatalogsSpec extends FunSuite:
     val stale = AppCatalogs.check(app, reworded)
     assertEquals(codes(stale), List.fill(2)(I18nCode.I18nStale -> Severity.Error))
     assert(stale.last.message.contains("Waiting for you"), stale.last.message)
+    assert(stale.forall(_.hint.exists(_.contains("empties this entry"))), stale)
 
     AppCatalogs.sync(app, reworded): Unit
     val catalog = fileOf(app).catalog
@@ -216,6 +217,24 @@ class AppCatalogsSpec extends FunSuite:
     assertEquals(
       fileOf(app).catalog,
       Catalog(Locale.PtBr, Map("{n} booking" -> CatalogEntry.PendingPlural), Map.empty)
+    )
+  }
+
+  test("sync keeps a translation with wrong placeholders, for its writer to correct") {
+    val wrong = Map("Hello, {name}!" -> CatalogEntry.Text("Olá, {nome}!"))
+    val app = workspaceWith(wrong)
+    AppCatalogs.sync(app, copyOf(greeting)): Unit
+    assertEquals(fileOf(app).catalog.messages, wrong)
+  }
+
+  test("sync drops a blank zero form and keeps the plural's other forms") {
+    val app = workspaceWith(
+      Map("{n} booking" -> CatalogEntry.Plural("{n} reserva", "{n} reservas", Some(" ")))
+    )
+    AppCatalogs.sync(app, copyOf(bookings)): Unit
+    assertEquals(
+      fileOf(app).catalog.messages,
+      Map("{n} booking" -> CatalogEntry.Plural("{n} reserva", "{n} reservas", None))
     )
   }
 

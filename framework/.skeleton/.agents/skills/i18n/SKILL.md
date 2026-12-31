@@ -449,7 +449,8 @@ and translated:
 - **Do not copy the English into a value** to get past the build. Nothing catches
   that. A text that is the same in both languages, such as a name, is fine.
 - **Rewording an English sentence asks for its translation again.** Changed English
-  may mean changed meaning. The same goes for an enum label and a plural.
+  may mean changed meaning. The same goes for an enum label and a plural: `sync`
+  empties their entry, so write the new translation after it.
 
 The languages are the ones `AppMain` declares in `locales`, and English needs no
 file. An app shown only in English has nothing to translate.

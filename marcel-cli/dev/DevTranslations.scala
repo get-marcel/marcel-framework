@@ -6,38 +6,34 @@ import marcel.cli.workspace.WorkspaceLayout
 import marcel.i18n.AppCopy
 
 import java.nio.file.Path
+import java.util.concurrent.atomic.AtomicReference
 
-/** What `marcel build` would refuse in the running app's translations.
-  *
-  * @param readCopy
-  *   asks a compiled app for its texts, which takes a process
-  */
+/** Checks the running app's translations as `marcel build` would. */
 final class DevTranslations(
     workspace: WorkspaceLayout,
     directory: DevDirectory,
     readCopy: List[Path] => Either[I18nFailure, AppCopy]
 ):
-  private var known = Option.empty[BuiltPart[AppCopy]]
+  private val lastRead = AtomicReference(Option.empty[BuiltPart[AppCopy]])
 
-  /** One line per finding. Leaves the app's texts where `marcel i18n` reads them. */
-  def findings(server: BuiltPart[List[Path]]): List[String] =
+  /** Also leaves the app's texts where `marcel i18n` reads them. */
+  def problems(server: BuiltPart[List[Path]]): TranslationProblems =
     copyOf(server).fold(
-      failure => List(failure.render),
+      failure => TranslationProblems.TextsUnreadable(failure.render),
       copy =>
-        AppCatalogs
-          .check(workspace, copy)
-          .filter(_.severity == Severity.Error)
-          .map(finding => s"${finding.path}: ${finding.message}")
+        TranslationProblems.Findings(
+          AppCatalogs.check(workspace, copy).filter(_.severity == Severity.Error)
+        )
     )
 
   private def copyOf(server: BuiltPart[List[Path]]): Either[I18nFailure, AppCopy] =
-    known.filter(_.sources == server.sources) match
-      case Some(copy) => Right(copy.output)
+    lastRead.get.filter(_.sources == server.sources) match
+      case Some(known) => Right(known.output)
       case None =>
-        known = None
+        lastRead.set(None)
         directory.deleteAppCopy()
         readCopy(server.output).map { copy =>
           directory.writeAppCopy(copy)
-          known = Some(BuiltPart(server.sources, copy))
+          lastRead.set(Some(BuiltPart(server.sources, copy)))
           copy
         }

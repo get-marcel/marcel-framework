@@ -163,13 +163,36 @@ class CopyManifestSpec extends FunSuite:
     )
 
   test("CopyCatalogPrinter emits only UTF-8 JSON, also when the app prints as it loads"):
+    val printer = runPrinter("-Dstdout.encoding=US-ASCII")
+    assertEquals(printer.exitCode, 0, printer.stderr)
+    val printed = io.circe.parser
+      .parse(printer.stdout)
+      .left
+      .map(_.message)
+      .flatMap(AppCopy.decode(_).left.map(_.render))
+      .fold(failure => fail(failure), identity)
+    assertEquals(printed.definitions.entries, manifest.entries)
+    assertEquals(printed.locales, app.AppMain.locales.supported)
+    assert(printer.stderr.contains(app.AppMain.LoadingLine), printer.stderr)
+
+  test("CopyCatalogPrinter names what the app threw when it was asked its languages"):
+    val printer = runPrinter(s"-D${app.AppMain.BrokenLocalesProperty}=true")
+    assertEquals((printer.exitCode, printer.stdout), (3, ""))
+    assertEquals(
+      printer.stderr.linesIterator.toList.lastOption,
+      Some("`app.AppMain` failed to initialize: java.lang.IllegalStateException: no languages")
+    )
+
+  private final case class PrinterRun(exitCode: Int, stdout: String, stderr: String)
+
+  private def runPrinter(jvmOption: String): PrinterRun =
     val javaExecutable = Path.of(System.getProperty("java.home"), "bin", "java").toString
     val stdoutPath = Files.createTempFile("copy-catalog-printer", ".stdout")
     val stderrPath = Files.createTempFile("copy-catalog-printer", ".stderr")
     val process =
       ProcessBuilder(
         javaExecutable,
-        "-Dstdout.encoding=US-ASCII",
+        jvmOption,
         "-cp",
         sys.env.getOrElse(
           "MARCEL_TEST_CLASSPATH",
@@ -182,17 +205,11 @@ class CopyManifestSpec extends FunSuite:
         .start()
     try
       assert(process.waitFor(30, TimeUnit.SECONDS), "printer subprocess timed out")
-      val stderr = Files.readString(stderrPath, StandardCharsets.UTF_8)
-      assertEquals(process.exitValue(), 0, stderr)
-      val printed = io.circe.parser
-        .parse(Files.readString(stdoutPath, StandardCharsets.UTF_8))
-        .left
-        .map(_.message)
-        .flatMap(AppCopy.decode(_).left.map(_.render))
-        .fold(failure => fail(failure), identity)
-      assertEquals(printed.definitions.entries, manifest.entries)
-      assertEquals(printed.locales, app.AppMain.locales.supported)
-      assert(stderr.contains(app.AppMain.LoadingLine), stderr)
+      PrinterRun(
+        process.exitValue(),
+        Files.readString(stdoutPath, StandardCharsets.UTF_8),
+        Files.readString(stderrPath, StandardCharsets.UTF_8)
+      )
     finally
       if process.isAlive then process.destroyForcibly(): Unit
       Files.deleteIfExists(stdoutPath): Unit

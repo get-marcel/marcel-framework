@@ -26,10 +26,9 @@ object CopyMacro:
 
   /** The two objects an English sentence may be written in, by full name.
     *
-    * An app's is `app.Copy` and the framework's is [[FrameworkCopy]]. A sentence declared anywhere
-    * else is a sentence no manifest lists, which means `marcel i18n` never asks a translator for it
-    * and it renders English forever — so `copy` / `plural` / `withLabels` refuse to expand outside
-    * these two. This is what makes the manifest COMPLETE rather than merely conventional.
+    * An app's is `app.Copy` and the framework's is [[FrameworkCopy]]. `copy`, `plural` and
+    * `withLabels` do not expand anywhere else: no manifest would list the sentence, so it would
+    * never get a translation.
     */
   val ManifestOwners: List[String] = List("app.Copy", "marcel.i18n.FrameworkCopy")
 
@@ -655,14 +654,7 @@ object CopyMacro:
   /** The one field name a manifest may be assigned to. */
   val ManifestFieldName = "definitions"
 
-  /** The object an English sentence is being written in must be a manifest — [[ManifestOwners]].
-    *
-    * Checked AFTER the literal, placeholder and label rules: those describe the expression itself
-    * and are what the author most needs to read, wherever it was written. This one describes where
-    * it was written, and is what closes the manifest: with `copy(...)` legal anywhere, `t(copy("Not
-    * translated"))` in a page compiles, no manifest lists it, no translator is ever asked for it,
-    * and the page renders English in every locale.
-    */
+  /** Runs last, so the errors about the expression itself are reported first. */
   private def requireManifestOwner(what: String)(using quotes: Quotes): Unit =
     import quotes.reflect.*
     def enclosingModule(symbol: Symbol): Option[Symbol] =
@@ -674,7 +666,7 @@ object CopyMacro:
       report.errorAndAbort(
         s"$what may only be declared in `app.Copy` — the app's whole translatable surface is that " +
           s"one object, and English written anywhere else (here: ${owner.getOrElse("no object")}) " +
-          "is never offered to a translator. Declare it there and refer to it: " +
+          "never gets a translation. Declare it there and refer to it: " +
           "`val slotTaken = copy(\"That slot is taken.\")` in `shared/Copy.scala`, then " +
           "`t(Copy.slotTaken)`."
       )
@@ -695,7 +687,7 @@ object CopyMacro:
       val enumName = TypeRepr.of[E].typeSymbol.name
       report.errorAndAbort(
         s"${user.valueOrAbort} needs the EnumCopy[$enumName] given declared in app.Copy, where " +
-          s"`definitions` lists it and `marcel i18n` translates it; found " +
+          s"`definitions` lists it and `marcel i18n sync` gives it an entry to translate; found " +
           s"`${definition.asTerm.show(using Printer.TreeShortCode)}`" +
           owner.fold("")(name => s" declared in $name") + ". Declare " +
           s"`given ${lowercaseFirst(enumName)}: EnumCopy[$enumName] = enumCopy[$enumName]` in " +

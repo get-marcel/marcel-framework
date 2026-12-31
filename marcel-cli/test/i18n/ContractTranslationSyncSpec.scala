@@ -64,6 +64,10 @@ class ContractTranslationSyncSpec extends FunSuite:
     assert(translation.byPath.contains("entities.service.title"))
     assert(translation.byPath.contains("entities.service.fields.name.label"))
     assertEquals(report.issues.map(_.code).distinct, List(I18nCode.TranslationPending))
+    assertEquals(
+      report.issues.map(_.hint).distinct,
+      List(Some(s"Write its translation in $path."))
+    )
     assertEquals(report.exitCode, 0)
   }
 
