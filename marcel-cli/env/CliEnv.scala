@@ -13,13 +13,6 @@ object CliEnv:
   def value(key: String, read: Read = fromProcess): Option[String] =
     read(key).map(_.trim).filter(_.nonEmpty)
 
-  /** Missing keys disable translation and let sync continue with a warning. */
-  def anthropicApiKey(read: Read = fromProcess): Option[String] = value("ANTHROPIC_API_KEY", read)
-
-  def i18nModel(read: Read = fromProcess): Option[String] = value("MARCEL_I18N_MODEL", read)
-
-  def i18nBaseUrl(read: Read = fromProcess): Option[String] = value("MARCEL_I18N_BASE_URL", read)
-
   private val ContractSchemaName = "app-contract.schema.json"
   private val LegacyContractSchemaName = "use-cases.schema.json"
   private val TranslationSchemaName = "app-contract-translation.schema.json"

@@ -26,7 +26,7 @@ class DiagnosticCodeSpec extends FunSuite:
   test("a code carries its severity, and a diagnostic takes the severity of its code") {
     assertEquals(DriftCode.UnownedExposedOperation.severity, Severity.Error)
     assertEquals(DriftCode.UnownedOperationDeclaration.severity, Severity.Warning)
-    val diagnostic = Diagnostic(I18nCode.I18nPending, "i18n/pt-BR.json", "pending")
+    val diagnostic = Diagnostic(I18nCode.I18nOrphan, "i18n/pt-BR.json", "unused")
     assertEquals(diagnostic.severity, Severity.Warning)
     assertEquals(diagnostic.asJson.hcursor.get[String]("severity"), Right("warning"))
   }

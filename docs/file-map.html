@@ -40,7 +40,7 @@
 <tr><td><code>js/widgets/</code>, <code>js/ports/</code></td><td>the two escape hatches out of page code: custom elements that own a browser resource, and imperative browser work with no DOM</td></tr>
 <tr><td><code>test/</code>, <code>test-js/</code></td><td>JVM command and scenario specs; Scala.js page specs</td></tr>
 <tr><td><code>app.css.src</code>, <code>web/index.html</code></td><td>theme tokens and document metadata (the only editable UI chrome files)</td></tr>
-<tr><td><code>web/i18n/&lt;locale&gt;.json</code></td><td>the runtime catalog — messages + enum labels. Its keys come from <code>Copy.definitions</code>; <code>marcel i18n translate</code> scaffolds them and fills the values; never a compile input itself (<a href="i18n.html">0010</a>)</td></tr>
+<tr><td><code>web/i18n/&lt;locale&gt;.json</code></td><td>the runtime catalog — messages + enum labels. Its keys come from <code>Copy.definitions</code>; <code>marcel i18n sync</code> writes them and whoever writes the app fills the values; never a compile input itself (<a href="i18n.html">0010</a>)</td></tr>
 <tr><td><code>.studio/app-contract.json</code></td><td>the canonical AppContract — Phase 1 territory, gated by the CLI (anatomy and legacy-read rule in <a href="agent-environment.html#contract">§11.2</a>)</td></tr>
 <tr><td><code>.studio/app-contract.&lt;locale&gt;.json</code></td><td>the ContractTranslation: ContractText fields by stable id, checked by the CLI and never read at runtime</td></tr>
 </table>

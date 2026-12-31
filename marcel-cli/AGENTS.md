@@ -248,7 +248,7 @@ Contract prose is blank when every code point is a Unicode separator (`Z`), cont
 format (`Cf`) character, so a title of em spaces, no-break spaces or zero-width spaces is blank;
 `NonBlankText` fields (the header, decision prose, and a requirement's `quote` and `subject`)
 reject it. `NonBlankText.isBlank` checks those categories, and contract translation coverage and
-`i18n translate` use it to treat a blank contract translation as pending. App catalog sync follows
+`i18n sync` use it to treat a blank contract translation as pending. App catalog sync follows
 the framework's catalog rule instead (`Catalog.isPendingEntry`, Java `String.isBlank`), which
 `i18n check` and the runtime also use. Each `NonBlankText` field, and a navigation's `route`,
 refers to its schema's `$defs/nonBlankText`, whose one `pattern` is `[^\p{Z}\p{Cc}\p{Cf}]`, which
@@ -434,8 +434,8 @@ marcel app verify        [--json] [--workspace PATH]   # the publish gate, read-
 marcel app describe      [--json] [--workspace PATH]   # the API card (jvm)
 marcel app snapshot      [--json] [--workspace PATH]   # the combined AppContractSnapshot
 marcel app bundle        [--json] [--workspace PATH]   # the page of a build, after its CSS
-marcel i18n check        (--jar PATH | --contract-only) [--json] [--workspace PATH]
-marcel i18n translate    (--jar PATH | --contract-only) [--json] [--workspace PATH]
+marcel i18n check        [--jar PATH | --contract-only] [--json] [--workspace PATH]
+marcel i18n sync         [--jar PATH | --contract-only] [--json] [--workspace PATH]
 ```
 
 Commands are grouped by what they act on — the contract, the compiled app, the translations —
@@ -554,20 +554,27 @@ repository, so its answers are untrusted input and its HTTP contract cannot chan
 
 ## Translations
 
-`marcel i18n check` reports coverage of the app catalogs (`web/i18n/<locale>.json`) and the
-contract translations and never writes; `marcel i18n translate` reconciles them and fills pending
-entries through the translator. Each runs in one of two modes:
+The CLI never translates: whoever writes the app does, in files the CLI prepares and checks.
+`marcel i18n sync` reconciles the files with their English and `marcel i18n check` never writes.
+Both report the same findings, on one of three subjects:
 
-- `--jar PATH` reads the app's copy catalog by running app code: `AppCopyCatalogReader` launches
-  `java -cp <jar> marcel.i18n.CopyCatalogPrinter` in a subprocess (60 s timeout), which
-  initializes app modules. Besides `marcel dev`, this is the one CLI path that executes the app;
-  `MARCEL_TOKEN` does not reach it.
-- `--contract-only` covers the contract translations alone and never writes an app catalog,
-  since without the app's manifest reconciling one would prune every key.
+- With no flag, the app that `marcel dev` runs, whose texts and languages `DevTranslations` leaves
+  in `data/dev/build/app-copy.json`. `marcel dev status` lists the same errors.
+- `--jar PATH`, a packaged app. `marcel build` stops on this check.
+- `--contract-only`, the contract translation, for a platform that shows the contract. An
+  untranslated entry there is a warning, and no app command looks at it.
 
-The translator needs `ANTHROPIC_API_KEY`; `MARCEL_I18N_MODEL` and `MARCEL_I18N_BASE_URL` override
-its model and endpoint. Without the key, `translate` reports `I18N_TRANSLATOR_UNAVAILABLE` as a
-warning and still writes the reconciled files, leaving those entries pending.
+Rules that keep people's work and catch old translations:
+
+- An app needs a catalog for each language in its `locales` except English, and nothing else.
+- A catalog key is the English itself, except for an enum label and a plural's `other` form.
+  `sourceTexts` records those, so a change to either makes the translation stale. An entry with no
+  recorded English counts as current.
+- `sync` never replaces a file it cannot decode.
+
+`AppCopyReader` runs app code: it launches `marcel.i18n.CopyCatalogPrinter` in a subprocess (60 s
+timeout), which initializes `app.Copy` and `app.AppMain`. Besides the app `marcel dev` starts, this
+is the one CLI path that executes the app; `MARCEL_TOKEN` does not reach it.
 
 ## The API card
 
@@ -726,13 +733,13 @@ would stub the missing class and fail the read. It also resolves the standard tu
 
 The inspection names each kind of job one way. A **Reader** reads one part of the app out of its
 compiled output into data, mostly from TASTy (`DeclarationReader` → `DeclarationSurface`,
-`ApiCardReader`) and once from the app jar (`AppCopyCatalogReader`). The **Inventory**
+`ApiCardReader`) and once from the running app code (`AppCopyReader`). The **Inventory**
 (`ContractInventory`) assembles the readers' surfaces into the `AppContractSnapshot`. A **Rule**
 holds app code to a boundary and answers findings (`DomainWriteRule`, `EffectBoundaryRule`,
 `FrontendBoundaryRule`, `PublicPagesRule`), from a TASTy pass or, in a compile-free mode, from the sources
 (`DomainWriteRule.inspect`). A **Check** compares the contract or workspace files against an
 expectation or the snapshot (`AdversarialSuiteCheck`, `AuthPageCopyCheck`, `CompletenessCheck`,
-`ContractTranslationCheck`, `I18nCheck`, `JsonSchemaCheck`). A **Command** is one CLI verb under
+`ContractTranslationCheck`, `AppCatalogs`, `JsonSchemaCheck`). A **Command** is one CLI verb under
 `commands/`.
 
 `ContractInventory` assembles the snapshot from one reader per surface over the same
@@ -846,7 +853,7 @@ lower one. Code that is private to the CLI is `private[cli]`.
 - `dev/` — the `marcel dev` loop, its state file and `marcel dev status`.
 - `page/` — the page linked to one script, for development or a build, and its Brotli copies.
 - `cloud/` — the Marcel Cloud account commands, their HTTP client and the saved sign-in.
-- `i18n/` — catalog and contract-translation check and translate, and the translator.
+- `i18n/` — check and sync of the app catalogs and of the contract translation.
 - `drift/` — the inspect-and-diff step scaffold and verify share, the `ContractDiff` facets and
   the completeness check.
 - `scaffold/` — the scaffolders, source edits, generated blocks and scaffolder-owned files.

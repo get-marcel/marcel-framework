@@ -73,7 +73,7 @@ class DevServerSpec extends FunSuite:
   test("a refused run frees the app and leaves no answer of an earlier run") {
     val app = workspace()
     val dev = DevDirectory(app)
-    dev.writeState(state(DevOutcome.Ready))
+    dev.writeState(state(DevOutcome.Ready(TranslationProblems.Findings(Nil))))
     Using.resource(ServerSocket(0, 5, InetAddress.getLoopbackAddress)) { taken =>
       val _ = server(app, taken.getLocalPort).run()
     }

@@ -499,10 +499,7 @@ object CopyCatalog:
           s"copy manifest is inconsistent: ${problems.map(_.render).mkString("; ")}"
         )
 
-  /** The versioned document `marcel.i18n.CopyCatalogPrinter` writes to stdout and `marcel i18n`
-    * decodes. Deterministic: entries keep declaration order, which is the order the manifest lists
-    * them in.
-    */
+  /** The versioned manifest that [[AppCopy.encode]] carries. Entries keep their order. */
   def encode(catalog: CopyCatalog): Json =
     Document(ProtocolVersion, catalog.entries).asJson
 
