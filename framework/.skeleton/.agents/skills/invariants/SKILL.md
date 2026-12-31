@@ -41,9 +41,9 @@ and gets translated. Declare them first:
 <!-- compile-check-skip: copy(...) compiles only inside app.Copy -->
 ```scala
 // shared/Copy.scala
-val tableIsFull = copy("This table is full.")
+val tableIsFull = copy("This table seats {capacity} and would have {guests} confirmed guests.")
 val sprintAlreadyActive = copy("This project already has an active sprint.")
-val notEnoughStock = copy("Not enough stock.")
+val notEnoughStock = copy("Only {stock} in stock, and {needed} would be needed.")
 val roomAlreadyBooked = copy("This room is already booked for that time.")
 val partyDoesNotFitRoom = copy("The party does not fit in this room.")
 ```
@@ -56,7 +56,13 @@ val confirmedGuestsFitTheTable =
   Invariant.count[Guest](_.tableId)
     .where(_.rsvp == Rsvp.Confirmed)
     .atMost((table, db) => table.capacity)
-    .message(Copy.tableIsFull)
+    .message(violation =>
+      Message(
+        Copy.tableIsFull,
+        "capacity" -> violation.limit,
+        "guests" -> violation.measured
+      )
+    )
 
 val oneActiveSprintPerProject =
   Invariant.count[Sprint](_.projectId)
@@ -67,7 +73,13 @@ val oneActiveSprintPerProject =
 val allocationsWithinStock =
   Invariant.sum[Allocation](groupBy = _.itemId, of = _.qty)
     .atMost((item, db) => item.stock)
-    .message(Copy.notEnoughStock)
+    .message(violation =>
+      Message(
+        Copy.notEnoughStock,
+        "stock" -> violation.limit,
+        "needed" -> violation.measured
+      )
+    )
 
 val noDoubleBookedRoom =
   Invariant.noOverlap[RoomBooking](_.roomId)
@@ -89,6 +101,11 @@ val guestSitsAtOwnWedding =
   count; `.where` is an optional row predicate, which makes "one active X per
   Y" a one-liner.
 - **`sum`** bounds a summed field per parent: stock, budgets, quotas.
+- **The message of a `count` or `sum`** is a definition without placeholders, or
+  a function that fills them from the violation with a `marcel.i18n.Message`:
+  `group` is the parent row (the key itself for a value key), `limit` the bound,
+  and `measured` the count or sum with the refused change already in it. Whoever
+  is refused reads the sentence, so take from `group` only what they may see.
 - **`noOverlap`** is an exclusion constraint over half-open `[start, end)`
   intervals per key. `.range` takes the row's `DateTimeInterval` or
   `DateInterval` value: `.range(_.period)`, or `.range(b => b.hours.on(b.date))`

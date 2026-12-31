@@ -649,11 +649,11 @@ object Copy:
 
   val tooManyVouchers = copy("This person already has three unexpired vouchers.")
 
-  val tableIsFull = copy("This table is full.")
+  val tableIsFull = copy("This table seats {capacity} and would have {guests} confirmed guests.")
 
   val sprintAlreadyActive = copy("This project already has an active sprint.")
 
-  val notEnoughStock = copy("Not enough stock.")
+  val notEnoughStock = copy("Only {stock} in stock, and {needed} would be needed.")
 
   val roomAlreadyBooked = copy("This room is already booked for that time.")
 
