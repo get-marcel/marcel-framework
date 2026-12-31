@@ -804,7 +804,7 @@ class ValidationJsSpec extends FunSuite:
     assertEquals(outHtml.contains("aria-describedby=\"guest-email-error\""), true)
     assert(!outHtml.contains("disabled=\"\""))
 
-  test("FormUi.input disables fields while the form is submitting"):
+  test("FormUi.input makes fields read-only while the form is submitting"):
     val handle =
       AddGuestCommand.form
         .setDraft(_.weddingId, "w1")
@@ -821,7 +821,7 @@ class ValidationJsSpec extends FunSuite:
       )
     )
 
-    assertEquals(outHtml.contains("disabled=\"\""), true)
+    assertEquals(outHtml.contains("readonly=\"\""), true)
 
   test("FormUi.fieldErrors renders the server's message with a stable error id"):
     val handle =
@@ -868,7 +868,7 @@ class ValidationJsSpec extends FunSuite:
     assertEquals(outHtml.contains("id=\"add-guest-errors\""), true)
     assertEquals(outHtml.contains(FrameworkCopy.commandHttpError.source), true)
 
-  test("FormUi.submitButton disables and shows busy content while submitting"):
+  test("FormUi.submitButton is busy, not disabled, while submitting"):
     val handle =
       AddGuestCommand.form
         .setDraft(_.weddingId, "w1")
@@ -880,7 +880,9 @@ class ValidationJsSpec extends FunSuite:
       render(FormUi.submitButton[String, AddGuest](submitted, idle = "Add guest", busy = "Adding"))
 
     assertEquals(outHtml.contains("type=\"submit\""), true)
-    assertEquals(outHtml.contains("disabled=\"\""), true)
+    assertEquals(outHtml.contains("aria-busy=\"true\""), true)
+    assertEquals(outHtml.contains("aria-disabled=\"true\""), true)
+    assertEquals(outHtml.contains(" disabled=\"\""), false)
     assertEquals(outHtml.contains("Adding"), true)
     assertEquals(outHtml.contains("role=\"status\""), true)
 

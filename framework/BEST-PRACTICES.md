@@ -41,7 +41,7 @@ nobody mistakes it for a guarantee.
 | [Internationalization](#internationalization) | Compiler, checks | Partly |
 | [Every error teaches the fix](#every-error-teaches-the-fix) | Nothing | Not yet |
 | [Every app is born observable](#every-app-is-born-observable) | Nothing | Not yet |
-| [Common accessibility mistakes do not ship](#common-accessibility-mistakes-do-not-ship) | Nothing | Not yet |
+| [Common accessibility mistakes do not ship](#common-accessibility-mistakes-do-not-ship) | Runtime | Partly |
 | [The app never breaks its own invariants](#the-app-never-breaks-its-own-invariants) | Nothing | Not yet |
 
 **Checks** are `marcel app verify`, which inspects the compiled app, and
@@ -271,7 +271,9 @@ app is accessible: according to the
 
 - **Today:** the framework's components carry ARIA attributes, one of its tests
   checks theme contrast ([source](test/ThemeContrastSpec.scala)), and the app skills
-  list a minimum to follow.
+  list a minimum to follow. The runtime keeps the keyboard focus when a form
+  submits or is refused, and when the focused button leaves the page
+  ([source](js/shell/PageFocus.scala)).
 - **Gap:** an icon-only button without a name compiles and passes the checks.
 
 ### The app never breaks its own invariants

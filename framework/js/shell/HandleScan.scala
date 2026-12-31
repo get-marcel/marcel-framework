@@ -5,7 +5,6 @@ import marcel.page.*
 import marcel.i18n.Message
 import io.circe.Decoder
 
-import scala.compiletime.{constValue, erasedValue, summonFrom}
 import scala.deriving.Mirror
 
 private[marcel] enum HandleEvent:
@@ -59,122 +58,11 @@ private[marcel] trait BoundQuery[Page]:
 
 object HandleScan:
 
+  /** Refuses, at compile time, a handle that lifecycle events could not reach. */
   inline def derived[Page](using m: Mirror.SumOf[Page]): HandleScan[Page] =
-    checkCases[m.MirroredElemTypes, m.MirroredElemLabels](constValue[m.MirroredLabel])
-    sumScan(m, summonCaseScans[m.MirroredElemTypes].toArray)
+    ${ HandleScanMacro.derivedImpl[Page]('m) }
 
-  private inline def summonCaseScans[T <: Tuple]: List[HandleScan[?]] =
-    inline erasedValue[T] match
-      case _: EmptyTuple => Nil
-      case _: (h *: t) => productScan[h](depth = 2) :: summonCaseScans[t]
-
-  private inline def productScan[T](inline depth: Int): HandleScan[T] =
-    summonFrom {
-      case pm: Mirror.ProductOf[T] =>
-        productScanOf(pm, fieldScansOf[pm.MirroredElemTypes](depth - 1).toArray)
-      case _ =>
-        identityScan[T]
-    }
-
-  private inline def fieldScansOf[T <: Tuple](inline depth: Int): List[HandleScan[?]] =
-    inline erasedValue[T] match
-      case _: EmptyTuple => Nil
-      case _: (h *: t) => fieldScan[h](depth) :: fieldScansOf[t](depth)
-
-  private inline def fieldScan[T](inline depth: Int): HandleScan[T] =
-    inline erasedValue[T] match
-      case _: CommandFormHandle[?, ?, ?] => FormScan.asInstanceOf[HandleScan[T]]
-      case _: ActionHandle[?, ?, ?] => ActionScan.asInstanceOf[HandleScan[T]]
-      case _: QueryHandle[s, c, a, r] => queryScan[s, c, a, r].asInstanceOf[HandleScan[T]]
-      case _ =>
-        inline if depth > 0 then productScan[T](depth)
-        else identityScan[T]
-
-  private inline val ReachExplanation =
-    " is out of the lifecycle scan's reach — confirm/reject/transport-failure events would " +
-      "silently never arrive (the button stays pending forever and rejection errors are never " +
-      "shown). Declare handles as direct fields of the page case or of its Model (depth ≤ 2) — " +
-      "never inside Option, collections, or nested case classes/enums."
-
-  private inline val MaxCheckDepth = 8
-
-  private inline def checkCases[Ts <: Tuple, Ls <: Tuple](inline pageName: String): Unit =
-    inline erasedValue[(Ts, Ls)] match
-      case _: (EmptyTuple, EmptyTuple) => ()
-      case _: (h *: ts, l *: ls) =>
-        checkCase[h](pageName + "." + constValue[l & String])
-        checkCases[ts, ls](pageName)
-
-  private inline def checkCase[T](inline path: String): Unit =
-    summonFrom {
-      case pm: Mirror.ProductOf[T] =>
-        checkFields[pm.MirroredElemTypes, pm.MirroredElemLabels](path, 0, true)
-      case _ => ()
-    }
-
-  private inline def checkFields[Ts <: Tuple, Ls <: Tuple](
-      inline path: String,
-      inline depth: Int,
-      inline reachable: Boolean
-  ): Unit =
-    inline erasedValue[(Ts, Ls)] match
-      case _: (EmptyTuple, EmptyTuple) => ()
-      case _: (h *: ts, l *: ls) =>
-        checkField[h](path + "." + constValue[l & String], depth + 1, reachable && depth + 1 <= 2)
-        checkFields[ts, ls](path, depth, reachable)
-
-  private inline def checkField[T](
-      inline path: String,
-      inline depth: Int,
-      inline reachable: Boolean
-  ): Unit =
-    inline if depth > MaxCheckDepth then ()
-    else
-      inline erasedValue[T] match
-        case _: CommandFormHandle[?, ?, ?] =>
-          inline if !reachable then
-            scala.compiletime.error("HandleScan: CommandFormHandle at " + path + ReachExplanation)
-        case _: ActionHandle[?, ?, ?] =>
-          inline if !reachable then
-            scala.compiletime.error("HandleScan: ActionHandle at " + path + ReachExplanation)
-        case _: QueryHandle[?, ?, ?, ?] =>
-          inline if !reachable then
-            scala.compiletime.error("HandleScan: QueryHandle at " + path + ReachExplanation)
-        case _: Option[t] =>
-          checkField[t](path + "[…]", depth + 1, false)
-        case _: Iterable[t] =>
-          checkField[t](path + "[…]", depth + 1, false)
-        // Arrays are neither Iterable nor Mirror products.
-        case _: Array[t] =>
-          checkField[t](path + "[…]", depth + 1, false)
-        case _ =>
-          summonFrom {
-            case pm: Mirror.ProductOf[T] =>
-              checkFields[pm.MirroredElemTypes, pm.MirroredElemLabels](path, depth, reachable)
-            case sm: Mirror.SumOf[T] =>
-              // Handles inside nested sums are unreachable to the runtime scan.
-              checkSumCases[sm.MirroredElemTypes, sm.MirroredElemLabels](path, depth)
-            case _ => ()
-          }
-
-  private inline def checkSumCases[Ts <: Tuple, Ls <: Tuple](
-      inline path: String,
-      inline depth: Int
-  ): Unit =
-    inline erasedValue[(Ts, Ls)] match
-      case _: (EmptyTuple, EmptyTuple) => ()
-      case _: (h *: ts, l *: ls) =>
-        checkSumCase[h](path + "→" + constValue[l & String], depth)
-        checkSumCases[ts, ls](path, depth)
-
-  private inline def checkSumCase[T](inline path: String, inline depth: Int): Unit =
-    summonFrom {
-      case pm: Mirror.ProductOf[T] =>
-        checkFields[pm.MirroredElemTypes, pm.MirroredElemLabels](path, depth, false)
-      case _ => ()
-    }
-
-  private def sumScan[Page](m: Mirror.SumOf[Page], caseScans: Array[HandleScan[?]]) =
+  private[marcel] def sumScan[Page](m: Mirror.SumOf[Page], caseScans: Array[HandleScan[?]]) =
     new HandleScan[Page]:
       override private[marcel] def commandOwnership(
           page: Page,
@@ -201,7 +89,7 @@ object HandleScan:
                 if m.ordinal(current) == ordinal then child.resolve(current, result) else current
           }
 
-  private def productScanOf[T](pm: Mirror.ProductOf[T], fieldScans: Array[HandleScan[?]]) =
+  private[marcel] def productScanOf[T](pm: Mirror.ProductOf[T], fieldScans: Array[HandleScan[?]]) =
     new HandleScan[T]:
       override private[marcel] def commandOwnership(
           t: T,
@@ -271,7 +159,7 @@ object HandleScan:
                   pm.fromProduct(Tuple.fromArray(updated))
           }
 
-  private object FormScan extends HandleScan[CommandFormHandle[Any, Any, Any]]:
+  private[marcel] object FormScan extends HandleScan[CommandFormHandle[Any, Any, Any]]:
     override private[marcel] def commandOwnership(
         h: CommandFormHandle[Any, Any, Any],
         reqId: ClientReqId
@@ -292,7 +180,7 @@ object HandleScan:
         reqId: ClientReqId
     ): Option[BoundQuery[CommandFormHandle[Any, Any, Any]]] = None
 
-  private object ActionScan extends HandleScan[ActionHandle[Any, Any, Any]]:
+  private[marcel] object ActionScan extends HandleScan[ActionHandle[Any, Any, Any]]:
     override private[marcel] def commandOwnership(
         h: ActionHandle[Any, Any, Any],
         reqId: ClientReqId
@@ -311,7 +199,7 @@ object HandleScan:
         reqId: ClientReqId
     ): Option[BoundQuery[ActionHandle[Any, Any, Any]]] = None
 
-  private def queryScan[S, C, A, R]: HandleScan[QueryHandle[S, C, A, R]] =
+  private[marcel] def queryScan[S, C, A, R]: HandleScan[QueryHandle[S, C, A, R]] =
     new HandleScan[QueryHandle[S, C, A, R]]:
       def transform(
           h: QueryHandle[S, C, A, R],
@@ -336,4 +224,4 @@ object HandleScan:
     def transform(t: Any, e: HandleEvent): Any = t
     def bindQuery(t: Any, reqId: ClientReqId): Option[BoundQuery[Any]] = None
 
-  private def identityScan[T]: HandleScan[T] = IdentityScan.asInstanceOf[HandleScan[T]]
+  private[marcel] def identityScan[T]: HandleScan[T] = IdentityScan.asInstanceOf[HandleScan[T]]

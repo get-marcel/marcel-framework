@@ -171,6 +171,13 @@ class UiKitSpec extends FunSuite:
     // The class string "disabled:opacity-50" is fine; the HTML attr `disabled=""` must not appear.
     assert(!out.contains("disabled=\"\""))
 
+  test("Button busy=true is announced as disabled but keeps the focus, whatever disabled says"):
+    for disabled <- List(false, true) do
+      val out = render(Button[Msg](busy = true, disabled = disabled)(text("X")))
+      assert(out.contains("aria-busy=\"true\""), out)
+      assert(out.contains("aria-disabled=\"true\""), out)
+      assert(!out.contains(" disabled=\"\""), out)
+
   test("Button buttonType is propagated"):
     val out = render(Button[Msg](buttonType = ButtonType.Submit)(text("X")))
     assert(out.contains("type=\"submit\""))

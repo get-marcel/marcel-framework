@@ -149,8 +149,8 @@ jvm/services/<Root>Service.scala
 jvm/Handlers.scala        handler instance(s)
 jvm/AppMain.scala         handler registration in the `handlers` tuple
 .studio/app-contract.json    one UC per user-visible action (see `app-contract` skill)
-js/pages/<E>Page.scala    if main entity: its own page (Tyrian)
-js/App.scala              if main entity: wire the page (Page enum + tier marker, PageMsg, router, viewPublic/viewAuthed, updatePublic/updateAuthed)
+js/pages/<E>Page.scala    if main entity, or auxiliary with its own page (Tyrian)
+js/App.scala              same condition: wire the page (Page enum + tier marker, PageMsg, router, viewPublic/viewAuthed, updatePublic/updateAuthed)
 ```
 
 ## Discovery (before touching a file)
@@ -348,9 +348,10 @@ Order:
 
 If the new entity is a "main thing" (e.g. `employee`, `order`, `task`),
 the frontend has to display + create it. If it's auxiliary (relational
-link), it usually appears inside the parent's view, no separate page.
+link), it usually appears in the parent's page, or in its own page under the parent's
+route (`/projects/:projectId/members`; `app-contract`, `navigation`).
 
-For a main entity:
+For a main entity, or an auxiliary one with its own page:
 
 1. **Create `js/pages/<E>Page.scala`** in its own file (NEVER inline in
    App.scala — see `frontend-tyrian` for why). The skeleton's

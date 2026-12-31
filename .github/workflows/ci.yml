@@ -97,6 +97,10 @@ jobs:
         if: matrix.project == 'frameworkJS'
         run: tools/server-page-browser/run.sh
 
+      - name: the keyboard focus survives submits and removals
+        if: matrix.project == 'frameworkJS'
+        run: tools/page-focus-browser/run.sh
+
   coverage:
     name: framework coverage
     runs-on: ubuntu-latest

@@ -312,7 +312,7 @@ class TextareaFormSpec extends FunSuite:
     val (pending, effect) = editing.submit
     assertEquals(pending.valueOf(note), "")
     assert(native(control(editing, note)).data.key != native(control(pending, note)).data.key)
-    assert(control(pending, note).render.contains("disabled=\"\""))
+    assert(control(pending, note).render.contains("readonly=\"\""))
     val request = command(effect)._2
     val rejected = pending.reject(request, Nil)
     assertEquals(rejected.valueOf(note), "Pending")

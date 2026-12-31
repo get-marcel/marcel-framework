@@ -11,13 +11,13 @@ CLASSES="${4:?$USAGE}"
 mkdir -p "$SOURCES"
 rm -rf "$SOURCES/js" "$CLASSES"
 
-JAVA_OUTPUT="$(grep -o '"-java-output-version:[^"]*"' "$WS/project.scala")"
+OPTIONS="$(grep -oE '"-(java-output-version|Xmax-inlines):[^"]*"' "$WS/project.scala" | tr '\n' ' ')"
 {
   grep -E '^//> using (scala|jvm) ' "$WS/project.scala"
   grep '^//> using dep "dev.marcel::marcel-framework::' "$WS/jvm/project.scala" \
     | sed 's|::marcel-framework::|::marcel-framework-views:|'
   echo '//> using platform jvm'
-  echo "//> using options $JAVA_OUTPUT \"-Yimports:java.lang,scala,scala.Predef,marcel.views.BrowserImports\" \"-nowarn\""
+  echo "//> using options $OPTIONS\"-Yimports:java.lang,scala,scala.Predef,marcel.views.BrowserImports\" \"-nowarn\""
 } > "$SOURCES/project.scala"
 
 # The directive hides a file from the JVM; a blank line keeps line numbers.

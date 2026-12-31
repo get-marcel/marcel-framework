@@ -1,5 +1,5 @@
 //> using target.platform jvm
-//> using options "-java-output-version:25" "-deprecation" "-feature" "-unchecked" "-Wconf:any:error" "-Wconf:msg=unused import&src=(^|/)(shared/(Commands|Entities)|MarcelContractPending[A-Za-z]*)\\.scala$:s" "-Wunused:all" "-Wimplausible-patterns" "-Wvalue-discard" "-Wnonunit-statement" "-Wsafe-init" "-Wshadow:all" "-Xcheck-macros"
+//> using options "-java-output-version:25" "-deprecation" "-feature" "-unchecked" "-Wconf:any:error" "-Wconf:msg=unused import&src=(^|/)(shared/(Commands|Entities)|MarcelContractPending[A-Za-z]*)\\.scala$:s" "-Wunused:all" "-Wimplausible-patterns" "-Wvalue-discard" "-Wnonunit-statement" "-Wsafe-init" "-Wshadow:all" "-Xcheck-macros" "-Xmax-inlines:512"
 //> using dep "org.scalameta::munit::1.0.0"
 //> using dep "org.typelevel::munit-cats-effect::2.0.0"
 

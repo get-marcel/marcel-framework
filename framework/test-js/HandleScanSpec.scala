@@ -353,6 +353,119 @@ class HandleScanSpec extends FunSuite:
     )
     assert(errors.contains("out of the lifecycle scan's reach"), errors)
 
+  // Each is longer than the compiler's default limit of 32 successive inlines.
+  case class LongModel(
+      f1: Int,
+      f2: Int,
+      f3: Int,
+      f4: Int,
+      f5: Int,
+      f6: Int,
+      f7: Int,
+      f8: Int,
+      f9: Int,
+      f10: Int,
+      f11: Int,
+      f12: Int,
+      f13: Int,
+      f14: Int,
+      f15: Int,
+      f16: Int,
+      f17: Int,
+      f18: Int,
+      f19: Int,
+      f20: Int,
+      f21: Int,
+      f22: Int,
+      f23: Int,
+      f24: Int,
+      f25: Int,
+      f26: Int,
+      f27: Int,
+      f28: Int,
+      f29: Int,
+      f30: Int,
+      f31: Int,
+      f32: Int,
+      f33: Int,
+      f34: Int,
+      f35: Int,
+      f36: Int,
+      f37: Int,
+      f38: Int,
+      f39: Int,
+      f40: Int,
+      remove: ActionHandle[Any, Unit, AddGuest]
+  )
+  enum LongPage:
+    case P1, P2, P3, P4, P5, P6, P7, P8, P9, P10
+    case P11, P12, P13, P14, P15, P16, P17, P18, P19, P20
+    case P21, P22, P23, P24, P25, P26, P27, P28, P29, P30
+    case P31, P32, P33, P34, P35, P36, P37, P38, P39, P40
+    case Long(model: LongModel)
+
+  test("a handle after many fields and many pages still unlocks"):
+    val longScan: HandleScan[LongPage] = HandleScan.derived
+    val (action, reqId) = ranAction
+    val values = Tuple.fromArray(Array.tabulate[Any](40)(identity) :+ action)
+    val model = summon[scala.deriving.Mirror.ProductOf[LongModel]].fromProduct(values)
+    longScan.transform(LongPage.Long(model), HandleEvent.Confirm(reqId)) match
+      case LongPage.Long(updated) => assert(!updated.remove.pending)
+      case other => fail(s"expected LongPage.Long, got $other")
+
+  test("a handle inside a nested enum is a compile error that names its path"):
+    val errors = compileErrors(
+      """
+      enum Step:
+        case Edit(save: ActionHandle[Any, Unit, AddGuest])
+        case Done
+      case class StepsModel(step: Step)
+      enum BadPage:
+        case P(m: StepsModel)
+      HandleScan.derived[BadPage]
+      """
+    )
+    assert(errors.contains("ActionHandle at BadPage.P.m.step→Edit.save"), errors)
+
+  test("the scan does not look for handles in a page case that is itself a sealed type"):
+    val errors = compileErrors(
+      """
+      sealed trait SectionedPage
+      case class Guests(model: GuestsModel) extends SectionedPage
+      sealed trait AdminPage extends SectionedPage
+      case class Invites(remove: ActionHandle[Any, Unit, AddGuest]) extends AdminPage
+      HandleScan.derived[SectionedPage]
+      """
+    )
+    assertEquals(errors, "")
+
+  test("an empty list in a model is not taken for a list of handles"):
+    case class EmptyModel(none: List[Nothing], remove: ActionHandle[Any, Unit, AddGuest])
+    enum EmptyPage:
+      case P(model: EmptyModel)
+    val emptyScan: HandleScan[EmptyPage] = HandleScan.derived
+    val (action, reqId) = ranAction
+    emptyScan.transform(EmptyPage.P(EmptyModel(Nil, action)), HandleEvent.Confirm(reqId)) match
+      case EmptyPage.P(updated) => assert(!updated.remove.pending)
+
+  test("a type visited deep is checked again where it is shallower"):
+    val errors = compileErrors(
+      """
+      case class Row(remove: ActionHandle[Any, Unit, AddGuest])
+      case class L6(row: Row)
+      case class L5(next: L6)
+      case class L4(next: L5)
+      case class L3(next: L4)
+      case class L2(next: L3)
+      case class L1(next: L2)
+      case class Deep(next: L1, again: List[L6])
+      enum BadPage:
+        case P(m: Deep)
+      HandleScan.derived[BadPage]
+      """
+    )
+    assert(errors.contains("ActionHandle at BadPage.P.m.again[…].row.remove"), errors)
+
   test("a handle inside Option/collections is a compile error"):
     val optionErrors = compileErrors(
       """

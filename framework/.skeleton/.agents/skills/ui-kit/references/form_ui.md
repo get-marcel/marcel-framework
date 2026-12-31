@@ -16,8 +16,12 @@ unchanged. Apply `input`, `phone` and `textarea` observations with the current f
 Money observations also use `setInput`; typed money initialization uses `setValue`.
 `fieldErrors` renders a linked assertive alert; `formErrors` announces form-level feedback.
 `sliderPath` includes its own field alert and takes `setSliderInput` observations.
-`submitButton` disables and sets `aria-busy` while submitting, with a spinner and the supplied
-busy label.
+`submitButton` ignores clicks and sets `aria-busy` while submitting, with a spinner and the
+supplied busy label. Submitting keeps the keyboard focus, and a refusal moves it to the first
+field with an error. Color, file, slider and select controls are disabled while submitting, so
+they lose the focus and get it back afterwards. On the other controls,
+`shouldDisableWhenSubmitting = true` means read-only, not disabled; `false` keeps the control
+editable while the form submits.
 
 ```scala
 Html.form(onSubmit(Msg.SubmitNewItem))(

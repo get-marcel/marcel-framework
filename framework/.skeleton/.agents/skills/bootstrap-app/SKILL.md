@@ -243,7 +243,7 @@ Order:
     `Link(AppRoutes.table.urlFor[Page.X](...))`. Describe the pages meant for
     people outside the app in **`shared/AppPublicPages.scala`** (same skill,
     Public pages; a landing page may be a Static page).
-11. **`js/pages/<XxxPage>.scala`** — one file per main entity. The
+11. **`js/pages/<XxxPage>.scala`** — one file per `Page` case. The
     skeleton's `HomePage.scala` shows the canonical shape (Model, Msg,
     init, update, view) — copy and adapt. Pages get `db: Db`
     positionally; lift to contextual scope with `given Db = db` once

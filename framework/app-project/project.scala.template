@@ -1,5 +1,9 @@
+// `marcel build` and each start of `marcel dev` write this file again. Your own
+// options go in js/app-deps.scala, under `//> using target.platform scala-js`,
+// and in jvm/app-deps.scala, under `//> using target.platform jvm`.
+
 //> using scala 3.9.0
 //> using jvm 25
 //> using platforms jvm scala-js
 
-//> using options "-java-output-version:25" "-deprecation" "-feature" "-unchecked" "-Wconf:any:error" "-Wconf:msg=unused import&src=(^|/)(shared/(Commands|Entities)|MarcelContractPending[A-Za-z]*)\\.scala$:s" "-Wunused:all" "-Wimplausible-patterns" "-Wvalue-discard" "-Wnonunit-statement" "-Wsafe-init" "-Wshadow:all" "-Xcheck-macros"
+//> using options "-java-output-version:25" "-deprecation" "-feature" "-unchecked" "-Wconf:any:error" "-Wconf:msg=unused import&src=(^|/)(shared/(Commands|Entities)|MarcelContractPending[A-Za-z]*)\\.scala$:s" "-Wunused:all" "-Wimplausible-patterns" "-Wvalue-discard" "-Wnonunit-statement" "-Wsafe-init" "-Wshadow:all" "-Xcheck-macros" "-Xmax-inlines:512"

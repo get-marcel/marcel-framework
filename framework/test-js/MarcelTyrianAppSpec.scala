@@ -1685,7 +1685,9 @@ class MarcelTyrianAppSpec extends FunSuite:
       ids,
       Set(
         "browser-connectivity",
+        "busy-buttons",
         "live-query-reads",
+        "page-focus",
         "page-wake",
         "page-read-misses/0",
         "sync-identity",
@@ -1704,7 +1706,9 @@ class MarcelTyrianAppSpec extends FunSuite:
       beforeIds,
       Set(
         "browser-connectivity",
+        "busy-buttons",
         "live-query-reads",
+        "page-focus",
         "page-wake",
         "page-read-misses/0",
         "sync-identity",
@@ -1727,7 +1731,9 @@ class MarcelTyrianAppSpec extends FunSuite:
       subscriptionIds(app, model()),
       Set(
         "browser-connectivity",
+        "busy-buttons",
         "live-query-reads",
+        "page-focus",
         "page-wake",
         "page-read-misses/0",
         "sync-identity"
@@ -1745,7 +1751,9 @@ class MarcelTyrianAppSpec extends FunSuite:
       subscriptionIds(app, before),
       Set(
         "browser-connectivity",
+        "busy-buttons",
         "live-query-reads",
+        "page-focus",
         "page-wake",
         "page-read-misses/0",
         "sync-identity",
@@ -1759,7 +1767,9 @@ class MarcelTyrianAppSpec extends FunSuite:
       subscriptionIds(app, after),
       Set(
         "browser-connectivity",
+        "busy-buttons",
         "live-query-reads",
+        "page-focus",
         "page-wake",
         "page-read-misses/0",
         "sync-identity",

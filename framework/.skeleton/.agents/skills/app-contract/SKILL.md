@@ -344,6 +344,12 @@ Subcases may nest one level only.
   (`.query` for an external-query, `.watch` for a live-query), or renders none of the entities in
   `shows`. Declare exactly what the page really does.
 
+  Decide the pages by what a person would expect to keep after a reload, reach with Back or send
+  as a link: each is its own navigation with its own route. Routes read like REST resources: the
+  list (`/projects`), one record (`/projects/:projectId`), and what lives inside it
+  (`/projects/:projectId/members`). When a feature adds a new area, add a page instead of growing
+  an existing one.
+
 Access modes are `public`, `authenticated`, `scoped` (role IDs + `all|any`), `owner` (argument and
 entity IDs), or `custom` (blocking rule ID). The framework has no builder for `owner`: the spec's
 `access` loads the referenced row and compares its owner with the caller in a hand-written

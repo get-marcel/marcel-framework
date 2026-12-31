@@ -481,6 +481,20 @@ class TimeFormUiSpec extends FunSuite:
       case PageEffect.Command(_, args: Times, _) => assertEquals(args.requiredTime, time)
       case other => fail(s"expected restored command, got $other")
 
+  test("Enter or blur in a time being saved shows no error, and an edit is still checked"):
+    val entered: CommandFormHandle[Any, Unit, Times] =
+      SaveTimes.form.setValue(_.requiredTime, morning)
+    for form <- List(entered, entered.clearOnConfirm) do
+      val saving = form.submit._1
+      val html = timeControl(saving, requiredPath)
+      val left =
+        saving.setTimeInput(requiredPath, controlEvent(html, "blur", saving.valueOf(requiredPath)))
+      assertEquals(left, saving)
+      val edited = List("input", "blur").foldLeft(saving)((current, name) =>
+        current.setTimeInput(requiredPath, controlEvent(html, name, "", hasBadInput = true))
+      )
+      assertEquals(edited.errorsOf(requiredPath).map(_.code.value), List("INVALID_TIME"))
+
   private val requiredPath: FormPath[Times, LocalTime | Option[LocalTime]] = FormPath(
     "requiredTime"
   )
