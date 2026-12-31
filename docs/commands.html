@@ -101,7 +101,7 @@ object CreateBookingCommand extends Public[CreateBookingCommand]:
 <ul>
   <li><strong>Synchronous by design.</strong> <code>handle</code> returns
   <code>Either[OperationError, List[EventDraft]]</code> directly. Blocking SDK/HTTP calls are fine —
-  the runtime invokes handlers on a virtual-thread pool. No <code>Future</code>/<code>IO</code>
+  the runtime invokes handlers on threads that may block. No <code>Future</code>/<code>IO</code>
   ever propagates upward (the macro rejects async return types). A throw becomes a
   <code>HANDLER_THREW</code> rejection; nothing is persisted.</li>
   <li><strong>Handlers may run more than once per command.</strong> They execute <em>outside</em> the

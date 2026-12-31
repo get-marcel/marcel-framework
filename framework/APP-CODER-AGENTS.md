@@ -1554,7 +1554,7 @@ call SDKs / HTTP / disk / clock directly; they reach them via the
 fakes — via `appOptions.commandPorts.map(_.copy(...))` in a runtime test (`appOptions` from
 `AppStartup.optionsIO(AppMain)`), via `test/AppPorts.scala`'s
 `fakes` in a scenario. Blocking inside an `_!` body is fine — the runtime
-invokes handlers on a virtual-thread blocking pool. For
+invokes handlers on threads that may block. For
 `Future`-returning libs, `scala.concurrent.Await.result(f, timeout)`
 inline inside the port. **Never propagate `Future` / `IO` / `Task`
 upward** — the `Effect` macro rejects async return types. If the

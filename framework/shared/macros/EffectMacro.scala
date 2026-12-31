@@ -230,7 +230,7 @@ object EffectMacro:
                  |      ${rt.show}
                  |
                  |  Ports must return synchronous values. The Marcel runtime invokes ports on
-                 |  a virtual-thread blocking pool, so blocking inline (HTTP send, SDK call,
+                 |  threads that may block, so blocking inline (HTTP send, SDK call,
                  |  `Await.result(future, timeout)`) is fine — but propagating an async wrapper
                  |  upward defeats two invariants:
                  |    - replay determinism: the runtime expects an `Either` it can persist
@@ -528,7 +528,7 @@ $capabilityChoice
              |      ${rt.show}
              |
              |  Ports must return synchronous values. The Marcel runtime invokes ports on
-             |  a virtual-thread blocking pool, so blocking inline is fine — but propagating an
+             |  threads that may block, so blocking inline is fine — but propagating an
              |  async wrapper upward defeats replay determinism and fake substitutability.
              |
              |  Fix: await inline with a finite timeout in the `_!` body and return a

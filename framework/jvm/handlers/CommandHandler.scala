@@ -115,9 +115,8 @@ abstract class CommandHandler[-S, -AuthContext, -Ports, A, P](
   private[marcel] def actorRequirement: ActorRequirement = ActorRequirement.AdmittedMember
 
   /** App-author entry point. Synchronous — call blocking SDKs/HTTP libs inline through the
-    * `effects` registry; the runtime wraps the invocation in `IO.blocking` so it moves to the
-    * virtual-thread blocking pool. If the body throws, the runtime turns it into a `HANDLER_THREW`
-    * rejection.
+    * `effects` registry; the runtime invokes it on a thread that may block. If the body throws, the
+    * runtime turns it into a `HANDLER_THREW` rejection.
     *
     * `proof` is the value produced by the access rule: `User` for authenticated/requireScope rules,
     * `Unit` for public rules, or a custom domain type from `AccessRule.proving`. It is pre-verified

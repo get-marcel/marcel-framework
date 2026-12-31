@@ -32,7 +32,7 @@ object FrozenClock:
 
 /** A `Clock` whose "now" the caller moves by hand — the general form of [[FrozenClock]].
   * `AtomicReference`, not `var`: the driver writes from the compute pool while the app's handlers
-  * read from the blocking pool.
+  * read from other threads.
   */
 final class MovableClock(startingAt: Instant) extends SystemClock:
 

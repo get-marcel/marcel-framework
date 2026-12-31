@@ -68,6 +68,7 @@ import org.http4s.circe.CirceEntityCodec.circeEntityEncoder
 import org.http4s.dsl.io.*
 import org.http4s.headers.{Accept, `Content-Disposition`, `Content-Type`, ETag, `If-None-Match`}
 import org.http4s.ember.server.EmberServerBuilder
+import org.http4s.implicits.path
 import org.http4s.server.middleware.CORS
 import org.http4s.server.websocket.WebSocketBuilder2
 import org.http4s.websocket.WebSocketFrame
@@ -3143,7 +3144,8 @@ object MarcelServer:
             HttpRequestLogging.ServerName.App,
             message => MarcelLog.line(None, message)
           )
-          handoff.fold(logged)(handoff => handoff(_, logged))(appFor(ws))
+          val served = handoff.fold(logged)(handoff => handoff(_, logged))(appFor(ws))
+          onQueryThreads(served)
         )
         .build
       serverT1 <- Resource.eval(IO.monotonic)
@@ -3155,6 +3157,13 @@ object MarcelServer:
         )
       )
     yield server
+
+  // Queries only: commands and static files cost more CPU when moved.
+  private[marcel] def onQueryThreads(app: HttpApp[IO]): HttpApp[IO] = Kleisli { request =>
+    if request.pathInfo.startsWith(path"/__marcel/queries") then
+      QueryThreads.serve(app.run(request))
+    else app.run(request)
+  }
 
   private[marcel] def httpServer(host: Host, port: Port): EmberServerBuilder[IO] =
     EmberServerBuilder
