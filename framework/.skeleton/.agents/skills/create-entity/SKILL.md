@@ -285,8 +285,9 @@ Order:
    here, `case class TaskDetails(...) extends PatchShape[Task] derives
    PatchSchema`, named for what the edit screen shows
    (`APP-CODER-AGENTS.md`, "Edits send per-field patches").
-   `entity.update(_.copy(...))` is for values the command decides itself,
-   and `entity.delete` deletes.
+   `entity.update(_.copy(...))` is for values the command decides itself
+   and for the whole value a create-or-update command writes, and
+   `entity.delete` deletes.
 2. **Decide the aggregate home for the new entity** (see
    `db-aggregates`). Two cases:
    - **Joins an existing aggregate** (e.g. the new `ChatMessage` joins

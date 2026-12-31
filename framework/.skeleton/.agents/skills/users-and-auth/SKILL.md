@@ -187,6 +187,10 @@ object CreateMyProfileHandler extends Handler(CreateMyProfileCommand):
         ))
 ```
 
+Most creates reject when the row exists. This one is an exception: the page
+may repeat it to finish a registration, so a repeat succeeds and keeps the
+existing profile, name included.
+
 Frontend flow: POST `/__marcel/auth/register` → the server sets the httpOnly `marcel-jwt` cookie and the page
 stores the non-secret user id hint → POST `/__marcel/commands/CreateMyProfileCommand` with the user's chosen display name. Two
 round-trips, but each is well-typed and the user's email is already on the

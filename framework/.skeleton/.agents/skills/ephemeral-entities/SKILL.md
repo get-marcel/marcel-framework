@@ -43,8 +43,10 @@ enum PresenceStatus derives EnumCodec:
   case Online, Away
 ```
 
-The heartbeat is an ordinary upsert handler — nothing special. Its query lives
-in the aggregate's Repository, as every query does (`db-aggregates` skill):
+The heartbeat uses an ordinary handler. It is an exception to the rule that a
+create-or-update command writes the whole value: its update leaves `status`
+alone, because writing `Online` would undo an `Away`. Its query lives in the
+aggregate's Repository, as every query does (`db-aggregates` skill):
 
 <!-- compile-check -->
 ```scala

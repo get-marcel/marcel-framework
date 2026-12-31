@@ -943,6 +943,18 @@ rules: the `create-entity` skill.
 
 ## Edits send per-field patches
 
+Creating a row and editing one are different intents, so they are different
+commands. A create carries the whole value and rejects if the row already
+exists. An edit names the row by its ref and carries a patch, so it can
+never bring back a deleted row or overwrite a field nobody changed.
+
+By itself, a create finds an existing row only by ref: for one row per email
+or per person, declare `@uniqueKeys` (`unique-keys`).
+
+A single create-or-update command means "this is now the whole value,
+whatever was there before". Use it only when that is the intent: an RSVP, a
+preference, an import. Never use it to edit part of a row.
+
 A command that saves what a person edited on an existing row takes a
 `Patch` of a `PatchShape`: the entity fields that screen edits, named for
 what the person sees (`TaskDetails`, `ProjectName`), never for the verb
@@ -968,7 +980,9 @@ object EditTaskCommand extends Authed[EditTaskCommand]:
     List(EventDraft.updateEntity(args.task))
 ```
 
-- Every form that edits an existing row sends a patch, a one-field form too.
+- Every command that edits an existing row takes a patch, even for one field.
+  `row.update(_.copy(...))` stays for values the command decides itself
+  (`done = true`) and for the whole value a create-or-update command writes.
 - A command may take several patch arguments, and plain arguments beside
   them (the checkbox above).
 - The owner field, the lifecycle status, `SensitiveValue` and `file` fields
@@ -979,8 +993,6 @@ object EditTaskCommand extends Authed[EditTaskCommand]:
   its own command.
 - When that hint is the whole write, the handler is a `PureHandler`. A
   patch of a deleted row is rejected with `MISSING_REF`.
-- `row.update(_.copy(...))` stays for values the command decides itself
-  (`done = true`).
 - The page edits through `EditTaskCommand.form.editing(_.task, taskId)`
   (`frontend-tyrian`, "Edit forms").
 
