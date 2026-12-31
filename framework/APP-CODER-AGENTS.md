@@ -223,12 +223,12 @@ its body.
 > Need a framework **signature** (a primitive, `CommandSpec`/`Handler`
 > shape, a `TypedDb` query, `EventDraft`, `RefTo`, a `marcel.ui.*`
 > component, the Migration/access/invariant DSL)? In the `framework/`
-> directory of the Marcel framework repository, find its area in the
+> directory of the Marcel SDK or framework repository, find its area in the
 > index `API-CHEATSHEET.md` and read that one area file, or run
-> `rg <Symbol>` on its `api-cheatsheet/` directory. The Marcel SDK has no
-> cheat-sheet: search the sources in its `framework/shared/` and
-> `framework/js/`. Otherwise open raw source only for a worked example you
-> can't reconstruct from the signature, reading a single targeted range.
+> `rg <Symbol>` on its `api-cheatsheet/` directory. Open raw source only
+> for a worked example you can't reconstruct from the signature, reading a
+> single targeted range; the SDK has the sources in `shared/` and `js/`,
+> not in `jvm/`.
 > Signatures come from these files, never from
 > decompiling framework artifacts (`javap`, jar contents, `.class`/`.tasty`).
 

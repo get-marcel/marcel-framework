@@ -9,7 +9,8 @@ OUT="$(cd "$OUT" && pwd)"
 PACKED=(LICENSE LICENSES THIRD-PARTY-NOTICES.md
   marcel marcel-cli/help infra/build-app.sh infra/compile-views.sh infra/package-views.sh infra/tailwind.sh infra/app-sdk infra/app-image
   framework/version.txt framework/app-project framework/contract
-  framework/APP-CODER-AGENTS.md framework/.skeleton framework/js
+  framework/APP-CODER-AGENTS.md framework/API-CHEATSHEET.md framework/api-cheatsheet
+  framework/.skeleton framework/js
   framework/shared framework/vendor framework/jvm/resources/marcel-ui
   framework/scripts/framework-version.sh
   framework/scripts/use-framework-repository.sh)
