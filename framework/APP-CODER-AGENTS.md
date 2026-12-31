@@ -863,11 +863,9 @@ object Copy:
   `Arg(month, DateFormat.ShortMonthYear)` overrides the format, and
   `Copy.reviewMonth.message(month)` is the `Message` (`i18n` skill, "Months
   and dates in a sentence");
-- read each server sentence for two things the build accepts either way: an
-  amount is a placeholder filled with `Arg.Money(cents, currency)` in the
-  amount's own currency code, and a refusal sentence names its code's one
-  reason (`app-contract` skill), then the person's next step when they can
-  act on it;
+- an amount in a server sentence is a placeholder filled with
+  `Arg.Money(cents, currency)` in the amount's own currency code, which the
+  build does not check;
 - a `{placeholder}` carries data (a name, number, date, amount), never a
   word: wording that changes with a value is one `copy` per case, picked
   with `match`. A helper that returns translated text declares
@@ -1680,10 +1678,16 @@ produced by THIS app — framework errors stay in the framework. `val`
 for constants, `def` for parameterized; group into sub-objects past ~20
 entries.
 
+Design the refusal when you write the rule, not when you write its text. A
+refusal tells the person why, and gives them what they need to fix it: the
+values that decided it, the field to change, or who can help. If the rule
+computed a value the person needs and may see, the refusal carries it.
+
 A code that already HAS a `val` is never retyped as a literal. A blocking
 contract rule's code is a `val` in `shared/RuleErrors.scala`, which
 `marcel app scaffold` regenerates from `.studio/app-contract.json`
-(`RuleErrors.CancelWindowClosed`); a framework condition's code is a
+(`RuleErrors.CancelWindowClosed`), and names one reason (`app-contract`
+skill); a framework condition's code is a
 `val` in `marcel.core.FrameworkErrors` (`FrameworkErrors.Forbidden`,
 `FrameworkErrors.RequiresLogin`). Reference them — a test written before
 the handler names the same `val`, so a typo is a compile error instead
@@ -1758,9 +1762,9 @@ The `llms` skill maps every `LlmError` case to its own app error; this
 shows only where the detail goes.
 
 If you're tempted to write a log line, you're really asking for a
-`detail` on the error. User messages: short, plain language, no stack
-traces, no class names. Technical detail: full context — exception
-message, upstream status, identifiers, payload snippet.
+`detail` on the error. User messages: plain language, as short as that
+allows, no stack traces, no class names. Technical detail: full context —
+exception message, upstream status, identifiers, payload snippet.
 
 | Surface | User-facing | Technical |
 |---|---|---|
