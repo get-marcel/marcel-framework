@@ -52,6 +52,8 @@ Each kind of entry, as it appears in the list:
 
 <!-- compile-check -->
 ```scala
+import marcel.i18n.Message
+
 val confirmedGuestsFitTheTable =
   Invariant.count[Guest](_.tableId)
     .where(_.rsvp == Rsvp.Confirmed)
@@ -102,10 +104,10 @@ val guestSitsAtOwnWedding =
   Y" a one-liner.
 - **`sum`** bounds a summed field per parent: stock, budgets, quotas.
 - **The message of a `count` or `sum`** is a definition without placeholders, or
-  a function that fills them from the violation with a `marcel.i18n.Message`:
-  `group` is the parent row (the key itself for a value key), `limit` the bound,
-  and `measured` the count or sum with the refused change already in it. Whoever
-  is refused reads the sentence, so take from `group` only what they may see.
+  a function that fills them from the violation: `group` is the parent row (the
+  key itself for a value key), `limit` the bound, and `measured` the count or sum
+  with the refused change already in it. Whoever is refused reads the sentence,
+  so take from `group` only what they may see.
 - **`noOverlap`** is an exclusion constraint over half-open `[start, end)`
   intervals per key. `.range` takes the row's `DateTimeInterval` or
   `DateInterval` value: `.range(_.period)`, or `.range(b => b.hours.on(b.date))`

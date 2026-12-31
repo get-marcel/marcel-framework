@@ -1446,6 +1446,8 @@ the `limit` and what the refused change would make (`measured`):
 
 <!-- compile-check -->
 ```scala
+import marcel.i18n.Message
+
 val AppInvariants: InvariantSet =
   Invariants.exhaustive[Schema](
     Invariant.count[Task](_.projectId)
