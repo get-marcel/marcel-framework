@@ -314,11 +314,12 @@ object Optimistic:
       })
 
   /** Checks a command against the optimistic view (`state.displayDb`). It refuses args carrying a
-    * provisional `local:` ref, runs `validate`, expands the hint's deletes by their `OnDeleteRule`
-    * as the writer does, and checks the client-safe invariants over the expanded batch, which the
-    * returned `Pending` carries. A `Restrict` referrer means the hint may omit deletes its handler
-    * runs, so the final batch is unknown: the `Pending` carries only the hint's events, no
-    * invariant is checked, and the server decides.
+    * provisional `local:` ref, unless it is only what a `LastWins` patch saw, runs `validate`,
+    * expands the hint's deletes by their `OnDeleteRule` as the writer does, and checks the
+    * client-safe invariants over the expanded batch, which the returned `Pending` carries. A
+    * `Restrict` referrer means the hint may omit deletes its handler runs, so the final batch is
+    * unknown: the `Pending` carries only the hint's events, no invariant is checked, and the server
+    * decides.
     */
   def dispatch[S, A](
       state: State,
@@ -331,8 +332,16 @@ object Optimistic:
       invariants: InvariantSet = InvariantSet.empty
   ): Either[List[OperationError], (State, Pending)] =
     val argsJson = spec.argsEncoder(args)
+    // LastWins never reads what the person saw.
+    val ignoredRefs =
+      if spec.onConflict == OnConflict.LastWins then
+        PatchConflicts
+          .patchesIn(args)
+          .flatMap((_, patch) => patch.seen.values)
+          .flatMap(scanLocalRefs)
+      else Nil
     // The server cannot resolve a provisional local: ref.
-    val pendingRefs = scanLocalRefs(argsJson).distinct
+    val pendingRefs = scanLocalRefs(argsJson).diff(ignoredRefs).distinct
     if pendingRefs.nonEmpty then Left(pendingRefs.map(refError(_, state.pending)))
     else
       val view = state.displayDb(defs)

@@ -6,7 +6,7 @@ import io.circe.Json
 import io.circe.syntax.*
 import marcel.codec.*
 import marcel.core.*
-import marcel.effects.{Clock, ReadEffect}
+import marcel.effects.Clock
 import marcel.entity.*
 import marcel.forms.*
 import marcel.i18n.{I18n, Messages, TestMessages, t}
@@ -32,10 +32,12 @@ class EditConflictFormSpec extends FunSuite:
   private val form: Form =
     CommandFormHandle.from[Any, Unit, EditPlanCommand, Unit](EditPlan).editing(_.plan, planId)
 
-  private def at(instant: Instant)(form: Form): Form = form.copy(clock = ClockAt(instant))
+  private def refusedAgo(conflict: EditConflict): EditConflict =
+    conflict.copy(refusedAt = conflict.refusedAt.minusMillis(1500))
 
-  // Long after the refusal, unlike the second click of a double click.
-  private def deliberate(form: Form): Form = at(Instant.now.plusSeconds(60))(form)
+  // Unlike the second click of a double click.
+  private def deliberate(form: Form): Form =
+    form.copy(editConflict = form.editConflict.map(refusedAgo))
 
   private def dbWith(plan: Plan): TypedDb[Any] =
     TestDb.of[(plans: Plan, others: Other)](row(plan))
@@ -91,16 +93,53 @@ class EditConflictFormSpec extends FunSuite:
     assertEquals(seenIn(patch), Json.obj("name" -> "B".asJson))
 
   test("the second click of a double click confirms nothing, a later save does"):
-    val refusedAt = Instant.parse("2026-06-01T12:00:00Z")
-    val edited = typed(open(at(refusedAt)(form), plan("A")), name.name, "mine")
+    val edited = typed(open(form, plan("A")), name.name, "mine")
     val (saving, reqId, _) = sent(edited, plan("A"))
     val shown = open(refused(saving, reqId, name), plan("B"))
-    val (ignored, effect) =
-      at(refusedAt.plusMillis(300))(shown).submit(None, dbWith(plan("B")), ())
+    val (ignored, effect) = shown.submit(None, dbWith(plan("B")), ())
     assertEquals(effect, PageEffect.None)
     assertEquals(messages(ignored, name), List("Current value: B"))
-    val (_, _, patch) = sent(at(refusedAt.plusMillis(1500))(ignored), plan("B"))
+    val (_, _, patch) = sent(deliberate(ignored), plan("B"))
     assertEquals(seenIn(patch), Json.obj("name" -> "B".asJson))
+
+  test("a save stopped by an invalid field keeps the conflict of another one on screen"):
+    val edited = typed(typed(open(form, plan("A")), name.name, "mine"), limit.name, "7")
+    val (saving, reqId, _) = sent(edited, plan("A"))
+    val conflicted = typed(open(refused(saving, reqId, name), plan("B")), limit.name, "many")
+    val (stopped, effect) = deliberate(conflicted).submit(None, dbWith(plan("B")), ())
+    assertEquals(effect, PageEffect.None)
+    assertEquals(stopped.errors.keySet, Set(name.name, limit.name))
+    assertEquals(messages(stopped, name), List("Current value: B"))
+    assertEquals(stopped.conflictOf(name), Some("B"))
+    assertEquals(stopped.openEditConflict, Some(reqId))
+    val (confirming, _, patch) = sent(typed(stopped, limit.name, "8"), plan("B"))
+    assertEquals(seenIn(patch), Json.obj("limit" -> 1.asJson, "name" -> "B".asJson))
+    assertEquals(confirming.openEditConflict, None)
+
+  test("an edit set before the first bind is sent with what the row showed at that bind"):
+    val early = open(form.setDraft(name.name, "mine"), plan("A"))
+    val (_, _, patch) = sent(early, plan("B"))
+    assertEquals(seenIn(patch), Json.obj("name" -> "A".asJson))
+
+  test("the second click on a refused row action does nothing, another row or a later click runs"):
+    type RenamePlan = ActionHandle[Any, Unit, EditPlanCommand]
+    def ran(action: RenamePlan, row: Plan): (RenamePlan, Option[ClientReqId]) =
+      val patch = Patch.fromRow[PlanDetails](row).set(_.name, "mine")
+      action.run(EditPlanCommand(patch), None, dbWith(row), ()) match
+        case (sent, PageEffect.Command(_, _, reqId)) => (sent, reqId)
+        case (kept, _) => (kept, None)
+    val (running, reqId) = ran(EditPlan.action, plan("A"))
+    val refusal =
+      OperationError.Conflict(Some(name.name), FrameworkErrors.EditConflict, planChanged)
+    val conflicted = running.reject(reqId.get, List(refusal))
+    assertEquals(conflicted.lastError, Some("Someone else changed this plan."))
+    val (ignored, second) = ran(conflicted, plan("B"))
+    assertEquals(second, None)
+    assertEquals(ignored, conflicted)
+    assert(ran(conflicted, plan("B").copy(id = RefTo[Plan]("p-2")))._2.isDefined)
+    val later: RenamePlan =
+      conflicted.copy(editConflict = conflicted.editConflict.map(refusedAgo))
+    assert(ran(later, plan("B"))._2.isDefined)
 
   test("typing back the original value, or the newer one, leaves nothing to save"):
     val edited = typed(open(form, plan("A")), name.name, "mine")
@@ -156,9 +195,6 @@ class EditConflictFormSpec extends FunSuite:
     assertEquals(seenIn(patch), Json.obj("name" -> "A".asJson))
 
 object EditConflictFormSpec:
-  final case class ClockAt(instant: Instant) extends Clock:
-    def now_!()(using ReadEffect): Instant = instant
-
   val planId: RefTo[Plan] = RefTo[Plan]("p-1")
   val planChanged = TestMessages.text("Someone else changed this plan.")
 

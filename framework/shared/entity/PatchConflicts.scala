@@ -2,7 +2,7 @@ package marcel.entity
 
 import marcel.core.{DefectCode, EntityDef, FrameworkErrors, OperationError, encodeAsMap}
 import marcel.forms.{FileContent, FormPath}
-import marcel.i18n.Message
+import marcel.i18n.{FrameworkCopy, Message}
 import marcel.policy.RowReader
 import marcel.read.TypedDb
 
@@ -62,7 +62,7 @@ private[marcel] object PatchConflicts:
     db.findOne(entityDef, patch.rowRef.toRef).toOption.toList.flatMap { row =>
       // Never compare a row the sender may not read: a refusal would reveal it.
       if !reader.canRead(entityDef, row) then
-        List(unverifiable(s"the sender may not read this ${entityDef.name.value} row"))
+        List(OperationError.Permission(FrameworkErrors.Forbidden, Message(FrameworkCopy.forbidden)))
       else
         val stored = patch.schema.valuesIn(encodeAsMap(row)(using entityDef.encoder))
         def isStored(name: String, value: Json): Boolean =

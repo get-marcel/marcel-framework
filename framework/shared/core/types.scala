@@ -1868,10 +1868,9 @@ trait CommandSpec[-S, -AuthContext, A, +P](using
   def access: AccessRule[S, AuthContext, A, P]
 
   /** What to do when a field a [[marcel.entity.Patch]] argument changes was changed by someone else
-    * since the person saw it. A spec whose args hold a `Patch` must override this to compile, which
-    * `SensitiveArgFields.derived` checks; any other leaves it alone. Where a generic base class
-    * hides the args type from the compiler, a spec without an answer refuses every patch with
-    * `UNDECLARED_ON_CONFLICT`.
+    * since the person saw it. A spec whose args hold a `Patch` must override this to compile. Where
+    * a generic base class hides the args type from the compiler, a spec without an answer refuses
+    * every patch with `UNDECLARED_ON_CONFLICT`.
     */
   def onConflict: OnConflict = OnConflict.Undeclared
 

@@ -3,6 +3,7 @@ package marcel.test
 import java.nio.file.Files as JFiles
 import java.time.Instant
 
+import cats.data.NonEmptyVector
 import cats.effect.{IO, Resource}
 import io.circe.{Decoder, Encoder, Json}
 import io.circe.syntax.*
@@ -126,7 +127,7 @@ class EditConflictSpec extends CatsEffectSuite:
         case other => fail(s"expected one defect, got $other")
     }
 
-  test("a row the sender may not read gives the same refusal whatever it holds"):
+  test("a row the sender may not read is refused as forbidden whatever it holds"):
     runtime(NobodyReads).use { rt =>
       for
         seen <- created(rt)
@@ -134,7 +135,7 @@ class EditConflictSpec extends CatsEffectSuite:
         wrong <- refusal(send(rt, EditBudgetCommand, limitOf(seen.copy(limit = 1), 600)))
         same <- refusal(send(rt, EditBudgetCommand, limitOf(seen, seen.limit)))
       yield
-        assertEquals(right.map(OperationError.code), List("UNVERIFIABLE_EDIT"))
+        assertEquals(right.map(OperationError.code), List("FORBIDDEN"))
         assertEquals(wrong, right)
         assertEquals(same, right)
     }
@@ -146,12 +147,15 @@ class EditConflictSpec extends CatsEffectSuite:
         .map(errors => assertEquals(errors.map(OperationError.code), List("MISSING_REF")))
     )
 
-  private def dispatched(args: EditBudgetCommand): Either[List[OperationError], ?] =
+  private def dispatched(
+      args: EditBudgetCommand,
+      spec: CommandSpec[Any, Unit, EditBudgetCommand, Unit] = EditBudgetCommand
+  ): Either[List[OperationError], ?] =
     val defs = List(MarcelEntity.of[Budget], MarcelEntity.of[Memo]).map(d => d.name -> d).toMap
     Optimistic.dispatch(
       Optimistic.State(rowsOf(budgetOf(800)), Nil),
       defs,
-      EditBudgetCommand,
+      spec,
       args,
       None,
       ClientReqId.fresh(),
@@ -163,6 +167,17 @@ class EditConflictSpec extends CatsEffectSuite:
     assert(dispatched(limitOf(budgetOf(800), 600)).isRight)
     val unseen = Patch.of[BudgetDetails](budgetOf(800).id).set(_.limit, 600)
     assert(dispatched(EditBudgetCommand(unseen)).isRight)
+
+  test("a provisional ref the person saw holds back a compared edit, not one that wins anyway"):
+    val provisional = Some("local:00000000-0000-0000-0000-00000000000a:0")
+    def codes(sent: Either[List[OperationError], ?]): List[String] =
+      sent.left.toOption.toList.flatten.map(OperationError.code)
+    val seen = Patch.fromRow[BudgetDetails](budgetOf(800).copy(note = provisional))
+    val edit = EditBudgetCommand(seen.set(_.note, Some("x")))
+    assertEquals(codes(dispatched(edit)), List("REFERENCED_ENTITY_PENDING"))
+    assert(dispatched(edit, LastWinsEdit).isRight)
+    val written = EditBudgetCommand(seen.set(_.note, provisional))
+    assertEquals(codes(dispatched(written, LastWinsEdit)), List("REFERENCED_ENTITY_PENDING"))
 
   test("a patch nested in a list is checked and named after the argument that holds it"):
     val patch = Patch.fromRow[BudgetDetails](budgetOf(500)).set(_.limit, 600)
@@ -265,6 +280,41 @@ class EditConflictSpec extends CatsEffectSuite:
     """).map(_.message).mkString
     assert(nested.contains("edits through a Patch (EditBudgetsCommand.budgets"), nested)
 
+  test("a Patch in a container the framework cannot look into does not compile"):
+    val vector = typeCheckErrors("""
+      object Hidden extends CommandSpec[Any, Unit, EditManyCommand, Unit]:
+        def access = AccessRule.public[Any, EditManyCommand]
+        override def onConflict = OnConflict.Reject(budgetChanged)
+        def validate(args: EditManyCommand, db: TypedDb[Any], clock: Clock) = Nil
+        def optimisticHint(args: EditManyCommand, db: TypedDb[Any]) = Nil
+    """).map(_.message).mkString
+    assert(vector.startsWith("Hidden holds a Patch in EditManyCommand.budgets"), vector)
+    val wrapper = typeCheckErrors("""
+      object Hidden extends CommandSpec[Any, Unit, EditWrappedCommand, Unit]:
+        def access = AccessRule.public[Any, EditWrappedCommand]
+        override def onConflict = OnConflict.Reject(budgetChanged)
+        def validate(args: EditWrappedCommand, db: TypedDb[Any], clock: Clock) = Nil
+        def optimisticHint(args: EditWrappedCommand, db: TypedDb[Any]) = Nil
+    """).map(_.message).mkString
+    assert(wrapper.startsWith("Hidden holds a Patch in EditWrappedCommand.budgets"), wrapper)
+
+  test("a Patch in a case class of a sealed trait, an option, a map or an opaque type is found"):
+    val patch = Patch.fromRow[BudgetDetails](budgetOf(500)).set(_.limit, 600)
+    val holders = List(
+      EditNestedCommand(Change.Edit(patch), None, Map.empty, Edits(Nil)),
+      EditNestedCommand(Change.Skip, Some(patch), Map.empty, Edits(Nil)),
+      EditNestedCommand(Change.Skip, None, Map("a" -> patch), Edits(Nil)),
+      EditNestedCommand(Change.Skip, None, Map.empty, Edits(List(patch)))
+    )
+    assertEquals(
+      holders.map(args =>
+        PatchConflicts
+          .errors(args, EditNested.onConflict, rowsOf(budgetOf(800)), RowReader.EveryRow)
+          .map(OperationError.code)
+      ),
+      List.fill(4)(List("EDIT_CONFLICT"))
+    )
+
 object EditConflictSpec:
   type Schema = (budgets: Budget, memos: Memo)
 
@@ -331,6 +381,47 @@ object EditConflictSpec:
     def validate(args: EditBudgetCommand, db: TypedDb[Any], clock: Clock) = Nil
     def optimisticHint(args: EditBudgetCommand, db: TypedDb[Any]) =
       List(EventDraft.updateEntity(args.budget))
+
+  object LastWinsEdit extends CommandSpec[Any, Unit, EditBudgetCommand, Unit]:
+    def access = AccessRule.public[Any, EditBudgetCommand]
+    override def onConflict = OnConflict.LastWins
+    def validate(args: EditBudgetCommand, db: TypedDb[Any], clock: Clock) = Nil
+    def optimisticHint(args: EditBudgetCommand, db: TypedDb[Any]) = Nil
+
+  final case class EditManyCommand(budgets: NonEmptyVector[Patch[BudgetDetails]])
+      derives MarcelCodec
+
+  final class Wrapper(val patch: Patch[BudgetDetails])
+
+  object Wrapper:
+    given Encoder[Wrapper] = Encoder[Patch[BudgetDetails]].contramap(_.patch)
+    given Decoder[Wrapper] = Decoder[Patch[BudgetDetails]].map(Wrapper(_))
+
+  final case class EditWrappedCommand(budgets: Wrapper) derives MarcelCodec
+
+  opaque type Edits = List[Patch[BudgetDetails]]
+
+  object Edits:
+    def apply(patches: List[Patch[BudgetDetails]]): Edits = patches
+    given Encoder[Edits] = Encoder.encodeList[Patch[BudgetDetails]]
+    given Decoder[Edits] = Decoder.decodeList[Patch[BudgetDetails]]
+
+  enum Change derives MarcelCodec:
+    case Edit(budget: Patch[BudgetDetails])
+    case Skip
+
+  final case class EditNestedCommand(
+      change: Change,
+      other: Option[Patch[BudgetDetails]],
+      byName: Map[String, Patch[BudgetDetails]],
+      edits: Edits
+  ) derives MarcelCodec
+
+  object EditNested extends CommandSpec[Any, Unit, EditNestedCommand, Unit]:
+    def access = AccessRule.public[Any, EditNestedCommand]
+    override def onConflict = OnConflict.Reject(budgetChanged)
+    def validate(args: EditNestedCommand, db: TypedDb[Any], clock: Clock) = Nil
+    def optimisticHint(args: EditNestedCommand, db: TypedDb[Any]) = Nil
 
   final case class OverwriteBudgetCommand(budget: Patch[BudgetDetails]) derives MarcelCodec
 

@@ -460,10 +460,8 @@ abstract class MarcelTyrianApp[Page[+_], PageMsg, AppState, AppMsg, S, AuthConte
         Cmd.Batch(command, logTechnical(s"page read unavailable: ${causes.mkString(", ")}"))
       )
 
-  private val EditConflictNoticePrefix = "marcel-edit-conflict-"
-
   private def editConflictNoticeId(clientReqId: ClientReqId): ToastId =
-    ToastId(s"$EditConflictNoticePrefix$clientReqId")
+    ToastId(s"marcel-edit-conflict-$clientReqId")
 
   private def withEditConflictNotice(
       model: Model[AppPage, AppState, AuthContext],
@@ -475,19 +473,25 @@ abstract class MarcelTyrianApp[Page[+_], PageMsg, AppState, AppMsg, S, AuthConte
       .fold(model) { conflict =>
         val title = t(OperationError.message(conflict))
         val notice = ToastItem(editConflictNoticeId(clientReqId), title, None, ToastVariant.Error)
-        model.copy(toasts = notice :: model.toasts)
+        model.copy(
+          toasts = notice :: model.toasts,
+          editConflictNotices = model.editConflictNotices + clientReqId
+        )
       }
 
   private def dismissSettledEditConflicts(
       model: Model[AppPage, AppState, AuthContext]
   ): Model[AppPage, AppState, AuthContext] =
-    lazy val open =
-      if model.notFound.isDefined then Nil
-      else handleLifecycle.openEditConflicts(model.page).map(editConflictNoticeId)
-    def isSettled(toast: ToastItem) =
-      toast.id.value.startsWith(EditConflictNoticePrefix) && !open.contains(toast.id)
-    if model.toasts.exists(isSettled) then model.copy(toasts = model.toasts.filterNot(isSettled))
-    else model
+    if model.editConflictNotices.isEmpty then model
+    else
+      val open =
+        if model.notFound.isDefined then Set.empty
+        else handleLifecycle.openEditConflicts(model.page).toSet
+      val settled = (model.editConflictNotices -- open).map(editConflictNoticeId)
+      model.copy(
+        toasts = model.toasts.filterNot(toast => settled(toast.id)),
+        editConflictNotices = model.editConflictNotices.intersect(open)
+      )
 
   private def interpretSyncEffect(
       current: Model[AppPage, AppState, AuthContext],
@@ -2669,7 +2673,9 @@ object MarcelTyrianApp:
       socketCacheOffer: Option[(SocketAttempt, SyncCacheRecordV2[AuthContext])] = None,
       outbox: CommandOutbox = CommandOutbox.empty,
       /** The page's reads outlasted the time that the server's page may wait for them. */
-      isServerPageOverdue: Boolean = false
+      isServerPageOverdue: Boolean = false,
+      /** The refused requests whose edit-conflict notice is among `toasts`. */
+      editConflictNotices: Set[ClientReqId] = Set.empty
   ):
     def optimistic: Option[Optimistic.State] = sync.optimistic
     def hasConfirmedView: Boolean = sync.confirmed.isDefined

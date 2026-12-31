@@ -15,7 +15,6 @@ import marcel.i18n.{CopyText, Message}
 sealed trait OnConflict
 
 object OnConflict:
-  // The inherited answer: any patch such a spec receives is refused as a defect.
   private[marcel] case object Undeclared extends OnConflict
 
   /** Store the patch over whatever is there. */
@@ -26,8 +25,8 @@ object OnConflict:
     * reads `CommandFormHandle.conflictOf`. Saving again confirms the edit. The patch must know what
     * the person saw: a `CommandFormHandle` records it, and elsewhere [[Patch.fromRow]] does.
     *
-    * A patch inside a list or another value is compared too, but the refusal names only the
-    * argument and the field, never the row, and no form edits such a patch.
+    * A patch inside a standard collection or a case class is compared too, but the refusal names
+    * only the argument and the field, never the row, and no form edits such a patch.
     */
   final case class Reject(message: Message) extends OnConflict
 

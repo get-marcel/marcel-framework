@@ -108,11 +108,23 @@ class ActiveSourceScaffolderSpec extends FunSuite:
     assert(!pending("Note") && !pending("CreateNoteCommand"), pending)
   }
 
+  private val memoStillOpen = Rule(
+    "memo-still-open",
+    "Open memos only",
+    None,
+    List("edit-memo"),
+    RuleSeverity.Blocking,
+    Enforcement.Validation("MEMO_CLOSED")
+  )
+
   private def notesContract(model: ContractModel, commands: List[UseCase]): Contract =
+    val rules = commands.collect {
+      case command: UseCase.Command if command.rules.nonEmpty => memoStillOpen
+    }
     ContractFixtures.loadedContract(
       ContractFixtures.initializedDocument.copy(
         model = model,
-        domains = List(Domain("main", None, None, commands, Nil, Nil))
+        domains = List(Domain("main", None, None, commands, rules, Nil))
       )
     )
 
@@ -406,6 +418,27 @@ class ActiveSourceScaffolderSpec extends FunSuite:
     assert(publicEdit.contains("delete = AccessRule.authenticated"), publicEdit)
     val signedInEdit = accessWith(Access.Authenticated)
     assert(signedInEdit.contains("WriteRule.authenticated[Memo]"), signedInEdit)
+  }
+
+  test("a public update that is no plain edit of one row leaves the write rule authenticated") {
+    val memoId = Field("memoId", "Memo", ValueShape.Reference("memo"))
+    val update = Effect.Update("memo")
+    val edit = noteCommand("edit-memo", "EditMemoCommand", List(memoPatch), update)
+      .copy(access = Access.Public)
+    val updates = List(
+      edit.copy(rules = List(memoStillOpen.id)),
+      edit.copy(args = List(memoId)),
+      edit.copy(
+        args = List(memoId),
+        effects = NonEmptyList.of(update.copy(cardinality = Cardinality(0, None)))
+      ),
+      edit.copy(effects = NonEmptyList.of(update, Effect.Create("memo")))
+    )
+    updates.foreach { command =>
+      val root = scaffoldNotes(ContractModel(entities = List(memo)), List(command))
+      val access = Files.readString(root.resolve("shared/Access.scala"))
+      assert(access.contains("WriteRule.authenticated[Memo]"), access)
+    }
   }
 
   test("a patch shape name another declaration holds scaffolds no shape and no command") {

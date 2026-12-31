@@ -190,7 +190,7 @@ object HandleScan:
 
     override private[marcel] def openEditConflicts(
         h: ActionHandle[Any, Any, Any]
-    ): List[ClientReqId] = h.editConflict.toList
+    ): List[ClientReqId] = h.editConflict.map(_.reqId).toList
 
     def transform(h: ActionHandle[Any, Any, Any], e: HandleEvent): ActionHandle[Any, Any, Any] =
       HandleEvent.applyToAction(h, e)

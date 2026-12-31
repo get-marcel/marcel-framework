@@ -102,7 +102,6 @@ final class Patch[S] @publicInBinary private[marcel] (
     private[marcel] val fields: Map[String, Json],
     shown: Map[String, Json]
 ):
-  // Holds only changed fields whose shown value is known.
   private[marcel] lazy val seen: Map[String, Json] =
     shown.filter((name, _) => fields.contains(name))
 

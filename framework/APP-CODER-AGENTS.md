@@ -998,8 +998,10 @@ Only a field both people changed, to different values, is a conflict.
 with `bind(db)` records it. Anywhere else, such as a button on a row or a
 test, build the patch from the row on screen:
 `Patch.fromRow[TaskDetails](task).set(_.dueAt, None)`. `Patch.of(taskId)` does
-not know what was seen, so `Reject` refuses it with `UNVERIFIABLE_EDIT`, as it
-refuses an edit of a row the person's read rule hides.
+not know what was seen, so `Reject` refuses it with `UNVERIFIABLE_EDIT`. It
+refuses an edit of a row the person's read rule hides with `FORBIDDEN`. Hold a
+`Patch` in a case class or a standard collection such as `List`: the compiler
+refuses one inside any other container.
 
 Prove a `Reject` with a scenario of two people editing one field: the `tests`
 skill, "An edit through a `Patch`".

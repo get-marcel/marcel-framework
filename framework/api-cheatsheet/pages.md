@@ -184,7 +184,8 @@ object MarcelTyrianApp:
       cache: CachePhase[AuthContext],
       socketCacheOffer: Option[(SocketAttempt, SyncCacheRecordV2[AuthContext])] = None,
       outbox: CommandOutbox = CommandOutbox.empty,
-      isServerPageOverdue: Boolean = false
+      isServerPageOverdue: Boolean = false,
+      editConflictNotices: Set[ClientReqId] = Set.empty
   ):
     def optimistic: Option[Optimistic.State]
     def hasConfirmedView: Boolean
@@ -470,7 +471,7 @@ final case class ActionHandle[S, AuthContext, A](
     lastError: Option[String] = None,
     confirmed: Boolean = false,
     private[marcel] val submissions: Map[Json, ActionHandle.Submission] = Map.empty,
-    private[marcel] val editConflict: Option[ClientReqId] = None
+    private[marcel] val editConflict: Option[EditConflict] = None
 ):
   def run(
       args: A,

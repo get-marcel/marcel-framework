@@ -64,8 +64,9 @@ private[cli] object ActiveSourceScaffolder:
       val activeEntityRefs = activeEntities.map(_.ref).toSet
       val activeEnums = contract.document.model.enums.filterNot(value => existingEnums(value.ref))
       val availableEntities = existingEntities ++ activeEntityRefs
-      val activeCrud = contract.document.commands
-        .filterNot(value => existingOperations(value.ref))
+      val missingCommands =
+        contract.document.commands.filterNot(value => existingOperations(value.ref))
+      val activeCrud = missingCommands
         .filter(_.args.forall {
           case field: Field => supportsActiveScaffold(field.`type`)
           case _: PatchArgument => false
@@ -90,7 +91,8 @@ private[cli] object ActiveSourceScaffolder:
           path(CoreFile.Access),
           activeEntities,
           activeCrud,
-          contract
+          contract.rule(_),
+          entity => missingCommands.exists(isPublicPatchEdit(_, entity, scaffoldContext))
         ),
         CoreFile.Invariants -> editInvariants(path(CoreFile.Invariants), activeEntities)
       )
@@ -325,6 +327,23 @@ private[cli] object ActiveSourceScaffolder:
       Crud(command, entity, CrudKind.Create)
     )
 
+  private def isPublicPatchEdit(
+      command: UseCase.Command,
+      entity: Entity,
+      scaffoldContext: ScaffoldContext
+  ): Boolean =
+    val editableFields = entity.callerSuppliedFields.map(_.name).toSet
+    (command.effects.toList, command.args) match
+      case (List(effect: Effect.Update), List(argument: PatchArgument)) =>
+        val patch = argument.patch
+        val patched = patch.fields.toList.toSet
+        command.access == Access.Public && isPlainCommand(command) &&
+        effect.entity == entity.id && isSingleRowEffect(effect.cardinality, effect.state) &&
+        patch.entity == entity.id && patched.subsetOf(editableFields) &&
+        (effect.fields.isEmpty || effect.fields.toSet == patched) &&
+        scaffoldContext.canSpellPatch(patch)
+      case _ => false
+
   private def deleteCrud(command: UseCase.Command, entity: Entity): Option[Crud] =
     command.args match
       case List(idArg: Field) if isEntityReference(idArg, entity.id) && idArg.name.endsWith("Id") =>
@@ -438,15 +457,17 @@ private[cli] object ActiveSourceScaffolder:
       path: Path,
       entities: List[Entity],
       crud: List[Crud],
-      contract: Contract
+      visibilityRule: Visibility.Custom => Rule,
+      hasPublicEdit: Entity => Boolean
   ): PlannedEdit =
     if entities.isEmpty then Right(None)
     else
       val before = read(path)
       val readEntries =
-        entities.flatMap(entity => renderReadRule(entity, contract.rule(_)).map(entity -> _))
+        entities.flatMap(entity => renderReadRule(entity, visibilityRule).map(entity -> _))
       val after = readEntries.foldLeftM(before) { case (source, (entity, readEntry)) =>
-        val writeEntry = renderWriteRule(entity, crud.filter(_.entity.ref == entity.ref), contract)
+        val writeEntry =
+          renderWriteRule(entity, crud.filter(_.entity.ref == entity.ref), hasPublicEdit(entity))
         SourceEdit
           .insertIntoCall(source, RegistryCall.ReadRules, readEntry)
           .flatMap(SourceEdit.insertIntoCall(_, RegistryCall.WriteRules, writeEntry))
@@ -457,7 +478,7 @@ private[cli] object ActiveSourceScaffolder:
     case Public extends VerbAccess("public")
     case Authenticated extends VerbAccess("authenticated")
 
-  private def renderWriteRule(entity: Entity, crud: List[Crud], contract: Contract): String =
+  private def renderWriteRule(entity: Entity, crud: List[Crud], hasPublicEdit: Boolean): String =
     if entity.ownership.nonEmpty then s"WriteRule.ownedBy[${entity.ref}]"
     else
       def access(isVerb: CrudKind => Boolean): VerbAccess =
@@ -469,14 +490,7 @@ private[cli] object ActiveSourceScaffolder:
         case _: CrudKind.Delete => true
         case _ => false
       }
-      // `crud` holds no updates: only the coder can write one.
-      val hasPublicUpdate = contract.document.commands.exists(command =>
-        command.access == Access.Public && command.effects.exists {
-          case update: Effect.Update => update.entity == entity.id
-          case _ => false
-        }
-      )
-      val update = if hasPublicUpdate then VerbAccess.Public else VerbAccess.Authenticated
+      val update = if hasPublicEdit then VerbAccess.Public else VerbAccess.Authenticated
       if Set(create, update, delete).size == 1 then s"WriteRule.${create.ruleName}[${entity.ref}]"
       else
         List(

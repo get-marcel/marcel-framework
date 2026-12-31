@@ -46,7 +46,7 @@ import marcel.i18n.{
   t
 }
 import marcel.ui.{ToastIntent, ToasterSide}
-import marcel.effects.{Clock, ReadEffect}
+import marcel.effects.Clock
 import munit.FunSuite
 import snabbdom.VNode
 import tyrian.*
@@ -2544,14 +2544,8 @@ class MarcelTyrianAppSpec extends FunSuite:
     assertEquals(next.error, None, "a handle owned the request, so no global banner")
 
   test("an edit conflict's notice lasts until its form saves, drops the edit or leaves the page"):
-    object TwoSecondsPerRead extends Clock:
-      private var last = Instant.EPOCH
-      def now_!()(using ReadEffect): Instant =
-        last = last.plusSeconds(2)
-        last
     val app = new TestApp()
-    val (submitted, reqId) = submittedForm
-    val form: CommandFormHandle[Any, Unit, AddNote] = submitted.copy(clock = TwoSecondsPerRead)
+    val (form, reqId) = submittedForm
     val changed = TestMessages.text("Someone else changed this note.")
     val errors = List("title", "body").map(field =>
       OperationError.Conflict(Some(field), FrameworkErrors.EditConflict, changed)
@@ -2560,7 +2554,12 @@ class MarcelTyrianAppSpec extends FunSuite:
     val (conflicted, _) =
       app.update(withPending(before, reqId.value))(commandRejected(reqId.value, errors))
     assertEquals(conflicted.toasts.map(_.title), List("Someone else changed this note."))
-    val (saving, _) = app.update(conflicted)(
+    val refused = formOf(conflicted.page)
+    val readForm: CommandFormHandle[Any, Unit, AddNote] = refused.copy(editConflict =
+      refused.editConflict.map(conflict => conflict.copy(refusedAt = Instant.EPOCH))
+    )
+    val read = conflicted.copy(page = Page.Home(HomeModel("hello", readForm)))
+    val (saving, _) = app.update(read)(
       Msg.Page(conflicted.pageEpoch, PageMsg.SubmitNote("again"))
     )
     assertEquals(saving.toasts, Nil)
@@ -2597,7 +2596,16 @@ class MarcelTyrianAppSpec extends FunSuite:
       Msg.Page(conflicted.pageEpoch, PageMsg.SetGreeting("later"))
     )
     assertEquals(kept.toasts, conflicted.toasts)
-    val (again, _) = app.update(conflicted)(
+    val refused = conflicted.page match
+      case Page.Home(home) => home.rowAction
+      case other => fail(s"expected Page.Home, got $other")
+    val readAction: ActionHandle[Any, Unit, AddNote] = refused.copy(editConflict =
+      refused.editConflict.map(conflict => conflict.copy(refusedAt = Instant.EPOCH))
+    )
+    val read = conflicted.copy(
+      page = Page.Home(HomeModel("hello", AddNoteCommand.form, rowAction = readAction))
+    )
+    val (again, _) = app.update(read)(
       Msg.Page(conflicted.pageEpoch, PageMsg.RunRowAction("ours"))
     )
     assertEquals(again.toasts, Nil)

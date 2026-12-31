@@ -25,7 +25,7 @@ import marcel.forms.{
   ValidationError,
   WeekDraft
 }
-import marcel.forms.{BoundRow, EditConflictMessage, EditedRow, FormPath, FormSchema}
+import marcel.forms.{BoundRow, EditConflictMessage, EditedRow, FormPath, FormSchema, OpenConflict}
 import marcel.native.{DurationText, NativeRejection}
 import marcel.sync.InputRevisions
 import marcel.values.{
@@ -649,7 +649,8 @@ final case class FormHandle[A](
     locale: Locale,
     defaultDrafts: Map[String, String] = Map.empty,
     private[marcel] val inputRevisions: InputRevisions = InputRevisions(),
-    private[marcel] val editedRows: Map[String, EditedRow] = Map.empty
+    private[marcel] val editedRows: Map[String, EditedRow] = Map.empty,
+    private[marcel] val editConflicts: Map[String, OpenConflict] = Map.empty
 ):
   private lazy val boundRows: List[BoundRow] = editedRows.values.flatMap(_.bound).toList
 
@@ -681,10 +682,12 @@ final case class FormHandle[A](
 
   def errorsOf(field: String): List[ValidationError] =
     val feedback = errors.getOrElse(field, Nil)
-    if rejectedSelectFields.contains(field) then
-      rejectedSelectError(field) ::
-        feedback.filterNot(_.code == ValidationCode.InvalidSelectValue)
-    else feedback
+    val ownErrors =
+      if rejectedSelectFields.contains(field) then
+        rejectedSelectError(field) ::
+          feedback.filterNot(_.code == ValidationCode.InvalidSelectValue)
+      else feedback
+    editConflicts.get(field).map(_.error).toList ++ ownErrors
 
   private[marcel] def textDraftOf(fieldName: String)(using formSchema: FormSchema[A]): String =
     formSchema.form.field(fieldName).map(_.fieldDef) match
@@ -858,6 +861,7 @@ final case class FormHandle[A](
       timeEditingModes = timeEditingModes -- keys,
       errors = errors - field,
       errorOrigins = errorOrigins - field,
+      editConflicts = editConflicts - field,
       formErrors = Nil,
       leftEndpoints = leftEndpoints - field
     )
@@ -889,6 +893,7 @@ final case class FormHandle[A](
       timeEditingModes = timeEditingModes - draftKey,
       errors = errors - key.field,
       errorOrigins = errorOrigins - key.field,
+      editConflicts = editConflicts - key.field,
       formErrors = Nil
     )
 
@@ -1071,7 +1076,7 @@ final case class FormHandle[A](
           val edited = canonicalIn(drafts)
           edited.isDefined && edited == canonicalIn(defaultDrafts)
       if keys.exists(edits.contains) && !keys.exists(hasBadInput) && isAtBaseline then
-        dropEdits(keys).withoutEditConflict(field)
+        dropEdits(keys).copy(editConflicts = editConflicts - field)
       else this
     }
 
@@ -1092,14 +1097,18 @@ final case class FormHandle[A](
     formSchema.form.field(field).exists(_.draftKeys.exists(key => edits.contains(key.toString)))
 
   private[marcel] def isInEditConflict(field: String): Boolean =
-    errors.getOrElse(field, Nil).exists(EditConflictMessage.isEditConflict)
+    editConflicts.contains(field)
 
-  private[marcel] def hasEditConflict: Boolean = errors.keysIterator.exists(isInEditConflict)
+  private[marcel] def hasEditConflict: Boolean = editConflicts.nonEmpty
 
-  private def withoutEditConflict(field: String): FormHandle[A] =
-    if isInEditConflict(field) then
-      copy(errors = errors - field, errorOrigins = errorOrigins - field)
-    else this
+  // None until the row that caused the refusal reaches this client.
+  private[marcel] def newerValue(field: String): Option[Json] =
+    for
+      conflict <- editConflicts.get(field)
+      rested <- conflict.refusedOver
+      shown <- boundRows.flatMap(_.shown.get(field)).headOption
+      if shown != rested
+    yield shown
 
   private[marcel] def withBoundRow(argument: String, row: BoundRow, messages: Messages)(using
       formSchema: FormSchema[A]
@@ -1107,22 +1116,21 @@ final case class FormHandle[A](
     editedRows.get(argument).fold(this) { edited =>
       // In a conflict the person sees the new value, so the next save rests on it.
       val current = edited.boundTo(row, path => hasEdit(path) && !isInEditConflict(path))
-      val told = row.shown.keys.filter(isInEditConflict).foldLeft(errors) { (told, path) =>
-        told.updatedWith(path)(_.map(_.map {
-          case error: ValidationError.Field if EditConflictMessage.isEditConflict(error) =>
-            error.copy(message = conflictMessage(path, current, messages))
-          case other => other
-        }))
-      }
-      copy(editedRows = editedRows.updated(argument, current), errors = told)
+      val bound: FormHandle[A] = copy(editedRows = editedRows.updated(argument, current))
+      bound.copy(editConflicts = editConflicts.map {
+        case (path, conflict) if row.shown.contains(path) =>
+          val message = bound.conflictMessage(path, messages)
+          path -> conflict.copy(error = conflict.error.copy(message = message))
+        case other => other
+      })
     }
 
-  private def conflictMessage(path: String, edited: EditedRow, messages: Messages)(using
+  private def conflictMessage(path: String, messages: Messages)(using
       formSchema: FormSchema[A]
   ): Message =
     formSchema.form
       .field(path)
-      .zip(edited.newerValue(path))
+      .zip(newerValue(path))
       .fold(EditConflictMessage.changedElsewhere)((definition, newer) =>
         EditConflictMessage.of(definition, newer, messages)
       )

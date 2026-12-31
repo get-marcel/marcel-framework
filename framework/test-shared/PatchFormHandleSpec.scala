@@ -112,13 +112,7 @@ class PatchFormHandleSpec extends FunSuite:
       ValidationCode.fromServer(FrameworkErrors.EditConflict),
       TestMessages.text("Someone else changed this task.")
     )
-    form
-      .copy(editedRows =
-        form.editedRows.map((argument, row) =>
-          argument -> row.copy(refusedOver = Map("task/title" -> title.asJson))
-        )
-      )
-      .withErrors(List(conflict))
+    form.copy(editConflicts = Map("task/title" -> OpenConflict(Some(title.asJson), conflict)))
 
   private def seenTitle(form: Form): Option[Json] =
     schema
@@ -134,6 +128,31 @@ class PatchFormHandleSpec extends FunSuite:
     assertEquals(typed.valueOf("task/title"), "mine")
     assertEquals(seenTitle(typed), Some("A".asJson))
     assertEquals(shownOver(opened, "B").valueOf("task/title"), "B")
+
+  test("an edit made before its row first arrived rests on what the row showed then"):
+    val early: Form = FormHandle[EditTaskCommand](Locale.En)
+      .copy(editedRows = Map("task" -> EditedRow(taskId.toRef)))
+      .setDraft("task/title", "mine")
+    assertEquals(seenTitle(shownOver(shownOver(early, "A"), "B")), Some("A".asJson))
+
+  test("a provisional ref the person saw gives way to the confirmed one"):
+    val provisional = "local:00000000-0000-0000-0000-00000000000a:0"
+    val edited = shownOver(opened, provisional).setDraft("task/title", "mine")
+    assertEquals(seenTitle(shownOver(edited, provisional)), Some(provisional.asJson))
+    assertEquals(seenTitle(shownOver(edited, "t-9")), Some("t-9".asJson))
+
+  test("new or cleared errors leave an open conflict, an edit or a reset closes it"):
+    val conflicted = shownOver(refusedOver(opened.setDraft("task/title", "mine"), "A"), "B")
+    val invalid = conflicted.withErrors(
+      List(ValidationError.Field("task/title", ValidationCode.fromServer("TOO_LONG")))
+    )
+    assertEquals(
+      invalid.errorsOf("task/title").map(_.code.value),
+      List("EDIT_CONFLICT", "TOO_LONG")
+    )
+    assertEquals(titleMessages(invalid.clearErrors), List("Current value: B"))
+    assertEquals(conflicted.setDraft("task/title", "ours").hasEditConflict, false)
+    assertEquals(conflicted.reset.hasEditConflict, false)
 
   test("a field in conflict rests on the newer value once it arrives, and says it"):
     val refused = refusedOver(opened.setDraft("task/title", "mine"), "A")

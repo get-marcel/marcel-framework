@@ -1,5 +1,6 @@
 package marcel.forms
 
+import marcel.async.Optimistic
 import marcel.core.{Ref, RefTo, encodeAsMap}
 import marcel.entity.{Patch, PatchSchema, PatchShape}
 import marcel.i18n.Locale
@@ -24,10 +25,11 @@ private[marcel] final case class PatchArg(
       )
     }
 
-  // `edited` is keyed by shape field; `seen` by form path.
   def patchJson(ref: Ref, edited: Map[String, Json], seen: Map[String, Json]): Json =
-    val shown = fields.flatMap(field => seen.get(field.path).map(field.shapeField -> _)).toMap
-    PatchArg.encoded(schema, ref, edited, shown)
+    PatchArg.encoded(schema, ref, byShapeField(edited), byShapeField(seen))
+
+  private def byShapeField(values: Map[String, Json]): Map[String, Json] =
+    fields.flatMap(field => values.get(field.path).map(field.shapeField -> _)).toMap
 
   private def valuesIn(row: Map[String, Json]): Map[String, Json] =
     fields.map(field => field.path -> field.valueIn(row)).toMap
@@ -87,28 +89,26 @@ private[marcel] object PatchArg:
   ): Json =
     Patch(schema, RefTo[PatchShape.EntityOf[S]](ref.value), edited, seen).asJson
 
-// All three maps are keyed by form path.
+// `drafts` is keyed by draft key, the other maps by form path.
 private[marcel] final case class BoundRow(
     drafts: Map[String, String],
     shown: Map[String, Json],
     confirmed: Map[String, Json]
 )
 
-// Both maps are keyed by form path.
 private[marcel] final case class EditedRow(
     ref: Ref,
     bound: Option[BoundRow] = None,
-    seen: Map[String, Json] = Map.empty,
-    refusedOver: Map[String, Json] = Map.empty
+    seen: Map[String, Json] = Map.empty
 ):
   def boundTo(row: BoundRow, isHeld: String => Boolean): EditedRow =
-    val held = seen.filter((path, _) => isHeld(path))
-    copy(bound = Some(row), seen = row.shown.filterNot((path, _) => isHeld(path)) ++ held)
+    // The server never knows a provisional ref, so none is held.
+    val held =
+      seen.filter((path, value) => isHeld(path) && Optimistic.scanLocalRefs(value).isEmpty)
+    copy(bound = Some(row), seen = row.shown ++ held)
 
-  // None until the row that caused the refusal reaches this client.
-  def newerValue(path: String): Option[Json] =
-    for
-      rested <- refusedOver.get(path)
-      shown <- bound.flatMap(_.shown.get(path))
-      if shown != rested
-    yield shown
+// `refusedOver` is what the refused save took for the stored value.
+private[marcel] final case class OpenConflict(
+    refusedOver: Option[Json],
+    error: ValidationError.Field
+)

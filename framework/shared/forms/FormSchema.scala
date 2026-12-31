@@ -71,11 +71,11 @@ object FormSchema extends LowPriorityFormSchema:
         val row = rows.getOrElse(patchArg.argument, PatchArg.unbound(patchArg.argument))
         val changes = patchArg.fields.collect {
           case field if field.definition.draftKeys.exists(key => edited(key.toString)) =>
-            field.shapeField -> form.coerceFieldIn(field.definition, drafts, locale)
+            field.path -> form.coerceFieldIn(field.definition, drafts, locale)
         }
         changes.flatMap(_._2.left.toOption).flatten match
           case Nil =>
-            val values = changes.collect { case (field, Right(value)) => field -> value }
+            val values = changes.collect { case (path, Right(value)) => path -> value }
             Right(patchArg.argument -> patchArg.patchJson(row.ref, values.toMap, row.seen))
           case errors => Left(errors)
       }
