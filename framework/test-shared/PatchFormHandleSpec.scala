@@ -8,7 +8,7 @@ import marcel.codec.*
 import marcel.core.*
 import marcel.entity.*
 import marcel.forms.*
-import marcel.i18n.Locale
+import marcel.i18n.{Locale, Messages, TestMessages}
 import marcel.read.{SliceOne, TypedDb}
 import marcel.schema.*
 import marcel.testkit.{TestDb, row}
@@ -93,6 +93,67 @@ class PatchFormHandleSpec extends FunSuite:
       schema.parseBound(Map("task/title" -> ""), Set("task/title"), rows, Locale.En),
       Left(List(ValidationError.Field("task/title", ValidationCode.RequiredFieldMissing)))
     )
+
+  private type Form = FormHandle[EditTaskCommand]
+
+  private def shownOver(form: Form, title: String): Form =
+    val bound = patchArg.bind(dbWith(task(title)), taskId.toRef, Locale.En).toOption.get
+    form.withBoundRow("task", bound, Messages.source)
+
+  private val opened: Form = shownOver(
+    FormHandle[EditTaskCommand](Locale.En)
+      .copy(editedRows = Map("task" -> EditedRow(taskId.toRef))),
+    "A"
+  )
+
+  private def refusedOver(form: Form, title: String): Form =
+    val conflict = ValidationError.Field(
+      "task/title",
+      ValidationCode.fromServer(FrameworkErrors.EditConflict),
+      TestMessages.text("Someone else changed this task.")
+    )
+    form
+      .copy(editedRows =
+        form.editedRows.map((argument, row) =>
+          argument -> row.copy(refusedOver = Map("task/title" -> title.asJson))
+        )
+      )
+      .withErrors(List(conflict))
+
+  private def seenTitle(form: Form): Option[Json] =
+    schema
+      .parseBound(form.drafts, form.edits.keySet, form.editedRows, Locale.En)
+      .toOption
+      .flatMap(_.asJson.hcursor.downField("task").downField("seen").downField("title").focus)
+
+  private def titleMessages(form: Form): List[String] =
+    form.errorsOf("task/title").map(error => Messages.source(error.message))
+
+  test("an edited field keeps the value it was edited from while its row changes"):
+    val typed = shownOver(opened.setDraft("task/title", "mine"), "B")
+    assertEquals(typed.valueOf("task/title"), "mine")
+    assertEquals(seenTitle(typed), Some("A".asJson))
+    assertEquals(shownOver(opened, "B").valueOf("task/title"), "B")
+
+  test("a field in conflict rests on the newer value once it arrives, and says it"):
+    val refused = refusedOver(opened.setDraft("task/title", "mine"), "A")
+    assert(refused.hasEditConflict)
+    val waiting = shownOver(refused, "A")
+    assertEquals(titleMessages(waiting), List("This value changed while you were editing."))
+    val arrived = shownOver(refused, "B")
+    assertEquals(titleMessages(arrived), List("Current value: B"))
+    assertEquals(seenTitle(arrived), Some("B".asJson))
+
+  test("typing back what was seen drops the edit, and accepting the newer value its conflict"):
+    val restored = shownOver(opened.setDraft("task/title", "mine"), "B").setDraft("task/title", "A")
+    assertEquals(restored.settled("task/title").edits, Map.empty[String, String])
+    val saving: Form = restored.copy(submitting = true)
+    assertEquals(saving.settled("task/title").edits, Map("task/title" -> "A"))
+    val arrived = shownOver(refusedOver(opened.setDraft("task/title", "mine"), "A"), "B")
+    val retyped: Form = arrived.copy(edits = Map("task/title" -> "B"))
+    val accepted = retyped.settledAll
+    assertEquals(accepted.edits, Map.empty[String, String])
+    assert(!accepted.hasEditConflict)
 
 object PatchFormHandleSpec:
   val taskId: RefTo[Task] = RefTo[Task]("t-1")

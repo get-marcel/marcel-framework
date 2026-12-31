@@ -37,6 +37,12 @@ class EditConflictMessageSpec extends FunSuite:
     assertValue("state")("In review", "Em análise")
     assertValue("length")("1 day 2 h", "1 dia 2 h")
 
+  test("a number, an amount, a date and an instant follow the reader's format"):
+    assertValue("guests")("1,200", "1.200")
+    assertValue("price")("R$1,250.00", "R$ 1.250,00")
+    assertValue("dueOn")("Jun 1, 2026", "01/06/2026")
+    assertValue("paidAt")("Jun 1, 2026 at 9:00 AM", "01/06/2026 às 09:00")
+
   test("a month, a week and a time read as dates, not as they are stored"):
     assertValue("month")("November 2026", "novembro de 2026")
     assertValue("week")("Week 7, 2026", "Semana 7 de 2026")
@@ -69,6 +75,10 @@ object EditConflictMessageSpec:
     case Open, InReview
 
   final case class Booking(
+      guests: Int,
+      price: MoneyCents["BRL"],
+      dueOn: LocalDate,
+      paidAt: Instant,
       isPaid: Boolean,
       state: BookingState,
       length: PositiveDuration,
@@ -87,6 +97,10 @@ object EditConflictMessageSpec:
     value.getOrElse(throw IllegalStateException(s"expected a value, got $value"))
 
   val booking: Booking = Booking(
+    guests = 1200,
+    price = MoneyCents.unsafe["BRL"](125000),
+    dueOn = LocalDate.of(2026, 6, 1),
+    paidAt = Instant.parse("2026-06-01T12:00:00Z"),
     isPaid = true,
     state = BookingState.InReview,
     length = built(PositiveDuration.ofHours(26)),
