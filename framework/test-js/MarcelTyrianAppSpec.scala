@@ -1686,6 +1686,7 @@ class MarcelTyrianAppSpec extends FunSuite:
       Set(
         "browser-connectivity",
         "live-query-reads",
+        "page-focus",
         "page-wake",
         "page-read-misses/0",
         "sync-identity",
@@ -1705,6 +1706,7 @@ class MarcelTyrianAppSpec extends FunSuite:
       Set(
         "browser-connectivity",
         "live-query-reads",
+        "page-focus",
         "page-wake",
         "page-read-misses/0",
         "sync-identity",
@@ -1728,6 +1730,7 @@ class MarcelTyrianAppSpec extends FunSuite:
       Set(
         "browser-connectivity",
         "live-query-reads",
+        "page-focus",
         "page-wake",
         "page-read-misses/0",
         "sync-identity"
@@ -1746,6 +1749,7 @@ class MarcelTyrianAppSpec extends FunSuite:
       Set(
         "browser-connectivity",
         "live-query-reads",
+        "page-focus",
         "page-wake",
         "page-read-misses/0",
         "sync-identity",
@@ -1760,6 +1764,7 @@ class MarcelTyrianAppSpec extends FunSuite:
       Set(
         "browser-connectivity",
         "live-query-reads",
+        "page-focus",
         "page-wake",
         "page-read-misses/0",
         "sync-identity",

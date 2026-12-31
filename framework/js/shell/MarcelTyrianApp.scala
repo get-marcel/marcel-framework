@@ -2002,6 +2002,10 @@ abstract class MarcelTyrianApp[Page[+_], PageMsg, AppState, AppMsg, S, AuthConte
           releaseResumed <- BrowserListener.on(document, "resume")(_ => wake())
         yield releaseVisible *> releaseShown *> releaseResumed
       )(release => release)
+    val pageFocusSub: Sub[IO, Msg[PageMsg, AppMsg, AuthContext, AppPage]] =
+      Sub.make[IO, Msg[PageMsg, AppMsg, AuthContext, AppPage], Unit]("page-focus")(_ =>
+        PageFocus.install
+      )(_ => IO.unit)
     val pageReadSub: Sub[IO, Msg[PageMsg, AppMsg, AuthContext, AppPage]] =
       val session = model.sync.session
       Sub.make[IO, Msg[PageMsg, AppMsg, AuthContext, AppPage], () => Unit](
@@ -2055,6 +2059,7 @@ abstract class MarcelTyrianApp[Page[+_], PageMsg, AppState, AppMsg, S, AuthConte
     else
       Sub.Batch(
         identitySub,
+        pageFocusSub,
         liveQuerySub,
         wsSub,
         linkTimers,

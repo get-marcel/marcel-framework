@@ -19,8 +19,8 @@ import marcel.i18n.TestMessages
 /** `FormUi.*Path` — the handle-driven form controls. Their whole reason to exist is the
   * accessibility + pending wiring an app would otherwise hand-roll (and get wrong): `id`/`name`
   * derived from the field, `aria-invalid` + `aria-describedby` pointing at the announced error
-  * container when the handle carries an error for that field, and `disabled` while the command is
-  * in flight.
+  * container when the handle carries an error for that field, and a lock while the command is in
+  * flight.
   *
   * Asserts on rendered HTML (Tyrian's pure `render`), same approach as `UiKitSpec`.
   */
@@ -164,13 +164,14 @@ class FormUiSpec extends FunSuite:
     assert(out.contains("""name="user_email""""), out)
     assert(out.contains("""id="email""""), out)
 
-  test("inputPath disables itself while the command is in flight"):
+  test("inputPath is read-only while the command is in flight, so it keeps the focus"):
     val out = render(
       FormUi.inputPath[String, SignUp, Email](submittingForm, emailPath, onInput = echo)
     )
-    assert(out.contains("""disabled="""""), out)
+    assert(out.contains("""readonly="""""), out)
+    assert(!out.contains("""disabled="""""), out)
 
-  test("inputPath can opt out of the in-flight disable"):
+  test("inputPath can opt out of the in-flight lock"):
     val out = render(
       FormUi.inputPath[String, SignUp, Email](
         submittingForm,
@@ -179,7 +180,7 @@ class FormUiSpec extends FunSuite:
         onInput = echo
       )
     )
-    assert(!out.contains("""disabled="""""), out)
+    assert(!out.contains("""readonly="""""), out)
 
   test("inputPath carries the requested input type"):
     val out = render(
@@ -210,8 +211,8 @@ class FormUiSpec extends FunSuite:
     assert(out.contains("""aria-invalid="true""""), out)
     assert(out.contains("""aria-describedby="contact-phone-error""""), out)
 
-  test("phonePath disables during submission and can opt out"):
-    val disabled = render(
+  test("phonePath is read-only during submission and can opt out"):
+    val locked = render(
       FormUi.phonePath[String, Contact](
         submittingContactForm,
         customerPhonePath,
@@ -226,8 +227,8 @@ class FormUiSpec extends FunSuite:
         onInput = echo
       )
     )
-    assert(disabled.contains("""disabled=""""), disabled)
-    assert(!enabled.contains("""disabled=""""), enabled)
+    assert(locked.contains("""readonly=""""), locked)
+    assert(!enabled.contains("""readonly=""""), enabled)
 
   test("phone selector directly supports required and optional PhoneNumber fields"):
     val required = render(
@@ -333,7 +334,7 @@ class FormUiSpec extends FunSuite:
         onInput = echo
       )
     )
-    assert(submittedHtml.contains("""disabled=""""), submittedHtml)
+    assert(submittedHtml.contains("""readonly=""""), submittedHtml)
 
     val explicitlyDisabledHtml = render(
       FormUi.moneyPath[String, ProductPrice, "BRL"](
@@ -353,7 +354,7 @@ class FormUiSpec extends FunSuite:
         onInput = echo
       )
     )
-    assert(!submissionOptOutHtml.contains("""disabled=""""), submissionOptOutHtml)
+    assert(!submissionOptOutHtml.contains("""readonly=""""), submissionOptOutHtml)
 
   test("textareaPath derives id and name from the field and renders the value"):
     val out = render(
@@ -385,12 +386,13 @@ class FormUiSpec extends FunSuite:
     )
     assert(out.contains("""rows="7""""), out)
 
-  test("textareaPath disables itself while the command is in flight"):
+  test("textareaPath is read-only while the command is in flight"):
     val out = render(
       FormUi
         .textareaPath[String, SignUp, String](submittingForm, bioPath, onInput = echo)
     )
-    assert(out.contains("""disabled="""""), out)
+    assert(out.contains("""readonly="""""), out)
+    assert(!out.contains("""disabled="""""), out)
 
   test("textarea with a selector renders exactly what the equivalent textareaPath renders"):
     val viaSelector = render(
@@ -583,9 +585,9 @@ class FormUiSpec extends FunSuite:
           shouldDisableWhenSubmitting = false
         )
         .render
-    assert(!input(submitted).contains("disabled="), input(submitted))
-    assert(input(verifying).contains("disabled="), input(verifying))
-    assert(input(retryable).contains("disabled="), input(retryable))
+    assert(!input(submitted).contains("readonly="), input(submitted))
+    assert(input(verifying).contains("readonly="), input(verifying))
+    assert(input(retryable).contains("readonly="), input(retryable))
     assert(input(retryable).contains("ada@example.com"), input(retryable))
     val button = FormUi.submitButton[String, SignUp](retryable, "Save", "Saving").render
     assert(!button.contains("disabled="), button)

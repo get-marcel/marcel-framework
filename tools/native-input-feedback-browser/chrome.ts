@@ -13,7 +13,7 @@ type FixtureOutcome =
 type Deadline = number & { readonly __brand: "Deadline" };
 
 type RuntimeEvaluation = { readonly expression: string; readonly awaitPromise?: boolean; readonly returnByValue?: boolean };
-type DevToolsParams = RuntimeEvaluation | { readonly url: string } | Readonly<Record<never, never>>;
+type DevToolsParams = RuntimeEvaluation | { readonly url: string } | { readonly enabled: boolean } | Readonly<Record<never, never>>;
 
 type DevToolsResponse = {
   readonly id: number;
@@ -278,6 +278,8 @@ async function pollFixture$(
   let result = "";
   try {
     await devTools.send("Runtime.enable", {}, deadline);
+    // A headless page without the window focus fires no focus events.
+    await devTools.send("Emulation.setFocusEmulationEnabled", { enabled: true }, deadline);
     const url = pathToFileURL(join(outputDir, "index.html")).href;
     await devTools.send("Page.navigate", { url }, deadline);
     while (performance.now() < deadline) {
