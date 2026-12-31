@@ -3145,7 +3145,7 @@ object MarcelServer:
             message => MarcelLog.line(None, message)
           )
           val served = handoff.fold(logged)(handoff => handoff(_, logged))(appFor(ws))
-          onRequestThreads(served)
+          onQueryThreads(served)
         )
         .build
       serverT1 <- Resource.eval(IO.monotonic)
@@ -3158,16 +3158,12 @@ object MarcelServer:
       )
     yield server
 
-  /** Runs each request on [[RequestThreads]], except commands and webhooks: many at once wait in
-    * turn for the writer, and each turn would wake another thread. The body of a response and the
-    * messages of a WebSocket are written elsewhere, so an open connection holds no thread.
-    */
-  private[marcel] def onRequestThreads(app: HttpApp[IO]): HttpApp[IO] = Kleisli { request =>
-    if WriterPaths.exists(request.pathInfo.startsWith) then app.run(request)
-    else RequestThreads.serve(app.run(request))
+  // Queries only: commands and static files cost more CPU when moved.
+  private[marcel] def onQueryThreads(app: HttpApp[IO]): HttpApp[IO] = Kleisli { request =>
+    if request.pathInfo.startsWith(path"/__marcel/queries") then
+      QueryThreads.serve(app.run(request))
+    else app.run(request)
   }
-
-  private val WriterPaths = List(path"/__marcel/commands", path"/webhooks")
 
   private[marcel] def httpServer(host: Host, port: Port): EmberServerBuilder[IO] =
     EmberServerBuilder

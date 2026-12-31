@@ -11,8 +11,7 @@ import scala.annotation.tailrec
   *
   * One fair `java.util.concurrent.Semaphore` per live key in a `ConcurrentHashMap`, with refcounted
   * cleanup so abandoned keys don't accumulate (every cart that ever existed would otherwise leak an
-  * entry). The blocking `acquire` runs inside `IO.blocking`, so each waiter holds a platform
-  * thread.
+  * entry).
   *
   * Deadlock-free by construction: the runtime derives ONE key per command from its args and
   * acquires it up front, before the first state snapshot — there is no nesting and no mid-handler
