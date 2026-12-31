@@ -16,14 +16,20 @@ private[marcel] object EntityRows:
   /** The `rows` that `isReadable` lets through. Each row keeps the verdict of its first check. */
   def settling(rows: Map[Ref, EntityInstance])(
       isReadable: EntityInstance => Boolean
-  ): Map[Ref, EntityInstance] = rows match
+  ): Map[Ref, EntityInstance] = readingEveryRow(rows) match
     case indexed: IndexedRows => SettledIndexedRows(indexed, isReadable)
-    case _ => rows.filter((_, row) => isReadable(row))
+    case inMemory => inMemory.filter((_, row) => isReadable(row))
+
+  // Tracked rows would hide the index, and miss the caches keyed by identity.
+  private def readingEveryRow(rows: Map[Ref, EntityInstance]): Map[Ref, EntityInstance] = rows match
+    case tracked: TrackedRows => tracked.everyRow
+    case _ => rows
 
   // Settled rows in memory answer faster than the index they came from.
-  private def current(rows: Map[Ref, EntityInstance]): Map[Ref, EntityInstance] = rows match
-    case settling: SettledIndexedRows => settling.settled.getOrElse(settling)
-    case _ => rows
+  private def current(rows: Map[Ref, EntityInstance]): Map[Ref, EntityInstance] =
+    readingEveryRow(rows) match
+      case settling: SettledIndexedRows => settling.settled.getOrElse(settling)
+      case unsettled => unsettled
 
   def all[A](definition: EntityDef[A], rows: Map[Ref, EntityInstance]): List[EntityRecord[A]] =
     current(rows) match
@@ -99,17 +105,35 @@ private[marcel] object EntityRows:
       version: Map[Ref, EntityInstance],
       other: Map[Ref, EntityInstance]
   ): Iterator[Ref] =
-    val suspects = version match
-      case indexed: IndexedRows => indexed.mayDifferFrom(other)
-      case _ => None
-    suspects
+    suspects(version, other)
       .getOrElse(version.keySet ++ other.keySet)
       .iterator
       .filter(ref => version.get(ref) != other.get(ref))
 
-  def absent(rows: Map[Ref, EntityInstance], refs: Set[Ref]): Set[Ref] = current(rows) match
-    case indexed: IndexedRows => indexed.absent(refs)
-    case inMemory => refs.filterNot(inMemory.contains)
+  /** Whether one of `refs` has a row in only one of two versions, or not the same row in both. */
+  def isDifferentAt(
+      refs: Set[Ref],
+      version: Map[Ref, EntityInstance],
+      other: Map[Ref, EntityInstance]
+  ): Boolean =
+    !(version eq other) &&
+      suspects(version, other)
+        .fold(refs)(refs.intersect)
+        .exists(ref => version.get(ref) != other.get(ref))
+
+  private def suspects(
+      version: Map[Ref, EntityInstance],
+      other: Map[Ref, EntityInstance]
+  ): Option[Set[Ref]] = version match
+    case indexed: IndexedRows => indexed.mayDifferFrom(other)
+    case _ => None
+
+  def absent(rows: Map[Ref, EntityInstance], refs: Set[Ref]): Set[Ref] = rows match
+    case tracked: TrackedRows => tracked.absent(refs)
+    case _ =>
+      current(rows) match
+        case indexed: IndexedRows => indexed.absent(refs)
+        case inMemory => refs.filterNot(inMemory.contains)
 
   /** The rows that `key` finds, by ref. */
   def foundBy[K](
@@ -158,21 +182,23 @@ private[marcel] object EntityRows:
   def sharing(rows: Map[Ref, EntityInstance], key: UniqueKey)(
       valuesOf: EntityInstance => Option[List[Json]]
   ): Option[(Ref, Ref)] =
-    def visitAll = rows.iterator
+    val visited = readingEveryRow(rows)
+    def visitAll = visited.iterator
       .flatMap((ref, row) => valuesOf(row).map(_ -> ref))
       .toList
       .groupMap(_._1)(_._2)
       .values
       .collectFirst { case first :: second :: _ => (first, second) }
-    rows match
+    visited match
       case indexed: IndexedRows => indexed.sharing(key)(visitAll)
       case _ => visitAll
 
   def grouped[A](rows: Map[Ref, EntityInstance], grouping: RowGrouping[A]): GroupedRows[A] =
-    val indexed = rows match
+    val visited = readingEveryRow(rows)
+    val indexed = visited match
       case indexed: IndexedRows => indexed.grouped(grouping)
       case _ => None
-    indexed.getOrElse(VisitedGroups(rows, grouping))
+    indexed.getOrElse(VisitedGroups(visited, grouping))
 
   private final class VisitedGroups[A](
       rows: Map[Ref, EntityInstance],
