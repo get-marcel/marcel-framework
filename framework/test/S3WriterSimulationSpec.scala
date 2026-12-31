@@ -179,14 +179,14 @@ object S3WriterSimulationSpec:
               else
                 for
                   headEvents <- int(5).map(_ + 2)
+                  fastBytes <- int(600).map(_ + 200)
                   budget <- chance(50).ifM(int(6).map(_ + 1), IO.pure(40))
                   shipper = S3EventLogShipper(
                     Uuid,
                     Ref.unsafe(claimed),
                     IO.pure(ShipRetryPolicy(budget.seconds, 250.millis, 5.seconds, 500.millis)),
                     log,
-                    // An event takes some 170 bytes.
-                    HeadCapacity(headEvents, bytes = 900L)
+                    HeadCapacity(headEvents, bytes = 900, fastBytes)
                   )
                   commits <- int(25)
                   _ <- write(shipper, epoch, seen + 1, commits)

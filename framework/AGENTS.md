@@ -228,7 +228,7 @@ Application state has one canonical logical source: the append-only event histor
 
 - **Production:** S3 is canonical. It stores a fenced HEAD and write-once event segments per app.
   A lease epoch enforces one active writer. SQLite is a disposable local materialization that boot
-  brings to the end of the S3 log. HEAD holds the most recent events itself, so a small commit is one
+  brings to the end of the S3 log. HEAD holds the most recent events itself, deflated, so a small commit is one
   CAS of HEAD. A commit that would take HEAD past `HeadCapacity` first PUTs one segment with those
   events and its own, then CASes a HEAD that covers it. The CAS is the only commit point: readers and
   compaction ignore whatever a segment holds past HEAD's `segmentsEnd`, and nothing else may rewrite

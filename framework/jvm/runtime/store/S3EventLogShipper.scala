@@ -193,9 +193,11 @@ object S3EventLogShipper:
         head.lastSeq + events.size == lastSeq,
         s"${events.size} events after seq ${head.lastSeq} do not end at seq $lastSeq"
       )
-      val unstored = head.recent ++ EventLines.of(events)
-      if capacity.fits(unstored) then InHead(HeadBody(head.epoch, head.segmentsEnd, unstored))
-      else InSegment(HeadBody(head.epoch, lastSeq), head.segmentsEnd + 1, unstored)
+      val added = EventLines.of(events)
+      val inHead = HeadBody(head.epoch, head.segmentsEnd, head.recent ++ added)
+      if capacity.fits(inHead, alone = HeadBody(head.epoch, head.segmentsEnd, added)) then
+        InHead(inHead)
+      else InSegment(HeadBody(head.epoch, lastSeq), head.segmentsEnd + 1, inHead.recent)
 
   private final case class Unsettled(failure: S3Failure, progress: Progress):
     def after(previous: Option[Unsettled]): Unsettled = (failure, previous) match

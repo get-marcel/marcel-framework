@@ -592,6 +592,8 @@ class S3EventLogSpec extends CatsEffectSuite:
   private def eventsOf(range: Range): List[Event] =
     range.toList.map(i => evt(f"019ecc8f-c1cd-7fc2-ace1-$i%012d"))
 
+  private val threeEvents = HeadCapacity(events = 3, bytes = 10_000, fastBytes = 10_000)
+
   /** A shipper of the epoch, once it claimed HEAD. */
   private def shipperOf(
       log: S3EventLog,
@@ -613,7 +615,7 @@ class S3EventLogSpec extends CatsEffectSuite:
     val events = eventsOf(1 to 8)
     for
       (log, ops) <- freshLog
-      shipper <- shipperOf(log, epoch = 1, HeadCapacity(events = 3, bytes = 10_000L))
+      shipper <- shipperOf(log, epoch = 1, threeEvents)
       steps <- events.zipWithIndex.traverse { (event, index) =>
         for
           _ <- shipper.ship(index + 1L, index + 1L, List(event))
@@ -641,7 +643,8 @@ class S3EventLogSpec extends CatsEffectSuite:
 
   test("a commit past the bytes HEAD may hold stores a segment"):
     val events = eventsOf(1 to 2)
-    val oneEvent = HeadCapacity(events = 9, bytes = EventLines.of(events.take(1)).byteCount)
+    val storedBytes = HeadBody(1, segmentsEnd = 0, EventLines.of(events.take(1))).toBytes.length
+    val oneEvent = HeadCapacity(events = 9, bytes = storedBytes, fastBytes = 0)
     for
       (log, ops) <- freshLog
       shipper <- shipperOf(log, epoch = 1, oneEvent)
@@ -679,7 +682,7 @@ class S3EventLogSpec extends CatsEffectSuite:
       _ <- old.ship(1, 2, events.take(2))
       // The old writer's next commit reached S3 without its HEAD write.
       _ <- log.seedSegment(uuid, 1, 1, 4, events.take(2) ++ eventsOf(98 to 99))
-      next <- shipperOf(log, epoch = 2, HeadCapacity(events = 3, bytes = 10_000L))
+      next <- shipperOf(log, epoch = 2, threeEvents)
       reads <- (3 to 7).toList.traverse(seq =>
         next.ship(seq, seq, List(events(seq - 1))) *> log.readContiguousTail(uuid)
       )
@@ -691,7 +694,7 @@ class S3EventLogSpec extends CatsEffectSuite:
     val events = eventsOf(1 to 6)
     for
       (log, _) <- freshLog
-      shipper <- shipperOf(log, epoch = 1, HeadCapacity(events = 3, bytes = 10_000L))
+      shipper <- shipperOf(log, epoch = 1, threeEvents)
       _ <- shipper.ship(1, 4, events.take(4))
       _ <- shipper.ship(5, 6, events.drop(4))
       reads <- (0 to 7).toList.traverse(seq => log.canonicalEvents(uuid, seq.toLong).compile.toList)
@@ -707,7 +710,7 @@ class S3EventLogSpec extends CatsEffectSuite:
     val events = eventsOf(1 to 5)
     for
       (log, ops) <- freshLog
-      shipper <- shipperOf(log, epoch = 1, HeadCapacity(events = 3, bytes = 10_000L))
+      shipper <- shipperOf(log, epoch = 1, threeEvents)
       _ <- shipper.ship(1, 4, events.take(4))
       _ <- shipper.ship(5, 5, events.drop(4))
       _ <- ops.deleteAll(List(s"$uuid/1/seg-1-4.ndjson"))

@@ -48,7 +48,7 @@ private[test] object InMemoryS3Ops:
   def logOver(ops: S3Ops): S3EventLog = S3EventLog.over(ops)
 
 /** Makes every commit store a segment, as one too large for HEAD does. */
-private[test] val NoHeadCapacity: HeadCapacity = HeadCapacity(events = 0, bytes = 0L)
+private[test] val NoHeadCapacity: HeadCapacity = HeadCapacity(events = 0, bytes = 0, fastBytes = 0)
 
 extension (log: S3EventLog)
   private[test] def shipPath: IO[ShipCalls] =

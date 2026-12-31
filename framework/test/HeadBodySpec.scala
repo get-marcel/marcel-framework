@@ -6,7 +6,9 @@ import marcel.core.*
 import marcel.runtime.store.*
 import munit.FunSuite
 
+import java.io.ByteArrayInputStream
 import java.time.Instant
+import java.util.zip.InflaterInputStream
 
 class HeadBodySpec extends FunSuite:
   private def event(id: String, name: String = "X"): Event = Event.CommandInvoked(
@@ -22,12 +24,13 @@ class HeadBodySpec extends FunSuite:
   private def parse(text: String): Either[String, HeadBody] =
     HeadBody.parse(text.getBytes("UTF-8")).left.map(_.getMessage)
 
-  test("HEAD is a line about the log, then a line for each recent event"):
-    val text = String(HeadBody(epoch = 3L, segmentsEnd = 40L, twoEvents).toBytes, "UTF-8")
-    assertEquals(
-      text.linesIterator.toList,
-      """{"format":2,"epoch":3,"lastSeq":42,"recentEvents":2}""" :: twoEvents.lines.toList
-    )
+  test("HEAD is a line about the log, then the recent events, deflated"):
+    val bytes = HeadBody(epoch = 3L, segmentsEnd = 40L, twoEvents).toBytes
+    val line = """{"format":2,"epoch":3,"lastSeq":42,"recentEvents":2}"""
+    val (stored, events) = bytes.splitAt(line.length + 1)
+    assertEquals(String(stored, "UTF-8"), s"$line\n")
+    val inflated = InflaterInputStream(ByteArrayInputStream(events)).readAllBytes()
+    assertEquals(String(inflated, "UTF-8").linesIterator.toVector, twoEvents.lines)
 
   test("HEAD ends at its last recent event, or with the segments when it holds none"):
     assertEquals(HeadBody(epoch = 3L, segmentsEnd = 40L, twoEvents).lastSeq, 42L)
@@ -55,11 +58,14 @@ class HeadBodySpec extends FunSuite:
       Left("DecodingFailure at : this release reads log format 2, and S3 has 3")
     )
 
-  test("parse refuses a HEAD without all the events it names"):
-    val cut = String(HeadBody(3L, 40L, twoEvents).toBytes, "UTF-8").linesIterator.take(2)
+  test("parse refuses a HEAD whose events were cut or do not match its line"):
+    val stored = HeadBody(3L, 40L, twoEvents).toBytes
+    assert(HeadBody.parse(stored.dropRight(9)).isLeft)
+    assert(HeadBody.parse(stored.takeWhile(_ != '\n')).isLeft)
+    val oneMore = String(stored, "ISO-8859-1").replace("\"recentEvents\":2", "\"recentEvents\":3")
     assertEquals(
-      parse(cut.mkString("\n")),
-      Left("DecodingFailure at : HEAD names 2 recent events and holds 1")
+      HeadBody.parse(oneMore.getBytes("ISO-8859-1")).left.map(_.getMessage),
+      Left("DecodingFailure at : HEAD names 3 recent events and holds 2")
     )
 
   test("parse refuses an empty HEAD"):
@@ -77,10 +83,19 @@ class HeadBodySpec extends FunSuite:
   test("++ joins the lines in order"):
     assertEquals(EventLines(Vector("a")) ++ EventLines(Vector("b")), EventLines(Vector("a", "b")))
 
-  test("a capacity takes lines up to its events and its bytes, and none past either"):
-    val capacity = HeadCapacity(events = 2, bytes = 6L)
-    def fits(lines: String*): Boolean = capacity.fits(EventLines(lines.toVector))
-    assertEquals(
-      List(fits(), fits("ab", "cd"), fits("ab", "cde"), fits("a", "b", "c")),
-      List(true, true, false, false)
-    )
+  private val head = HeadBody(1L, segmentsEnd = 0L, twoEvents)
+  private val size = head.toBytes.length
+
+  private def fits(events: Int, bytes: Int, fastBytes: Int, aloneSize: Int): Boolean =
+    val oneEvent = EventLines(twoEvents.lines.take(1))
+    val alone = if aloneSize == size then head else HeadBody(1L, segmentsEnd = 0L, oneEvent)
+    HeadCapacity(events, bytes, fastBytes).fits(head, alone)
+
+  test("HEAD takes a commit while it stays within the fast bytes and the events"):
+    assert(fits(events = 2, bytes = size, fastBytes = size, aloneSize = 0))
+    assert(!fits(events = 1, bytes = size, fastBytes = size, aloneSize = 0))
+
+  test("HEAD takes a commit past the fast bytes only when the commit is past them alone"):
+    assert(!fits(events = 2, bytes = size, fastBytes = size - 1, aloneSize = 0))
+    assert(fits(events = 2, bytes = size, fastBytes = size - 1, aloneSize = size))
+    assert(!fits(events = 2, bytes = size - 1, fastBytes = size - 1, aloneSize = size))

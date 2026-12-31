@@ -15,19 +15,26 @@ Recorded for FEL-786.
 ## The format
 
 The first line of HEAD is `{"format":2,"epoch":…,"lastSeq":…,"recentEvents":…}`.
-Each following line is one event, encoded as in a segment. The segments hold the
-log up to those events, `segmentsEnd` in the code.
+After it come those events, one per line as in a segment, deflated together. The
+segments hold the log up to them, `segmentsEnd` in the code.
 
-HEAD holds at most 32 events and 16 KB (`HeadCapacity`). A commit that would pass
-either stores one segment with the events of HEAD and its own, then replaces HEAD
-with one that covers the segment and holds no events. So one commit in about 30
-takes two requests, as all did before, and so does a large one.
+A commit stays in HEAD while HEAD has at most 32 events and 1 KB (`HeadCapacity`).
+The commit that would pass either stores one segment with the events of HEAD and
+its own, then replaces HEAD with one that covers the segment and holds no events.
+That is two requests, as every commit took before. A commit that is over 1 KB by
+itself still goes to HEAD, up to 16 KB: one slow request beats two.
 
 ## Why
 
-On December 31, 2026, from a Fly Machine to a single-region Tigris bucket in the
-same region, a prototype took the median commit from between 102 and 109 ms to
-between 64 and 78 ms.
+On December 31, 2026, an app on a Fly `shared-cpu-1x` Machine, with a single-region
+Tigris bucket in the same region and one write at a time, answered its median
+write in 74 to 79 ms before and 42 to 49 ms after, over four runs of each.
+
+**HEAD has to stay under 1 KB for that.** The same day, Tigris took 31 ms for a
+PUT of up to 1,024 bytes and 69 ms for a larger one, whether the key was new or
+not. A small segment and a small HEAD took 62 ms, so the first version, with up to
+16 KB of plain JSON in HEAD, was no faster than two requests. Events repeat their
+field names and share ids, so 1 KB holds about 16 small ones deflated.
 
 **The commit point stays the same.** A commit exists once a PUT of HEAD, on the
 condition that nobody replaced the HEAD its writer last saw, succeeds. A new writer
@@ -45,8 +52,8 @@ segment while commits went on. It needed a second writer of HEAD in each process
 a larger limit for the time a copy takes, and a rule for a copy that fails. Having
 the commit that does not fit do the work costs that commit one more request.
 
-**The limits bound what a commit uploads**, since each one sends HEAD whole. They
-start low on purpose: higher ones save requests and send more bytes.
+**The other limits bound what a commit uploads and what HEAD alone holds**, since
+each commit sends HEAD whole. They start low on purpose.
 
 **Segments numbered in order, without HEAD, were rejected.** The name of the next
 segment would be the fence. But a merge deletes segments and frees their names, so
