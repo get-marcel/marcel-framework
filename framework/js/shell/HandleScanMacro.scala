@@ -30,12 +30,22 @@ object HandleScanMacro:
       .map(elementsOf)
       .getOrElse(report.errorAndAbort(s"HandleScan: $pageName must be an enum or a sealed type."))
     ReachCheck().refuseUnreachable(pageName, cases)
+    sumScan(mirror, cases)
+
+  private def sumScan[T: Type](mirror: Expr[Mirror.SumOf[T]], cases: List[(String, Type[?])])(using
+      Quotes
+  ): Expr[HandleScan[T]] =
     val caseScans = cases.map { (_, pageCaseType) =>
       pageCaseType match
-        case '[pageCase] =>
-          productScan[pageCase](ReachableDepth).getOrElse('{ HandleScan.identityScan[pageCase] })
+        case '[pageCase] => caseScan[pageCase]
     }
-    '{ HandleScan.sumScan[Page]($mirror, Array[HandleScan[?]](${ Varargs(caseScans) }*)) }
+    '{ HandleScan.sumScan[T]($mirror, Array[HandleScan[?]](${ Varargs(caseScans) }*)) }
+
+  /** A page case is a product, or a sealed type that groups more page cases. */
+  private def caseScan[T: Type](using Quotes): Expr[HandleScan[T]] =
+    Expr.summon[Mirror.SumOf[T]] match
+      case Some(group) => sumScan(group, elementsOf(group))
+      case None => productScan[T](ReachableDepth).getOrElse('{ HandleScan.identityScan[T] })
 
   /** None when no field of `T` within `depth` levels is a handle. */
   private def productScan[T: Type](depth: Int)(using Quotes): Option[Expr[HandleScan[T]]] =
@@ -103,11 +113,14 @@ object HandleScanMacro:
     // Entity types repeat across a page model; a deeper visit finds nothing new.
     private val shallowestUnreachableDepth = mutable.Map.empty[TypeRepr, Int]
 
-    def refuseUnreachable(pageName: String, cases: List[(String, Type[?])]): Unit =
+    def refuseUnreachable(path: String, cases: List[(String, Type[?])]): Unit =
       cases.foreach { (label, pageCaseType) =>
+        val casePath = s"$path.$label"
         pageCaseType match
           case '[pageCase] =>
-            checkProduct[pageCase](s"$pageName.$label", depth = 0, isReachable = true)
+            Expr.summon[Mirror.SumOf[pageCase]] match
+              case Some(group) => refuseUnreachable(casePath, elementsOf(group))
+              case None => checkProduct[pageCase](casePath, depth = 0, isReachable = true)
       }
 
     private def checkProduct[T: Type](path: String, depth: Int, isReachable: Boolean): Unit =

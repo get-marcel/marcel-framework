@@ -427,17 +427,47 @@ class HandleScanSpec extends FunSuite:
     )
     assert(errors.contains("ActionHandle at BadPage.P.m.step→Edit.save"), errors)
 
-  test("the scan does not look for handles in a page case that is itself a sealed type"):
+  sealed trait SectionedPage
+  case class Guests(model: GuestsModel) extends SectionedPage
+  sealed trait AdminPage extends SectionedPage
+  case class Invites(remove: ActionHandle[Any, Unit, AddGuest]) extends AdminPage
+  sealed trait ReportsPage extends AdminPage
+  case class Search(search: QueryHandle[Any, Unit, GuestSearch, GuestHits]) extends ReportsPage
+  case object Summary extends ReportsPage
+
+  val sectionedScan: HandleScan[SectionedPage] = HandleScan.derived
+
+  test("a handle in a page of a sealed group unlocks"):
+    val (action, reqId) = ranAction
+    val page = Invites(action)
+    assertEquals(sectionedScan.commandOwnership(page, reqId), Some(CommandOwnership.Active))
+    sectionedScan.transform(page, HandleEvent.Confirm(reqId)) match
+      case Invites(updated) => assert(!updated.pending)
+      case other => fail(s"expected Invites, got $other")
+
+  test("a query in a page of a group inside a group receives its result"):
+    val (query, reqId) = ranQuery
+    val page = Search(query)
+    val bound = sectionedScan.bindQuery(page, reqId).getOrElse(fail("the query was not found"))
+    val result = bound.decoder
+      .decodeJson(io.circe.Json.obj("names" -> io.circe.Json.arr(io.circe.Json.fromString("Ada"))))
+      .fold(throw _, identity)
+    bound.resolve(page, result) match
+      case Search(updated) =>
+        assertEquals(updated.resultFor(GuestSearch("ada")), Some(GuestHits(List("Ada"))))
+      case other => fail(s"expected Search, got $other")
+    assertEquals(bound.resolve(Summary, result), Summary)
+
+  test("an unreachable handle in a page of a sealed group is a compile error that names its path"):
     val errors = compileErrors(
       """
-      sealed trait SectionedPage
-      case class Guests(model: GuestsModel) extends SectionedPage
-      sealed trait AdminPage extends SectionedPage
-      case class Invites(remove: ActionHandle[Any, Unit, AddGuest]) extends AdminPage
-      HandleScan.derived[SectionedPage]
+      sealed trait BadPage
+      sealed trait BadAdmin extends BadPage
+      case class Users(save: Option[ActionHandle[Any, Unit, AddGuest]]) extends BadAdmin
+      HandleScan.derived[BadPage]
       """
     )
-    assertEquals(errors, "")
+    assert(errors.contains("ActionHandle at BadPage.BadAdmin.Users.save[…]"), errors)
 
   test("an empty list in a model is not taken for a list of handles"):
     case class EmptyModel(none: List[Nothing], remove: ActionHandle[Any, Unit, AddGuest])
