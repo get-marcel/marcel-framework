@@ -1,5 +1,6 @@
-// `marcel build` writes this file again. Your own dependencies and options go in
-// js/app-deps.scala for the page and in jvm/app-deps.scala for the server.
+// `marcel build` and each start of `marcel dev` write this file again. Your own
+// options go in js/app-deps.scala, under `//> using target.platform scala-js`,
+// and in jvm/app-deps.scala, under `//> using target.platform jvm`.
 
 //> using scala 3.9.0
 //> using jvm 25

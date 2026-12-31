@@ -427,6 +427,27 @@ class HandleScanSpec extends FunSuite:
     )
     assert(errors.contains("ActionHandle at BadPage.P.m.step→Edit.save"), errors)
 
+  test("a handle under a page case that is itself a sealed type is accepted"):
+    val errors = compileErrors(
+      """
+      sealed trait SectionedPage
+      case class Guests(model: GuestsModel) extends SectionedPage
+      sealed trait AdminPage extends SectionedPage
+      case class Invites(remove: ActionHandle[Any, Unit, AddGuest]) extends AdminPage
+      HandleScan.derived[SectionedPage]
+      """
+    )
+    assertEquals(errors, "")
+
+  test("an empty list in a model is not taken for a list of handles"):
+    case class EmptyModel(none: List[Nothing], remove: ActionHandle[Any, Unit, AddGuest])
+    enum EmptyPage:
+      case P(model: EmptyModel)
+    val emptyScan: HandleScan[EmptyPage] = HandleScan.derived
+    val (action, reqId) = ranAction
+    emptyScan.transform(EmptyPage.P(EmptyModel(Nil, action)), HandleEvent.Confirm(reqId)) match
+      case EmptyPage.P(updated) => assert(!updated.remove.pending)
+
   test("a type visited deep is checked again where it is shallower"):
     val errors = compileErrors(
       """

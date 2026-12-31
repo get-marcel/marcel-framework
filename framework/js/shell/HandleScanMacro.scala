@@ -6,17 +6,17 @@ import scala.collection.mutable
 import scala.deriving.Mirror
 import scala.quoted.*
 
-/** Macro behind [[HandleScan.derived]]. It walks the page's fields in ordinary code: an inline
-  * method that calls itself per field reaches the compiler's `-Xmax-inlines` in a small app.
-  */
+// Recursive inline methods would count every field against -Xmax-inlines.
 object HandleScanMacro:
 
-  // The runtime scan reads the fields of a page case and of each product among them.
+  // The runtime scan reads a page case's fields and those of its products.
   private val ReachableDepth = 2
   private val MaxCheckDepth = 8
 
-  private enum HandleKind:
-    case CommandForm, Action, Query
+  private enum HandleKind(val typeName: String):
+    case CommandForm extends HandleKind("CommandFormHandle")
+    case Action extends HandleKind("ActionHandle")
+    case Query extends HandleKind("QueryHandle")
 
   def derivedImpl[Page: Type](mirror: Expr[Mirror.SumOf[Page]])(using
       Quotes
@@ -70,7 +70,6 @@ object HandleScanMacro:
       case '[QueryHandle[?, ?, ?, ?]] => Some(HandleKind.Query)
       case _ => None
 
-  /** The label and the type of each field of a product, or of each case of a sum. */
   private def elementsOf(mirror: Expr[Mirror])(using Quotes): List[(String, Type[?])] =
     mirror match
       case '{
@@ -98,7 +97,6 @@ object HandleScanMacro:
   private def unreadable(description: String)(using Quotes): Nothing =
     quotes.reflect.report.errorAndAbort(s"HandleScan: cannot read the fields of $description.")
 
-  /** Refuses handles where the runtime scan does not look. */
   private final class ReachCheck(using quotes: Quotes):
     import quotes.reflect.*
 
@@ -109,8 +107,11 @@ object HandleScanMacro:
       cases.foreach { (label, pageCaseType) =>
         pageCaseType match
           case '[pageCase] =>
-            checkElements[pageCase](s"$pageName.$label", depth = 0, isReachable = true)
+            checkProduct[pageCase](s"$pageName.$label", depth = 0, isReachable = true)
       }
+
+    private def checkProduct[T: Type](path: String, depth: Int, isReachable: Boolean): Unit =
+      Expr.summon[Mirror.ProductOf[T]].foreach(checkFields(_, path, depth, isReachable))
 
     private def checkElements[T: Type](path: String, depth: Int, isReachable: Boolean): Unit =
       Expr.summon[Mirror.Of[T]].foreach {
@@ -118,9 +119,7 @@ object HandleScanMacro:
           elementsOf(sum).foreach { (label, sumCaseType) =>
             sumCaseType match
               case '[sumCase] =>
-                Expr
-                  .summon[Mirror.ProductOf[sumCase]]
-                  .foreach(checkFields(_, s"$path→$label", depth, isReachable = false))
+                checkProduct[sumCase](s"$path→$label", depth, isReachable = false)
           }
         case product => checkFields(product, path, depth, isReachable)
       }
@@ -160,12 +159,8 @@ object HandleScanMacro:
       isShallowest
 
     private def refuse(kind: HandleKind, path: String): Unit =
-      val handle = kind match
-        case HandleKind.CommandForm => "CommandFormHandle"
-        case HandleKind.Action => "ActionHandle"
-        case HandleKind.Query => "QueryHandle"
       report.errorAndAbort(
-        s"HandleScan: $handle at $path is out of the lifecycle scan's reach — " +
+        s"HandleScan: ${kind.typeName} at $path is out of the lifecycle scan's reach — " +
           "confirm/reject/transport-failure events would silently never arrive (the button stays " +
           "pending forever and rejection errors are never shown). Declare handles as direct " +
           "fields of the page case or of its Model (depth ≤ 2) — never inside Option, " +

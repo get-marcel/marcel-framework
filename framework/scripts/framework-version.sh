@@ -218,15 +218,42 @@ publish_framework() {
   echo "$version"
 }
 
+# A framework update changes versions and single values, so none counts.
+dropped_settings() {
+  local new_project="$1" previous_file="$2"
+  printf '%s\n' "$new_project" | awk '
+    !/^\/\/> using / { next }
+    { key = $3; values = substr($0, index($0, key) + length(key)) }
+    NR == FNR { template_keys[key] = 1 }
+    (key in template_keys) && key != "options" && key != "dep" { next }
+    {
+      while (match(values, /"[^"]*"|[^ ,"]+/)) {
+        value = substr(values, RSTART, RLENGTH)
+        values = substr(values, RSTART + RLENGTH)
+        setting = value
+        gsub(/"/, "", setting)
+        if (key == "dep") sub(/:[^:]*$/, "", setting)
+        if (NR == FNR) template_settings[key, setting] = 1
+        else if (!((key, setting) in template_settings)) print "  " key " " value
+      }
+    }' - "$previous_file"
+}
+
 write_project() {
-  local version="$1" workspace="$2" template rendered staged
+  local version="$1" workspace="$2" template rendered staged dropped
   case "$workspace" in /*) ;; *) usage ;; esac
   while IFS= read -r template; do
     rendered="$workspace/${template%.template}"
     mkdir -p "$(dirname "$rendered")"
     # `marcel dev` rebuilds an app whose files were written.
     staged="$(sed "s/@FRAMEWORK_VERSION@/$version/g" "$FRAMEWORK_DIR/app-project/$template")"
-    [ "$staged" = "$(cat "$rendered" 2>/dev/null)" ] || printf '%s\n' "$staged" > "$rendered"
+    [ "$staged" != "$(cat "$rendered" 2>/dev/null)" ] || continue
+    dropped=""
+    [ ! -f "$rendered" ] || dropped="$(dropped_settings "$staged" "$rendered")"
+    printf '%s\n' "$staged" > "$rendered"
+    [ -z "$dropped" ] || printf '%s\n' \
+      "WARNING: ${template%.template} was written again without these settings:" "$dropped" \
+      "If you added them, put them in app-deps.scala. The top of ${template%.template} says how." >&2
   done < <(cd "$FRAMEWORK_DIR/app-project" && find . -name '*.scala.template' -type f | sed 's|^\./||')
 }
 
