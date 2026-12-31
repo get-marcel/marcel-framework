@@ -24,9 +24,9 @@ This app is written with Marcel, a fullstack Scala 3 framework.
   has the administrator `dev@example.com`, password `marcel-dev`.
 - The server's output is in `data/dev/app.log`. `data/dev/` holds the user's local
   data: ask before deleting it.
-- That is the only check you need while you edit. When the change and its tests are
-  written, run `marcel i18n sync` and translate what it lists (`i18n` skill), then
-  `marcel build`. It takes minutes. It checks the app against its contract, runs all
+- `marcel dev status` is the only check you need while you edit. When the change and
+  its tests are written, run `marcel i18n sync` and translate what it lists (`i18n`
+  skill), then `marcel build`. It takes minutes. It checks the contract, runs all
   its tests, refuses a text without a translation, and builds what a host runs. It
   prints one line when all is well, and otherwise only what failed, from every check
   it could run. Fix all of it before you run it again.
