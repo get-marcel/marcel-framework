@@ -28,7 +28,7 @@ final class WriteConstraintDriftSpec extends FunSuite:
       )
     ),
     registrations = List(ActualRegistration("CreateBookingCommand", location)),
-    schemaEntities = List("Booking")
+    schemaLabels = List(ActualSchemaLabel("Booking", "bookings"))
   )
 
   private def constraint(

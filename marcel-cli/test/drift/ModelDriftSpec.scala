@@ -32,7 +32,7 @@ final class ModelDriftSpec extends FunSuite:
           unique = List(ActualUnique(List("number"), normalized = false))
         )
       ),
-      schemaEntities = List("Order")
+      schemaLabels = List(ActualSchemaLabel("Order", "orders"))
     )
     assertEquals(ContractDiff.compare(ContractFixtures.loadedContract(contract), actual), Nil)
     val drifted = actual.copy(entities = actual.entities.map(_.copy(unique = Nil)))
@@ -88,7 +88,7 @@ final class ModelDriftSpec extends FunSuite:
           source
         )
       ),
-      schemaEntities = List("Item")
+      schemaLabels = List(ActualSchemaLabel("Item", "items"))
     )
     val codes =
       ContractDiff.compare(ContractFixtures.loadedContract(contract), actual).map(_.code)

@@ -96,7 +96,10 @@ object CompletenessCheck:
       val renderedEntityRefs = shownEntityRefs.filter(wiring.referencedAppTypeRefs.contains)
       if shownEntityRefs.nonEmpty && renderedEntityRefs.isEmpty then
         val exampleRead = shownEntities.headOption
-          .map(entity => s"e.g. `db.${ScalaIdentifier.schemaLabel(entity, actual)}.all` — ")
+          .map { entity =>
+            val label = ScalaIdentifier.render(ScalaIdentifier.schemaLabel(entity, actual))
+            s"e.g. `db.$label.all` — "
+          }
           .getOrElse("")
         issues += Diagnostic(
           CompletenessCode.PageShowsNoDeclaredEntity,

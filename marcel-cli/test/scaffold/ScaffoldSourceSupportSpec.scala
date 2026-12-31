@@ -643,7 +643,9 @@ class ScaffoldSourceSupportSpec extends FunSuite:
       AppContractSnapshot(
         entities = List(ActualEntity("Match", Nil, matchDeclaration.source)),
         declarations = List(matchDeclaration),
-        schemaEntities = schemaEntities
+        schemaLabels = schemaEntities.map(ref =>
+          ActualSchemaLabel(ref, s"${ScalaIdentifier.lowercaseFirst(ref)}s")
+        )
       )
     )
 
@@ -742,7 +744,8 @@ class ScaffoldSourceSupportSpec extends FunSuite:
       AppContractSnapshot(
         entities = List(ActualEntity("Match", Nil, matchDeclaration.source)),
         declarations = List(matchDeclaration.copy(methods = List("predictions"))),
-        schemaEntities = List("Match", "Prediction")
+        schemaLabels =
+          List(ActualSchemaLabel("Match", "matchs"), ActualSchemaLabel("Prediction", "predictions"))
       )
     )
     assertEquals(
@@ -786,7 +789,6 @@ class ScaffoldSourceSupportSpec extends FunSuite:
           AppContractSnapshot(
             entities = List(ActualEntity("Category", Nil, categoryDeclaration.source)),
             declarations = List(categoryDeclaration.copy(methods = declaredMethods)),
-            schemaEntities = List("Category", "LedgerEntry"),
             schemaLabels = List(
               ActualSchemaLabel("Category", "categories"),
               ActualSchemaLabel("LedgerEntry", "ledgerEntries")

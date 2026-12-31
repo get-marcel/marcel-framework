@@ -48,7 +48,6 @@ class SourceRootOwnershipSpec extends FunSuite:
     operations = List(operation.copy(specSource = jsFile)),
     navigations = List(ActualNavigation("OrdersPage", "/orders", jsFile)),
     registrations = List(ActualRegistration("CreateOrderCommand", jsFile)),
-    schemaEntities = List("Order"),
     schemaLabels = List(ActualSchemaLabel("Order", "orders")),
     products = List(product("Model", jsFile)),
     lifecycles = List(ActualLifecycle("Order", "status", "OrderStatus", "open", Nil, Nil, jsFile)),
@@ -129,12 +128,7 @@ class SourceRootOwnershipSpec extends FunSuite:
     assertEquals(
       everyFieldUnderJs.declaredUnder(SourceRoot.Js),
       everyFieldUnderJs
-        .copy(
-          schemaEntities = Nil,
-          schemaLabels = Nil,
-          builtCommandHandleRefs = Nil,
-          staticPageRoutes = Nil
-        )
+        .copy(schemaLabels = Nil, builtCommandHandleRefs = Nil, staticPageRoutes = Nil)
     )
     assertEquals(everyFieldUnderJs.declaredUnder(SourceRoot.Jvm), AppContractSnapshot())
     assertEquals(everyFieldUnderJs.declaredUnder(SourceRoot.Shared), AppContractSnapshot())
@@ -147,13 +141,13 @@ class SourceRootOwnershipSpec extends FunSuite:
       entities = List(entity),
       operations = List(handled),
       products = List(product("Summary", shared), product("ServerRow", jvmFile)),
-      schemaEntities = List("Order")
+      schemaLabels = List(ActualSchemaLabel("Order", "orders"))
     )
     val scalaJs = AppContractSnapshot(
       entities = List(entity.copy(fields = Nil)),
       operations = List(operation),
       products = List(product("Summary", shared), product("Model", jsFile)),
-      schemaEntities = List("Order"),
+      schemaLabels = List(ActualSchemaLabel("Order", "orders")),
       navigations = List(sharedRoute),
       pageWirings = List(ActualPageWiring("OrdersPage", source = jsFile)),
       builtCommandHandleRefs = List("CreateOrderCommand"),

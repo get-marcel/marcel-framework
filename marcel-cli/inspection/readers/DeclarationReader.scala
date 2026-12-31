@@ -160,10 +160,8 @@ private[cli] object DeclarationReader:
 
     def namedTupleMembers(repr: TypeRepr): List[ActualSchemaLabel] =
       framework
-        .tupleElements(repr)
-        .map(_.dealias.typeSymbol.name)
-        .zip(framework.tupleLabels(repr))
-        .map(ActualSchemaLabel(_, _))
+        .namedTupleElements(repr)
+        .map((label, element) => ActualSchemaLabel(element.dealias.typeSymbol.name, label))
 
     val schemaAliasMembers = tasty.definitions.flatMap {
       case AppDefinition(definition: TypeDef, _, _) if definition.name == "Schema" =>
@@ -217,7 +215,6 @@ private[cli] object DeclarationReader:
         )
         .distinctBy(_.ref)
         .sortBy(_.ref),
-      // An entity listed twice keeps its first label.
       schemaLabels = (schemaAliasMembers ++ schemaClassMembers)
         .filter(member => isEntityName(member.entityRef))
         .distinctBy(_.entityRef)

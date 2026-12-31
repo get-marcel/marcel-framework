@@ -285,8 +285,12 @@ final class PendingScaffoldCompileSpec extends FunSuite:
     scaffoldReferenceFixture(AppContractSnapshot()) { pending =>
       assert(!pending.contains("db.professionalServices"), pending)
     }
-    scaffoldReferenceFixture(AppContractSnapshot(schemaEntities = List("ProfessionalService"))) {
-      pending => assert(!pending.contains("db.professionalServices"), pending)
+    scaffoldReferenceFixture(
+      AppContractSnapshot(schemaLabels =
+        List(ActualSchemaLabel("ProfessionalService", "professionalServices"))
+      )
+    ) { pending =>
+      assert(!pending.contains("db.professionalServices"), pending)
     }
   }
 

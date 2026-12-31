@@ -29,7 +29,7 @@ class WorkspaceTastySpec extends FunSuite:
       objectFlags: List[(String, Boolean)] = Nil,
       enumCaseNames: List[String] = Nil,
       namedTupleMembers: List[String] = Nil,
-      tupleElements: Map[String, List[String]] = Map.empty,
+      namedTupleElements: Map[String, List[(String, String)]] = Map.empty,
       eventHandlers: List[String] = Nil,
       markerSymbolMembers: List[String] = Nil,
       conformingMembers: List[String] = Nil,
@@ -100,12 +100,12 @@ class WorkspaceTastySpec extends FunSuite:
           .map(_.definition.symbol)
           .filter(AppDefinitions.isEnumCase(_))
           .map(_.name),
-        tupleElements = tasty.members
+        namedTupleElements = tasty.members
           .filter(found => Set("pair", "row", "plainPair", "chained")(found.definition.name))
           .map(found =>
             found.definition.name -> framework
-              .tupleElements(found.definition.tpt.tpe)
-              .map(_.dealias.typeSymbol.name)
+              .namedTupleElements(found.definition.tpt.tpe)
+              .map((label, element) => label -> element.dealias.typeSymbol.name)
           )
           .toMap,
         namedTupleMembers = tasty.members
@@ -272,13 +272,13 @@ class WorkspaceTastySpec extends FunSuite:
     assertEquals(facts.appMainObjects, List("app.AppMain"))
   }
 
-  test("tupleElements reads tuple, named tuple and `*:` types by symbol, not a Tuple-named type") {
+  test("namedTupleElements pairs labels with element types, in tuple and `*:` form, by symbol") {
     assertEquals(
-      facts.tupleElements,
+      facts.namedTupleElements,
       Map(
-        "pair" -> List("Int", "Int"),
-        "plainPair" -> List("Order", "Int"),
-        "chained" -> List("Int", "String"),
+        "pair" -> List("left" -> "Int", "right" -> "Int"),
+        "plainPair" -> Nil,
+        "chained" -> List("count" -> "Int", "title" -> "String"),
         "row" -> Nil
       )
     )
@@ -287,7 +287,7 @@ class WorkspaceTastySpec extends FunSuite:
   test("isObject, isEnumCase and isNamedTuple answer by symbol, not by an app type's name") {
     assertEquals(facts.objectFlags.sortBy(_._1), List("Order" -> false, "Service$" -> true))
     assertEquals(facts.enumCaseNames, List("Red", "Green"))
-    assertEquals(facts.namedTupleMembers, List("pair"))
+    assertEquals(facts.namedTupleMembers, List("pair", "chained"))
   }
 
   test("fieldsOf lists a class's constructor fields with their canonical types") {
@@ -325,7 +325,10 @@ val row: TupleRow[Order] = TupleRow(Order("r"))
 
 val plainPair: (Order, Int) = (Order("p"), 1)
 
-val chained: Int *: String *: EmptyTuple = 1 *: "a" *: EmptyTuple
+val chained: scala.NamedTuple.NamedTuple[
+  "count" *: "title" *: EmptyTuple,
+  Int *: String *: EmptyTuple
+] = (count = 1, title = "a")
 
 final case class NamedTuple(value: Int)
 

@@ -261,7 +261,7 @@ object ModeTicket extends MarcelEntityCompanion[ModeTicket]:
     AppContractSnapshot(
       entities = List(entity),
       enums = List(ActualEnum("TicketStatus", List("Draft", "Approved"), source)),
-      schemaEntities = List(entityRef),
+      schemaLabels = List(ActualSchemaLabel(entityRef, "tickets")),
       lifecycles = List(lifecycle(entityRef))
     )
 
