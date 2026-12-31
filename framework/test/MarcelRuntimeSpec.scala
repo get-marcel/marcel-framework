@@ -1,13 +1,21 @@
 package marcel.test
 
 import marcel.boot.MarcelRuntime
+import marcel.server.MarcelServer
 
 import cats.effect.unsafe.IORuntime
 import cats.effect.{Deferred, IO}
 import cats.syntax.all.*
+import com.comcast.ip4s.*
+import org.http4s.{HttpApp, Response}
 
+import java.net.URI
+import java.net.http.{HttpClient, HttpRequest, HttpResponse}
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.atomic.AtomicBoolean
 import scala.concurrent.blocking
 import scala.concurrent.duration.*
+import scala.jdk.CollectionConverters.*
 
 class MarcelRuntimeSpec extends munit.FunSuite:
   private def withSingleCpu[A](use: IORuntime ?=> A): A =
@@ -19,6 +27,15 @@ class MarcelRuntimeSpec extends munit.FunSuite:
     program.unsafeRunTimed(20.seconds).getOrElse(fail("the program did not end in 20 s"))
 
   private val computeThread: IO[String] = IO(Thread.currentThread.getName)
+
+  private def liveComputeThreads(): Int =
+    Thread.getAllStackTraces.keySet.asScala.count(_.getName.startsWith("marcel-compute-"))
+
+  private def awaitComputeThreads(expected: Int): Unit =
+    val deadline = 10.seconds.fromNow
+    while liveComputeThreads() != expected do
+      if deadline.isOverdue() then fail(s"never exactly $expected compute threads")
+      Thread.sleep(10)
 
   test("a process with one CPU has a pool of its own, and others that of Cats Effect"):
     withSingleCpu:
@@ -37,14 +54,53 @@ class MarcelRuntimeSpec extends munit.FunSuite:
             .surround(waiting.parReplicateA_(waiters))
       )
 
+  test(
+    "with one CPU, one thread more than those that wait is alive, and two later under load"
+  ):
+    withSingleCpu:
+      val waiters = 20
+      val released = CountDownLatch(1)
+      val waiting = IO(blocking(released.await())).parReplicateA_(waiters).unsafeToFuture()
+      try awaitComputeThreads(waiters + 1)
+      finally released.countDown()
+      completes(IO.fromFuture(IO.pure(waiting)))
+      val reading = IO(blocking(Thread.sleep(1))) *> IO.sleep(5.millis)
+      completes(
+        reading.foreverM.parReplicateA_(4).background.surround(IO.blocking(awaitComputeThreads(2)))
+      )
+
+  test("with one CPU, blocking calls that compute do not hold another one back"):
+    withSingleCpu:
+      val hasRun = AtomicBoolean()
+      val deadline = 10.seconds.fromNow
+      val computing = IO.blocking:
+        while !hasRun.get && deadline.hasTimeLeft() do Thread.onSpinWait()
+        hasRun.get
+      // As many as the carriers that virtual threads would have.
+      val calls = Runtime.getRuntime.availableProcessors
+      val other = IO.sleep(200.millis) *> IO.blocking(hasRun.set(true))
+      assertEquals(
+        completes(computing.parReplicateA(calls).both(other))._1,
+        List.fill(calls)(true)
+      )
+
   test("with one CPU, timers, blocking calls and fibers that yield all make progress"):
     withSingleCpu:
       val yielding = IO.cede.replicateA_(1_000)
       val sleeping = IO.sleep(5.millis) *> IO.blocking(Thread.sleep(5))
       completes((yielding, sleeping).parTupled.parReplicateA_(50))
 
-  test("with one CPU, the threads that stood in for waiting ones end"):
+  test("with one CPU, the HTTP server answers connections opened at once"):
     withSingleCpu:
-      completes(IO(blocking(())).parReplicateA_(1_000))
-      val threads = computeThread.parReplicateA(100).map(_.toSet)
-      completes((IO.sleep(1.second) *> threads).iterateUntil(_.sizeIs <= 2))
+      val server = MarcelServer
+        .httpServer(ipv4"127.0.0.1", port"0")
+        .withHttpApp(HttpApp.pure(Response[IO]().withEntity("answer")))
+        // The client keeps its connections open.
+        .withShutdownTimeout(Duration.Zero)
+        .build
+      val bodies = server.use: running =>
+        val request = HttpRequest.newBuilder(URI(running.baseUri.renderString)).build()
+        IO.blocking(
+          HttpClient.newHttpClient().send(request, HttpResponse.BodyHandlers.ofString()).body
+        ).parReplicateA(20)
+      assertEquals(completes(bodies), List.fill(20)("answer"))
