@@ -229,6 +229,7 @@ class CompletenessCheckSpec extends FunSuite:
       AppContractSnapshot(pageWirings = List(wiring("BoardPage")))
     )
     assertEquals(codes(none), List(CompletenessCode.PageShowsNoDeclaredEntity))
+    assert(none.head.hint.exists(_.contains("`db.tasks.all`")), none.head.hint)
     val partial = CompletenessCheck.showsRendering(
       contract(cases, entities),
       AppContractSnapshot(pageWirings =
@@ -238,6 +239,20 @@ class CompletenessCheckSpec extends FunSuite:
     assertEquals(codes(partial), List(CompletenessCode.PageShowsMissingEntity))
     assertEquals(partial.head.severity, Severity.Warning)
     assert(partial.head.message.contains("Member"), partial.head.message)
+  }
+
+  test("showsRendering: the hint reads the label the Schema gives the entity, backticked") {
+    val issues = CompletenessCheck.showsRendering(
+      contract(
+        List(navigation("board", "BoardPage", "/board", shows = List("match"))),
+        List(entity("match", "Match"))
+      ),
+      AppContractSnapshot(
+        schemaLabels = List(ActualSchemaLabel("Match", "match")),
+        pageWirings = List(wiring("BoardPage"))
+      )
+    )
+    assert(issues.head.hint.exists(_.contains("(e.g. `db.`match`.all` — ")), issues.head.hint)
   }
 
   test("showsRendering: a page with empty shows owes nothing") {

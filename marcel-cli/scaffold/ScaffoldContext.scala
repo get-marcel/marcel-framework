@@ -153,7 +153,7 @@ private[cli] object ScaffoldContext:
           .sortBy(_._1)
           .flatMap { case (_, childIncoming) =>
             val child = childIncoming.head._2
-            val label = ScalaIdentifier.schemaLabel(child)
+            val label = ScalaIdentifier.schemaLabel(child, snapshot)
             childIncoming.sortBy(_._3.name).map { case (target, _, field) =>
               val name =
                 if childIncoming.size == 1 then label

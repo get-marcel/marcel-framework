@@ -45,18 +45,19 @@ private[cli] final class FrameworkSymbols[Q <: Quotes & Singleton](using val quo
 
   def isNamedTuple(symbol: Symbol): Boolean = symbol == namedTuple
 
-  /** Element types of a `TupleN`, a `*:` chain or a named tuple. */
-  def tupleElements(repr: TypeRepr): List[TypeRepr] =
-    def elements(value: TypeRepr): List[TypeRepr] = value.dealias match
-      case AppliedType(constructor, List(head, tail)) if constructor.typeSymbol == tupleCons =>
-        head :: elements(tail)
-      case AppliedType(constructor, arguments) if tupleClasses(constructor.typeSymbol) =>
-        arguments
-      case _ => Nil
-    repr.dealias match
-      case AppliedType(constructor, List(_, values)) if isNamedTuple(constructor.typeSymbol) =>
-        elements(values)
-      case other => elements(other)
+  /** Each label of a named tuple with its element type; empty for any other type. */
+  def namedTupleElements(repr: TypeRepr): List[(String, TypeRepr)] = repr.dealias match
+    case AppliedType(constructor, List(labels, values)) if isNamedTuple(constructor.typeSymbol) =>
+      tupleElements(labels).map(_.dealias).zip(tupleElements(values)).collect {
+        case (ConstantType(StringConstant(label)), element) => label -> element
+      }
+    case _ => Nil
+
+  private def tupleElements(repr: TypeRepr): List[TypeRepr] = repr.dealias match
+    case AppliedType(constructor, List(head, tail)) if constructor.typeSymbol == tupleCons =>
+      head :: tupleElements(tail)
+    case AppliedType(constructor, arguments) if tupleClasses(constructor.typeSymbol) => arguments
+    case _ => Nil
 
   // Walk declarations: a lookup by full name stubs a class that is missing.
   private def resolve(marker: FrameworkMarker): Option[Symbol] =

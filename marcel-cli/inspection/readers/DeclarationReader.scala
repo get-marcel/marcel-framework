@@ -13,7 +13,7 @@ private[cli] final case class DeclarationSurface(
     products: List[ActualProduct],
     entities: List[ActualEntity],
     enums: List[ActualEnum],
-    schemaEntities: List[String]
+    schemaLabels: List[ActualSchemaLabel]
 )
 
 private[cli] object DeclarationReader:
@@ -158,8 +158,10 @@ private[cli] object DeclarationReader:
       !framework.isClassDerivedFromAny(symbol, Set(FrameworkMarker.MarcelScope)) &&
       !FrontendBoundary.isEscapeHatchSource(enumClass.location.file)
 
-    def namedTupleMembers(repr: TypeRepr): List[String] =
-      framework.tupleElements(repr).map(_.dealias.typeSymbol.name)
+    def namedTupleMembers(repr: TypeRepr): List[ActualSchemaLabel] =
+      framework
+        .namedTupleElements(repr)
+        .map((label, element) => ActualSchemaLabel(element.dealias.typeSymbol.name, label))
 
     val schemaAliasMembers = tasty.definitions.flatMap {
       case AppDefinition(definition: TypeDef, _, _) if definition.name == "Schema" =>
@@ -173,7 +175,7 @@ private[cli] object DeclarationReader:
       .flatMap(schemaClass =>
         AppDefinitions
           .constructorParams(schemaClass.definition)
-          .map(_.tpt.tpe.dealias.typeSymbol.name)
+          .map(param => ActualSchemaLabel(param.tpt.tpe.dealias.typeSymbol.name, param.name))
       )
 
     val classes = tasty.classes
@@ -213,6 +215,8 @@ private[cli] object DeclarationReader:
         )
         .distinctBy(_.ref)
         .sortBy(_.ref),
-      schemaEntities =
-        (schemaAliasMembers ++ schemaClassMembers).filter(isEntityName).distinct.sorted
+      schemaLabels = (schemaAliasMembers ++ schemaClassMembers)
+        .filter(member => isEntityName(member.entityRef))
+        .distinctBy(_.entityRef)
+        .sortBy(_.entityRef)
     )

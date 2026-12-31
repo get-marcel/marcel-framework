@@ -73,7 +73,7 @@ class ApiCardSpec extends FunSuite:
       handler("CreateBookingHandler", "CreateBookingCommand", registered = true),
       handler("LookupAppointmentHandler", "LookupAppointmentQuery", registered = false)
     ),
-    schemaEntities = List("Booking"),
+    schemaLabels = List(ActualSchemaLabel("Booking", "bookings")),
     products = List(
       ActualProduct(
         "LookupAppointmentArgs",
