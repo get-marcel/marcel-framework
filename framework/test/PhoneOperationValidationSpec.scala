@@ -40,13 +40,14 @@ class PhoneOperationValidationSpec extends FunSuite:
     ): Either[OperationError, Contact] = Right(args)
 
   private def command(raw: Json): Either[List[OperationError], List[EventDraft]] =
-    SaveContactHandler.handleFromJsonErrors(
+    SaveContactHandler.handleFromJson(
       TypedDb.detached(Map.empty),
       raw,
       None,
       (),
       SystemClock,
-      ()
+      (),
+      RowReader.EveryRow
     )
 
   private def query(raw: Json): Either[List[OperationError], Json] =

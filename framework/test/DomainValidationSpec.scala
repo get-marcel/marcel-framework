@@ -624,10 +624,11 @@ class DomainValidationSpec extends FunSuite:
       actor = None,
       ports = (),
       clock = SystemClock,
-      authContext = ()
+      authContext = (),
+      reader = RowReader.EveryRow
     )
     result match
-      case Left(OperationError.Field("name", NonEmptyString.Code, _, _)) => ()
+      case Left(List(OperationError.Field("name", NonEmptyString.Code, _, _))) => ()
       case other => fail(s"expected field decode rejection, got $other")
 
   test("command handler runs object-level arg validator before handle"):
@@ -637,20 +638,22 @@ class DomainValidationSpec extends FunSuite:
       actor = None,
       ports = (),
       clock = SystemClock,
-      authContext = ()
+      authContext = (),
+      reader = RowReader.EveryRow
     )
     result match
-      case Left(OperationError.Field("end", "MUST_BE_AFTER_START", _, _)) => ()
+      case Left(List(OperationError.Field("end", "MUST_BE_AFTER_START", _, _))) => ()
       case other => fail(s"expected object-level arg validation rejection, got $other")
 
   test("command handler can aggregate multiple object-level arg validation errors"):
-    val result = MultiInvalidHandler.handleFromJsonErrors(
+    val result = MultiInvalidHandler.handleFromJson(
       db = TypedDb.detached(Map.empty),
       argsJson = Json.obj("name" -> Json.fromString("   "), "capacity" -> Json.fromInt(0)),
       actor = None,
       ports = (),
       clock = SystemClock,
-      authContext = ()
+      authContext = (),
+      reader = RowReader.EveryRow
     )
     result match
       case Left(errors) =>

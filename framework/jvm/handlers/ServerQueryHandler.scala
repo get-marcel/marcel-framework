@@ -56,8 +56,7 @@ abstract class ServerQueryHandler[-S, -AuthContext, -Ports, A, P, R](
   ): Either[OperationError, R]
 
   /** Framework-internal: prove → validate args → run, then encode the result. Mirrors
-    * `CommandHandler.handleOnErrors`. Returns the result as `Json` so the runtime stays agnostic to
-    * `R`.
+    * `CommandHandler.handleOn`. Returns the result as `Json` so the runtime stays agnostic to `R`.
     */
   final def runOnErrors(
       db: TypedDb[Any],

@@ -73,21 +73,33 @@ class TypesAndEncodeAsMapSpec extends FunSuite:
         None,
         (),
         SystemClock,
-        ()
+        (),
+        RowReader.EveryRow
       )
     res match
       case Right(drafts) => assertEquals(drafts.size, 1)
       case Left(err) => fail(s"expected Right, got $err")
   }
 
-  test("handleFromJson: invalid args -> Left(OperationError(code=INVALID_ARGS))") {
+  test("handleFromJson: invalid args -> Left(List(code=INVALID_ARGS))") {
     // Missing required `name`
     val res =
-      H.handleFromJson(TypedDb.detached(Map.empty: RawDb), Json.obj(), None, (), SystemClock, ())
+      H.handleFromJson(
+        TypedDb.detached(Map.empty: RawDb),
+        Json.obj(),
+        None,
+        (),
+        SystemClock,
+        (),
+        RowReader.EveryRow
+      )
     res match
-      case Left(err) =>
-        assertEquals(OperationError.code(err), "INVALID_ARGS")
-        assertEquals(OperationError.detail(err).map(_.startsWith("invalid args")), Some(true))
+      case Left(errors) =>
+        assertEquals(errors.map(OperationError.code), List("INVALID_ARGS"))
+        assertEquals(
+          errors.map(OperationError.detail(_).map(_.startsWith("invalid args"))),
+          List(Some(true))
+        )
       case Right(_) => fail("expected Left for invalid args")
   }
 

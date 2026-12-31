@@ -10,7 +10,7 @@ import marcel.effects.{
   ReconciliationFinding,
   TrackedEffect
 }
-import marcel.entity.{MarcelEntity, Patch, StoredFileRef, User}
+import marcel.entity.{MarcelEntity, OnConflict, Patch, StoredFileRef, User}
 import marcel.forms.{FieldConstraint, FileContent, MarcelValidator, ValidationCode, ValidationError}
 import marcel.jobs.{CarrierClose, TrackedJob}
 import marcel.macros.EventDraftMacro
@@ -1866,6 +1866,13 @@ trait CommandSpec[-S, -AuthContext, A, +P](using
   def validate(args: A, db: TypedDb[S], clock: Clock): List[OperationError]
   def optimisticHint(args: A, db: TypedDb[S]): List[EventDraft]
   def access: AccessRule[S, AuthContext, A, P]
+
+  /** What to do when a field a [[marcel.entity.Patch]] argument changes was changed by someone else
+    * since the person saw it. A spec whose args hold a `Patch` must override this to compile. Where
+    * a generic base class hides the args type from the compiler, a spec without an answer refuses
+    * every patch with `UNDECLARED_ON_CONFLICT`.
+    */
+  def onConflict: OnConflict = OnConflict.Undeclared
 
   /** Whether this command can only ever run for a logged-in actor, read off the access rule's
     * provenance (see `AccessRule.requiresAuth`). The runtime sums this over the app's declared

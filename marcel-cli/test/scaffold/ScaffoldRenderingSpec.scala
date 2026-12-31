@@ -76,19 +76,20 @@ class ScaffoldRenderingSpec extends FunSuite:
     )
   }
 
-  test("commandSpec keeps a one-line hint beside its signature and a longer one below") {
+  test("commandSpec leaves an edit's onConflict open and puts a longer hint below its signature") {
     val oneLine = ScaffoldRendering.commandSpec(
       "ArchiveCommand",
-      List("    id: RefTo[Order]"),
+      List(Field("note", "Note", ValueShape.Text())),
       Access.Public,
       "AccessRule.public[Schema, ArchiveCommand]",
       validation = "???",
-      optimisticHint = "???"
+      optimisticHint = "???",
+      scaffoldContext
     )
     assertEquals(
       oneLine,
       """case class ArchiveCommand(
-    id: RefTo[Order]
+    note: String
 ) derives MarcelCodec
 
 object ArchiveCommand extends Public[ArchiveCommand]:
@@ -98,13 +99,22 @@ object ArchiveCommand extends Public[ArchiveCommand]:
     )
     val multiLine = ScaffoldRendering.commandSpec(
       "ArchiveCommand",
-      Nil,
+      List(
+        PatchArgument("order", "Order", PatchOf("order", "OrderNote", NonEmptyList.one("note")))
+      ),
       Access.Authenticated,
       "access",
       validation = "Nil",
-      optimisticHint = "List(\n      draft\n    )"
+      optimisticHint = "List(\n      draft\n    )",
+      scaffoldContext
     )
-    assert(multiLine.contains("extends Authed[ArchiveCommand]:"), multiLine)
+    assert(
+      multiLine.contains(
+        "extends Authed[ArchiveCommand]:\n  def access = access\n" +
+          "  override def onConflict: OnConflict = ???\n"
+      ),
+      multiLine
+    )
     assert(
       multiLine.endsWith("List[EventDraft] =\n    List(\n      draft\n    )"),
       multiLine

@@ -1,6 +1,5 @@
 package marcel.cli.scaffold
 
-import cats.data.NonEmptyList
 import marcel.cli.contract.model.*
 import marcel.cli.inspection.inventory.*
 import marcel.cli.inspection.tasty.*
@@ -69,7 +68,7 @@ object SourceScaffolder:
     val pendingShapes = pendingOperations
       .flatMap(_.args.collect { case argument: PatchArgument => argument.patch })
       .distinctBy(_.shape)
-      .filterNot(patch => active.patchShapes(patch.shape) || declared(patch.shape))
+      .filterNot(patch => declared(patch.shape))
     val sharedBlocks =
       pendingEnums.map(renderEnum) ++
         pendingProducts.map(renderDerivedProduct(_, scaffoldContext)) ++
@@ -77,7 +76,7 @@ object SourceScaffolder:
         pendingEntities.map(renderEntity(_, scaffoldContext, schemaEntityRefs)) ++
         pendingOperations.map(renderOperation(_, scaffoldContext)) ++
         orphanDoors.map((entity, transition) =>
-          renderTransitionDoor(entity, transition, contract.scopes)
+          renderTransitionDoor(entity, transition, scaffoldContext)
         )
     val pendingHandlerCases = contract.document.operations
       .filter(operation =>
@@ -492,20 +491,21 @@ ${fields.mkString(",\n")}
       value: UseCase.Operation,
       scaffoldContext: ScaffoldContext
   ): (String, String) =
-    val fields = ScaffoldRendering.argumentLines(value.args, value.ref, scaffoldContext)
     val accessExpression =
       ScaffoldRendering.accessExpression(value.access, value.ref, scaffoldContext.contract.scopes)
     val body = value match
       case _: UseCase.Command =>
         ScaffoldRendering.commandSpec(
           value.ref,
-          fields,
+          value.args,
           value.access,
           accessExpression,
           validation = "???",
-          optimisticHint = "???"
+          optimisticHint = "???",
+          scaffoldContext
         )
       case query: UseCase.Query =>
+        val fields = ScaffoldRendering.argumentLines(value.args, value.ref, scaffoldContext)
         val result = scaffoldContext.renderResult(query)
         val spec = query match
           case _: UseCase.ExternalQuery =>
@@ -608,17 +608,19 @@ $liveReads${edits.mkString}    div()(text("TODO: implement ${value.title}"))"""
   private def renderTransitionDoor(
       entity: Entity,
       transition: Transition,
-      scopes: Access.Scoped => NonEmptyList[String]
+      scaffoldContext: ScaffoldContext
   ): (String, String) =
     val ref = transition.ref
     val transitionName = ScalaIdentifier.render(ScalaIdentifier.camel(transition.id))
     val command = ScaffoldRendering.commandSpec(
       ref,
-      List(s"    id: RefTo[${entity.ref}]"),
+      List(Field("id", "Id", ValueShape.Reference(entity.id))),
       transition.access,
-      ScaffoldRendering.accessExpression(transition.access, ref, scopes),
+      ScaffoldRendering
+        .accessExpression(transition.access, ref, scaffoldContext.contract.scopes),
       validation = "???",
-      optimisticHint = s"List(${entity.ref}.$transitionName.draft(args.id))"
+      optimisticHint = s"List(${entity.ref}.$transitionName.draft(args.id))",
+      scaffoldContext
     )
     pendingBlock(
       ref,

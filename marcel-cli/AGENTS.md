@@ -52,7 +52,8 @@ stubs, and the report carries a `SCAFFOLD_EDIT_UNSUPPORTED` warning naming the f
 Known limitation: the app then does not boot until the stubs are registered by hand. A
 re-run never registers a stub that already exists, so fixing the file only helps once those
 stubs are deleted; the warning says so. Both scaffolders render declarations through
-`ScaffoldRendering`, so an active and a pending entity or command read alike.
+`ScaffoldRendering`, so an active and a pending entity or command read alike. A command with a
+patch argument is always pending: its `onConflict` is a decision only the Coder can make.
 
 Every other edit is line-based text. `ScaffoldRendering.appendBlocks` appends declarations to
 the end of a target file; `ScaffoldSourceEditor` removes placeholders, materializes

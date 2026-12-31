@@ -191,14 +191,62 @@ they read at that point, and its names are compile-checked exactly like
 `.expect`'s. `ref(...)` is neither available nor needed inside it — the world
 holds the real refs.
 
-⚠️ **Use it only for that.** Every other step that feeds the run is plain data;
-this one's payload is a closure, so it cannot be printed, shrunk or generated
-the way the rest can (`.expect` also holds a closure, but it only observes). `ref`
-and plain values wherever they suffice; `commandWith` only when a value the app
-computed must enter the payload. And the value comes from
+⚠️ **Use it only for that, and for a `Patch`** (next section). Every other step
+that feeds the run is plain data; this one's payload is a closure, so it cannot
+be printed, shrunk or generated the way the rest can (`.expect` also holds a
+closure, but it only observes). `ref` and plain values wherever they suffice;
+`commandWith` only when a value the app computed must enter the payload. And the
+value comes from
 `world.entityFor(...)` — persisted state. A value that never reaches the DB is
 reachable only through the port that received it (`world.ports.<port>`, see the
 scenario/unit split below), not through `world.entityFor`.
+
+### An edit through a `Patch` — two people, one field
+
+A `Patch` needs the row the person saw, so an edit is a `commandWith` whose
+payload is `Patch.fromRow`. When the command's `onConflict` is `Reject`, prove
+it with two people: `.capture` the row while both look at it, let one save, and
+send the other's edit from the captured row. It is refused with `EDIT_CONFLICT`.
+The same edit built from the row as it stands now is the second save, which
+confirms it:
+
+<!-- compile-check -->
+```scala
+// test/ThreadTitleConflictScenarioSpec.scala
+package app
+
+import marcel.core.FrameworkErrors
+import marcel.entity.Patch
+import marcel.simulator.*
+import munit.CatsEffectSuite
+
+class ThreadTitleConflictScenarioSpec extends CatsEffectSuite:
+
+  private def renamed(seen: ChatThread, title: String): RenameChatThreadCommand =
+    RenameChatThreadCommand(Patch.fromRow[ChatThreadTitle](seen).set(_.title, title))
+
+  private def twoRenames = Scenario
+    .of(AppMain, AppPorts.fakes)
+    .register("ana@example.com", as = "ana")
+    .register("bruno@example.com", as = "bruno")
+    .command("ana", StartChatThreadCommand("Support"), creates = "thread".as[ChatThread])
+    .capture("bothSee")(world => world.entityFor("thread"))
+    .commandWith("ana")(world => renamed(world.value("bothSee"), "Billing"))
+    .commandWithExpecting(
+      "bruno",
+      expecting = ExpectedOutcome.RejectedWith(FrameworkErrors.EditConflict)
+    )(world => renamed(world.value("bothSee"), "Refunds"))
+    .expect("the refused rename stored nothing")(world =>
+      assertEquals(world.entityFor("thread").title, "Billing")
+    )
+    .commandWith("bruno")(world => renamed(world.entityFor("thread"), "Refunds"))
+    .expect("saving again confirms it")(world =>
+      assertEquals(world.entityFor("thread").title, "Refunds")
+    )
+
+  test("a rename over someone else's newer title is refused until it is confirmed"):
+    twoRenames.run().map(trace => assertEquals(trace.rejections.size, 1))
+```
 
 ### Server queries — `.query`
 

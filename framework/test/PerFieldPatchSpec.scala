@@ -476,6 +476,7 @@ object PerFieldPatchSpec:
 
   object EditTaskCommand extends CommandSpec[Any, Unit, EditTaskCommand, Unit]:
     def access = AccessRule.public[Any, EditTaskCommand]
+    override def onConflict = OnConflict.LastWins
     def validate(args: EditTaskCommand, db: TypedDb[Any], clock: Clock) = Nil
     def optimisticHint(args: EditTaskCommand, db: TypedDb[Any]) =
       List(EventDraft.updateEntity(args.task))
@@ -581,6 +582,7 @@ object PerFieldPatchSpec:
 
   object EditMemberCommand extends CommandSpec[Any, Unit, EditMemberCommand, Unit]:
     def access = AccessRule.public[Any, EditMemberCommand]
+    override def onConflict = OnConflict.LastWins
     def validate(args: EditMemberCommand, db: TypedDb[Any], clock: Clock) = Nil
     def optimisticHint(args: EditMemberCommand, db: TypedDb[Any]) =
       List(EventDraft.updateEntity(args.member))

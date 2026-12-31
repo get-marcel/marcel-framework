@@ -232,6 +232,15 @@ nothing and returns the form with no edits. A page that reacts to Save itself,
 such as closing an inline editor, branches first:
 `if form.hasEdits then form.submit(...) else (m.copy(isEditing = false), PageEffect.None)`.
 
+When the command's `onConflict` is `Reject` and someone else changed the same
+field meanwhile, the page needs no code: the framework shows the command's
+message, `FormUi.fieldErrorsPath` shows the field's current value, the person's
+text stays, and a second Save confirms it. So render `fieldErrorsPath` for
+every editable field, and `bind(db)` in `update` as above, which is what
+records the value the person saw. For a reference or a JSON field it only says
+that the value changed: name the current one, such as the assignee's name, from
+`form.conflictOf(field)` on the bound form.
+
 `Absent` is rare (someone deleted the row while it was open); a short message
 is enough. Never seed an edit form with `setValue`/`setDraft` from the row:
 a seeded field counts as edited and writes back the value it showed. A

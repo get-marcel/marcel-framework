@@ -26,38 +26,6 @@ abstract class CommandHandler[-S, -AuthContext, -Ports, A, P](
   def handle(args: A, proof: P, ports: Ports)(using
       db: TypedDb[S]
   ): Either[OperationError, List[EventDraft]]
-  final def handleOn(
-      db: TypedDb[Any],
-      args: A,
-      actor: Option[User],
-      ports: Ports,
-      clock: Clock,
-      authContext: AuthContext
-  ): Either[OperationError, List[EventDraft]]
-  final def handleOnErrors(
-      db: TypedDb[Any],
-      args: A,
-      actor: Option[User],
-      ports: Ports,
-      clock: Clock,
-      authContext: AuthContext
-  ): Either[List[OperationError], List[EventDraft]]
-  final def handleFromJson(
-      db: TypedDb[Any],
-      argsJson: Json,
-      actor: Option[User],
-      ports: Ports,
-      clock: Clock,
-      authContext: AuthContext
-  ): Either[OperationError, List[EventDraft]]
-  final def handleFromJsonErrors(
-      db: TypedDb[Any],
-      argsJson: Json,
-      actor: Option[User],
-      ports: Ports,
-      clock: Clock,
-      authContext: AuthContext
-  ): Either[List[OperationError], List[EventDraft]]
 def pureHandler[S, AuthContext, A](
     s: CommandSpec[S, AuthContext, A, Any]
 ): CommandHandler[S, AuthContext, Any, A, Any]

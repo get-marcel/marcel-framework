@@ -69,8 +69,26 @@ final class Patch[S] private[marcel] (...):
   inline def get[B](inline field: S => B): Option[B]
 object Patch:
   def of[S](ref: RefTo[PatchShape.EntityOf[S]])(using schema: PatchSchema[S]): Patch[S]
+  def fromRow[S](row: PatchShape.EntityOf[S])(using
+      schema: PatchSchema[S],
+      isEntity: PatchShape.EntityOf[S] <:< Entity[?]
+  ): Patch[S]
   given encoder[S]: Encoder.AsObject[Patch[S]]
   given decoder[S](using schema: PatchSchema[S]): Decoder[Patch[S]]
+```
+
+## `framework/shared/entity/OnConflict.scala`
+_OnConflict: what a command does when a patched field changed meanwhile_
+
+```scala
+package marcel.entity
+
+sealed trait OnConflict
+object OnConflict:
+  case object LastWins extends OnConflict
+  final case class Reject(message: Message) extends OnConflict
+  object Reject:
+    def apply(message: CopyText[EmptyTuple]): Reject
 ```
 
 ## `framework/shared/entity/refResolve.scala`

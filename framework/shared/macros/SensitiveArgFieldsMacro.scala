@@ -1,7 +1,8 @@
 package marcel.macros
 
 import marcel.codec.SensitiveArgFields
-import marcel.entity.StoredFileRef
+import marcel.core.CommandSpec
+import marcel.entity.{Patch, StoredFileRef}
 import marcel.values.SensitiveValue
 
 import scala.quoted.*
@@ -34,6 +35,8 @@ object SensitiveArgFieldsMacro:
       )
     }
 
+    checkPatches(tpe)
+
     val names: List[String] =
       fields.flatMap { f =>
         tpe.memberType(f).asType match
@@ -50,6 +53,66 @@ object SensitiveArgFieldsMacro:
     val declaredExprs = Expr.ofList(declared.map(Expr(_)))
     '{ new SensitiveArgFields[A]($nameExprs.toSet, $declaredExprs.toSet) }
 
+  private def checkPatches(using q: Quotes)(args: q.reflect.TypeRepr): Unit =
+    import q.reflect.*
+    val commandSpec = TypeRepr.of[CommandSpec].typeSymbol
+    val spec = Iterator
+      .iterate(Symbol.spliceOwner)(_.owner)
+      .takeWhile(!_.isNoSymbol)
+      .find(_.isClassDef)
+      .filter(_.typeRef.baseClasses.contains(commandSpec))
+    val argsPath = List(args.typeSymbol.name)
+    def isPatch(tpe: TypeRepr): Boolean = tpe.typeSymbol == TypeRepr.of[Patch].typeSymbol
+    def hidesPatch(tpe: TypeRepr): Boolean =
+      !isPatch(tpe) && !isWalkedAtRuntime(tpe) && pathTo(tpe, Nil)(isPatch).isDefined
+    for
+      owner <- spec
+      path <- pathTo(args, argsPath)(hidesPatch, isEntered = !isPatch(_))
+    do
+      report.errorAndAbort(
+        s"${owner.name.stripSuffix("$")} holds a Patch in ${path.mkString(".")}, inside a type " +
+          "the framework cannot look into, so its `onConflict` would never apply. Hold the " +
+          "Patch in a case class or a standard collection such as List."
+      )
+    for
+      owner <- spec
+      if !(owner.declaredMethods ++ owner.declaredFields).exists(_.name == "onConflict")
+      path <- pathTo(args, argsPath)(isPatch)
+    do
+      report.errorAndAbort(
+        s"${owner.name.stripSuffix("$")} edits through a Patch (${path.mkString(".")}), so it " +
+          "declares what happens when a field it changes was changed by someone else since the " +
+          "person saw it. Add `override def onConflict = OnConflict.Reject(Copy.x)` to store " +
+          "nothing and show that message, or `override def onConflict = OnConflict.LastWins` to " +
+          "store the edit over the newer value."
+      )
+
+  // Keep in step with `PatchConflicts.patchesIn`.
+  private def isWalkedAtRuntime(using q: Quotes)(tpe: q.reflect.TypeRepr): Boolean =
+    import q.reflect.*
+    val sym = tpe.typeSymbol
+    val isTransparent = tpe match
+      case OrType(_, _) => true
+      case _ => representation(tpe).isDefined
+    isTransparent ||
+    List(TypeRepr.of[Product], TypeRepr.of[Iterable[Any]]).exists(walked =>
+      tpe.baseClasses.contains(walked.typeSymbol)
+    ) ||
+    (sym.flags.is(Flags.Sealed) && (sym.flags.is(Flags.Abstract) || sym.flags.is(Flags.Trait)) &&
+      sym.children.filter(_.isClassDef).forall(child => isWalkedAtRuntime(child.typeRef)))
+
+  private def representation(using
+      q: Quotes
+  )(
+      tpe: q.reflect.TypeRepr
+  ): Option[q.reflect.TypeRepr] =
+    import q.reflect.*
+    tpe match
+      case alias: TypeRef if alias.isOpaqueAlias => Some(alias.translucentSuperType)
+      case AppliedType(alias: TypeRef, args) if alias.isOpaqueAlias =>
+        Some(alias.translucentSuperType.appliedTo(args))
+      case _ => None
+
   private[macros] def sensitivePath(using
       q: Quotes
   )(root: q.reflect.TypeRepr, rootPath: List[String]): Option[List[String]] =
@@ -59,15 +122,11 @@ object SensitiveArgFieldsMacro:
   private def pathTo(using
       q: Quotes
   )(root: q.reflect.TypeRepr, rootPath: List[String])(
-      matches: q.reflect.TypeRepr => Boolean
+      matches: q.reflect.TypeRepr => Boolean,
+      isEntered: q.reflect.TypeRepr => Boolean = (_: q.reflect.TypeRepr) => true
   ): Option[List[String]] =
     import q.reflect.*
     type Found = (Option[List[String]], Set[String])
-    def representation(tpe: TypeRepr): Option[TypeRepr] = tpe match
-      case alias: TypeRef if alias.isOpaqueAlias => Some(alias.translucentSuperType)
-      case AppliedType(alias: TypeRef, args) if alias.isOpaqueAlias =>
-        Some(alias.translucentSuperType.appliedTo(args))
-      case _ => None
     def parts(tpe: TypeRepr, path: List[String]): List[(TypeRepr, List[String])] =
       val sym = tpe.typeSymbol
       def fields(owned: List[Symbol]) =
@@ -86,7 +145,7 @@ object SensitiveArgFieldsMacro:
     def loop(candidate: TypeRepr, path: List[String], seen: Set[String]): Found =
       val tpe = candidate.dealias
       if matches(tpe) then (Some(path), seen)
-      else if seen(tpe.show) then (None, seen)
+      else if seen(tpe.show) || !isEntered(tpe) then (None, seen)
       else
         parts(tpe, path).foldLeft[Found]((None, seen + tpe.show)) {
           case (found @ (Some(_), _), _) => found
