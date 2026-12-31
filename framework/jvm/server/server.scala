@@ -68,6 +68,7 @@ import org.http4s.circe.CirceEntityCodec.circeEntityEncoder
 import org.http4s.dsl.io.*
 import org.http4s.headers.{Accept, `Content-Disposition`, `Content-Type`, ETag, `If-None-Match`}
 import org.http4s.ember.server.EmberServerBuilder
+import org.http4s.implicits.path
 import org.http4s.server.middleware.CORS
 import org.http4s.server.websocket.WebSocketBuilder2
 import org.http4s.websocket.WebSocketFrame
@@ -3144,9 +3145,7 @@ object MarcelServer:
             message => MarcelLog.line(None, message)
           )
           val served = handoff.fold(logged)(handoff => handoff(_, logged))(appFor(ws))
-          Kleisli((request: Request[IO]) =>
-            marcel.runtime.HandlerThreads.request(served.run(request))
-          )
+          onRequestThreads(served)
         )
         .build
       serverT1 <- Resource.eval(IO.monotonic)
@@ -3158,6 +3157,17 @@ object MarcelServer:
         )
       )
     yield server
+
+  /** Runs each request on [[RequestThreads]], except commands and webhooks: many at once wait in
+    * turn for the writer, and each turn would wake another thread. The body of a response and the
+    * messages of a WebSocket are written elsewhere, so an open connection holds no thread.
+    */
+  private[marcel] def onRequestThreads(app: HttpApp[IO]): HttpApp[IO] = Kleisli { request =>
+    if WriterPaths.exists(request.pathInfo.startsWith) then app.run(request)
+    else RequestThreads.serve(app.run(request))
+  }
+
+  private val WriterPaths = List(path"/__marcel/commands", path"/webhooks")
 
   private[marcel] def httpServer(host: Host, port: Port): EmberServerBuilder[IO] =
     EmberServerBuilder

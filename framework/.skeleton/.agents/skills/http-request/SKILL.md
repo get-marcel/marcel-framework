@@ -122,8 +122,8 @@ effect.
 never read the request, so it is `NotSent`.
 
 `HttpClient.send` blocks the calling thread. The runtime invokes
-handlers on a virtual-thread blocking pool (see `MarcelRuntime`), so a
-20-second wait costs a virtual thread (~KB) — not a platform thread.
+handlers on threads that may block, so other requests go on during a
+20-second wait. The wait holds one platform thread, so set a timeout.
 **You don't need `IO.blocking`.**
 
 A call that must not happen twice (create a label, start a payout) has
@@ -405,7 +405,7 @@ runtime is created. `RuntimeUsers.register` mints the user the command acts as
 - **Don't return `Future` from a port method.** JDK 11's `HttpClient`
   has both a sync `send` and an async `sendAsync` returning
   `CompletableFuture`. Use `send` (sync) — the runtime threads
-  handlers on virtual threads, so blocking is cheap and the macro
+  handlers on threads that may block, so blocking is fine and the macro
   rejects `Future`/`CompletableFuture` return types anyway (rule 3).
 
 ## When NOT to use this skill

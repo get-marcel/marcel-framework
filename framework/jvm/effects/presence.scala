@@ -210,9 +210,8 @@ object PresenceRegistry:
   * [[PresenceRegistry]] inline — a losing/rejected round would leave orphaned mappings, and a
   * losing duplicate could overwrite the winner's ref with its own never-persisted temp-id sentinel.
   * Instead each round's registrations are buffered on the handler thread (handlers run
-  * synchronously on one virtual thread — same soundness argument as [[EffectCall]]) and the runtime
-  * applies ONLY the winning committed round's buffer, resolving temp-id subjects through the mint
-  * map.
+  * synchronously on one thread — same soundness argument as [[EffectCall]]) and the runtime applies
+  * ONLY the winning committed round's buffer, resolving temp-id subjects through the mint map.
   */
 object PresenceStaging:
   private val current = new ThreadLocal[scala.collection.mutable.ArrayBuffer[(String, String)]]

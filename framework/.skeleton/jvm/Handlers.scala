@@ -8,7 +8,7 @@ import marcel.forms.*
 import marcel.handlers.*
 import marcel.read.*
 
-// Handlers block on a virtual thread; await Futures inline with a timeout.
+// Handlers may block their thread; await Futures inline with a timeout.
 //
 // Keep `(using MarcelValidator[A])`: resolving it here while `A` is abstract would bind the
 // no-op default and silently skip the concrete command's server-side validator.

@@ -6,7 +6,7 @@ import cats.effect.IO
 object MarcelLog:
   def line(name: Option[String], msg: String): IO[Unit] =
     val tag = name.fold("[marcel]")(n => s"[marcel:$n]")
-    HandlerThreads.println(s"$tag $msg")
+    RequestThreads.blocking(System.out.println(s"$tag $msg"))
 
   /** Synchronous variant for sinks that run inside `IO.blocking` on the handler thread (e.g. the
     * per-call `effect.call` lines emitted by `EffectJournal`), so they interleave correctly with
