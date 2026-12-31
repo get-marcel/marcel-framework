@@ -78,30 +78,30 @@ object HandleScanMacro:
             $_ : Mirror { type MirroredElemLabels = labels; type MirroredElemTypes = types }
           } =>
         labelsOf[labels].zip(typesOf[types])
-      case other => unreadable(other.show)
+      case other => abortUnreadable(other.show)
 
   private def labelsOf[Labels: Type](using Quotes): List[String] =
     import quotes.reflect.*
     typesOf[Labels].map { case '[label] =>
       TypeRepr.of[label] match
         case ConstantType(StringConstant(name)) => name
-        case other => unreadable(other.show)
+        case other => abortUnreadable(other.show)
     }
 
   private def typesOf[Types: Type](using Quotes): List[Type[?]] =
     Type.of[Types] match
       case '[EmptyTuple] => Nil
       case '[head *: tail] => Type.of[head] :: typesOf[tail]
-      case _ => unreadable(Type.show[Types])
+      case _ => abortUnreadable(Type.show[Types])
 
-  private def unreadable(description: String)(using Quotes): Nothing =
+  private def abortUnreadable(description: String)(using Quotes): Nothing =
     quotes.reflect.report.errorAndAbort(s"HandleScan: cannot read the fields of $description.")
 
   private final class ReachCheck(using quotes: Quotes):
     import quotes.reflect.*
 
     // Entity types repeat across a page model; a deeper visit finds nothing new.
-    private val shallowestVisit = mutable.Map.empty[TypeRepr, Int]
+    private val shallowestUnreachableDepth = mutable.Map.empty[TypeRepr, Int]
 
     def refuseUnreachable(pageName: String, cases: List[(String, Type[?])]): Unit =
       cases.foreach { (label, pageCaseType) =>
@@ -138,7 +138,11 @@ object HandleScanMacro:
       }
 
     private def checkField[T: Type](path: String, depth: Int, isReachable: Boolean): Unit =
-      if depth <= MaxCheckDepth && (isReachable || isShallowestVisit[T](depth)) then
+      val fieldType = TypeRepr.of[T].dealias
+      val wasChecked =
+        !isReachable && shallowestUnreachableDepth.get(fieldType).exists(_ <= depth)
+      if depth <= MaxCheckDepth && !wasChecked then
+        if !isReachable then shallowestUnreachableDepth.update(fieldType, depth)
         handleKindOf[T] match
           case Some(kind) => if !isReachable then refuse(kind, path)
           case None =>
@@ -151,12 +155,6 @@ object HandleScanMacro:
 
     private def checkElement[T: Type](path: String, depth: Int): Unit =
       checkField[T](s"$path[…]", depth + 1, isReachable = false)
-
-    private def isShallowestVisit[T: Type](depth: Int): Boolean =
-      val visited = TypeRepr.of[T].dealias
-      val isShallowest = shallowestVisit.get(visited).forall(depth < _)
-      if isShallowest then shallowestVisit.update(visited, depth)
-      isShallowest
 
     private def refuse(kind: HandleKind, path: String): Unit =
       report.errorAndAbort(

@@ -218,42 +218,31 @@ publish_framework() {
   echo "$version"
 }
 
-# A framework update changes versions and single values, so none counts.
-dropped_settings() {
-  local new_project="$1" previous_file="$2"
-  printf '%s\n' "$new_project" | awk '
-    !/^\/\/> using / { next }
-    { key = $3; values = substr($0, index($0, key) + length(key)) }
-    NR == FNR { template_keys[key] = 1 }
-    (key in template_keys) && key != "options" && key != "dep" { next }
-    {
-      while (match(values, /"[^"]*"|[^ ,"]+/)) {
-        value = substr(values, RSTART, RLENGTH)
-        values = substr(values, RSTART + RLENGTH)
-        setting = value
-        gsub(/"/, "", setting)
-        if (key == "dep") sub(/:[^:]*$/, "", setting)
-        if (NR == FNR) template_settings[key, setting] = 1
-        else if (!((key, setting) in template_settings)) print "  " key " " value
-      }
-    }' - "$previous_file"
+warn_of_lost_edits() {
+  local file="$1" previous_file="$2" new_project="$3" lost_lines
+  # An empty pattern matches every line in some versions of BSD grep.
+  lost_lines="$(grep -vxF -f <(printf '%s\n' "$new_project" | grep .) "$previous_file" | grep '[^[:space:]]' || true)"
+  {
+    echo "WARNING: $file had edits. It was written again and every edit to it is gone."
+    [ -z "$lost_lines" ] || printf '%s\n' "These lines of it are not in the new file:" "$lost_lines"
+    echo "Your own settings go in app-deps.scala. The top of $file says how."
+  } >&2
 }
 
 write_project() {
-  local version="$1" workspace="$2" template rendered staged dropped
+  local version="$1" workspace="$2" template file rendered staged is_same_version=false
   case "$workspace" in /*) ;; *) usage ;; esac
+  # Under one version the templates are the same, so a difference is an edit.
+  ! grep -qsF "::marcel-framework::$version\"" "$workspace/jvm/project.scala" || is_same_version=true
   while IFS= read -r template; do
-    rendered="$workspace/${template%.template}"
+    file="${template%.template}"
+    rendered="$workspace/$file"
     mkdir -p "$(dirname "$rendered")"
     # `marcel dev` rebuilds an app whose files were written.
     staged="$(sed "s/@FRAMEWORK_VERSION@/$version/g" "$FRAMEWORK_DIR/app-project/$template")"
     [ "$staged" != "$(cat "$rendered" 2>/dev/null)" ] || continue
-    dropped=""
-    [ ! -f "$rendered" ] || dropped="$(dropped_settings "$staged" "$rendered")"
+    if $is_same_version && [ -f "$rendered" ]; then warn_of_lost_edits "$file" "$rendered" "$staged"; fi
     printf '%s\n' "$staged" > "$rendered"
-    [ -z "$dropped" ] || printf '%s\n' \
-      "WARNING: ${template%.template} was written again without these settings:" "$dropped" \
-      "If you added them, put them in app-deps.scala. The top of ${template%.template} says how." >&2
   done < <(cd "$FRAMEWORK_DIR/app-project" && find . -name '*.scala.template' -type f | sed 's|^\./||')
 }
 

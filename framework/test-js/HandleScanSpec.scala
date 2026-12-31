@@ -427,7 +427,7 @@ class HandleScanSpec extends FunSuite:
     )
     assert(errors.contains("ActionHandle at BadPage.P.m.step→Edit.save"), errors)
 
-  test("a handle under a page case that is itself a sealed type is accepted"):
+  test("the scan does not look for handles in a page case that is itself a sealed type"):
     val errors = compileErrors(
       """
       sealed trait SectionedPage
