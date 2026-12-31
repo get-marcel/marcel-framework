@@ -2019,12 +2019,12 @@ amending an approved contract. Your own instructions may add steps to it,
 such as how to ask questions or how approval arrives; follow them. In Phase 2,
 a decision only the user can make goes in your final reply.
 
-`marcel contract validate`, `marcel app verify`, a successful compile, and green
-tests each prove only their bounded structural or test assertions; none proves
-functional completeness by itself. If Phase 2 discovers a requested behavior
-missing from AppContract, do not silently omit it, add untracked behavior, or
-claim completion — amend the contract under that skill's rule, or report the
-gap.
+While you edit, `marcel dev status` is the only check you need; `marcel build`
+is the one to finish with. Both, like `marcel contract validate`, prove only
+their bounded structural or test assertions, not functional completeness. If
+Phase 2 discovers a requested behavior missing from AppContract, do not silently
+omit it, add untracked behavior, or claim completion — amend the contract under
+that skill's rule, or report the gap.
 
 The skills below describe **what to edit in `app-contract.json`** for each
 kind of change (Phase 1 proposal) and **what code to write in Phase 2**

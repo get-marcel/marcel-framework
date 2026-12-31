@@ -28,7 +28,8 @@ say who runs one, such as how approval arrives; follow them.
    interface edits. Register handlers, queries, entities, and routes deliberately; scaffolding never
    activates them automatically.
 5. Resolve differences between code and contract in favor of the validated contract. Never edit
-   managed `marcel-contract:start/end` comments.
+   managed `marcel-contract:start/end` comments. While you edit, the only check you need is
+   `marcel dev status`.
 6. Run `marcel i18n sync` and write the translations it lists (`i18n` skill): a text without one
    fails the app's build.
 7. Run `marcel build`, once, when the code and its tests are written. It checks the app against its

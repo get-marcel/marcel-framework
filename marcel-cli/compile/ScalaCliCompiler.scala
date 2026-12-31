@@ -48,7 +48,6 @@ private[cli] object ScalaCliCompiler:
         "--destination",
         destination.toString,
         "--print-class-path",
-        "--quiet",
         "--suppress-outdated-dependency-warning",
         "--suppress-experimental-feature-warning",
         "--suppress-directives-in-multiple-files-warning"

@@ -15,8 +15,7 @@ fi
 mkdir -p "$OUT"
 OUT_ABS="$(cd "$OUT" && pwd)"
 BLOOP_OPT="--bloop-java-opt=-Xmx${MARCEL_BUILD_HEAP:-4g}"
-# With -q, scala-cli prints only what stops it.
-SCALA_CLI_OPTIONS=("$BLOOP_OPT" -q --suppress-outdated-dependency-warning --suppress-experimental-feature-warning)
+SCALA_CLI_OPTIONS=("$BLOOP_OPT" --suppress-outdated-dependency-warning --suppress-experimental-feature-warning)
 
 SCRATCH="$(mktemp -d)"
 STAGE="$(cd "$(mktemp -d)" && pwd -P)"
@@ -29,54 +28,59 @@ SHOWN_LINES=200
 
 warn() { echo "WARNING: $*" >&2; }
 
-# Runs a step and keeps its output for the log and for show_* below.
 run_step() {
-  local title="$1" status=0
+  local status=0 log_lines
+  STEP_TITLE="$1"
   shift
-  [ ! -t 2 ] || echo "$title..." >&2
-  "$@" > "$STEP_OUTPUT.raw" 2>&1 || status=$?
-  sed -e $'s/\x1b\\[[0-9;]*[A-Za-z]//g' -e "s|$STAGE/||g" "$STEP_OUTPUT.raw" > "$STEP_OUTPUT"
-  { echo "== $title (exit $status)"; cat "$STEP_OUTPUT"; } >> "$BUILD_LOG"
+  [ ! -t 2 ] || echo "$STEP_TITLE..." >&2
+  echo "== $STEP_TITLE" >> "$BUILD_LOG"
+  log_lines="$(wc -l < "$BUILD_LOG")"
+  "$@" >> "$BUILD_LOG" 2>&1 || status=$?
+  sed -e $'s/\x1b\\[[0-9;]*[A-Za-z]//g' -e "s|$STAGE/||g" "$BUILD_LOG" > "$SCRATCH/clean-log"
+  cat "$SCRATCH/clean-log" > "$BUILD_LOG"
+  tail -n "+$((log_lines + 1))" "$BUILD_LOG" > "$STEP_OUTPUT"
+  echo "== $STEP_TITLE (exit $status)" >> "$BUILD_LOG"
   return "$status"
 }
 
-show_first_lines() {
-  local lines="$1" count
-  count="$(wc -l < "$lines")"
-  head -n "$SHOWN_LINES" "$lines" >&2
+# Only exact shapes, so that no line of a failure is lost.
+cat > "$SCRATCH/noise" <<'EOF'
+^Publish gate: passed\.$
+^Translations: up to date\.$
+^  \+ .* [0-9.]+s$
+^[A-Za-z0-9_.]+Spec:$
+^\[(marcel|storage)\]
+^Picked up _?JAVA_
+^SLF4J
+^WARNING: .*(sun\.misc\.Unsafe|LazyVals|java\.lang\.System|native access|native-access)
+^ *(Downloading|Downloaded|Failed to download) [a-z]+://
+^ *(Compiling|Compiled|Error compiling) project \(
+^ *Warning: more than one project\.scala file
+^ *(Cross-building is disabled|Cross builds are only|Defaulting to Scala|Scala [0-9.]+, (JS|JVM)$)
+^\[(info|success)\]
+EOF
+
+show_output() {
+  local shown="$SCRATCH/shown" count
+  grep -vE -f "$SCRATCH/noise" "$STEP_OUTPUT" > "$shown" || true
+  count="$(wc -l < "$shown")"
+  head -n "$SHOWN_LINES" "$shown" >&2
   [ "$count" -le "$SHOWN_LINES" ] || echo "($((count - SHOWN_LINES)) more lines in $BUILD_LOG)" >&2
 }
-
-show_failure() {
-  local title="$1" shown="$SCRATCH/shown"
-  # A failed test starts with "==> X" and ends where the next output starts.
-  awk '/^  \+ |^==> |^\[(marcel|storage)\]|^[a-z][A-Za-z0-9_.]*\.[A-Z][A-Za-z0-9_]*:$|^Error: / { shows = 0 }
-    /^==> X / { shows = 1 }
-    shows' "$STEP_OUTPUT" > "$shown"
-  [ -s "$shown" ] \
-    || grep -vE '^(WARNING: .*(sun\.misc\.Unsafe|LazyVals)|SLF4J|Picked up )' "$STEP_OUTPUT" \
-    | tail -n "$SHOWN_LINES" > "$shown" || true
-  echo "FAILED: $title" >&2
-  show_first_lines "$shown"
-}
+show_failure() { echo "FAILED: $STEP_TITLE" >&2; show_output; }
 
 stop_build() {
+  cat "$STAGE"/.scala-build/stacktraces/* >> "$BUILD_LOG" 2>/dev/null || true
   echo "The build failed. The full output is in $BUILD_LOG" >&2
   exit 1
 }
-stop_at() { show_failure "$1"; stop_build; }
-
-# The build cannot go on without this step.
-require_step() { run_step "$@" || stop_at "$1"; }
+stop_at_step() { show_failure; stop_build; }
+require_step() { run_step "$@" || stop_at_step; }
 
 # A failed check lets the others run, so that one build reports them all.
 FAILED_CHECKS=0
-report_failed_check() { show_failure "$1"; FAILED_CHECKS=$((FAILED_CHECKS + 1)); }
-check_step() { run_step "$@" || { report_failed_check "$1"; return 1; }; }
-
-show_report_warnings() {
-  awk '/^[^ ]|^  \[/ { shows = 0 } /^  \[warning\]/ { shows = 1 } shows' "$STEP_OUTPUT" >&2
-}
+report_failed_check() { show_failure; FAILED_CHECKS=$((FAILED_CHECKS + 1)); }
+check_step() { run_step "$@" || { report_failed_check; return 1; }; }
 
 count_passed_tests() { grep -c '^  + ' "$STEP_OUTPUT" || true; }
 
@@ -96,6 +100,7 @@ SKEL="framework/.skeleton"
 rm -f "$STAGE/tailwind.config.js"
 cp "$SKEL/tailwind.config.js" "$STAGE/tailwind.config.js"
 
+rm -rf "$STAGE/.scala-build/stacktraces"
 # Remove a copied link; otherwise ln -s follows its stale target.
 rm -rf "$STAGE/.framework-sources"
 ln -s "$REPO/framework" "$STAGE/.framework-sources"
@@ -105,13 +110,13 @@ export MARCEL_CONTRACT_SCHEMA="$REPO/framework/contract/app-contract.schema.json
 export MARCEL_BLOOP_HEAP="${MARCEL_BUILD_HEAP:-4g}"
 cd "$STAGE"
 
-# Exit code 2 is a finding about an app that compiles, so the tests still run.
+# Exit code 2 is a finding, not code that does not compile: tests still run.
 VERIFY_STATUS=0
 run_step "check the app against its contract" "$REPO/marcel" app verify || VERIFY_STATUS=$?
 case "$VERIFY_STATUS" in
-  0) show_report_warnings ;;
-  2) report_failed_check "check the app against its contract" ;;
-  *) stop_at "check the app against its contract" ;;
+  0) show_output ;;
+  2) report_failed_check ;;
+  *) stop_at_step ;;
 esac
 
 require_step "package the server" scala-cli package project.scala shared jvm "${SCALA_CLI_OPTIONS[@]}" \
@@ -125,20 +130,20 @@ if check_step "run the server tests" \
 fi
 
 if [ -z "$(find test-js -name '*.scala' ! -name project.scala 2>/dev/null)" ]; then
-  PASSED_TESTS+=" and no page tests"
+  PASSED_TESTS+=" passed; the app has no page tests"
 elif ! command -v node >/dev/null; then
-  PASSED_TESTS+=" and no page tests"
+  PASSED_TESTS+=" passed; the page tests did not run"
   warn "the page tests in test-js/ did not run, because they need Node and it is not installed"
 # Pages that draw UI components need this script in Node first.
 elif check_step "run the page tests" \
   env NODE_OPTIONS="${NODE_OPTIONS:-} --require=\"$REPO/framework/jvm/resources/marcel-ui/runtime.js\"" \
   scala-cli test . "${SCALA_CLI_OPTIONS[@]}" --platform scala-js; then
-  PASSED_TESTS+=" and $(count_passed_tests) page test(s)"
+  PASSED_TESTS+=" and $(count_passed_tests) page test(s) passed"
 fi
 
 # The copy manifest lives inside the jar.
 if check_step "check the translations" "$REPO/marcel" i18n check --jar "$JAR"; then
-  show_report_warnings
+  show_output
 fi
 
 [ "$FAILED_CHECKS" -eq 0 ] || stop_build
@@ -152,12 +157,12 @@ VIEWS_STATUS=0
 run_step "build the views for the server" bash "$REPO/infra/package-views.sh" "$STAGE" "$JAR" || VIEWS_STATUS=$?
 case "$VIEWS_STATUS" in
   0) ;;
-  3) show_failure "build the views for the server"
-     warn "the app's views do not compile for the server, so browsers draw every page" \
-       "and static pages stop the build" ;;
-  *) show_failure "build the views for the server"
-     warn "adding the views failed (exit $VIEWS_STATUS), which is not the app's fault;" \
-       "browsers draw every page and static pages stop the build" ;;
+  3) warn "the app's views do not compile for the server, so browsers draw every page" \
+       "and static pages stop the build"
+     show_output ;;
+  *) warn "adding the views failed (exit $VIEWS_STATUS), which is not the app's fault;" \
+       "browsers draw every page and static pages stop the build"
+     show_output ;;
 esac
 
 mkdir -p web/assets
@@ -175,4 +180,4 @@ rm -rf "$OUT_ABS/web"
 cp -R web "$OUT_ABS/web"
 # The image runs as another user, whatever this machine's umask is.
 chmod -R a+rX "$OUT_ABS/web" "$OUT_ABS/app.jar"
-echo "Built $OUT_ABS: the contract and the translations match, and $PASSED_TESTS passed."
+echo "Built $OUT_ABS: the contract and the translations match, and $PASSED_TESTS."

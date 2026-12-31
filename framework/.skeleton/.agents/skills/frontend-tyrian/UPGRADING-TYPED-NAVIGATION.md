@@ -8,10 +8,9 @@ their tests could match `PageEffect.Navigate(url)`. After a framework upgrade
 type a hatch file declares, and a test matching `PageEffect.Navigate(...)`
 fails to compile.
 
-Done when the app compiles, `marcel app verify` reports no
-`FRONTEND_STRING_URL`, the Scala.js tests pass, and every navigation opens the
-page, framework page, file or site it opened before. Report each page state
-you now derive from the URL or the `Db`.
+Done when `marcel build` passes and every navigation opens the page, framework
+page, file or site it opened before. Report each page state you now derive from
+the URL or the `Db`.
 
 1. Replace each `PageEffect.Run(Nav.pushUrl(...))` with
    `PageEffect.Navigate(AppRoutes.table.urlFor[Page.X](...))` of the page it

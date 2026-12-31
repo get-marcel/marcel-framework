@@ -94,7 +94,7 @@ ends with a description the user approves. A change with no
 behavior change (bug fix, refactor, layout) leaves the contract untouched and is
 implemented directly. Phase 2 runs after approval and translates the
 validated contract into code — never touching its managed comments, and amending the contract
-only as the <code>app-contract</code> skill allows — and finishes only when <code>marcel app verify</code> is clean (§11.3).
+only as the <code>app-contract</code> skill allows — and finishes only when <code>marcel build</code> passes (§11.3).
 </p>
 
 <p>
@@ -309,9 +309,9 @@ TASTy, not from annotations someone remembered to add. The run, step by step:
 <p>
 <code>marcel app verify</code> is the read-only publish gate over the same comparison: no scaffolds, no
 comment regeneration, just conformance diagnostics plus the boundary, completeness and frozen-suite
-checks. A clean scaffold does not mean it passes. The agent runs it before it finishes, and the
-app build runs it again as a hard gate — an app whose code disagrees with its contract does
-not ship.
+checks. A clean scaffold does not mean it passes. <code>marcel build</code>, which the
+agent runs before it finishes, runs it as a hard gate — an app whose code disagrees with its
+contract does not ship.
 </p>
 
 <div class="tablewrap">

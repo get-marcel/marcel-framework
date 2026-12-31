@@ -21,6 +21,14 @@ class ScalaCliCompilerWarningPolicySpec extends FunSuite:
     }
     assertEquals(result, Right(()))
 
+  test("a directive that scala-cli does not know is named"):
+    withWorkspace("//> using unknownDirective \"x\"\nobject Clean") { workspace =>
+      ScalaCliCompiler.withCompiled(workspace, Platform.Jvm)(_ => ())
+    } match
+      case Left(ScalaCliCompiler.Failure.SourcesRejected(log)) =>
+        assert(log.contains("Unrecognized directive: unknownDirective"), log)
+      case result => fail(s"expected a rejected directive, got $result")
+
   private def withWorkspace[A](source: String)(use: WorkspaceLayout => A): A =
     val root = Files.createTempDirectory("scala-cli-compiler-warning-policy-")
     try
