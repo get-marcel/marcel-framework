@@ -3138,16 +3138,15 @@ object MarcelServer:
         ) *> timedPhase(opts.name, "promotion")(Runtime.promoteOrRaise(runtime))
       })
       emberT0 <- Resource.eval(IO.monotonic)
-      server <- httpServer(host, port)
-        .withHttpWebSocketApp(ws =>
-          val logged: HttpApp[IO] => HttpApp[IO] = HttpRequestLogging(
-            HttpRequestLogging.ServerName.App,
-            message => MarcelLog.line(None, message)
-          )
-          val served = handoff.fold(logged)(handoff => handoff(_, logged))(appFor(ws))
-          onQueryThreads(served)
-        )
-        .build
+      logged = HttpRequestLogging(
+        HttpRequestLogging.ServerName.App,
+        message => MarcelLog.line(None, message)
+      )
+      serverApp = (ws: WebSocketBuilder2[IO]) =>
+        onQueryThreads(handoff.fold(logged)(handoff => handoff(_, logged))(appFor(ws)))
+      server <- ServerBackend.fromProperty.fold(
+        httpServer(host, port).withHttpWebSocketApp(serverApp).build
+      )(_.serve(host, port, serverApp))
       serverT1 <- Resource.eval(IO.monotonic)
       _ <- Resource.eval(
         MarcelLog.line(
