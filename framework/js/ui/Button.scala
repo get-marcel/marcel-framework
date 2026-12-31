@@ -118,7 +118,7 @@ object Button:
       ) ++
         nonEmptyAttr(elemId)(id := _) ++
         boolAttr(disabled && !busy, "disabled") ++
-        busyAttributes.filter(_ => busy).map(attribute(_, _)) ++
+        (if busy then busyAttributes.map(attribute(_, _)) else Nil) ++
         onClick.toList.map(m => Html.onClick(m)) ++
         attrs
     button(built*)(content*)

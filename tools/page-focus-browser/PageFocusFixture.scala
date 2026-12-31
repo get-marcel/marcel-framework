@@ -68,6 +68,7 @@ object PageFocusFixture
       menuOf: Option[String] = None,
       deleting: Option[String] = None,
       isClosed: Boolean = false,
+      isLimitSet: Boolean = false,
       undoing: String = "",
       undo: ActionHandle[Any, Unit, UndoLinkCommand] = UndoLinkCommand.action
   )
@@ -112,6 +113,8 @@ object PageFocusFixture
       Some((model.copy(links = links, deleting = None), PageEffect.None))
     case Page.Ledger(model) if confirmed.is(SaveEntryCommand) =>
       Some((model.copy(isEntryOpen = false), PageEffect.None))
+    case Page.Ledger(model) if confirmed.is(SetLimitCommand) =>
+      Some((model.copy(isLimitSet = true), PageEffect.None))
     case _ => None
 
   def viewPublic[M](
@@ -128,7 +131,7 @@ object PageFocusFixture
         output(id := "saves")(text(model.saves.toString)),
         div(id := "entry")(if model.isEntryOpen then entryForm(model) else Empty),
         tagForm(model),
-        limitForm(model),
+        div(if model.isLimitSet then p(id := "limit-set")(text("Limit set")) else limitForm(model)),
         h2(id := "links-title")(text("Links")),
         ul(model.links.map(link => linkRow(link, model))*),
         h2(text("Archive")),

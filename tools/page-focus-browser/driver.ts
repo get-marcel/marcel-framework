@@ -219,6 +219,12 @@ const run = async (): Promise<void> => {
     [null, "open"],
   );
 
+  await press("open");
+  element("search").focus();
+  input("note").focus();
+  await press("cancel");
+  check("also when another control was used before entering it", focused(), "open");
+
   type("tag", "food");
   await settled();
   await pressEnter();
@@ -243,6 +249,7 @@ const run = async (): Promise<void> => {
     ["set-limit", 0],
   );
   await answer(accepted);
+  check("a form that was always there passes it to its replacement", focused(), "limit-set");
 
   type("tag", "home");
   await settled();
@@ -326,7 +333,41 @@ const run = async (): Promise<void> => {
   list.firstElementChild!.remove();
   await settled();
   check("two rows gone in a row pass it to the third", focused(), "third");
+
+  list.innerHTML =
+    "<li id='before'></li><li><button id='gone'></button></li><li></li><li id='after'></li>";
+  element("gone").focus();
+  const [, row, neighbour] = list.children;
+  row.remove();
+  neighbour.remove();
+  await settled();
+  check("two rows gone at once pass it to the next one left", focused(), "after");
+
+  list.innerHTML = "<li id='before'></li><li></li><li><button id='gone'></button></li>";
+  element("gone").focus();
+  list.lastElementChild!.remove();
+  list.lastElementChild!.remove();
+  await settled();
+  check("or to the previous one", focused(), "before");
   list.remove();
+  await settled();
+
+  const section = document.createElement("div");
+  section.innerHTML =
+    "<h3 id='own'></h3><button id='send'></button><p id='hint'></p><h3 id='below'></h3>";
+  document.body.append(section);
+  element("send").focus();
+  element("send").remove();
+  element("hint").remove();
+  await settled();
+  check("a button gone with its hint passes it to its own title", focused(), "own");
+
+  section.innerHTML = "<button id='send'></button><button id='beside'></button>";
+  element("send").focus();
+  element("send").outerHTML = "<button id='send' hidden></button>";
+  await settled();
+  check("a redrawn button that cannot take it passes it on", focused(), "beside");
+  section.remove();
   await settled();
 
   await press("undo-power");

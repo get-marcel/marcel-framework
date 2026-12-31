@@ -42,7 +42,8 @@ segments, cached initial state is reused as a reset, or styling expects a direct
 follow `UPGRADING-MONTH-RESETS.md` beside this skill.
 
 After a framework upgrade, if a button with `busy` still compiles but no longer reacts to
-clicks, follow `UPGRADING-BUSY-BUTTONS.md` beside this skill.
+clicks, or a `disabled:` style no longer applies while a form submits, follow
+`UPGRADING-BUSY-BUTTONS.md` beside this skill.
 
 ## Auth tiers and the loading gate (framework-owned)
 
@@ -1402,8 +1403,9 @@ components would have given you:
    remove the focus ring without replacing it (see the `ui-design`
    skill). When the focused button leaves the page, alone or with its row,
    form, dialog or popover, the framework moves the focus to a near place:
-   the next row, what replaced the button, what opened the form, dialog or
-   popover, the row it was in, a control beside it, or the heading above, so
+   the next or previous row, a heading in what replaced the button, what had
+   the focus when the form, dialog or popover appeared, what replaced the
+   button, the row it was in, a control beside it, or the heading above, so
    give each section a heading. Opening another page is the exception: it
    starts with no focus.
 

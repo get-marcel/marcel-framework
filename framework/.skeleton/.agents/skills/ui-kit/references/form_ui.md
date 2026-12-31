@@ -19,7 +19,9 @@ Money observations also use `setInput`; typed money initialization uses `setValu
 `submitButton` ignores clicks and sets `aria-busy` while submitting, with a spinner and the
 supplied busy label. Submitting keeps the keyboard focus, and a refusal moves it to the first
 field with an error. Color, file, slider and select controls are disabled while submitting, so
-they lose the focus and get it back afterwards.
+they lose the focus and get it back afterwards. On the other controls,
+`shouldDisableWhenSubmitting = true` means read-only, not disabled; `false` keeps the control
+editable while the form submits.
 
 ```scala
 Html.form(onSubmit(Msg.SubmitNewItem))(
