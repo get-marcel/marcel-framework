@@ -1,3 +1,6 @@
 //> using target.platform jvm
 
+// `marcel build` writes this file again. Your own dependencies and options go in
+// jvm/app-deps.scala.
+
 //> using dep "dev.marcel::marcel-framework::@FRAMEWORK_VERSION@"

@@ -1,5 +1,8 @@
 //> using target.platform scala-js
 
+// `marcel build` writes this file again. Your own dependencies and options go in
+// js/app-deps.scala.
+
 // The JVM Scala.js CLI exists only as 1.22.0.1, so keep jsVersion >= 1.22.
 //> using jsVersion 1.22.0
 //> using jsEsVersionStr es2018
