@@ -3,22 +3,25 @@ package marcel.runtime
 import marcel.core.*
 import marcel.read.*
 
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
+import scala.jdk.CollectionConverters.*
 
 /** Read-set tracker for the optimistic command path (see `Runtime.invokeInternal`).
   *
   * Wraps a `RawDb` snapshot in a delegating `Map` that records every `EntityName` looked up while
-  * the handler runs. The commit-time conflict check proves the snapshot is still authoritative by
-  * comparing each read entity's inner map BY REFERENCE against current state — projection replaces
-  * an entity's inner map on every write, so `before(e) eq current(e)` is an exact O(1) "no commit
-  * touched e".
+  * the handler runs, and hands out each entity as [[TrackedRows]], which records the refs looked up
+  * in it. The commit-time conflict check proves the snapshot is still authoritative: an entity read
+  * only by ref must have the same rows at those refs, and any other read entity must have the same
+  * inner map BY REFERENCE. Projection replaces an entity's inner map on every write, so
+  * `before(e) eq current(e)` is an exact O(1) "no commit touched e".
   *
   * Tracking is sound because every row read path — `TypedDb.selectDynamic`, `db.view[A]`,
   * `Users.find`, spec `validate`, `commandAuthContext`, `hydrateActor` — bottoms out in lookups on
   * the OUTER map (`get` / `getOrElse` on the entity name), and all of those run inside the handler
-  * invocation that receives [[rawDb]]. Misses are recorded too: reading an absent entity is a read
-  * (a miss that now exists is a conflict). Whole-db accessors conservatively mark ALL entities read
-  * via [[sawWholeDb]].
+  * invocation that receives [[rawDb]]. Misses are recorded too: reading an absent entity or row is
+  * a read (a miss that now exists is a conflict). Whatever is not a lookup by ref conservatively
+  * counts as reading every row, and whole-db accessors mark ALL entities read via [[sawWholeDb]].
   *
   * A handler that read history is stale when the log cursor moved; row-only checks do not fence
   * history.
@@ -30,23 +33,24 @@ import java.util.concurrent.atomic.AtomicBoolean
 final class TrackingDb(snapshot: TypedDb[Any]):
   private val underlying = snapshot.rawDb
   private val snapshotBasis = snapshot.basis
-  private val touched = java.util.concurrent.ConcurrentHashMap.newKeySet[EntityName]()
+  private val touched = ConcurrentHashMap[EntityName, TrackingDb.EntityReads]()
   private val wholeDb = new AtomicBoolean(false)
   private val didReadHistory = new AtomicBoolean(false)
+
+  private def readsOf(entity: EntityName): TrackingDb.EntityReads =
+    touched.computeIfAbsent(entity, _ => TrackingDb.EntityReads())
 
   /** The snapshot's rows. Every lookup on them lands in the read set. */
   val rawDb: RawDb =
     new TrackingDb.TrackingMap(
       underlying,
-      e =>
-        val _ = touched.add(e)
-      ,
+      readsOf,
       () => wholeDb.set(true)
     )
 
   /** What the handler receives: [[rawDb]] at the snapshot's basis. */
   val db: TypedDb[Any] = snapshot.withRows(rawDb).observingHistory { entity =>
-    val _ = touched.add(entity)
+    val _ = readsOf(entity)
     didReadHistory.set(true)
   }
 
@@ -60,23 +64,30 @@ final class TrackingDb(snapshot: TypedDb[Any]):
     * includes every entity present in the snapshot.
     */
   def readSet: Set[EntityName] =
-    val explicit = scala.jdk.CollectionConverters.SetHasAsScala(touched).asScala.toSet
+    val explicit = touched.keySet.asScala.toSet
     if sawWholeDb then explicit ++ underlying.keySet else explicit
 
   /** True only when the handler explicitly looked up this entity. Whole-db iteration does not
     * count: framework workers may exempt their own operational bookkeeping from a whole-db fence,
     * but an explicit lookup must retain normal optimistic-read semantics.
     */
-  private[marcel] def explicitlyRead(entity: EntityName): Boolean = touched.contains(entity)
+  private[marcel] def explicitlyRead(entity: EntityName): Boolean = touched.containsKey(entity)
 
-  /** Exact read-set conflict check against a later immutable projection. Projection replaces an
-    * entity's inner map on every write, so reference identity is an O(1) version check. Missing
-    * entity reads and whole-database reads are fenced too.
+  /** True when `current` is not the snapshot and may differ from it in something the run read: a
+    * row it looked up, any row of an entity it read otherwise, whether an entity exists, or
+    * anything after a whole-db or history read.
     */
   def isStaleAgainst(current: RawDb): Boolean =
-    !(underlying eq current) && observed.isStaleAgainst(current)
+    !(underlying eq current) &&
+      (sawWholeDb || didReadHistory.get || touched.asScala.exists { (entity, reads) =>
+        (underlying.get(entity), current.get(entity)) match
+          case (Some(before), Some(now)) => reads.areStaleAgainst(before, now)
+          case (before, now) => before.isDefined != now.isDefined
+      })
 
-  /** What this run read, without the state it ran on. A history read counts as a whole-db read. */
+  /** What this run read, without the state it ran on, by whole entity. A history read counts as a
+    * whole-db read.
+    */
   private[marcel] def observed: ObservedEntities =
     if sawWholeDb || didReadHistory.get then ObservedEntities.WholeDb
     else
@@ -129,6 +140,27 @@ private[marcel] enum ObservedEntities:
 
 object TrackingDb:
 
+  /** What a run read of one entity. */
+  private final class EntityReads:
+    private val refs = ConcurrentHashMap.newKeySet[Ref]()
+    private val didReadEveryRow = new AtomicBoolean(false)
+
+    def tracking(rows: Map[Ref, EntityInstance]): Map[Ref, EntityInstance] =
+      TrackedRows(
+        rows,
+        ref =>
+          val _ = refs.add(ref)
+        ,
+        () => didReadEveryRow.set(true)
+      )
+
+    def areStaleAgainst(
+        before: Map[Ref, EntityInstance],
+        current: Map[Ref, EntityInstance]
+    ): Boolean =
+      if didReadEveryRow.get then !(before eq current)
+      else EntityRows.mayDifferAt(refs.asScala.toSet, before, current)
+
   /** Framework-owned workers may need to inspect their own operational carrier row without turning
     * lease heartbeats into app-state read conflicts. This is deliberately package-private: app
     * handlers must keep using the tracked view they receive.
@@ -148,32 +180,31 @@ object TrackingDb:
         case (None, None) => true
         case _ => false
 
-  /** Delegating immutable `Map` that records lookups. Only the read paths are instrumented per-key;
-    * `removed` / `updated` produce DERIVED maps whose subsequent reads would escape tracking, so
-    * they conservatively mark the whole db read before delegating (no framework read path uses them
-    * — this is belt-and-braces for handler code holding the raw map).
+  /** Delegating immutable `Map` that records lookups, and hands out rows that record theirs. Only
+    * the read paths are instrumented per-key; `removed` / `updated` produce DERIVED maps whose
+    * subsequent reads would escape tracking, so they conservatively mark the whole db read before
+    * delegating (no framework read path uses them — this is belt-and-braces for handler code
+    * holding the raw map).
     */
   private final class TrackingMap(
       private[TrackingDb] val underlying: RawDb,
-      recordKey: EntityName => Unit,
+      readsOf: EntityName => EntityReads,
       recordAll: () => Unit
   ) extends scala.collection.immutable.Map[EntityName, Map[Ref, EntityInstance]]:
 
     def get(key: EntityName): Option[Map[Ref, EntityInstance]] =
-      recordKey(key)
-      underlying.get(key)
+      val reads = readsOf(key)
+      underlying.get(key).map(reads.tracking)
 
     override def contains(key: EntityName): Boolean =
-      recordKey(key)
+      val _ = readsOf(key)
       underlying.contains(key)
 
     override def getOrElse[V1 >: Map[Ref, EntityInstance]](key: EntityName, default: => V1): V1 =
-      recordKey(key)
-      underlying.getOrElse(key, default)
+      get(key).getOrElse(default)
 
     override def apply(key: EntityName): Map[Ref, EntityInstance] =
-      recordKey(key)
-      underlying.apply(key)
+      get(key).getOrElse(default(key))
 
     def iterator: Iterator[(EntityName, Map[Ref, EntityInstance])] =
       recordAll()

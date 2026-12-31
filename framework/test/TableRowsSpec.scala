@@ -233,6 +233,8 @@ class TableRowsSpec extends CatsEffectSuite:
     val differing = (expected.keySet ++ otherExpected.keySet)
       .filter(ref => expected.get(ref) != otherExpected.get(ref))
     assertEquals(EntityRows.differing(rows, otherRows).toSet, differing)
+    differing.foreach(ref => assert(EntityRows.mayDifferAt(Set(ref), rows, otherRows), ref))
+    assert(!EntityRows.mayDifferAt(Set(Ref("no such note")), rows, otherRows))
 
   (1 to 6).foreach { seed =>
     test(s"every version reads as it did when it was made, whatever the table holds: $seed"):
@@ -352,6 +354,8 @@ class TableRowsSpec extends CatsEffectSuite:
           val refs = numbers.map(refOf)
           assertEquals(EntityRows.differing(version, versions.last).toSet, refs)
           assertEquals(EntityRows.differing(versions.last, version).toSet, refs)
+          assert(refs.forall(ref => EntityRows.mayDifferAt(Set(ref), version, versions.last)))
+          assert(!EntityRows.mayDifferAt(Set(refOf(500), refOf(9_999)), version, versions.last))
         }
         assert(readCount.get < 100, readCount.get)
       for
@@ -372,6 +376,18 @@ class TableRowsSpec extends CatsEffectSuite:
         assertEquals(EntityRows.differing(rows, versions(1)).toSet, Set(refOf(1)))
         assertEquals(EntityRows.differing(rows, rows + noteOf(3, "first")).toSet, Set.empty[Ref])
     }
+
+  test("rows in memory may differ only at the refs whose row differs"):
+    val (changed, first) = rowOf(Ref("changed"), "first", None, None)
+    val (same, unchanged) = rowOf(Ref("same"), "first", None, None)
+    val (_, second) = rowOf(changed, "second", None, None)
+    val before = Map(changed -> first, same -> unchanged)
+    val after = Map(changed -> second, same -> unchanged, Ref("added") -> first)
+    assert(EntityRows.mayDifferAt(Set(changed, same), before, after))
+    assert(EntityRows.mayDifferAt(Set(Ref("added")), before, after))
+    assert(!EntityRows.mayDifferAt(Set(same, Ref("missing")), before, after))
+    assert(!EntityRows.mayDifferAt(Set.empty, before, after))
+    assert(!EntityRows.mayDifferAt(Set(changed), before, before))
 
   private val counted = Ref("note-1é")
 
