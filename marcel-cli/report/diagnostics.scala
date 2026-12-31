@@ -140,15 +140,7 @@ final case class ContractReport(
       case ReportStatus.Changed => s"$noun: changed files.$alsoWarned"
       case ReportStatus.Conflict => s"$noun: ${subject.conflictVerdict}."
     val changeLines = changes.map(c => s"  ${c.kind.wireName}: ${c.path}")
-    val issueLines = issues.flatMap { issue =>
-      val where = if issue.path.isEmpty then "" else s" ${issue.path}:"
-      val at = issue.source.map(s => s" (${s.file}:${s.line})").getOrElse("")
-      val headline =
-        s"  [${issue.severity.wireName}] ${issue.code.wireName}$where ${issue.message}$at"
-      headline :: (ContractReport.comparisonLine(issue).toList ++ issue.hint.map(hint =>
-        s"      hint: $hint"
-      ))
-    }
+    val issueLines = issues.flatMap(ContractReport.issueLines)
     val pendingLines = pending.map(p => s"  pending: $p")
     val compilerLines = compilerOutput.toList.flatMap(ContractReport.compilerOutputLines)
     (head :: (changeLines ++ issueLines ++ pendingLines ++ compilerLines ++ footerLines(subject)))
@@ -163,6 +155,13 @@ final case class ContractReport(
 object ContractReport:
   private val ComparisonValueLimit = 300
   private val CompilerOutputTailLines = 60
+
+  private[cli] def issueLines(issue: Diagnostic): List[String] =
+    val where = if issue.path.isEmpty then "" else s" ${issue.path}:"
+    val at = issue.source.map(s => s" (${s.file}:${s.line})").getOrElse("")
+    val headline =
+      s"  [${issue.severity.wireName}] ${issue.code.wireName}$where ${issue.message}$at"
+    headline :: (comparisonLine(issue).toList ++ issue.hint.map(hint => s"      hint: $hint"))
 
   private def comparisonLine(diagnostic: Diagnostic): Option[String] =
     val comparisons =

@@ -293,19 +293,6 @@ class ContractTranslationAnalysisSpec extends FunSuite:
       case other => fail(s"expected Invalid, got $other")
   }
 
-  test("an unreadable catalog is invalid instead of terminating the check") {
-    val workspace = freshWorkspace()
-    val catalogPath = workspace.resolve(WorkspaceLayout.appCatalogFile(locale))
-    Files.createDirectories(catalogPath.getParent)
-    Files.write(catalogPath, Array[Byte](0x7b, 0xc3.toByte)): Unit
-
-    I18nCheck.loadCatalog(workspace, locale) match
-      case FileStatus.Invalid(issue) =>
-        assertEquals(issue.code, I18nCode.I18nFileInvalid)
-        assert(issue.message.contains("could not be read"), clues(issue.message))
-      case other => fail(s"expected Invalid, got $other")
-  }
-
   test("validate and i18n apply different policies to the same coverage") {
     val workspace = freshWorkspace()
     val contract = contractOf(workspace)
@@ -328,11 +315,8 @@ class ContractTranslationAnalysisSpec extends FunSuite:
       )
     )
 
-    val checkIssues = I18nCheck.compare(
-      contractEntries,
-      I18nCheck.load(workspace, locale, contractEntries),
-      CopySource.ContractOnly
-    )
+    val checkIssues =
+      ContractTranslationCheck.coverageIssues(workspace, contractEntries, locale)
     assertEquals(
       checkIssues.map(value => value.code -> value.severity),
       List(I18nCode.TranslationMissing -> Severity.Error)
@@ -350,11 +334,8 @@ class ContractTranslationAnalysisSpec extends FunSuite:
     )
 
     assertEquals(ContractTranslationCheck.diagnostics(workspace, contract), Nil)
-    val issues = I18nCheck.compare(
-      contractEntries,
-      I18nCheck.load(workspace, locale, contractEntries),
-      CopySource.ContractOnly
-    )
+    val issues =
+      ContractTranslationCheck.coverageIssues(workspace, contractEntries, locale)
     assertEquals(issues.map(_.code).distinct, List(I18nCode.TranslationPending))
   }
 
@@ -365,16 +346,7 @@ class ContractTranslationAnalysisSpec extends FunSuite:
       "{ not a schema",
       StandardCharsets.UTF_8
     ): Unit
-    val noProvider: () => Either[
-      TranslationFailure,
-      TranslationProvider[TranslationFile, I18nTranslationIdentity]
-    ] = () => Left(TranslationFailure.NotConfigured("ANTHROPIC_API_KEY is not set"))
-
-    val report = I18nEngine.run(
-      workspace,
-      I18nOptions(I18nMode.Translate, I18nScope.ContractOnly),
-      noProvider
-    )
+    val report = I18nEngine.runContract(workspace, I18nMode.Sync)
 
     assert(report.changes.exists(_.path == WorkspaceLayout.appContractTranslationFile(locale)))
     assert(
@@ -398,16 +370,7 @@ class ContractTranslationAnalysisSpec extends FunSuite:
           (ContractKey.of("roles", "ghost", "title") -> Some("Fantasma"))
       )
     )
-    val noProvider: () => Either[
-      TranslationFailure,
-      TranslationProvider[TranslationFile, I18nTranslationIdentity]
-    ] = () => Left(TranslationFailure.NotConfigured("ANTHROPIC_API_KEY is not set"))
-
-    val report = I18nEngine.run(
-      workspace,
-      I18nOptions(I18nMode.Translate, I18nScope.ContractOnly),
-      noProvider
-    )
+    val report = I18nEngine.runContract(workspace, I18nMode.Sync)
 
     assert(!report.issues.exists(_.code == I18nCode.I18nFileInvalid), clues(report.issues))
     assert(!report.issues.exists(_.code == I18nCode.TranslationOrphan), clues(report.issues))

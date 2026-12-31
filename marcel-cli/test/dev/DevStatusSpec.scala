@@ -1,7 +1,7 @@
 package marcel.cli.dev
 
 import cats.data.NonEmptyList
-import marcel.cli.report.ContractReport
+import marcel.cli.report.{ContractReport, Diagnostic, I18nCode}
 import marcel.cli.workspace.WorkspaceLayout
 import munit.FunSuite
 
@@ -18,11 +18,19 @@ class DevStatusSpec extends FunSuite:
     NonEmptyList.one(DevProblem(DevStep.CompileServer, "[error] jvm/A.scala:1:1"))
   private val failed = DevOutcome.Failed(problems)
 
-  private val ready = DevStatus.Ready("http://localhost:8080/", true, "/app/data/dev/app.log")
+  private def readyWith(translations: TranslationProblems) =
+    DevStatus.Ready(
+      "http://localhost:8080/",
+      true,
+      "/app/data/dev/app.log",
+      translations
+    )
+  private val complete = TranslationProblems.Findings(Nil)
+  private val ready = readyWith(complete)
   private val notReady = DevStatus.Failed(problems, "/app/data/dev/app.log")
 
   test("a state answers once the build has ended") {
-    assertEquals(DevStatus.of(state(DevOutcome.Ready), hasDevAccount = true), Some(ready))
+    assertEquals(DevStatus.of(state(DevOutcome.Ready(complete)), hasDevAccount = true), Some(ready))
     assertEquals(DevStatus.of(state(failed), hasDevAccount = true), Some(notReady))
     assertEquals(DevStatus.of(state(DevOutcome.Building), hasDevAccount = true), None)
   }
@@ -63,6 +71,49 @@ class DevStatusSpec extends FunSuite:
     )
   }
 
+  test("a ready app lists each translation finding with its own fix, and is still ready") {
+    val path = "web/i18n/pt-BR.json"
+    val findings = List(
+      Diagnostic(I18nCode.I18nPending, path, "'Book'", hint = Some("Write it.")),
+      Diagnostic(I18nCode.I18nPlaceholderMismatch, path, "'Hello'")
+    )
+    val untranslated = readyWith(TranslationProblems.Findings(findings))
+    assertEquals(untranslated.exitCode, 0)
+    assertEquals(
+      untranslated.toString.linesIterator.drop(3).toList,
+      List(
+        "marcel build will refuse this app until these are fixed (2):",
+        "  [error] I18N_PENDING web/i18n/pt-BR.json: 'Book'",
+        "      hint: Write it.",
+        "  [error] I18N_PLACEHOLDER_MISMATCH web/i18n/pt-BR.json: 'Hello'"
+      )
+    )
+    val many = readyWith(
+      TranslationProblems.Findings(
+        List.tabulate(23)(index => Diagnostic(I18nCode.I18nPending, path, s"finding $index"))
+      )
+    )
+    assertEquals(
+      many.toString.linesIterator.toList.takeRight(2),
+      List(
+        "  [error] I18N_PENDING web/i18n/pt-BR.json: finding 19",
+        "  and 3 more: marcel i18n check lists them all"
+      )
+    )
+  }
+
+  test("a ready app whose texts cannot be read says why, and names no translation command") {
+    val unreadable = readyWith(TranslationProblems.TextsUnreadable("`app.Copy` threw"))
+    assertEquals(unreadable.exitCode, 0)
+    assertEquals(
+      unreadable.toString.linesIterator.drop(3).toList,
+      List(
+        "marcel build will refuse this app, because its texts cannot be read:",
+        "  `app.Copy` threw"
+      )
+    )
+  }
+
   test("a failed build prints what failed") {
     assertEquals(
       notReady.toString,
@@ -76,7 +127,7 @@ class DevStatusSpec extends FunSuite:
     val workspace = WorkspaceLayout(Files.createTempDirectory("marcel-dev-status"))
     val dev = DevDirectory(workspace)
     val held = dev.lock().getOrElse(fail("the lock is free"))
-    dev.writeState(state(DevOutcome.Ready, SourceSnapshot.read(workspace).fingerprint))
+    dev.writeState(state(DevOutcome.Ready(complete), SourceSnapshot.read(workspace).fingerprint))
     workspace.write("jvm/AppMain.scala", "saved after the build")
     Using.resource(Executors.newVirtualThreadPerTaskExecutor()) { executor =>
       val answer = executor.submit(() => DevStatus.await(workspace))

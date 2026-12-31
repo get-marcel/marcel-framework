@@ -2,9 +2,9 @@ package marcel.cli.i18n
 
 import io.circe.parser
 import marcel.cli.env.CliEnv
-import marcel.i18n.CopyCatalog
+import marcel.i18n.AppCopy
 
-import java.io.InputStream
+import java.io.{File, InputStream}
 import java.nio.charset.StandardCharsets
 import java.nio.file.{Files, Path}
 import java.util.concurrent.{CompletableFuture, TimeUnit}
@@ -13,7 +13,7 @@ import scala.jdk.CollectionConverters.*
 import scala.util.control.NonFatal
 
 /** Isolates app initialization and classpaths in a printer subprocess. */
-object AppCopyCatalogReader:
+object AppCopyReader:
 
   /** Bounds printer startup, module initialization, and output. */
   val Timeout: Duration = 60.seconds
@@ -28,38 +28,48 @@ object AppCopyCatalogReader:
     Path.of(System.getProperty("java.home"), "bin", "java")
 
   /** Injectable command lets tests simulate printer failures. */
-  def printerCommand(appJar: Path): List[String] =
+  def printerCommand(classpath: String): List[String] =
     List(
       javaExecutable.toString,
-      // Older printers may write their manifest to stdout.
-      "-Dstdout.encoding=UTF-8",
       "-cp",
-      appJar.toString,
+      classpath,
       PrinterMainClass
     )
 
-  def read(
+  def readJar(
       appJar: Path,
       timeout: Duration = Timeout,
-      command: Path => List[String] = printerCommand,
+      command: String => List[String] = printerCommand,
       drainGrace: Duration = DrainGrace
-  ): Either[I18nFailure, CopyCatalog] =
+  ): Either[I18nFailure, AppCopy] =
     val source = appJar.toString
     if !Files.isRegularFile(appJar) then
       Left(I18nFailure.AppArtifactUnreadable(source, "is not a file"))
-    else run(appJar, timeout, command, drainGrace).flatMap(decode(source, _))
+    else
+      run(source, source, Set(CliEnv.CloudTokenVariable), timeout, command, drainGrace)
+        .flatMap(decode(source, _))
+
+  /** Reads an app compiled into `classpath`; its process does not get `removedVariables`. */
+  def readClasspath(
+      classpath: List[Path],
+      removedVariables: Set[String]
+  ): Either[I18nFailure, AppCopy] =
+    val source = "the compiled app"
+    val joined = classpath.mkString(File.pathSeparator)
+    run(source, joined, removedVariables, Timeout, printerCommand, DrainGrace)
+      .flatMap(decode(source, _))
 
   private def run(
-      appJar: Path,
+      source: String,
+      classpath: String,
+      removedVariables: Set[String],
       timeout: Duration,
-      command: Path => List[String],
+      command: String => List[String],
       drainGrace: Duration
   ): Either[I18nFailure, String] =
-    val source = appJar.toString
     try
-      val builder = ProcessBuilder(command(appJar).asJava)
-      // App code must not read the person's Marcel Cloud account.
-      builder.environment().remove(CliEnv.CloudTokenVariable): Unit
+      val builder = ProcessBuilder(command(classpath).asJava)
+      removedVariables.foreach(builder.environment().remove(_))
       val process = builder.start()
       process.getOutputStream.close()
       // Drain both pipes concurrently so neither can block the child.
@@ -100,12 +110,12 @@ object AppCopyCatalogReader:
     try drained.get(drainGrace.toMillis, TimeUnit.MILLISECONDS)
     catch case NonFatal(_) => ""
 
-  private def decode(source: String, stdout: String): Either[I18nFailure, CopyCatalog] =
-    parser.parse(stdout) match
+  private[cli] def decode(source: String, printed: String): Either[I18nFailure, AppCopy] =
+    parser.parse(printed) match
       case Left(failure) =>
         Left(I18nFailure.UnexpectedShape(source, s"printed output is not JSON: ${failure.message}"))
       case Right(json) =>
-        CopyCatalog
+        AppCopy
           .decode(json)
           .left
           .map(failure => I18nFailure.UnexpectedShape(source, failure.render))

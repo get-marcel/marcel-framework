@@ -83,9 +83,7 @@ esac
 
 # Validate after assembly; the copy manifest lives inside the jar.
 log "i18n check (against the packaged jar)"
-MARCEL_CONTRACT_SCHEMA="$REPO/framework/contract/app-contract.schema.json" \
-  MARCEL_CONTRACT_TRANSLATION_SCHEMA="$REPO/framework/contract/app-contract-translation.schema.json" \
-  "$REPO/marcel" i18n check --jar "$STAGE/data/app.jar" --workspace "$STAGE"
+"$REPO/marcel" i18n check --jar "$STAGE/data/app.jar" --workspace "$STAGE"
 
 log "library notices"
 mkdir -p "$STAGE/web/assets"

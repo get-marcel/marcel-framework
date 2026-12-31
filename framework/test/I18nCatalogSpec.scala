@@ -14,26 +14,6 @@ class I18nCatalogSpec extends FunSuite:
   private def decode(json: String): Either[String, Catalog] =
     parse(json).left.map(_.getMessage).flatMap(_.as[Catalog].left.map(_.getMessage()))
 
-  test("parse names WHICH way a file is unreadable"):
-    assertEquals(
-      Catalog.parse("not json at all").swap.toOption.map {
-        case CatalogUnreadable.NotJson(_) => "not json"
-        case CatalogUnreadable.NotACatalog(_) => "not a catalog"
-      },
-      Some("not json")
-    )
-    assertEquals(
-      Catalog.parse("""{"locale":"pt-BR","surprise":{}}""").swap.toOption.map {
-        case CatalogUnreadable.NotJson(_) => "not json"
-        case CatalogUnreadable.NotACatalog(_) => "not a catalog"
-      },
-      Some("not a catalog")
-    )
-    assertEquals(
-      Catalog.parse(Catalog.render(Catalog.empty(Locale.PtBr))),
-      Right(Catalog.empty(Locale.PtBr))
-    )
-
   test("a minimal catalog decodes with empty sections"):
     assertEquals(decode("""{"locale":"pt-BR"}"""), Right(Catalog.empty(Locale.PtBr)))
 
@@ -170,7 +150,7 @@ class I18nCatalogSpec extends FunSuite:
     assert(decode("""{"locale":"pt-BR","messages":{"{n} guest":{"one":"{n} convidado"}}}""").isLeft)
 
   test("Pending encodes as null and a zero-less plural omits the zero key"):
-    // `marcel i18n translate` writes these files back, so the shape it emits is the format.
+    // `marcel i18n sync` writes this shape, so it is the file format.
     assertEquals((CatalogEntry.Pending: CatalogEntry).asJson, io.circe.Json.Null)
     assertEquals(
       (CatalogEntry.Plural("um", "muitos", None): CatalogEntry).asJson.hcursor.keys.map(_.toSet),
@@ -242,11 +222,6 @@ class I18nCatalogSpec extends FunSuite:
       )
     )
 
-  /** "Pending" is the state a half-translated app legitimately sits in, and three different shapes
-    * mean it: the two `translate` scaffolds, and the blank a rejected translation leaves behind.
-    * The merge rule and every "still to translate" report read this one function, so each shape has
-    * a case here.
-    */
   test("the two scaffolded shapes are pending"):
     assert(Catalog.isPendingEntry(CatalogEntry.Pending))
     assert(Catalog.isPendingEntry(CatalogEntry.PendingPlural))

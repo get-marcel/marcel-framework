@@ -23,6 +23,25 @@ object ContractTranslationCheck:
       case ContractTranslationStatus.Loaded(_, coverage) =>
         coverageDiagnostics(workspace, locale, coverage)
 
+  /** Every untranslated entry, also when no translation exists yet. */
+  def coverageIssues(
+      workspace: WorkspaceLayout,
+      contractEntries: List[ContractEntry],
+      locale: Locale
+  ): List[Diagnostic] =
+    val path = workspace.appContractTranslationFileForRead(locale)
+    val status = ContractTranslationAnalysis.read(workspace, contractEntries, locale)
+    status.fileProblems ++ (status match
+      case ContractTranslationStatus.Absent =>
+        contractEntries
+          .filter(_.isRequired)
+          .map(entry => ContractTranslationAnalysis.translationUnstarted(path, entry.path))
+      case ContractTranslationStatus.Invalid(_) => Nil
+      case ContractTranslationStatus.Nonconforming(_, coverage, _) =>
+        ContractTranslationAnalysis.requiredKeyDiagnostics(path, coverage)
+      case ContractTranslationStatus.Loaded(_, coverage) =>
+        ContractTranslationAnalysis.requiredKeyDiagnostics(path, coverage))
+
   private def coverageDiagnostics(
       workspace: WorkspaceLayout,
       locale: Locale,

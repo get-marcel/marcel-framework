@@ -46,7 +46,8 @@ nobody mistakes it for a guarantee.
 
 **Checks** are `marcel app verify`, which inspects the compiled app, and
 `marcel i18n check`. `marcel build` and `marcel deploy` run both and stop on an
-error. `marcel dev` runs neither.
+error. `marcel dev` runs neither, but
+`marcel dev status` lists what the second would stop.
 
 ## Code
 
@@ -229,10 +230,11 @@ Time, size and rate limits apply without the app's author having to remember the
 
 - **Enforced:** translatable text is declared in the `app.Copy` catalog, and
   framework error messages do not accept loose text
-  ([source](shared/i18n/CopyMacro.scala)). The checks block a catalog that lacks a
-  key ([source](../marcel-cli/i18n/I18nCheck.scala)).
-- **Gap:** `text("Save")` written directly in a page passes. An empty translation is
-  only a warning.
+  ([source](shared/i18n/CopyMacro.scala)). The checks block an app with a text that
+  is missing, untranslated or translated from older English in a language the app
+  declares ([source](../marcel-cli/i18n/AppCatalogs.scala)).
+- **Gap:** `text("Save")` written directly in a page passes. English copied into a
+  translation passes too.
 
 ### Every error teaches the fix
 

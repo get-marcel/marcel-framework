@@ -1,13 +1,14 @@
 ---
 name: "i18n"
-description: "Use whenever you write text a PERSON reads — page copy, button labels, empty states, error messages, email subjects and bodies, enum labels, validation messages, write-constraint rejections. The app is authored entirely in ENGLISH and shown in Portuguese; this covers shared/Copy.scala (the one manifest), t/tn/fmt, Message, EnumCopy, typed copy for months and dates (param, DateFormat, YearMonth), wording that changes with a value, what the compiler refuses (a raw literal, mismatched placeholders, translated text as an argument, a definition you forgot to register, a t(...) in an object-level val), and why you never write the translations yourself."
+description: "Use whenever you write text a PERSON reads — page copy, button labels, empty states, error messages, email subjects and bodies, enum labels, validation messages, write-constraint rejections. The app is authored entirely in ENGLISH and shown in Portuguese; this covers shared/Copy.scala (the one manifest), t/tn/fmt, Message, EnumCopy, typed copy for months and dates (param, DateFormat, YearMonth), wording that changes with a value, what the compiler refuses (a raw literal, mismatched placeholders, translated text as an argument, a definition you forgot to register, a t(...) in an object-level val), and how to translate what the app says in web/i18n/."
 ---
 
 # i18n — every user-visible string declared once, in `shared/Copy.scala`
 
 The app's code is **English**. What the user sees is **Portuguese**. Nothing in
-between is written by hand: you declare the English in one place, and
-`marcel i18n translate` translates it.
+between is written in code: you declare the English in one place, and write its
+translation in one data file, `web/i18n/pt-BR.json`. `marcel build` refuses an app
+with a text left untranslated.
 
 Four rules and you are done:
 
@@ -20,9 +21,9 @@ Four rules and you are done:
    name, a number, a date, an amount. A sentence is translated whole, so
    wording that changes with a value is one `copy` per case, picked with
    `match` (see "Wording that changes with a value").
-3. You never write Portuguese copy. `marcel i18n translate` fills
-   `web/i18n/pt-BR.json`. (Data the app *stores* is not copy — see
-   "Copy, and what is not copy".)
+3. You write the Portuguese only in `web/i18n/pt-BR.json`, in the entries that
+   `marcel i18n sync` creates (see "Translate what the app says"). (Data the app
+   *stores* is not copy — see "Copy, and what is not copy".)
 4. A number the sentence's wording changes with between 1 and many is a
    **count** ("3 tickets", "3 selected"): declare it as a `plural` and render
    it with `tn` (`Message.plural` on the server). Any other number, such as a
@@ -63,15 +64,10 @@ object Copy:
 built artifact. It is ALWAYS last, and it lists every definition exactly once —
 the macro behind it says so, by name, when you forget one.
 
-Two JSON files carry the Portuguese, and neither is ever a compile input:
-
-| File | Holds | Written by |
-| --- | --- | --- |
-| `web/i18n/pt-BR.json` | runtime copy: messages + enum labels | keys from `Copy.definitions`, values by `marcel i18n translate` |
-| `.studio/app-contract.pt-BR.json` | the ContractText, by stable id | `marcel i18n translate` |
-
-Changing only their VALUES needs no compile and no tests. A running app shows
-the new catalog after its next build and restart.
+`web/i18n/pt-BR.json` carries the Portuguese: the messages and the enum labels.
+`marcel i18n sync` writes its keys from `Copy.definitions`, and you write the
+values. It is never a compile input, so changing only its values needs no compile
+and no tests. `marcel dev` shows them once saved.
 
 ## Name a definition after its sentence
 
@@ -326,7 +322,7 @@ val projectNameMissing: OperationError =
 
 Every enum whose cases reach the UI gets an `EnumCopy` in `Copy`. The English
 label is the humanised case name unless you override it — and the label you
-write is exactly what the translator is shown and what English falls back to.
+write is exactly what you translate from and what English falls back to.
 
 <!-- compile-check -->
 ```scala
@@ -348,8 +344,9 @@ error at `CopyCatalog.complete[Schema](...)`.
 
 `.studio/app-contract.json` ContractText — `title`, `description`, `precondition`,
 `postcondition`, access rationale, rule and diagram prose — is **English**. Its
-Portuguese lives in the ContractTranslation `.studio/app-contract.pt-BR.json`,
-which `marcel i18n translate` fills. Managed
+Portuguese lives in the ContractTranslation `.studio/app-contract.pt-BR.json`.
+The app never reads that file: it is for a platform that shows the contract, so
+leave it alone unless your instructions or an error of `marcel contract validate` ask for it. Managed
 `marcel-contract:start/end` comment blocks are English as well; never edit them
 by hand.
 
@@ -361,7 +358,7 @@ These are build errors, at the call site, with the reason spelled out:
   `Copy` and pass the definition.
 - **A `copy(...)` / `plural(...)` / `withLabels(...)` written anywhere but
   `app.Copy`.** `t(copy("Sign in"))` in a page would be a sentence the manifest
-  never carries, so no translator is ever asked for it and the page renders
+  never carries, so nothing asks for its translation and the page renders
   English in every locale. The declaration belongs in `shared/Copy.scala`; the
   page names it.
 - **A source that is not a literal.** `copy(status.label)` cannot become a
@@ -393,76 +390,87 @@ These are build errors, at the call site, with the reason spelled out:
   renders Portuguese. `lazy val` freezes at the first render instead. Use
   `def`. A lambda or a local `def` inside the field is fine.
 
-## The catalog, and how it gets translated
+## Translate what the app says
 
-`web/i18n/pt-BR.json` is DATA. `marcel i18n translate` reconciles it against the
-manifest: it scaffolds every new definition as `null`, prunes what no
-definition asks for any more, and fills each `null` through the translator.
-`marcel i18n check` is the build's gate.
+You translate the app, after its texts are final and before `marcel build`:
 
-```console
-# Full run — reads `app.Copy.definitions` out of a PACKAGED jar, so it only
-# runs after the app is assembled.
-marcel i18n check     --jar data/app.jar [--json]   # analysis only, never writes — the build's gate
-marcel i18n translate --jar data/app.jar [--json]   # reconcile the catalog + ContractTranslation, then translate
+1. With `marcel dev` running, run `marcel i18n sync`. It gives every definition an
+   entry in `web/i18n/pt-BR.json`, empties the entries whose English changed,
+   removes the ones nothing uses, and lists what is left to translate.
+2. Write each translation in that file. It is yours to edit.
+3. Run `marcel dev status`. It lists what `marcel build` would still refuse.
 
-# Spec phase, before any artifact exists — the ContractTranslation alone.
-marcel i18n check     --contract-only [--json]
-marcel i18n translate --contract-only [--json]
+An empty entry has the shape its translation needs:
+
+```json
+{
+  "locale": "pt-BR",
+  "messages": {
+    "Hello, {name}!": null,
+    "{n} booking": { "one": null, "other": null }
+  },
+  "enums": { "BookingStatus": { "AwaitingPayment": "" } },
+  "sourceTexts": {
+    "plurals": { "{n} booking": "{n} bookings" },
+    "enums": { "BookingStatus": { "AwaitingPayment": "Awaiting payment" } }
+  }
+}
 ```
 
-Run `translate` once the change is finished, after adding or rewording a
-definition and before building the app: a definition with no entry fails the
-build. It asks a model for the Portuguese through the Anthropic API, with the
-key in `ANTHROPIC_API_KEY`, and each such run costs a paid call. Without a key
-it still scaffolds the entries as `null` and warns, so the build passes and
-the app shows those sentences in English.
+and translated:
 
-The full run reads a packaged jar. With the Marcel SDK, package one from the
-app's folder:
-
-```bash
-mkdir -p data
-marcel scala-cli package project.scala shared jvm --platform jvm \
-  --main-class marcel.server.AppRunner --assembly --preamble=false \
-  -o data/app.jar -f
-marcel i18n translate --jar data/app.jar
+```json
+{
+  "locale": "pt-BR",
+  "messages": {
+    "Hello, {name}!": "Olá, {name}!",
+    "{n} booking": { "one": "{n} agendamento", "other": "{n} agendamentos" }
+  },
+  "enums": { "BookingStatus": { "AwaitingPayment": "Aguardando pagamento" } },
+  "sourceTexts": {
+    "plurals": { "{n} booking": "{n} bookings" },
+    "enums": { "BookingStatus": { "AwaitingPayment": "Awaiting payment" } }
+  }
+}
 ```
 
-A platform that builds the app may run `translate` for you; when your
-instructions say so, do not run it yourself. `marcel i18n check` is offline
-analysis — run it to catch the real errors below. `translate` never overwrites
-an existing value, so a wording the user dictated survives.
+- **Translate for the reader, not word by word.** Use the words a person in that
+  language expects in an app, and the same word for the same thing everywhere:
+  the entity titles come first, and the rest follows them.
+- **Keep every `{placeholder}`** as it is, wherever the sentence needs it. A plural
+  may drop `{n}`. A plural may also have a `"zero"` form.
+- **A key such as `verb|Open` has a context.** Translate `Open` as that context
+  means it, and leave the context out.
+- **Wording the user dictated goes in word for word.** `sync` keeps it while the
+  English stays the same.
+- **Do not add, rename or remove a key, and do not touch `sourceTexts`.** Declare
+  the text in `Copy` and run `sync`: the key is the English source, and
+  `sourceTexts` records the English that a key does not show.
+- **Do not copy the English into a value** to get past the build. Nothing catches
+  that. A text that is the same in both languages, such as a name, is fine.
+- **Rewording an English sentence asks for its translation again.** Changed English
+  may mean changed meaning. The same goes for an enum label and a plural: `sync`
+  empties their entry, so write the new translation after it.
 
-`check`'s errors fail the gate: `I18N_MISSING` (a definition with no entry),
-`I18N_SHAPE_MISMATCH` (a plural translated as a single value or the reverse),
-`I18N_PLACEHOLDER_MISMATCH` (a translation whose `{placeholders}` differ from
-the definition's), `I18N_FILE_INVALID` (the catalog does not decode),
-`I18N_AUTH_COPY_UNKNOWN` (an auth-page override names a copy id
-`Copy.definitions` lacks) and `TRANSLATION_MISSING` (the ContractTranslation
-lost a contract field). `translate` also fails with `I18N_DUPLICATE_KEY` when
-two entries claim one translation identity, and leaves that file unwritten.
-Untranslated is *not* an error:
-`I18N_PENDING`, `I18N_ORPHAN`, `TRANSLATION_PENDING`, `TRANSLATION_ORPHAN`,
-`I18N_TRANSLATION_REJECTED` (the translator's answer failed validation) and
-`I18N_TRANSLATOR_UNAVAILABLE` are warnings — the app builds with English
-fallbacks and the next `translate` retries or prunes.
+The languages are the ones `AppMain` declares in `locales`, and English needs no
+file. An app shown only in English has nothing to translate.
 
-So:
+`marcel i18n check` reports the same findings and writes nothing. Without
+`marcel dev`, both commands take `--jar PATH`, a packaged app. The errors, all of
+which stop `marcel build`:
 
-- **Do not invent keys.** The key IS the English source text.
-- **Do not translate by hand.** A `null` is filled by `translate`, and the app
-  renders the English source until it is. The one exception is wording the user
-  dictated word-for-word: declare it in `Copy`, run `translate` to create its
-  entry, then overwrite that entry's value with the user's exact wording.
-- **Do not hand-edit the file to add a key.** Declare it in `Copy`.
-- **Rewording an English sentence creates a new key** and orphans the old one.
-  That is deliberate: changed English may mean changed meaning, so the
-  translator is asked again.
-- **Do not write English into a `pt-BR.json` value.** Pending is `null`; an
-  English value there is a leak nobody will catch.
-- **Do not write Portuguese copy in code** or in `.studio/app-contract.json`.
-  Data the app writes is the carve-out above, and stays as it is.
+| Code | The entry |
+| --- | --- |
+| `I18N_MISSING` | is not in the file |
+| `I18N_PENDING` | has no translation yet |
+| `I18N_STALE` | was translated from an English text that changed |
+| `I18N_SHAPE_MISMATCH` | is a plural translated as one text, or the reverse |
+| `I18N_PLACEHOLDER_MISMATCH` | has other `{placeholders}` than the definition |
+
+`I18N_FILE_INVALID` is a file that does not decode: correct the JSON by hand,
+because `sync` does not replace it. `I18N_AUTH_COPY_UNKNOWN` is an auth-page
+override that names a copy id `Copy.definitions` lacks. `I18N_ORPHAN`, an entry
+nothing uses, is only a warning.
 
 ## Tests
 
