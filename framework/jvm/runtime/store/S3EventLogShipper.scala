@@ -1,11 +1,13 @@
 package marcel.runtime.store
 
-import cats.effect.{IO, Ref}
+import cats.effect.{Deferred, IO, Ref}
+import cats.syntax.all.*
 import marcel.core.Event
 
 import scala.concurrent.duration.*
 
 enum ShipStop:
+  case RecentNotFlushed(error: Throwable)
   case HeadTakenOver(ourEpoch: Long, head: Head)
 
   case HeadMissing
@@ -26,6 +28,7 @@ enum ShipStop:
   def cause: Option[Throwable] = this match
     case HeadNotLowered(_, _, failure) => failure.cause
     case HeadUnreadable(error) => Some(error)
+    case RecentNotFlushed(error) => Some(error)
     case OutOfTime(_, lastFailure) => lastFailure.cause
     case HeadTakenOver(_, _) | HeadMissing | HeadMoved(_, _) | HeadBehindChain(_, _) | Refused(_) =>
       None
@@ -42,6 +45,7 @@ enum ShipStop:
       s"HEAD covers seq ${head.lastSeq}, past seq $chainEnd, and lowering it failed: $failure"
     case HeadUnreadable(error) =>
       s"HEAD could not be read: ${Option(error.getMessage).getOrElse(error.getClass.getName)}"
+    case RecentNotFlushed(error) => s"the recent events could not be stored: $error"
     case Refused(failure) => failure.toString
     case OutOfTime(budget, lastFailure) =>
       s"S3 still failed when the $budget retry budget ran out: $lastFailure"
@@ -80,7 +84,9 @@ final class S3EventLogShipper(
     uuid: String,
     head: Ref[IO, Head],
     retryPolicy: IO[ShipRetryPolicy],
-    s3log: S3EventLog
+    s3log: S3EventLog,
+    limits: S3EventLogShipper.RecentLimits = S3EventLogShipper.RecentLimits.Default,
+    flush: Ref[IO, Option[S3EventLogShipper.Flush]] = Ref.unsafe(None)
 ) extends Shipper:
   import S3EventLogShipper.*
 
@@ -100,61 +106,145 @@ final class S3EventLogShipper(
         headAtChainEnd(firstSeq - 1).flatMap {
           case Left(stop) => IO.pure(SegmentCommit.NotCommitted(stop))
           case Right(expected) =>
-            retry
-              .retrying[Unsettled, SegmentCommit](s"[ship] $uuid seq $firstSeq..$lastSeq") {
-                (previous, deadline) =>
-                  val progress = previous.fold(Progress.Unsent)(_.progress)
-                  attempt(expected, firstSeq, lastSeq, events, progress, s3log.until(deadline))
-                    .map(_.left.map(_.after(previous)))
-              }
-              .map(
-                _.left
-                  .map { unsettled =>
-                    unsettled.progress.stopped(ShipStop.OutOfTime(retry.budget, unsettled.failure))
+            recentToKeep(expected, events).attempt.flatMap {
+              // Nothing was sent for these events, so they are certainly not committed.
+              case Left(error) =>
+                IO.pure(SegmentCommit.NotCommitted(ShipStop.RecentNotFlushed(error)))
+              case Right(kept) =>
+                val isInline = events.nonEmpty && bytesOf(events) <= limits.inlineBytes
+                val next =
+                  HeadBody(expected.epoch, lastSeq, if isInline then kept ++ events else Nil)
+                retry
+                  .retrying[Unsettled, SegmentCommit](s"[ship] $uuid seq $firstSeq..$lastSeq") {
+                    (previous, deadline) =>
+                      val progress = previous.fold(Progress.Unsent)(_.progress)
+                      attempt(
+                        expected,
+                        next,
+                        isInline,
+                        firstSeq,
+                        events,
+                        progress,
+                        s3log.until(deadline)
+                      )
+                        .map(_.left.map(_.after(previous)))
                   }
-                  .merge
-              )
+                  .map(
+                    _.left
+                      .map { unsettled =>
+                        unsettled.progress
+                          .stopped(ShipStop.OutOfTime(retry.budget, unsettled.failure))
+                      }
+                      .merge
+                  )
+            }
         }
       }
       .flatTap {
-        case SegmentCommit.Committed(advanced) => head.set(advanced)
+        case SegmentCommit.Committed(advanced) => head.set(advanced) *> flushIfLarge(advanced)
         case _ => IO.unit
       }
 
+  /** Starts to store the recent events as a segment; HEAD keeps them until that is confirmed. */
+  private def flushIfLarge(current: Head): IO[Unit] =
+    flush.get.flatMap { running =>
+      IO.whenA(running.isEmpty && isLarge(current.recent))(startFlush(current).void)
+    }
+
+  private def isLarge(recent: List[Event]): Boolean =
+    recent.sizeIs >= limits.flushEvents || bytesOf(recent) >= limits.flushBytes
+
+  private def startFlush(current: Head): IO[Flush] =
+    val first = current.segmentsEnd + 1
+    val store = retryPolicy.flatMap(
+      _.retrying[S3Failure, Unit](s"[ship] $uuid flush seq $first..${current.lastSeq}")(
+        (_, deadline) =>
+          s3log
+            .until(deadline)
+            .shipSegment(uuid, current.epoch, first, current.lastSeq, current.recent)
+            .map(_.void)
+      )
+    )
+    Deferred[IO, Boolean].flatMap { isStored =>
+      val started = Flush(current.lastSeq, isStored)
+      store.attempt
+        .map(_.exists(_.isRight))
+        .flatMap(isStored.complete)
+        .start *> flush.set(Some(started)).as(started)
+    }
+
+  /** The seq up to which segments are known to hold the log; waits for it if `mustWait`. */
+  private def flushedThrough(current: Head, mustWait: Boolean): IO[Long] =
+    flush.get.flatMap {
+      case Some(Flush(lastSeq, isStored)) =>
+        (if mustWait then isStored.get.map(Some(_)) else isStored.tryGet).flatMap {
+          case Some(true) => flush.set(None).as(math.max(lastSeq, current.segmentsEnd))
+          case Some(false) => flush.set(None).as(current.segmentsEnd)
+          case None => IO.pure(current.segmentsEnd)
+        }
+      case None => IO.pure(current.segmentsEnd)
+    }
+
+  /** The recent events that HEAD must still hold, after a complete flush if there is no room. */
+  private def recentToKeep(current: Head, events: List[Event]): IO[List[Event]] =
+    def keptAfter(seq: Long) = current.recent.drop((seq - current.segmentsEnd).toInt)
+    def hasRoom(kept: List[Event]) =
+      bytesOf(events) <= limits.inlineBytes && bytesOf(kept) + bytesOf(events) <= limits.maxBytes
+    def flushAll(from: Head): IO[List[Event]] =
+      flushedThrough(from, mustWait = true).flatMap { through =>
+        val kept = keptAfter(through)
+        if kept.isEmpty || hasRoom(kept) then IO.pure(kept)
+        else
+          startFlush(from.copy(recent = kept)) *> flushedThrough(from, mustWait = true).flatMap {
+            case done if done == from.lastSeq => IO.pure(Nil)
+            case _ => IO.raiseError(IllegalStateException(s"[ship] $uuid could not flush"))
+          }
+      }
+    if events.isEmpty then IO.pure(current.recent)
+    else
+      flushedThrough(current, mustWait = false).map(keptAfter).flatMap { kept =>
+        if hasRoom(kept) then IO.pure(kept) else flushAll(current)
+      }
+
+  private def bytesOf(events: List[Event]): Long =
+    cats.data.NonEmptyList.fromList(events).fold(0L)(S3EventLog.segmentBytes)
+
   private def attempt(
       expected: Head,
+      next: HeadBody,
+      isInline: Boolean,
       firstSeq: Long,
-      lastSeq: Long,
       events: List[Event],
       progress: Progress,
       calls: ShipCalls
   ): IO[Either[Unsettled, SegmentCommit]] =
     progress match
+      case _ if isInline => moveHead(expected, next, progress, calls)
       case Progress.Unsent =>
-        calls.shipSegment(uuid, expected.epoch, firstSeq, lastSeq, events).flatMap {
+        calls.shipSegment(uuid, expected.epoch, firstSeq, next.lastSeq, events).flatMap {
           case Right(SegmentWrite.Stored) =>
-            moveHead(expected, lastSeq, Progress.SegmentStored, calls)
+            moveHead(expected, next, Progress.SegmentStored, calls)
           case Right(SegmentWrite.AlreadyStored) =>
-            moveHead(expected, lastSeq, Progress.HeadMayCover, calls)
+            moveHead(expected, next, Progress.HeadMayCover, calls)
           case Left(failure) => IO.pure(progress.failed(failure))
         }
       case Progress.SegmentStored | Progress.HeadMayCover =>
-        moveHead(expected, lastSeq, progress, calls)
+        moveHead(expected, next, progress, calls)
 
   private def moveHead(
       expected: Head,
-      lastSeq: Long,
+      next: HeadBody,
       progress: Progress,
       calls: ShipCalls
   ): IO[Either[Unsettled, SegmentCommit]] =
-    calls.advanceHead(uuid, expected, lastSeq).flatMap {
+    calls.replaceHead(uuid, expected, next).flatMap {
       case Right(advanced) => IO.pure(Right(SegmentCommit.Committed(advanced)))
       case Left(S3Failure.DeadlinePassed) => IO.pure(progress.failed(S3Failure.DeadlinePassed))
       case Left(casFailure) =>
         // HEAD decides: an earlier write of ours may have moved it.
         calls.readHead(uuid).attempt.map {
           case Left(_) | Right(Left(_)) if casFailure.isRefusal => progress.failed(casFailure)
-          case read => progress.settle(expected, lastSeq, casFailure, read)
+          case read => progress.settle(expected, next.lastSeq, casFailure, read)
         }
     }
 
@@ -172,6 +262,24 @@ final class S3EventLogShipper(
     }
 
 object S3EventLogShipper:
+  final case class Flush(lastSeq: Long, isStored: Deferred[IO, Boolean])
+
+  /** What HEAD may hold: past `flush*`, a flush starts; past `maxBytes`, a commit waits for it. */
+  final case class RecentLimits(
+      inlineBytes: Long,
+      flushEvents: Int,
+      flushBytes: Long,
+      maxBytes: Long
+  )
+
+  object RecentLimits:
+    val Default: RecentLimits = RecentLimits(
+      java.nio.file.Files.readString(java.nio.file.Path.of("/tmp/w/inline.cfg")).trim.toLong,
+      64,
+      32L * 1024,
+      128L * 1024
+    )
+
   private final case class Unsettled(failure: S3Failure, progress: Progress):
     def after(previous: Option[Unsettled]): Unsettled = (failure, previous) match
       case (S3Failure.DeadlinePassed, Some(earlier)) => copy(failure = earlier.failure)

@@ -121,7 +121,7 @@ class PromotionSpec extends CatsEffectSuite:
   private def headLastSeq(s3: InMemoryS3Ops): IO[Long] =
     s3.stored(s"$uuid/HEAD").map { stored =>
       val (bytes, _) = stored.getOrElse(fail("HEAD is missing"))
-      parse(String(bytes, "UTF-8")).flatMap(_.hcursor.get[Long]("lastSeq")).toTry.get
+      parse(String(bytes, "UTF-8")).flatMap(_.as[HeadBody]).toTry.get.lastSeq
     }
 
   private def segmentKeys(s3: InMemoryS3Ops): IO[List[String]] =

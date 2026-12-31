@@ -153,9 +153,39 @@ final case class Lease(body: LeaseBody, etag: String):
 
   def isSameTenure(other: Lease): Boolean = holder == other.holder && epoch == other.epoch
 
-final case class HeadBody(epoch: Long, lastSeq: Long) derives Codec.AsObject
+/** The committed log: segments up to `segmentsEnd`, then `recent`. */
+final case class HeadBody(epoch: Long, lastSeq: Long, recent: List[Event] = Nil):
+  def segmentsEnd: Long = lastSeq - recent.size
 
-final case class Head(epoch: Long, lastSeq: Long, etag: String)
+object HeadBody:
+  val Format = 2
+
+  private final case class Stored(
+      format: Int,
+      epoch: Long,
+      segmentsEnd: Long,
+      recent: List[Event]
+  ) derives Codec.AsObject
+
+  private final case class BeforeFormats(epoch: Long, lastSeq: Long) derives Codec.AsObject
+
+  given Encoder[HeadBody] =
+    Encoder[Stored].contramap(b => Stored(Format, b.epoch, b.segmentsEnd, b.recent))
+
+  given Decoder[HeadBody] = Decoder.instance { cursor =>
+    cursor.get[Option[Int]]("format").flatMap {
+      case None => cursor.as[BeforeFormats].map(b => HeadBody(b.epoch, b.lastSeq))
+      case Some(Format) =>
+        cursor
+          .as[Stored]
+          .map(s => HeadBody(s.epoch, s.segmentsEnd + s.recent.size, s.recent))
+      case Some(other) =>
+        Left(io.circe.DecodingFailure(s"unknown log format $other", cursor.history))
+    }
+  }
+
+final case class Head(epoch: Long, lastSeq: Long, etag: String, recent: List[Event] = Nil):
+  def segmentsEnd: Long = lastSeq - recent.size
 
 enum SegmentWrite:
   case Stored
@@ -182,6 +212,9 @@ trait ShipCalls:
   ): IO[Either[S3Failure, SegmentWrite]]
 
   def advanceHead(uuid: String, head: Head, lastSeq: Long): IO[Either[S3Failure, Head]]
+
+  /** Replaces `head` with `next`, whose etag is ignored. */
+  def replaceHead(uuid: String, head: Head, next: HeadBody): IO[Either[S3Failure, Head]]
 
   def readHead(uuid: String): IO[Either[S3Failure, Option[Head]]]
 
@@ -225,18 +258,22 @@ object S3EventLog:
     events.foldMap(event => segmentLine(event).getBytes("UTF-8").length + 1L)
 
   /** `segment` as the chain reads it: from `readFrom` to its end. */
-  private[marcel] final case class ChainLink(segment: SegMeta, readFrom: Long):
+  private[marcel] final case class ChainLink(segment: SegMeta, readFrom: Long, readTo: Long):
     def after(seq: Long): Option[ChainLink] =
-      Option.when(segment.lastSeq > seq)(copy(readFrom = math.max(readFrom, seq + 1)))
+      Option.when(readTo > seq)(copy(readFrom = math.max(readFrom, seq + 1)))
     def skippedEvents: Long = readFrom - segment.firstSeq
-    def isReadWhole: Boolean = skippedEvents == 0
+    def readEvents: Long = readTo - readFrom + 1
+    def isReadWhole: Boolean = readFrom == segment.firstSeq && readTo == segment.lastSeq
 
   // In one epoch, a later start can be a segment its writer never committed.
   private val byAuthority: Ordering[SegMeta] =
     Ordering.by(segment => (segment.epoch, -segment.firstSeq, segment.lastSeq))
 
   // A late merge can delete the segment at a boundary, but never a seq's cover.
-  private[marcel] def chooseChain(segments: List[SegMeta]): List[ChainLink] =
+  private[marcel] def chooseChain(
+      segments: List[SegMeta],
+      upTo: Long = Long.MaxValue
+  ): List[ChainLink] =
     @tailrec
     def walk(
         expected: Long,
@@ -244,16 +281,23 @@ object S3EventLog:
         started: TreeSet[SegMeta],
         chain: List[ChainLink]
     ): List[ChainLink] =
-      upcoming match
-        case next :: rest if next.firstSeq <= expected =>
-          walk(expected, rest, started + next, chain)
-        case _ =>
-          started.lastOption match
-            case None => chain.reverse
-            case Some(newest) if newest.lastSeq < expected =>
-              walk(expected, upcoming, started - newest, chain)
-            case Some(newest) =>
-              walk(newest.lastSeq + 1, upcoming, started, ChainLink(newest, expected) :: chain)
+      if expected > upTo then chain.reverse
+      else
+        upcoming match
+          case next :: rest if next.firstSeq <= expected =>
+            walk(expected, rest, started + next, chain)
+          case _ =>
+            started.lastOption match
+              case None => chain.reverse
+              case Some(newest) if newest.lastSeq < expected =>
+                walk(expected, upcoming, started - newest, chain)
+              case Some(newest) =>
+                walk(
+                  newest.lastSeq + 1,
+                  upcoming,
+                  started,
+                  ChainLink(newest, expected, math.min(newest.lastSeq, upTo)) :: chain
+                )
     val ordered = segments.sortBy(_.firstSeq)
     ordered.headOption.fold(Nil)(first =>
       walk(first.firstSeq, ordered, TreeSet.empty(using byAuthority), Nil)
@@ -423,7 +467,9 @@ final class S3EventLog private (
       ): IO[Either[S3Failure, SegmentWrite]] =
         putSegment(ops, uuid, epoch, firstSeq, lastSeq, events)
       def advanceHead(uuid: String, head: Head, lastSeq: Long): IO[Either[S3Failure, Head]] =
-        putHead(ops, uuid, head, lastSeq)
+        putHead(ops, uuid, head, HeadBody(head.epoch, lastSeq))
+      def replaceHead(uuid: String, head: Head, next: HeadBody): IO[Either[S3Failure, Head]] =
+        putHead(ops, uuid, head, next)
       def readHead(uuid: String): IO[Either[S3Failure, Option[Head]]] = getHead(ops, uuid)
 
   private def k(parts: String*): String =
@@ -530,7 +576,7 @@ final class S3EventLog private (
     ops
       .get(headKey(uuid))
       .flatMap(_.traverse(_.traverse { (bytes, etag) =>
-        decodeJson[HeadBody](bytes).map(body => Head(body.epoch, body.lastSeq, etag))
+        decodeJson[HeadBody](bytes).map(body => Head(body.epoch, body.lastSeq, etag, body.recent))
       }))
 
   /** Moves HEAD to `epoch`, never lowering its seq below what it already covers. A HEAD of a later
@@ -547,15 +593,15 @@ final class S3EventLog private (
       case Right(Some(prev)) if prev.epoch > epoch =>
         IO.pure(Left(S3Failure.HeadOwnedByLaterEpoch(epoch, prev)))
       case Right(Some(prev)) =>
-        val body = HeadBody(epoch, math.max(prev.lastSeq, durableTailSeq))
+        val body = HeadBody(epoch, math.max(prev.lastSeq, durableTailSeq), prev.recent)
         calls.control
           .put(headKey(uuid), jsonBytes(body), Precondition.IfMatch(prev.etag))
-          .map(_.map(newEtag => Head(epoch, body.lastSeq, newEtag)))
+          .map(_.map(newEtag => Head(epoch, body.lastSeq, newEtag, body.recent)))
     }
 
   /** Moves a HEAD a pre-104.0.0 shipper left past `chainEnd` back to it, or finds it there. */
   def lowerHead(uuid: String, head: Head, chainEnd: Long): IO[Either[S3Failure, Head]] =
-    putHead(calls.control, uuid, head, chainEnd).flatMap {
+    putHead(calls.control, uuid, head, HeadBody(head.epoch, chainEnd)).flatMap {
       case Right(lowered) => IO.pure(Right(lowered))
       case Left(failure) =>
         readHead(uuid).attempt.map {
@@ -570,12 +616,11 @@ final class S3EventLog private (
       ops: S3Ops,
       uuid: String,
       head: Head,
-      lastSeq: Long
+      body: HeadBody
   ): IO[Either[S3Failure, Head]] =
-    val body = HeadBody(head.epoch, lastSeq)
     ops
       .put(headKey(uuid), jsonBytes(body), Precondition.IfMatch(head.etag))
-      .map(_.map(newEtag => Head(head.epoch, lastSeq, newEtag)))
+      .map(_.map(newEtag => Head(body.epoch, body.lastSeq, newEtag, body.recent)))
 
   // A 409 gives no evidence the segment was stored.
   private def putSegment(
@@ -597,19 +642,20 @@ final class S3EventLog private (
     * holds at most `segmentReadConcurrency` undecoded segments ahead of the consumer.
     */
   def canonicalEvents(uuid: String, afterSeq: Long = 0L): Stream[IO, Event] =
-    Stream
-      .evalSeq(canonicalChain(uuid).map(_.flatMap(_.after(afterSeq))))
-      .parEvalMap(segmentReadConcurrency)(link => getSegmentBody(link.segment).tupleLeft(link))
-      .flatMap((link, body) => decodeSegment(body, link.skippedEvents))
+    Stream.eval(canonicalLog(uuid)).flatMap { (chain, head) =>
+      Stream
+        .emits(chain.flatMap(_.after(afterSeq)))
+        .covary[IO]
+        .parEvalMap(segmentReadConcurrency)(link => getSegmentBody(link.segment).tupleLeft(link))
+        .flatMap((link, body) => decodeSegment(body, link.skippedEvents).take(link.readEvents)) ++
+        Stream.emits(head.toList.flatMap { found =>
+          found.recent.drop(math.max(afterSeq - found.segmentsEnd, 0L).toInt)
+        })
+    }
 
   /** Whether the canonical log has this event at this seq, and so the same events before it. */
   private[marcel] def holds(uuid: String, anchor: LogAnchor): IO[Boolean] =
-    canonicalChain(uuid)
-      .map(_.flatMap(_.after(anchor.seq - 1)).headOption)
-      .flatMap(_.flatTraverse { link =>
-        getSegmentBody(link.segment)
-          .flatMap(decodeSegment(_, link.skippedEvents).head.compile.last)
-      })
+    canonicalEvents(uuid, anchor.seq - 1).head.compile.last
       .map(_.exists(_.envelope.id == anchor.eventId))
 
   private[marcel] def databaseCopies(uuid: String): DatabaseCopyStore =
@@ -618,10 +664,15 @@ final class S3EventLog private (
   private def readCanonicalHead(uuid: String): IO[Option[Head]] =
     readHead(uuid).flatMap(orRaise("GET", headKey(uuid)))
 
+  private def canonicalChain(uuid: String): IO[List[ChainLink]] = canonicalLog(uuid).map(_._1)
+
   // Read HEAD before listing: a segment HEAD covers was PUT before HEAD moved.
-  private def canonicalChain(uuid: String, attemptsLeft: Int = 5): IO[List[ChainLink]] =
-    def retry: IO[List[ChainLink]] =
-      if attemptsLeft > 1 then canonicalChain(uuid, attemptsLeft - 1)
+  private def canonicalLog(
+      uuid: String,
+      attemptsLeft: Int = 5
+  ): IO[(List[ChainLink], Option[Head])] =
+    def retry: IO[(List[ChainLink], Option[Head])] =
+      if attemptsLeft > 1 then canonicalLog(uuid, attemptsLeft - 1)
       else
         IO.raiseError(
           new IllegalStateException(s"[s3-event-log] $uuid kept changing during a read")
@@ -630,22 +681,28 @@ final class S3EventLog private (
     readCanonicalHead(uuid).flatMap {
       case None =>
         listSegments.flatMap { segments =>
-          if segments.isEmpty then IO.pure(Nil)
+          if segments.isEmpty then IO.pure((Nil, None))
           else
             IO.raiseError(
               new IllegalStateException(s"[s3-event-log] $uuid has segments but no HEAD")
             )
         }
       case Some(head) =>
-        val listChain = listSegments.map(all => chooseChain(all.filter(_.lastSeq <= head.lastSeq)))
+        val end = head.segmentsEnd
+        val listChain = listSegments.map(all => chooseChain(all.filter(_.firstSeq <= end), end))
         // A merge between two pages of a listing can hide its events from it.
         (listChain, listChain).flatMapN { (chain, confirmed) =>
           if chain != confirmed then retry
-          else if chain.lastOption.fold(0L)(_.segment.lastSeq) == head.lastSeq then IO.pure(chain)
+          else if chain.lastOption.fold(0L)(_.readTo) == end then IO.pure((chain, Some(head)))
           else
             // A short chain under an unchanged HEAD is a log HEAD ran ahead of.
             readCanonicalHead(uuid).flatMap {
-              case Some(current) if current.etag == head.etag => IO.pure(chain)
+              case Some(current) if current.etag == head.etag =>
+                if head.recent.isEmpty then IO.pure((chain, Some(head)))
+                else
+                  IO.raiseError(
+                    new IllegalStateException(s"[s3-event-log] $uuid lacks events before seq $end")
+                  )
               case _ => retry
             }
         }
