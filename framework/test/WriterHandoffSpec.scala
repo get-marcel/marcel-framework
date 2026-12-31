@@ -962,7 +962,7 @@ class WriterHandoffSpec extends CatsEffectSuite:
       canPrepare <- Ref.of[IO, Boolean](false)
       failures <- Ref.of[IO, Int](0)
       faulty = FaultyS3Ops.over(s3) {
-        case FaultyS3Ops.Call.Get(key) if key.contains("/seg-") =>
+        case FaultyS3Ops.Call.Get(key) if key.endsWith("/HEAD") =>
           canPrepare.get.ifM(
             IO.pure(FaultyS3Ops.Fault.Pass),
             failures.update(_ + 1).as(FaultyS3Ops.Fault.Fail(FaultyS3Ops.down))

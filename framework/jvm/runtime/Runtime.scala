@@ -775,7 +775,7 @@ object Runtime:
           )(l => currentLease.get.flatMap(cur => s3log.releaseLease(appId, cur.getOrElse(l))))
           head0 <- Resource.eval(
             s3log
-              .claimHead(appId, lease.epoch, durableTailSeq = 0L)
+              .claimHead(appId, lease.epoch)
               .flatMap(S3Failure.orRaise(s"claimHead of $appId under epoch ${lease.epoch}"))
           )
           headRef <- Resource.eval(CatsRef.of[IO, Head](head0))
@@ -807,7 +807,8 @@ object Runtime:
               promoted.tryGet.map(
                 _.fold(cfg.shipRetry.cappedAt(PromotionShipBudget))(_ => cfg.shipRetry)
               ),
-              s3log
+              s3log,
+              cfg.headCapacity
             ),
             holder,
             cfg,
@@ -2392,7 +2393,7 @@ object Runtime:
                               s"lease re-acquire overshot the ${maxResumption.toSeconds}s bound"
                             ).as(WriterResumption.NotYet)
                           case false =>
-                            st.s3log.claimHead(st.appId, lease.epoch, durableTailSeq = 0L).flatMap {
+                            st.s3log.claimHead(st.appId, lease.epoch).flatMap {
                               case Left(f) if f.isConditionLost =>
                                 refuse(lease, s"claimHead failed under epoch ${lease.epoch} ($f)")
                                   .as(WriterResumption.NotYet)

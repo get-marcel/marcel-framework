@@ -32,7 +32,7 @@ class S3EventLogSpec extends CatsEffectSuite:
     ).fold(e => throw new RuntimeException(e.toString), identity)
 
   private def coverWithHead(log: S3EventLog, lastSeq: Long): IO[Unit] =
-    log.claimHead(uuid, epoch = 1, durableTailSeq = lastSeq).void
+    log.claimHeadAt(uuid, epoch = 1, durableTailSeq = lastSeq).void
 
   // pure logic
 
@@ -420,7 +420,7 @@ class S3EventLogSpec extends CatsEffectSuite:
   test("advanceHead is the HEAD version check: a stale HEAD etag 412s before any ack"):
     for
       (log, _) <- freshLog
-      h0 <- log.claimHead(uuid, epoch = 1, durableTailSeq = 0).map(_.toOption.get)
+      h0 <- log.claimHead(uuid, epoch = 1).map(_.toOption.get)
       h1 <- log.advanceHead(uuid, h0, lastSeq = 5).map(_.toOption.get) // legit owner advances
       // A zombie still holding the pre-advance HEAD (h0.etag) tries to ship:
       zombie <- log.advanceHead(uuid, h0, lastSeq = 6)
@@ -437,7 +437,7 @@ class S3EventLogSpec extends CatsEffectSuite:
         case AcquireOutcome.Acquired(l) => l
         case o => fail(s"expected Acquired, got $o")
       }
-      aHead <- log.claimHead(uuid, aLease.epoch, durableTailSeq = 0).map(_.toOption.get)
+      aHead <- log.claimHead(uuid, aLease.epoch).map(_.toOption.get)
       aHeadRef <- Ref.of[IO, Head](aHead)
       shipperA = new S3EventLogShipper(uuid, aHeadRef, IO.pure(ShipRetryPolicy.Default), log)
       _ <- shipperA.ship(1, 1, List(evt("019ecc8f-c1cd-7fc2-ace1-f9f023163801"))) // A ships fine
@@ -446,7 +446,7 @@ class S3EventLogSpec extends CatsEffectSuite:
         case AcquireOutcome.Acquired(l) => l
         case o => fail(s"expected Acquired, got $o")
       }
-      _ <- log.claimHead(uuid, bLease.epoch, durableTailSeq = 1).map(_.toOption.get)
+      _ <- log.claimHeadAt(uuid, bLease.epoch, durableTailSeq = 1).map(_.toOption.get)
       // A's next ship must 412 on the HEAD advance and fail-stop.
       fenced <- shipperA.ship(2, 2, List(evt("019ecc8f-c1cd-7fc2-ace1-f9f023163802"))).attempt
     yield
@@ -464,12 +464,12 @@ class S3EventLogSpec extends CatsEffectSuite:
     for
       (log, _) <- freshLog
       _ <- log.seedSegment(uuid, 1, 1, 2, events.take(2))
-      _ <- log.claimHead(uuid, epoch = 1, durableTailSeq = 2)
-      owned <- log.claimHead(uuid, epoch = 3, durableTailSeq = 0).map(_.toOption.get)
-      stale <- log.claimHead(uuid, epoch = 2, durableTailSeq = 0)
+      _ <- log.claimHeadAt(uuid, epoch = 1, durableTailSeq = 2)
+      owned <- log.claimHead(uuid, epoch = 3).map(_.toOption.get)
+      stale <- log.claimHead(uuid, epoch = 2)
       _ <- log.seedSegment(uuid, 3, 3, 4, events.drop(2))
       committed <- log.advanceHead(uuid, owned, lastSeq = 4)
-      again <- log.claimHead(uuid, epoch = 3, durableTailSeq = 0)
+      again <- log.claimHead(uuid, epoch = 3)
       read <- log.readContiguousTail(uuid)
     yield
       assertEquals(stale, Left(S3Failure.HeadOwnedByLaterEpoch(2, owned)))
@@ -589,6 +589,158 @@ class S3EventLogSpec extends CatsEffectSuite:
       assertEquals(segments, List(s"$uuid/1/seg-1-2.ndjson"))
       assertEquals(tail.map(_.envelope.id.value), ids.take(1))
 
+  private def eventsOf(range: Range): List[Event] =
+    range.toList.map(i => evt(f"019ecc8f-c1cd-7fc2-ace1-$i%012d"))
+
+  /** A shipper of the epoch, once it claimed HEAD. */
+  private def shipperOf(
+      log: S3EventLog,
+      epoch: Long,
+      capacity: HeadCapacity
+  ): IO[S3EventLogShipper] =
+    log
+      .claimHead(uuid, epoch)
+      .flatMap(S3Failure.orRaise("HEAD"))
+      .flatMap(Ref.of[IO, Head](_))
+      .map(S3EventLogShipper(uuid, _, IO.pure(ShipRetryPolicy.Default), log, capacity))
+
+  private def storedHead(ops: InMemoryS3Ops): IO[HeadBody] =
+    ops
+      .stored(s"$uuid/HEAD")
+      .map(_.fold(fail("HEAD is missing"))((bytes, _) => HeadBody.parse(bytes).toTry.get))
+
+  test("commits stay in HEAD while they fit, and the one that does not stores them all"):
+    val events = eventsOf(1 to 8)
+    for
+      (log, ops) <- freshLog
+      shipper <- shipperOf(log, epoch = 1, HeadCapacity(events = 3, bytes = 10_000L))
+      steps <- events.zipWithIndex.traverse { (event, index) =>
+        for
+          _ <- shipper.ship(index + 1L, index + 1L, List(event))
+          segments <- ops.list(uuid).map(_.filter(_.contains("seg-")).map(_.split('/').last))
+          head <- storedHead(ops)
+          read <- log.readContiguousTail(uuid)
+          _ = assertEquals(read, events.take(index + 1))
+        yield (segments, head.segmentsEnd, head.recent.size)
+      }
+    yield
+      val first = "seg-1-4.ndjson"
+      assertEquals(
+        steps,
+        List(
+          (Nil, 0L, 1),
+          (Nil, 0L, 2),
+          (Nil, 0L, 3),
+          (List(first), 4L, 0),
+          (List(first), 4L, 1),
+          (List(first), 4L, 2),
+          (List(first), 4L, 3),
+          (List(first, "seg-5-8.ndjson"), 8L, 0)
+        )
+      )
+
+  test("a commit past the bytes HEAD may hold stores a segment"):
+    val events = eventsOf(1 to 2)
+    val oneEvent = HeadCapacity(events = 9, bytes = EventLines.of(events.take(1)).byteCount)
+    for
+      (log, ops) <- freshLog
+      shipper <- shipperOf(log, epoch = 1, oneEvent)
+      _ <- shipper.ship(1, 1, events.take(1))
+      inHead <- storedHead(ops)
+      _ <- shipper.ship(2, 2, events.drop(1))
+      inSegment <- storedHead(ops)
+      read <- log.readContiguousTail(uuid)
+    yield
+      assertEquals(inHead, HeadBody(1, segmentsEnd = 0, EventLines.of(events.take(1))))
+      assertEquals(inSegment, HeadBody(1, segmentsEnd = 2))
+      assertEquals(read, events)
+
+  test("a new writer keeps the recent events of the one before, which can commit no more"):
+    val events = eventsOf(1 to 4)
+    for
+      (log, ops) <- freshLog
+      old <- shipperOf(log, epoch = 1, HeadCapacity.Default)
+      _ <- old.ship(1, 2, events.take(2))
+      next <- shipperOf(log, epoch = 2, HeadCapacity.Default)
+      claimed <- storedHead(ops)
+      late <- old.commit(3, 3, eventsOf(9 to 9))
+      _ <- next.ship(3, 4, events.drop(2))
+      read <- log.readContiguousTail(uuid)
+    yield
+      assertEquals(claimed, HeadBody(2, segmentsEnd = 0, EventLines.of(events.take(2))))
+      assert(late.isInstanceOf[SegmentCommit.NotCommitted], late)
+      assertEquals(read, events)
+
+  test("a segment stored in vain is never read, whatever the next writer commits over it"):
+    val events = eventsOf(1 to 7)
+    for
+      (log, _) <- freshLog
+      old <- shipperOf(log, epoch = 1, HeadCapacity.Default)
+      _ <- old.ship(1, 2, events.take(2))
+      // The old writer's next commit reached S3 without its HEAD write.
+      _ <- log.seedSegment(uuid, 1, 1, 4, events.take(2) ++ eventsOf(98 to 99))
+      next <- shipperOf(log, epoch = 2, HeadCapacity(events = 3, bytes = 10_000L))
+      reads <- (3 to 7).toList.traverse(seq =>
+        next.ship(seq, seq, List(events(seq - 1))) *> log.readContiguousTail(uuid)
+      )
+      _ <- log.compact(uuid, IO.pure(Some(2)), minSegments = 1, keepTail = 0).compile.drain
+      merged <- log.readContiguousTail(uuid)
+    yield assertEquals(reads :+ merged, (3 to 7).toList.map(events.take(_)) :+ events)
+
+  test("a read after some seq starts in the segments or among the recent events"):
+    val events = eventsOf(1 to 6)
+    for
+      (log, _) <- freshLog
+      shipper <- shipperOf(log, epoch = 1, HeadCapacity(events = 3, bytes = 10_000L))
+      _ <- shipper.ship(1, 4, events.take(4))
+      _ <- shipper.ship(5, 6, events.drop(4))
+      reads <- (0 to 7).toList.traverse(seq => log.canonicalEvents(uuid, seq.toLong).compile.toList)
+      held <- events.zipWithIndex.traverse((event, index) =>
+        log.holds(uuid, LogAnchor(index + 1L, event.envelope.id))
+      )
+      other <- log.holds(uuid, LogAnchor(6L, events.head.envelope.id))
+    yield
+      assertEquals(reads, (0 to 7).toList.map(events.drop(_)))
+      assertEquals((held.distinct, other), (List(true), false))
+
+  test("a read fails when HEAD has recent events and a segment before them is missing"):
+    val events = eventsOf(1 to 5)
+    for
+      (log, ops) <- freshLog
+      shipper <- shipperOf(log, epoch = 1, HeadCapacity(events = 3, bytes = 10_000L))
+      _ <- shipper.ship(1, 4, events.take(4))
+      _ <- shipper.ship(5, 5, events.drop(4))
+      _ <- ops.deleteAll(List(s"$uuid/1/seg-1-4.ndjson"))
+      read <- log.readContiguousTail(uuid).attempt
+    yield assertEquals(
+      read.left.map(_.getMessage),
+      Left(
+        s"[s3-event-log] $uuid has segments up to seq 0, and its HEAD holds only the events " +
+          "after seq 4"
+      )
+    )
+
+  test("a log of the release before HEAD held events keeps every one of them"):
+    val events = eventsOf(1 to 6)
+    for
+      (log, ops) <- freshLog
+      _ <- log.seedSegment(uuid, 1, 1, 3, events.take(3))
+      _ <- log.seedSegment(uuid, 1, 4, 4, events.slice(3, 4))
+      _ <- ops.put(
+        s"$uuid/HEAD",
+        """{"epoch":1,"lastSeq":4}""".getBytes("UTF-8"),
+        Precondition.IfAbsent
+      )
+      before <- log.readContiguousTail(uuid)
+      shipper <- shipperOf(log, epoch = 2, HeadCapacity.Default)
+      claimed <- storedHead(ops)
+      _ <- shipper.ship(5, 6, events.drop(4))
+      after <- log.readContiguousTail(uuid)
+    yield
+      assertEquals(before, events.take(4))
+      assertEquals(claimed, HeadBody(2, segmentsEnd = 4))
+      assertEquals(after, events)
+
   test("a log with segments but no HEAD refuses to be read"):
     for
       (log, _) <- freshLog
@@ -627,7 +779,7 @@ class S3EventLogSpec extends CatsEffectSuite:
     for
       (log, ops) <- freshLog
       _ <- log.acquireOrFail(uuid, "A", 1000, 100)
-      _ <- log.claimHead(uuid, 1, 0)
+      _ <- log.claimHead(uuid, 1)
       // 8 single-event segments (seq 1..8).
       _ <- (1 to 8).toList.traverse(i =>
         log.seedSegment(uuid, 1, i.toLong, i.toLong, List(evt(ids(i - 1))))
@@ -700,7 +852,7 @@ class S3EventLogSpec extends CatsEffectSuite:
       _ <- (1 to 3).toList.traverse(i =>
         log.seedSegment(uuid, 1, i.toLong, i.toLong, List(evt(ids(i - 1))))
       )
-      _ <- log.claimHead(uuid, epoch = 2, durableTailSeq = 3)
+      _ <- log.claimHeadAt(uuid, epoch = 2, durableTailSeq = 3)
       before <- ops.list(uuid)
       fenced <- log.compact(uuid, IO.pure(Some(1)), minSegments = 2, keepTail = 0).compile.toList
       after <- ops.list(uuid)
@@ -748,7 +900,7 @@ class S3EventLogSpec extends CatsEffectSuite:
       (log, ops, events) <- singleEventLog(1)
       _ <- log.seedSegment(uuid, 1, 2, 2, List(uncommitted))
       claimed <- log
-        .claimHead(uuid, epoch = 2, durableTailSeq = 1)
+        .claimHeadAt(uuid, epoch = 2, durableTailSeq = 1)
         .flatMap(S3Failure.orRaise("HEAD"))
       later = (2 to 9).toList.map(i => evt(f"019ecc8f-c1cd-7fc2-ace1-$i%012d"))
       commit = (head: Head, event: Event) =>
@@ -832,7 +984,9 @@ class S3EventLogSpec extends CatsEffectSuite:
     val uncommitted = List(3, 4).map(i => evt(f"019ecc8f-c1cd-7fc2-ace1-$i%012d"))
     for
       (log, ops, events) <- singleEventLog(2)
-      ahead <- log.claimHead(uuid, epoch = 1, durableTailSeq = 3).flatMap(S3Failure.orRaise("HEAD"))
+      ahead <- log
+        .claimHeadAt(uuid, epoch = 1, durableTailSeq = 3)
+        .flatMap(S3Failure.orRaise("HEAD"))
       isLowered <- Ref.of[IO, Boolean](false)
       lowerAndStore = log.lowerHead(uuid, ahead, chainEnd = 2) *>
         log.seedSegment(uuid, 1, 3, 4, uncommitted).void
@@ -847,7 +1001,7 @@ class S3EventLogSpec extends CatsEffectSuite:
   ):
     for
       (log, ops, events) <- singleEventLog(8)
-      _ <- log.claimHead(uuid, epoch = 2, durableTailSeq = 8)
+      _ <- log.claimHeadAt(uuid, epoch = 2, durableTailSeq = 8)
       sources = (1 to 6).toList.map(i => s"$uuid/1/seg-$i-$i.ndjson")
       olderMerge = log.seedSegment(uuid, 1, 1, 6, events.take(6)) *> ops.deleteAll(sources)
       newerCompaction <- interleaved(ops, beforePut = olderMerge)
@@ -870,7 +1024,7 @@ class S3EventLogSpec extends CatsEffectSuite:
   test("the log stays whole when an older writer's merge ends inside a newer writer's one"):
     for
       (log, ops, events) <- singleEventLog(12)
-      _ <- log.claimHead(uuid, epoch = 2, durableTailSeq = 12)
+      _ <- log.claimHeadAt(uuid, epoch = 2, durableTailSeq = 12)
       singles = (firstSeq: Int, lastSeq: Int) =>
         (firstSeq to lastSeq).toList.map(i => s"$uuid/1/seg-$i-$i.ndjson")
       _ <- log.seedSegment(uuid, 1, 1, 4, events.take(4)) *> ops.deleteAll(singles(1, 4))
@@ -909,7 +1063,7 @@ class S3EventLogSpec extends CatsEffectSuite:
       _ <- events.zipWithIndex.traverse((event, index) =>
         log.seedSegment(uuid, 9, index + 1L, index + 1L, List(event))
       )
-      _ <- log.claimHead(uuid, epoch = 11, durableTailSeq = 6)
+      _ <- log.claimHeadAt(uuid, epoch = 11, durableTailSeq = 6)
       isMerged <- Ref.of[IO, Boolean](false)
       lateMerge = log.seedSegment(uuid, 10, 3, 4, events.slice(2, 4)) *>
         ops.deleteAll(List(3, 4).map(i => s"$uuid/9/seg-$i-$i.ndjson"))
@@ -954,7 +1108,7 @@ class S3EventLogSpec extends CatsEffectSuite:
         .traverse((batch, index) => log.seedSegment(uuid, 1, index * 5L + 1, index * 5L + 5, batch))
       _ <- coverWithHead(log, 200)
       boot = (epoch: Long) =>
-        log.claimHead(uuid, epoch, durableTailSeq = 0) *>
+        log.claimHead(uuid, epoch) *>
           log.compact(uuid, IO.pure(Some(epoch)), maxEvents = 12).compile.toList
       first <- boot(2)
       segments <- ops.list(uuid)
@@ -990,7 +1144,7 @@ class S3EventLogSpec extends CatsEffectSuite:
     for
       (log, ops, _) <- singleEventLog(4)
       epoch <- Ref.of[IO, Long](1)
-      handoff = log.claimHead(uuid, epoch = 2, durableTailSeq = 4) *> epoch.set(epochAfterHandoff)
+      handoff = log.claimHeadAt(uuid, epoch = 2, durableTailSeq = 4) *> epoch.set(epochAfterHandoff)
       merged <- interleaved(ops, afterDelete = handoff)
         .compact(uuid, epoch.get.map(Some(_)), minSegments = 2, keepTail = 0, maxEvents = 2)
         .compile
@@ -1022,7 +1176,7 @@ class S3EventLogSpec extends CatsEffectSuite:
     for
       (log, ops) <- freshLog
       _ <- log.acquireOrFail(uuid, "A", 1000, 100)
-      _ <- log.claimHead(uuid, 1, 0)
+      _ <- log.claimHead(uuid, 1)
       _ <- log.seedSegment(uuid, 1, 1, 1, List(evt("019ecc8f-c1cd-7fc2-ace1-f9f023163801")))
       before <- ops.list(uuid)
       _ <- log.wipePrefix(uuid)
@@ -1057,7 +1211,7 @@ class S3EventLogSpec extends CatsEffectSuite:
   test("fencedWipePrefix wipes at once when LEASE is gone and HEAD holds a later epoch"):
     for
       (log, ops) <- freshLog
-      _ <- log.claimHead(uuid, epoch = 9, durableTailSeq = 0)
+      _ <- log.claimHead(uuid, epoch = 9)
       _ <- log.fencedWipePrefix(uuid, "supervisor", ttlMs = 1.hour.toMillis).timeout(5.seconds)
       after <- ops.list(uuid)
     yield assertEquals(after, Nil)
@@ -1067,7 +1221,7 @@ class S3EventLogSpec extends CatsEffectSuite:
       (log, ops) <- freshLog
       // App A owns epoch 1, claimed HEAD, shipped a segment.
       _ <- log.acquireOrFail(uuid, "A", 1000, 100)
-      h0 <- log.claimHead(uuid, 1, 0).map(_.toOption.get)
+      h0 <- log.claimHead(uuid, 1).map(_.toOption.get)
       _ <- log.seedSegment(uuid, 1, 1, 1, List(evt("019ecc8f-c1cd-7fc2-ace1-f9f023163801")))
       before <- ops.list(uuid)
       // reset/delete fence + wipe (the setup lease is long expired vs the wall clock fencedWipePrefix

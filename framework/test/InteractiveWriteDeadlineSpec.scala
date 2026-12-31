@@ -69,19 +69,19 @@ class InteractiveWriteDeadlineSpec extends CatsEffectSuite:
   private val appDefs: Map[EntityName, EntityDef[?]] =
     (Runtime.systemEntities ++ List(memberDef)).map(e => e.name -> e).toMap
 
+  private val headPut = Call.Put(s"$uuid/HEAD")
+
   private final case class Fixture(
       canonical: S3EventLog,
       s3: InMemoryS3Ops,
       faulty: S3EventLog,
       faults: Ref[IO, Call => IO[Fault]]
   ):
-    def failSegments: IO[Unit] =
+    def failHeadPuts: IO[Unit] =
       faults.set(call =>
-        IO.pure(if call.isSegment then Fault.Fail(FaultyS3Ops.down) else Fault.Pass)
+        IO.pure(if call == headPut then Fault.Fail(FaultyS3Ops.down) else Fault.Pass)
       )
     def heal: IO[Unit] = faults.set(_ => IO.pure(Fault.Pass))
-
-    def segmentCount: IO[Int] = s3.list("").map(_.count(_.contains("/seg-")))
 
     def members: IO[List[String]] =
       canonical
@@ -169,7 +169,7 @@ class InteractiveWriteDeadlineSpec extends CatsEffectSuite:
         handler = AddMemberHandler()
         outcome <- commandRoute(fixture, handler).use { post =>
           for
-            _ <- fixture.failSegments
+            _ <- fixture.failHeadPuts
             first <- post("request-a")
             resent <- post("request-a")
             _ <- fixture.heal
@@ -178,13 +178,11 @@ class InteractiveWriteDeadlineSpec extends CatsEffectSuite:
           yield (answer.tupled(first), answer.tupled(resent), settled._1, handler.runs.get)
         }
         members <- fixture.members
-        segments <- fixture.segmentCount
       yield assertEquals(
-        (outcome, members, segments),
+        (outcome, members),
         (
           (outcomeUnknownAtDeadline, outcomeUnknownAtDeadline, Status.Ok, 1),
-          List("A"),
-          1
+          List("A")
         )
       )
     )
@@ -206,10 +204,9 @@ class InteractiveWriteDeadlineSpec extends CatsEffectSuite:
           yield (answer.tupled(stalled), resent._1, handler.runs.get)
         }
         members <- fixture.members
-        segments <- fixture.segmentCount
       yield assertEquals(
-        (outcome, members, segments),
-        ((outcomeUnknownAtDeadline, Status.Ok, 1), List("A"), 1)
+        (outcome, members),
+        ((outcomeUnknownAtDeadline, Status.Ok, 1), List("A"))
       )
     )
 

@@ -171,7 +171,7 @@ class AwsS3OpsTimeoutSpec extends CatsEffectSuite:
     withLog(tricklingHeaders) { (endpoint, log) =>
       val head = Head(epoch = 1L, lastSeq = 0L, etag = "etag")
       shipPathOf(log)
-        .flatMap(calls => timed(calls.advanceHead("app", head, lastSeq = 1L)))
+        .flatMap(calls => timed(calls.replaceHead("app", head, HeadBody(1L, 1L))))
         .map { (advanced, elapsed) =>
           assertInconclusive(advanced)
           assertOneBoundedAttempt(elapsed, endpoint)
@@ -205,7 +205,7 @@ class AwsS3OpsTimeoutSpec extends CatsEffectSuite:
         IO(endpoint.requests.set(0)) *> call.flatMap(result => IO((result, endpoint.requests.get)))
       val lease = Lease(LeaseBody(epoch = 1L, holder = "A", expEpochMs = 0L), etag = "etag")
       for
-        (retriedHead, retried) <- requestsFor(log.claimHead("app", 1L, durableTailSeq = 0L))
+        (retriedHead, retried) <- requestsFor(log.claimHead("app", 1L))
         (shipPathHead, shipPath) <- requestsFor(shipPathOf(log).flatMap(_.readHead("app")))
         (renewal, renewalRequests) <- requestsFor(log.renewLease("app", lease, 1_000L, 30_000L))
       yield
@@ -226,7 +226,7 @@ class AwsS3OpsTimeoutSpec extends CatsEffectSuite:
     ).fold(error => throw RuntimeException(error.toString), identity)
     withLog(answerAfterBareAttempt) { (endpoint, log) =>
       shipPathOf(log)
-        .flatMap(calls => timed(calls.shipSegment("app", 1L, 1L, 1L, List(event))))
+        .flatMap(calls => timed(calls.shipSegment("app", 1L, 1L, 1L, EventLines.of(List(event)))))
         .map { (stored, elapsed) =>
           assertEquals(stored, Right(SegmentWrite.Stored))
           assert(elapsed > bound, s"the upload finished in $elapsed, inside one bare attempt")

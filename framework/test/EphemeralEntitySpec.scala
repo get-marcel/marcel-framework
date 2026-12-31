@@ -184,7 +184,7 @@ class EphemeralEntitySpec extends CatsEffectSuite:
         assertEquals(rows(state, cursorEntity).size, 0)
     }
 
-  test("commits that wait for S3 become one segment and replay on a fresh disk"):
+  test("commits that wait for S3 become one HEAD write and replay on a fresh disk"):
     val appId = "grouping-app"
     def create(runtime: Runtime[IO, Unit, Unit, Unit], name: String) =
       runtime.invoke(CreateThing, CreateThingArgs(name), clientReqId = ClientReqId(name))
@@ -244,7 +244,7 @@ class EphemeralEntitySpec extends CatsEffectSuite:
       loggedAfterRestart <- EventStore.readAll(second.dbPath)
       shippedAfterRestart <- s3log.readContiguousTail(appId)
     yield
-      assertEquals(writes.map(_.contains("/seg-")), List(true, false, true, false))
+      assertEquals(writes, List.fill(2)(s"$appId/HEAD"))
       assertEquals(shipped, logged)
       assertEquals(
         names(state),
