@@ -8,9 +8,9 @@ This app is written with Marcel, a fullstack Scala 3 framework.
 - A new app starts with the `bootstrap-app` skill.
 - The Marcel SDK is the folder that holds the `marcel` command. If `marcel` is
   not on `PATH`, ask the user where that folder is and run it by its full path.
-- Where a guide names a path under `framework/`, look in the SDK's folder. The
-  SDK has no `framework/api-cheatsheet/`: search `framework/shared/` and
-  `framework/js/` instead.
+- Where a guide names a path under `framework/`, look in the SDK's folder.
+- For the signature of a framework type or method, find its area in the SDK's
+  `framework/API-CHEATSHEET.md`, then read only that area's file.
 - Where a guide runs `scala-cli`, run `marcel scala-cli`: it is the SDK's own copy,
   set up for the app. Only the page tests need something else installed: Node.
 - `marcel dev` runs the app and updates it on every save. It never returns, so
