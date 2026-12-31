@@ -16,6 +16,8 @@ final case class AppContractSnapshot(
     navigations: List[ActualNavigation] = Nil,
     registrations: List[ActualRegistration] = Nil,
     schemaEntities: List[String] = Nil,
+    /** The `Schema` label of each entity in `schemaEntities`. */
+    schemaLabels: List[ActualSchemaLabel] = Nil,
     products: List[ActualProduct] = Nil,
     lifecycles: List[ActualLifecycle] = Nil,
     lifecycleIssues: List[ActualLifecycleIssue] = Nil,
@@ -77,6 +79,7 @@ final case class AppContractSnapshot(
       navigations = navigations ++ other.navigations,
       registrations = registrations ++ other.registrations,
       schemaEntities = schemaEntities ++ other.schemaEntities,
+      schemaLabels = schemaLabels ++ other.schemaLabels,
       products = products ++ other.products,
       lifecycles = lifecycles ++ other.lifecycles,
       lifecycleIssues = lifecycleIssues ++ other.lifecycleIssues,
@@ -220,6 +223,9 @@ object ActualVisibility extends KebabWireNameCodecs[ActualVisibility]:
     case Visibility.Owner => Owner
     case Visibility.Hidden => Hidden
     case Visibility.Custom(_) => Custom
+
+/** The collection `db.<label>` that `Schema` gives an entity. */
+final case class ActualSchemaLabel(entityRef: String, label: String) derives Codec.AsObject
 
 final case class ActualUnique(fields: List[String], normalized: Boolean) derives Codec.AsObject
 

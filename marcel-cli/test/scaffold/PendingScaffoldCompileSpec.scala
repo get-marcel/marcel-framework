@@ -398,6 +398,25 @@ final class PendingScaffoldCompileSpec extends FunSuite:
           clues(fixture.name, repeated.asJson.spaces2)
         )
 
+        if fixture.name == "keyword-reference" then
+          val entitiesPath = root.resolve("shared/Entities.scala")
+          val relabelled = Files
+            .readString(entitiesPath, StandardCharsets.UTF_8)
+            .replace("predictions", "forecasts")
+          assert(relabelled.contains("Schema(matchs: Match, forecasts: Prediction)"), relabelled)
+          Files.writeString(entitiesPath, relabelled): Unit
+          val afterRelabelling = AppScaffoldCommand.run(workspace)
+          assertEquals(
+            afterRelabelling.changes,
+            Nil,
+            clues("relabelled Schema", afterRelabelling.asJson.spaces2)
+          )
+          assertEquals(
+            afterRelabelling.status,
+            expectedRepeated,
+            clues("relabelled Schema", afterRelabelling.asJson.spaces2)
+          )
+
         if fixture.name == "datetime" then
           registerSlotNote(root)
           runSchemaSelfCheck(root)

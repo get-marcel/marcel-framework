@@ -756,6 +756,63 @@ class ScaffoldSourceSupportSpec extends FunSuite:
     )
   }
 
+  test("an accessor reads the label the Schema gives the child, and is not added twice") {
+    val category =
+      Entity("category", "Category", "Category", "A group.", visibility = Visibility.Authenticated)
+    val ledgerEntry = Entity(
+      "ledger-entry",
+      "Ledger entry",
+      "LedgerEntry",
+      "One amount.",
+      fields = List(Field("categoryId", "Category", ValueShape.Reference("category"))),
+      visibility = Visibility.Authenticated
+    )
+    val categorySource = "package app\n\ncase class Category(id: RefTo[Category])\n"
+    val categoryDeclaration = ActualDeclaration(
+      "Category",
+      "app.Category",
+      DeclarationKind.CaseClass,
+      SourceLocation(entitiesFile, 3),
+      isTopLevel = true
+    )
+    def scaffold(root: WorkspaceLayout, declaredMethods: List[String]): List[FileChange] =
+      ScaffoldSourceSupport.addBackReferencesToExistingTargets(
+        root,
+        ScaffoldContext(
+          ContractFixtures.loadedContract(
+            ContractFixtures.initializedDocument
+              .copy(model = ContractModel(entities = List(category, ledgerEntry)))
+          ),
+          AppContractSnapshot(
+            entities = List(ActualEntity("Category", Nil, categoryDeclaration.source)),
+            declarations = List(categoryDeclaration.copy(methods = declaredMethods)),
+            schemaEntities = List("Category", "LedgerEntry"),
+            schemaLabels = List(
+              ActualSchemaLabel("Category", "categories"),
+              ActualSchemaLabel("LedgerEntry", "ledgerEntries")
+            )
+          )
+        ),
+        Set("Category", "LedgerEntry"),
+        Set.empty
+      )
+
+    val root = workspace(entitiesFile -> categorySource)
+    assertEquals(scaffold(root, List("ledgerEntries")), Nil)
+    assertEquals(read(root, entitiesFile), categorySource)
+
+    assertEquals(
+      scaffold(root, Nil).flatMap(_.declarations),
+      List("Category.ledgerEntries")
+    )
+    val scaffolded = read(root, entitiesFile)
+    assert(
+      scaffolded.contains("def ledgerEntries(using db: Db): List[LedgerEntry] ="),
+      scaffolded
+    )
+    assert(scaffolded.contains("db.ledgerEntries.referencing(_.categoryId, this.id)"), scaffolded)
+  }
+
   test("what the scaffolder writes is byte-for-byte what the skeleton seeds") {
     val skeleton = Path.of("framework/.skeleton")
     SkeletonTestSources.files.foreach { file =>

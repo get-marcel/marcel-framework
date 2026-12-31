@@ -49,6 +49,7 @@ class SourceRootOwnershipSpec extends FunSuite:
     navigations = List(ActualNavigation("OrdersPage", "/orders", jsFile)),
     registrations = List(ActualRegistration("CreateOrderCommand", jsFile)),
     schemaEntities = List("Order"),
+    schemaLabels = List(ActualSchemaLabel("Order", "orders")),
     products = List(product("Model", jsFile)),
     lifecycles = List(ActualLifecycle("Order", "status", "OrderStatus", "open", Nil, Nil, jsFile)),
     lifecycleIssues = List(
@@ -128,7 +129,12 @@ class SourceRootOwnershipSpec extends FunSuite:
     assertEquals(
       everyFieldUnderJs.declaredUnder(SourceRoot.Js),
       everyFieldUnderJs
-        .copy(schemaEntities = Nil, builtCommandHandleRefs = Nil, staticPageRoutes = Nil)
+        .copy(
+          schemaEntities = Nil,
+          schemaLabels = Nil,
+          builtCommandHandleRefs = Nil,
+          staticPageRoutes = Nil
+        )
     )
     assertEquals(everyFieldUnderJs.declaredUnder(SourceRoot.Jvm), AppContractSnapshot())
     assertEquals(everyFieldUnderJs.declaredUnder(SourceRoot.Shared), AppContractSnapshot())

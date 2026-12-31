@@ -106,7 +106,7 @@ References resolve against the app's entities plus the framework's system entiti
 gets a forward resolver and no back-reference, and is the only valid type for
 `ownership.ownerField`. A forward resolver reads `<field>.resolve`, which needs only the
 target's `EntityDef`, so it is emitted for a pending entity and for `User` alike. A
-back-reference reads `db.<childLabel>`, so it is emitted only when **both** entities are in the
+back-reference reads `db.<childLabel>`, the label the app's `Schema` gives the child, so it is emitted only when **both** entities are in the
 `Schema` the workspace has after this scaffold — inline for an entity this scaffold writes
 (`ScaffoldSourceSupport.entityMethods`), and inserted into an entity the app already declares
 (`addBackReferencesToExistingTargets`, deduped against the methods that declaration compiled
