@@ -27,11 +27,11 @@ holds no events. That is two requests, as every commit took before.
 
 On December 31, 2026, an app on a Fly `shared-cpu-1x` Machine, with a single-region
 Tigris bucket in the same region and one write at a time, answered its median
-write in 74 to 79 ms before and 42 to 49 ms after, over four runs of each.
+write in 75 to 83 ms before and 41 to 47 ms after, over six runs of each.
 
 **The slowest writes got slower.** In the same runs, about one small commit in eight
 did not fit in HEAD and still took two requests, so p95 is the time of such a commit.
-It went from 88 to 128 ms before to 119 to 135 ms after: the segment also stores the
+It went from 93 to 109 ms before to 116 to 139 ms after: the segment also stores the
 events of HEAD, which takes it over the 1 KB below.
 
 **HEAD has to stay under 1 KB for that.** The same day, Tigris took 31 ms for a
