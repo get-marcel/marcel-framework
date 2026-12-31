@@ -948,8 +948,8 @@ commands. A create carries the whole value and rejects if the row already
 exists. An edit names the row by its ref and carries a patch, so it can
 never bring back a deleted row or overwrite a field nobody changed.
 
-The runtime checks this only by ref: for one row per email or per person,
-declare `@uniqueKeys` (`unique-keys`).
+By itself, a create finds an existing row only by ref: for one row per email
+or per person, declare `@uniqueKeys` (`unique-keys`).
 
 A single create-or-update command means "this is now the whole value,
 whatever was there before". Use it only when that is the intent: an RSVP, a
