@@ -232,6 +232,8 @@ Application state has one canonical logical source: the append-only event histor
   then CAS HEAD over it, and readers and compaction stop at HEAD. A writer repeats the same ship
   for up to five minutes while S3 does not answer, then stops; it stops at once when HEAD belongs
   to another writer or S3 refuses the request.
+  While the app runs, the writer merges small segments into larger ones (`CompactionSchedule`): a
+  reader beside it must accept that a listed segment is gone, or ends after the HEAD it read.
 - **Database copy:** the writer keeps a copy of its SQLite file in S3, a cache of the log up to one
   event, its anchor. Boot trusts a database file, the local one or the copy, only up to its anchor
   and only when the canonical log has that event at that seq; it reads the rest from the log, and

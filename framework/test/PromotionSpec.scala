@@ -393,6 +393,74 @@ class PromotionSpec extends CatsEffectSuite:
       }
     yield ()
 
+  test("a running app merges its segments again after enough new events"):
+    val schedule = CompactionSchedule(everyEvents = 20, checkEvery = 20.millis)
+    val names = (1 to 48).toList.map(n => s"member-$n")
+    for
+      (s3log, s3) <- InMemoryS3Ops.fresh
+      path <- freshPath
+      _ <- Runtime
+        .create(
+          opts(path, Some(s3log), leaseConfig = Some(S3EventLogConfig(compaction = schedule)))
+        )
+        .use { rt =>
+          names
+            .grouped(24)
+            .toList
+            .traverse_(batch =>
+              batch.traverse_(name => rt.append(member(name))) *>
+                segmentKeys(s3).iterateUntil(_.size < 24).timeout(5.seconds)
+            )
+        }
+      events <- s3log.readContiguousTail(uuid)
+    yield assertEquals(memberNames(events), names)
+
+  test("a merge that failed is tried again without new events, but only by the writer"):
+    val schedule = CompactionSchedule(checkEvery = 20.millis)
+    for
+      (s3log, s3) <- InMemoryS3Ops.fresh
+      _ <- freshPath.flatMap(path =>
+        Runtime
+          .create(opts(path, Some(s3log)))
+          .use(rt => (1 to 24).toList.traverse_(n => rt.append(member(s"member-$n"))))
+      )
+      shipped <- segmentKeys(s3)
+      areMergesFailing <- Ref.of[IO, Boolean](true)
+      failingLog = FaultyS3Ops.over(s3) {
+        case call: FaultyS3Ops.Call.Put if call.isSegment =>
+          areMergesFailing.get.ifF(
+            FaultyS3Ops.Fault.Fail(FaultyS3Ops.down),
+            FaultyS3Ops.Fault.Pass
+          )
+        case _ => IO.pure(FaultyS3Ops.Fault.Pass)
+      }
+      path <- freshPath
+      _ <- Runtime
+        .create(
+          opts(
+            path,
+            Some(failingLog),
+            leaseConfig = Some(S3EventLogConfig(compaction = schedule))
+          )
+        )
+        .use { rt =>
+          for
+            _ <- IO.sleep(200.millis)
+            whileFailing <- segmentKeys(s3)
+            _ <- rt.quiesce
+            // A pass under way at the quiesce still ends in failure.
+            _ <- IO.sleep(100.millis)
+            _ <- areMergesFailing.set(false)
+            _ <- IO.sleep(200.millis)
+            whileQuiesced <- segmentKeys(s3)
+            isResumed <- rt.unquiesce
+            _ <- segmentKeys(s3).iterateUntil(_.size < shipped.size).timeout(5.seconds)
+          yield
+            assertEquals((whileFailing, whileQuiesced), (shipped, shipped))
+            assertEquals(isResumed, true)
+        }
+    yield ()
+
   test("a boot deletes the snapshot.json an older release left beside the database"):
     for
       directory <- IO(JFiles.createTempDirectory("promotion-spec-snapshot-"))

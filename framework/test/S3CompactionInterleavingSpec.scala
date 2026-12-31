@@ -238,7 +238,7 @@ object S3CompactionInterleavingSpec:
               .over(stepped)
               .compact(
                 Uuid,
-                IO.pure(head.epoch),
+                IO.pure(Some(head.epoch)),
                 minSegments = 2,
                 keepTail = schedule.keepTail,
                 maxEvents = schedule.maxEvents
