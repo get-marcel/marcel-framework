@@ -3143,7 +3143,10 @@ object MarcelServer:
             HttpRequestLogging.ServerName.App,
             message => MarcelLog.line(None, message)
           )
-          handoff.fold(logged)(handoff => handoff(_, logged))(appFor(ws))
+          val served = handoff.fold(logged)(handoff => handoff(_, logged))(appFor(ws))
+          Kleisli((request: Request[IO]) =>
+            marcel.runtime.HandlerThreads.request(served.run(request))
+          )
         )
         .build
       serverT1 <- Resource.eval(IO.monotonic)
