@@ -20,8 +20,7 @@ private[cli] object ActiveSourceScaffolder:
         enums: Set[String],
         operations: Set[String],
         handlers: Set[String],
-        schemaEntities: Set[String],
-        patchShapes: Set[String]
+        schemaEntities: Set[String]
     )
 
     /** One core file resisted editing, so no core file was written. */
@@ -29,11 +28,11 @@ private[cli] object ActiveSourceScaffolder:
 
   object Result:
     def nothingApplied(schemaEntities: Set[String]): Result.Applied =
-      Result.Applied(Nil, Set.empty, Set.empty, Set.empty, Set.empty, schemaEntities, Set.empty)
+      Result.Applied(Nil, Set.empty, Set.empty, Set.empty, Set.empty, schemaEntities)
 
+  // An edit is never active: only the coder can answer its `onConflict`.
   private enum CrudKind:
     case Create
-    case Update(argument: PatchArgument)
     case Delete(idArg: Field)
 
   private final case class Crud(command: UseCase.Command, entity: Entity, kind: CrudKind)
@@ -69,7 +68,7 @@ private[cli] object ActiveSourceScaffolder:
         .filterNot(value => existingOperations(value.ref))
         .filter(_.args.forall {
           case field: Field => supportsActiveScaffold(field.`type`)
-          case patch: PatchArgument => scaffoldContext.canSpellPatch(patch.patch)
+          case _: PatchArgument => false
         })
         .flatMap(value => classifyCrud(value, contract, availableEntities))
       val schemaEntityRefs = scaffoldContext.existingSchemaEntityRefs ++ activeEntityRefs
@@ -107,10 +106,7 @@ private[cli] object ActiveSourceScaffolder:
             activeEnums.map(_.ref).toSet,
             activeCrud.map(_.command.ref).toSet,
             activeCrud.map(handlerNameOf).toSet,
-            schemaEntityRefs,
-            activeCrud.collect { case Crud(_, _, CrudKind.Update(argument)) =>
-              argument.patch.shape
-            }.toSet
+            schemaEntityRefs
           )
         case first :: rest =>
           val skippedFiles = plannedEdits.collect { case (file, Left(_) | Right(Some(_))) =>
@@ -313,8 +309,6 @@ private[cli] object ActiveSourceScaffolder:
       command.effects.toList match
         case List(effect: Effect.Create) if isSingleRowEffect(effect.cardinality, effect.state) =>
           activatableEntity(effect).flatMap(entity => createCrud(command, entity))
-        case List(effect: Effect.Update) if isSingleRowEffect(effect.cardinality, effect.state) =>
-          activatableEntity(effect).flatMap(entity => updateCrud(command, entity, effect))
         case List(effect: Effect.Delete) if exactCardinality(effect.cardinality) =>
           activatableEntity(effect).flatMap(entity => deleteCrud(command, entity))
         case _ => None
@@ -330,21 +324,6 @@ private[cli] object ActiveSourceScaffolder:
     Option.when(fieldsMatch(command.args, entity.callerSuppliedFields))(
       Crud(command, entity, CrudKind.Create)
     )
-
-  private def updateCrud(
-      command: UseCase.Command,
-      entity: Entity,
-      effect: Effect.Update
-  ): Option[Crud] =
-    val editableFields = entity.callerSuppliedFields.map(_.name).toSet
-    def writesExactly(patch: PatchOf): Boolean =
-      effect.fields.isEmpty || effect.fields.toSet == patch.fields.toList.toSet
-    command.args match
-      case List(argument: PatchArgument)
-          if argument.patch.entity == entity.id &&
-            argument.patch.fields.forall(editableFields) && writesExactly(argument.patch) =>
-        Some(Crud(command, entity, CrudKind.Update(argument)))
-      case _ => None
 
   private def deleteCrud(command: UseCase.Command, entity: Entity): Option[Crud] =
     command.args match
@@ -428,14 +407,11 @@ private[cli] object ActiveSourceScaffolder:
       val before = read(path)
       val withoutPlaceholder =
         ScaffoldSourceEditor.removeLine(before, "private object Commands")
-      val shapes = crud
-        .collect { case Crud(_, entity, CrudKind.Update(argument)) => argument.patch -> entity }
-        .distinctBy(_._1.shape)
-        .filterNot((patch, _) => scaffoldContext.isDeclared(patch.shape))
-      val blocks = shapes.map(ScaffoldRendering.patchShapeDeclaration(_, _, scaffoldContext)) ++
+      val after = ScaffoldRendering.appendBlocks(
+        withoutPlaceholder,
         crud.map(renderCrud(_, scaffoldContext))
-      val after = ScaffoldRendering.appendBlocks(withoutPlaceholder, blocks)
-      planned(before, Right(after), shapes.map(_._1.shape) ++ crud.map(_.command.ref))
+      )
+      planned(before, Right(after), crud.map(_.command.ref))
 
   private def editHandlers(path: Path, crud: List[Crud]): PlannedEdit =
     if crud.isEmpty then Right(None)
@@ -489,14 +465,11 @@ private[cli] object ActiveSourceScaffolder:
           VerbAccess.Public
         else VerbAccess.Authenticated
       val create = access(_ == CrudKind.Create)
-      val update = access {
-        case _: CrudKind.Update => true
-        case _ => false
-      }
       val delete = access {
         case _: CrudKind.Delete => true
         case _ => false
       }
+      val update = VerbAccess.Authenticated
       if Set(create, update, delete).size == 1 then s"WriteRule.${create.ruleName}[${entity.ref}]"
       else
         List(
@@ -605,13 +578,12 @@ ${args.mkString(",\n")}
         )
         .draft
     )"""
-      case CrudKind.Update(argument) =>
-        s"List(EventDraft.updateEntity(args.${ScalaIdentifier.render(argument.name)}))"
       case CrudKind.Delete(idArg) =>
         s"db.$entityLabel.find(args.${ScalaIdentifier.render(idArg.name)}).map(_.delete).toList"
     ScaffoldRendering.commandSpec(
       command.ref,
       ScaffoldRendering.argumentLines(command.args, command.ref, scaffoldContext),
+      editsRow = false,
       command.access,
       ScaffoldRendering
         .accessExpression(command.access, command.ref, scaffoldContext.contract.scopes),

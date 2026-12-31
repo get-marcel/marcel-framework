@@ -336,8 +336,12 @@ object Optimistic:
     else
       val view = state.displayDb(defs)
       val typedView = view.as[S]
-      val validationErrors = spec.validate(args, typedView, clock)
-      if validationErrors.nonEmpty then Left(validationErrors)
+      // The server records a defect; a client only knows the conflicts it can show.
+      val conflicts = PatchConflicts
+        .errors(args, spec.onConflict, view, RowReader.EveryRow)
+        .filterNot(_.isDefect)
+      val refusals = if conflicts.nonEmpty then conflicts else spec.validate(args, typedView, clock)
+      if refusals.nonEmpty then Left(refusals)
       else
         val drafts = spec.optimisticHint(args, typedView)
         val hintEvents = draftsToEvents(drafts, clientReqId, defs, actor, state = view.rawDb)

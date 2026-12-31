@@ -76,10 +76,11 @@ class ScaffoldRenderingSpec extends FunSuite:
     )
   }
 
-  test("commandSpec keeps a one-line hint beside its signature and a longer one below") {
+  test("commandSpec leaves an edit's onConflict open and puts a longer hint below its signature") {
     val oneLine = ScaffoldRendering.commandSpec(
       "ArchiveCommand",
       List("    id: RefTo[Order]"),
+      editsRow = false,
       Access.Public,
       "AccessRule.public[Schema, ArchiveCommand]",
       validation = "???",
@@ -99,12 +100,19 @@ object ArchiveCommand extends Public[ArchiveCommand]:
     val multiLine = ScaffoldRendering.commandSpec(
       "ArchiveCommand",
       Nil,
+      editsRow = true,
       Access.Authenticated,
       "access",
       validation = "Nil",
       optimisticHint = "List(\n      draft\n    )"
     )
-    assert(multiLine.contains("extends Authed[ArchiveCommand]:"), multiLine)
+    assert(
+      multiLine.contains(
+        "extends Authed[ArchiveCommand]:\n  def access = access\n" +
+          "  override def onConflict: OnConflict = ???\n"
+      ),
+      multiLine
+    )
     assert(
       multiLine.endsWith("List[EventDraft] =\n    List(\n      draft\n    )"),
       multiLine

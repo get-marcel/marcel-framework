@@ -9,6 +9,7 @@ import marcel.read.*
 import marcel.schema.*
 import marcel.values.*
 import marcel.ui.FileInput
+import io.circe.Json
 import scala.annotation.publicInBinary
 import java.time.{Instant, LocalDate, LocalTime, YearMonth}
 import marcel.i18n.{FrameworkCopy, I18n, Message}
@@ -95,16 +96,29 @@ final case class CommandFormHandle[S, AuthContext, A](
   ): SliceOne[CommandFormHandle[S, AuthContext, A]] =
     val rows = formSchema.patchArgs.map { patchArg =>
       val row = handle.editedRows.getOrElse(patchArg.argument, PatchArg.unbound(patchArg.argument))
-      patchArg.argument -> patchArg
-        .bind(db, row.ref, handle.locale)
-        .map(bound => row.copy(bound = Some(bound)))
+      patchArg.argument -> patchArg.bind(db, row.ref, handle.locale)
     }
     val lookups = rows.map(_._2)
     if lookups.contains(SliceOne.Absent) then SliceOne.Absent
     else if lookups.contains(SliceOne.Pending) then SliceOne.Pending
     else
       val bound = rows.collect { case (argument, SliceOne.Found(row)) => argument -> row }
-      SliceOne.Found(copy(handle = handle.copy(editedRows = handle.editedRows ++ bound)))
+      SliceOne.Found(copy(handle = bound.foldLeft(handle) { case (current, (argument, row)) =>
+        current.withBoundRow(argument, row)
+      }))
+
+  /** The value `field` holds now, when the last save was refused because it changed while the
+    * person was editing it: `None` with no such refusal, or until the new value reaches this
+    * client. Read it on a bound form. `FormUi.fieldErrorsPath` already shows it.
+    */
+  def conflictOf[B](field: FormPath[A, B])(using formSchema: FormSchema[A]): Option[B] =
+    for
+      patchField <- formSchema.patchFields.get(field.name)
+      if handle.isInEditConflict(field.name)
+      row <- handle.editedRows.values.find(_.seen.contains(field.name))
+      current = row.seen(field.name)
+      if !row.refused.get(field.name).contains(current)
+    yield patchField.asInstanceOf[PatchArg.Field[B]].decoded(current)
 
   private def settledField(field: String)(using
       FormSchema[A]
@@ -1193,8 +1207,9 @@ final case class CommandFormHandle[S, AuthContext, A](
         if resetOnConfirm then reset
         else
           val saved = if handle.isEditForm then submission.fold(Map.empty)(_.edits) else Map.empty
-          copy(
-            handle = handle.copy(submitting = false).withoutSaved(saved),
+          val rebased = restingOn(_.fields)
+          rebased.copy(
+            handle = rebased.handle.copy(submitting = false).withoutSaved(saved),
             lastReqId = None,
             pendingEdits = None,
             submission = None
@@ -1211,7 +1226,7 @@ final case class CommandFormHandle[S, AuthContext, A](
   ): CommandFormHandle[S, AuthContext, A] =
     if !lastReqId.contains(clientReqId) then this
     else
-      restorePendingEdits
+      restorePendingEdits.refused
         .withErrors(CommandFormHandle.toValidationErrors(errors))
         .notSubmitting
         .copy(lastReqId = None, submission = None, pendingEdits = None, confirmed = false)
@@ -1244,7 +1259,26 @@ final case class CommandFormHandle[S, AuthContext, A](
   def clearConfirmed: CommandFormHandle[S, AuthContext, A] = copy(confirmed = false)
 
   private def restorePendingEdits: CommandFormHandle[S, AuthContext, A] =
-    pendingEdits.fold(this)(restoreEdits)
+    pendingEdits.fold(this)(edits => restoreEdits(edits).restingOn(_.seen))
+
+  /** Sets what each submitted field's edit rests on, such as the value the server just stored. */
+  private def restingOn(
+      valuesOf: Patch[?] => Map[String, Json]
+  ): CommandFormHandle[S, AuthContext, A] =
+    withSubmittedRows(valuesOf)((row, values) => row.copy(seen = row.seen ++ values))
+
+  private def refused: CommandFormHandle[S, AuthContext, A] =
+    withSubmittedRows(_.seen)((row, values) => row.copy(refused = values))
+
+  private def withSubmittedRows(valuesOf: Patch[?] => Map[String, Json])(
+      update: (EditedRow, Map[String, Json]) => EditedRow
+  ): CommandFormHandle[S, AuthContext, A] =
+    val patches = submission.fold(Nil)(sent => PatchConflicts.patchesIn(sent.args))
+    val rows = patches.foldLeft(handle.editedRows) { case (rows, (argument, patch)) =>
+      val values = valuesOf(patch).map((name, json) => FormPath.patchField(argument, name) -> json)
+      rows.updatedWith(argument)(_.map(update(_, values)))
+    }
+    copy(handle = handle.copy(editedRows = rows))
 
   private def restoreEdits(edits: Map[String, String]): CommandFormHandle[S, AuthContext, A] =
     val restored = copy(handle = handle.restorePendingEdits(edits))

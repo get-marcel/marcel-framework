@@ -1,7 +1,8 @@
 package marcel.macros
 
 import marcel.codec.SensitiveArgFields
-import marcel.entity.StoredFileRef
+import marcel.core.CommandSpec
+import marcel.entity.{Patch, StoredFileRef}
 import marcel.values.SensitiveValue
 
 import scala.quoted.*
@@ -10,7 +11,8 @@ import scala.quoted.*
   * type `A` and collects the names whose STATIC field type has `SensitiveValue` evidence in scope
   * (`Expr.summon[SensitiveValue[ft]]`). The redaction scan reads only top-level fields: redaction
   * replaces a whole top-level value. Sensitive effect parameters are independently protected by the
-  * effect-rewire macro. The same derivation refuses an args type that carries a `StoredFileRef`.
+  * effect-rewire macro. The same derivation refuses an args type that carries a `StoredFileRef`,
+  * and a spec that leaves open what its `Patch` does on a conflict.
   *
   * Lives in its own compilation unit because a Scala 3 macro must be defined separately from where
   * it is spliced (`SensitiveArgFields.derived`).
@@ -34,6 +36,8 @@ object SensitiveArgFieldsMacro:
       )
     }
 
+    refuseUndeclaredConflict(tpe)
+
     val names: List[String] =
       fields.flatMap { f =>
         tpe.memberType(f).asType match
@@ -49,6 +53,31 @@ object SensitiveArgFieldsMacro:
     val nameExprs = Expr.ofList(names.map(Expr(_)))
     val declaredExprs = Expr.ofList(declared.map(Expr(_)))
     '{ new SensitiveArgFields[A]($nameExprs.toSet, $declaredExprs.toSet) }
+
+  private def refuseUndeclaredConflict(using q: Quotes)(args: q.reflect.TypeRepr): Unit =
+    import q.reflect.*
+    val commandSpec = TypeRepr.of[CommandSpec].typeSymbol
+    val spec = Iterator
+      .iterate(Symbol.spliceOwner)(_.owner)
+      .takeWhile(!_.isNoSymbol)
+      .find(_.isClassDef)
+      .filter(_.typeRef.baseClasses.contains(commandSpec))
+      .filterNot(owner =>
+        (owner.declaredMethods ++ owner.declaredFields).exists(_.name == "onConflict")
+      )
+    for
+      owner <- spec
+      path <- pathTo(args, List(args.typeSymbol.name))(
+        _.typeSymbol == TypeRepr.of[Patch].typeSymbol
+      )
+    do
+      report.errorAndAbort(
+        s"${owner.name.stripSuffix("$")} edits through a Patch (${path.mkString(".")}), so it " +
+          "declares what happens when a field it changes was changed by someone else since the " +
+          "person saw it. Add `override def onConflict = OnConflict.Reject(Copy.x)` to store " +
+          "nothing and show that message, or `override def onConflict = OnConflict.LastWins` to " +
+          "store the edit over the newer value."
+      )
 
   private[macros] def sensitivePath(using
       q: Quotes

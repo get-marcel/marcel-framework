@@ -1,0 +1,162 @@
+package marcel.test
+
+import java.time.Instant
+
+import io.circe.Json
+import io.circe.syntax.*
+import marcel.codec.*
+import marcel.core.*
+import marcel.effects.Clock
+import marcel.entity.*
+import marcel.forms.*
+import marcel.i18n.{I18n, Messages, TestMessages, t}
+import marcel.page.*
+import marcel.policy.*
+import marcel.read.*
+import marcel.testkit.{TestDb, row}
+import marcel.ui.Input
+import munit.FunSuite
+
+class EditConflictFormSpec extends FunSuite:
+  import EditConflictFormSpec.*
+
+  override def beforeEach(context: BeforeEach): Unit = I18n.install(Messages.source)
+
+  private type Form = CommandFormHandle[Any, Unit, EditPlanCommand]
+
+  private val name = FormPath.within[EditPlanCommand](_.plan)(_.name)
+  private val limit = FormPath.within[EditPlanCommand](_.plan)(_.limit)
+  private val note = FormPath.within[EditPlanCommand](_.plan)(_.note)
+  private val status = FormPath.within[EditPlanCommand](_.plan)(_.status)
+
+  private val form: Form =
+    CommandFormHandle.from[Any, Unit, EditPlanCommand, Unit](EditPlan).editing(_.plan, planId)
+
+  private def dbWith(plan: Plan): TypedDb[Any] =
+    TestDb.of[(plans: Plan, others: Other)](row(plan))
+
+  private def open(form: Form, plan: Plan): Form =
+    form.bind(dbWith(plan)) match
+      case SliceOne.Found(bound) => bound
+      case other => fail(s"Expected an open form, got $other")
+
+  private def typed(form: Form, field: String, raw: String): Form =
+    form.setInput(field, Input.Observation(raw))
+
+  private def sent(form: Form, plan: Plan): (Form, ClientReqId, Json) =
+    form.submit(None, dbWith(plan), ()) match
+      case (sent, PageEffect.Command(_, args: EditPlanCommand, Some(reqId))) =>
+        (sent, reqId, (args: EditPlanCommand).plan.asJson)
+      case (rejected, other) => fail(s"Expected a command, got $other with ${rejected.errors}")
+
+  private def seenIn(patch: Json): Json =
+    patch.hcursor.downField("seen").focus.getOrElse(Json.Null)
+
+  private def refused[B](form: Form, reqId: ClientReqId, field: FormPath[EditPlanCommand, B]) =
+    form.reject(
+      reqId,
+      List(OperationError.Conflict(Some(field.name), FrameworkErrors.EditConflict, planChanged))
+    )
+
+  private def messages[B](form: Form, field: FormPath[EditPlanCommand, B]): List[String] =
+    form.errorsOf(field).map(error => t(error.message))
+
+  test("a save carries the value each field showed before its first edit"):
+    val edited = typed(open(form, plan("A")), name.name, "mine")
+    val stillEditing = typed(open(edited, plan("B")), name.name, "mine too")
+    val withNote = typed(stillEditing, note.name, "n")
+    val (_, _, patch) = sent(withNote, plan("B"))
+    assertEquals(seenIn(patch), Json.obj("name" -> "A".asJson, "note" -> Json.Null))
+
+  test("a refused field names the current value, and saving again confirms over it"):
+    val (saving, reqId, _) = sent(typed(open(form, plan("A")), name.name, "mine"), plan("A"))
+    val conflicted = refused(saving, reqId, name)
+    val beforeItArrives = open(conflicted, plan("A"))
+    assertEquals(
+      messages(beforeItArrives, name),
+      List("This value changed while you were editing.")
+    )
+    assertEquals(beforeItArrives.conflictOf(name), None)
+    val shown = open(conflicted, plan("B"))
+    assertEquals(shown.valueOf(name.name), "mine")
+    assertEquals(messages(shown, name), List("Current value: B"))
+    assertEquals(shown.conflictOf(name), Some("B"))
+    assertEquals(shown.conflictOf(note), None)
+    val (_, _, patch) = sent(shown, plan("B"))
+    assertEquals(seenIn(patch), Json.obj("name" -> "B".asJson))
+
+  test("editing a refused field again rests on the value the person was shown"):
+    val (saving, reqId, _) = sent(typed(open(form, plan("A")), name.name, "mine"), plan("A"))
+    val again = typed(open(refused(saving, reqId, name), plan("B")), name.name, "ours")
+    assertEquals(messages(again, name), Nil)
+    val (_, _, patch) = sent(open(again, plan("C")), plan("C"))
+    assertEquals(seenIn(patch), Json.obj("name" -> "B".asJson))
+
+  test("a number, an emptied field and an enum each say what they can"):
+    val before = plan("A").copy(note = Some("n"))
+    val edits = typed(
+      typed(typed(open(form, before), limit.name, "7"), note.name, "x"),
+      status.name,
+      "Closed"
+    )
+    val (saving, reqId, _) = sent(edits, before)
+    val conflicted = saving.reject(
+      reqId,
+      List(limit.name, note.name, status.name).map(field =>
+        OperationError.Conflict(Some(field), FrameworkErrors.EditConflict, planChanged)
+      )
+    )
+    val now = open(conflicted, before.copy(limit = 9, note = None, status = PlanStatus.Paused))
+    assertEquals(messages(now, limit), List("Current value: 9"))
+    assertEquals(messages(now, note), List("This field was emptied while you were editing."))
+    assertEquals(messages(now, status), List("This value changed while you were editing."))
+    assertEquals(now.conflictOf(note), Some(None))
+    assertEquals(now.conflictOf(status), Some(PlanStatus.Paused))
+
+  test("a field edited again while its save is in flight rests on the saved value"):
+    val (saving, reqId, _) = sent(typed(open(form, plan("A")), name.name, "B"), plan("A"))
+    val retyped = typed(open(saving, plan("B")), name.name, "C")
+    val (_, _, patch) = sent(open(retyped.confirm(reqId), plan("B")), plan("B"))
+    assertEquals(seenIn(patch), Json.obj("name" -> "B".asJson))
+
+  test("a form that clears on confirm gets its edit and what it rested on back"):
+    val clearing = typed(open(form.clearOnConfirm, plan("A")), name.name, "mine")
+    val (saving, reqId, _) = sent(clearing, plan("A"))
+    val failed = open(saving, plan("B")).fail(reqId)
+    val (_, _, patch) = sent(open(failed, plan("B")), plan("B"))
+    assertEquals(seenIn(patch), Json.obj("name" -> "A".asJson))
+
+object EditConflictFormSpec:
+  val planId: RefTo[Plan] = RefTo[Plan]("p-1")
+  val planChanged = TestMessages.text("Someone else changed this plan.")
+
+  enum PlanStatus derives EnumCodec:
+    case Open, Paused, Closed
+
+  final case class Plan(
+      id: RefTo[Plan],
+      createdAt: Instant,
+      updatedAt: Instant,
+      name: String,
+      limit: Int,
+      note: Option[String],
+      status: PlanStatus
+  ) extends Entity[Plan] derives MarcelCodec, MarcelEntity
+
+  final case class Other(id: RefTo[Other], createdAt: Instant, updatedAt: Instant)
+      extends Entity[Other] derives MarcelCodec, MarcelEntity
+
+  def plan(name: String): Plan =
+    Plan(planId, Instant.EPOCH, Instant.EPOCH, name, 1, None, PlanStatus.Open)
+
+  final case class PlanDetails(name: String, limit: Int, note: Option[String], status: PlanStatus)
+      extends PatchShape[Plan] derives PatchSchema
+
+  final case class EditPlanCommand(plan: Patch[PlanDetails]) derives MarcelCodec
+
+  object EditPlan extends CommandSpec[Any, Unit, EditPlanCommand, Unit]:
+    def access = AccessRule.public[Any, EditPlanCommand]
+    override def onConflict = OnConflict.Reject(planChanged)
+    def validate(args: EditPlanCommand, db: TypedDb[Any], clock: Clock) = Nil
+    def optimisticHint(args: EditPlanCommand, db: TypedDb[Any]) =
+      List(EventDraft.updateEntity(args.plan))

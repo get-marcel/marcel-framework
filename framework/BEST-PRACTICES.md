@@ -32,6 +32,7 @@ nobody mistakes it for a guarantee.
 | [Commands separate from queries](#commands-separate-from-queries) | Compiler | Enforced |
 | [Access denied by default](#access-denied-by-default) | Compiler, runtime | Enforced |
 | [Invalid data does not get in](#invalid-data-does-not-get-in) | Compiler, runtime | Enforced |
+| [Nobody's edit is overwritten by accident](#nobodys-edit-is-overwritten-by-accident) | Compiler, runtime | Partly |
 | **Effects and jobs** | | |
 | [External effects and retries](#external-effects-and-retries) | Compiler, runtime | Enforced |
 | [Jobs and events without dual writes](#jobs-and-events-without-dual-writes) | Runtime | Enforced |
@@ -168,6 +169,20 @@ without a payment date.
   each entity declares its invariants or says it has none.
 - **Gap:** the framework cannot guess a rule. If an app says that stock has no
   invariant, negative stock gets in.
+
+### Nobody's edit is overwritten by accident
+
+Two people open the same record, and the second save must not erase the first
+without anyone having decided that it may.
+
+- **Enforced:** an edit through a `Patch` stores only the fields the person changed.
+  Its command does not compile until it declares what happens when one of those
+  fields changed in the meantime: refuse with a message, or let the last save win
+  ([source](shared/entity/OnConflict.scala)). On a refusal, the runtime shows the
+  message and the form marks each field with its current value.
+- **Gap:** a command that writes a row from plain arguments, without a `Patch`,
+  compiles and overwrites. Using a patch is only guidance, in
+  [`APP-CODER-AGENTS.md`](APP-CODER-AGENTS.md).
 
 ## Effects and jobs
 

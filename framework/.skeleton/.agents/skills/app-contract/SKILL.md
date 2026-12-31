@@ -292,7 +292,8 @@ Use the same closed `type` union for entity fields, operation args, and query re
 - `json` only for an intentionally opaque payload.
 - `patch`, only as a command argument: an edit of one existing row,
   `{"kind":"patch","entity":"task","shape":"TaskDetails","fields":["title","description"]}`, which
-  becomes `task: Patch[TaskDetails]` over a case class of those entity fields.
+  becomes `task: Patch[TaskDetails]` over a case class of those entity fields. Its command also
+  declares `onConflict`, which the scaffold leaves as `???`.
 
 After a framework upgrade, if a change touches a command whose handler writes its arguments back
 onto the row it references, follow `UPGRADING-PER-FIELD-PATCHES.md` beside this skill.

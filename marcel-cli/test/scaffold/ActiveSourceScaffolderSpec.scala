@@ -80,7 +80,6 @@ class ActiveSourceScaffolderSpec extends FunSuite:
     val root = scaffoldOwned(
       List(
         noteCommand("create-note", "CreateNoteCommand", List(body), Effect.Create("note")),
-        noteCommand("update-note", "UpdateNoteCommand", List(notePatch), Effect.Update("note")),
         noteCommand("delete-note", "DeleteNoteCommand", List(noteId), Effect.Delete("note"))
       )
     )
@@ -95,7 +94,7 @@ class ActiveSourceScaffolderSpec extends FunSuite:
     )
     assert(access.contains("WriteRule.ownedBy[Note]"), access)
     val commands = Files.readString(root.resolve("shared/Commands.scala"))
-    List("CreateNoteCommand", "UpdateNoteCommand", "DeleteNoteCommand").foreach { ref =>
+    List("CreateNoteCommand", "DeleteNoteCommand").foreach { ref =>
       assert(commands.contains(s"object $ref extends Authed[$ref]:"), commands)
     }
     assert(
@@ -103,8 +102,6 @@ class ActiveSourceScaffolderSpec extends FunSuite:
       commands
     )
     assert(!commands.contains("authorId"), commands)
-    assert(commands.contains("note: marcel.entity.Patch[NoteBody]"), commands)
-    assert(commands.contains("List(EventDraft.updateEntity(args.note))"), commands)
     val handlers = Files.readString(root.resolve("jvm/Handlers.scala"))
     assert(handlers.contains("object CreateNoteHandler extends PureHandler(CreateNoteCommand)"))
     val pending = pendingRefs(root)
@@ -384,23 +381,17 @@ class ActiveSourceScaffolderSpec extends FunSuite:
   private val memoPatch =
     PatchArgument("memo", "Memo", PatchOf("memo", "MemoBody", NonEmptyList.one("body")))
 
-  test("a patch edit is active only as the sole argument, writing exactly the patch fields") {
-    def isEditActive(args: List[Argument], effect: Effect.Update): Boolean =
-      val root = scaffoldNotes(
-        ContractModel(entities = List(memo)),
-        List(noteCommand("edit-memo", "EditMemoCommand", args, effect))
-      )
-      !pendingRefs(root)("EditMemoCommand")
-    val notify = Field("notify", "Notify", ValueShape.Bool)
-    assertEquals(
-      List(
-        isEditActive(List(memoPatch), Effect.Update("memo")),
-        isEditActive(List(memoPatch), Effect.Update("memo", fields = List("body"))),
-        isEditActive(List(memoPatch, notify), Effect.Update("memo")),
-        isEditActive(List(memoPatch), Effect.Update("memo", fields = List("body", "title")))
-      ),
-      List(true, true, false, false)
+  test("a patch edit stays pending, because only the coder can say what a conflict does") {
+    val root = scaffoldNotes(
+      ContractModel(entities = List(memo)),
+      List(noteCommand("edit-memo", "EditMemoCommand", List(memoPatch), Effect.Update("memo")))
     )
+    assertEquals(
+      pendingRefs(root),
+      Set("MemoBody", "EditMemoCommand", "EditMemoHandler", "test:edit-memo")
+    )
+    val pending = Files.readString(root.resolve("shared/MarcelContractPending.scala"))
+    assert(pending.contains("  override def onConflict: OnConflict = ???"), pending)
   }
 
   test("a patch shape name another declaration holds scaffolds no shape and no command") {
@@ -436,7 +427,7 @@ class ActiveSourceScaffolderSpec extends FunSuite:
     )
     assert(shapeSource.contains("object EditMemoCommand extends Authed[EditMemoCommand]:"))
     assert(!shapeSource.contains("case class MemoBody"), shapeSource)
-    assert(!shapePending("EditMemoCommand"), shapePending)
+    assert(shapePending("EditMemoCommand"), shapePending)
     def collisions(holder: ActualDeclaration): List[(String, String)] =
       ContractDiff
         .compare(

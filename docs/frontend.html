@@ -278,6 +278,7 @@ case class EditServiceCommand(service: Patch[ServiceListing]) derives MarcelCode
 
 object EditServiceCommand extends Authed[EditServiceCommand]:
   def access = AccessRule.requireScope(AppScope.ManageCatalog)
+  override def onConflict = OnConflict.Reject(Copy.serviceChanged)
   def validate(args: EditServiceCommand, db: Db, clock: Clock) = Nil
   def optimisticHint(args: EditServiceCommand, db: Db) = List(EventDraft.updateEntity(args.service))
 
@@ -293,6 +294,15 @@ m.edit.bind(db) match
   case SliceOne.Pending =&gt; Spinner()
   case SliceOne.Absent =&gt; p(text(t(Copy.serviceGone)))</code></pre>
 </figure>
+
+<p>
+A command with a <code>Patch</code> does not compile until it declares <code>onConflict</code>: what
+happens when another owner changed the same field while this one was editing.
+<code>OnConflict.LastWins</code> stores the edit over the newer value. <code>Reject</code> stores
+nothing: the framework shows the message, the form marks the field with its current value and keeps
+what was typed, and saving again confirms it. The patch carries the value each changed field showed
+when its edit began, which is what the server compares.
+</p>
 
 <p>
 <code>bind(db)</code> returns <code>Found(form)</code>, <code>Pending</code> while the row has not

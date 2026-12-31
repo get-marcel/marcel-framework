@@ -25,7 +25,7 @@ import marcel.forms.{
   ValidationError,
   WeekDraft
 }
-import marcel.forms.{BoundRow, EditedRow, FormPath, FormSchema}
+import marcel.forms.{BoundRow, EditConflictMessage, EditedRow, FormPath, FormSchema}
 import marcel.native.{DurationText, NativeRejection}
 import marcel.sync.InputRevisions
 import marcel.values.{
@@ -51,7 +51,7 @@ import java.time.{Instant, LocalDate, LocalTime, YearMonth}
 import java.time.format.{DateTimeFormatter, DateTimeFormatterBuilder, ResolverStyle}
 import java.time.temporal.ChronoField
 import java.util.concurrent.TimeUnit
-import marcel.i18n.Locale
+import marcel.i18n.{Locale, Message}
 import scala.annotation.unused
 import scala.compiletime.{constValue, erasedValue}
 import scala.concurrent.duration.FiniteDuration
@@ -1080,7 +1080,43 @@ final case class FormHandle[A](
 
   private[marcel] def isUntouchedRowField(field: String)(using formSchema: FormSchema[A]): Boolean =
     formSchema.patchFields.contains(field) && !rejectedSelectFields.contains(field) &&
-      !formSchema.form.field(field).exists(_.draftKeys.exists(key => edits.contains(key.toString)))
+      !hasEdit(field)
+
+  private def hasEdit(field: String)(using formSchema: FormSchema[A]): Boolean =
+    formSchema.form.field(field).exists(_.draftKeys.exists(key => edits.contains(key.toString)))
+
+  private[marcel] def isInEditConflict(field: String): Boolean =
+    errors.getOrElse(field, Nil).exists(EditConflictMessage.isEditConflict)
+
+  /** Shows the row `argument` edits as it now stands. An edited field keeps the value it was edited
+    * from, except in a conflict: there the person sees the current value, so the next save rests on
+    * that one.
+    */
+  private[marcel] def withBoundRow(argument: String, row: BoundRow)(using
+      formSchema: FormSchema[A]
+  ): FormHandle[A] =
+    editedRows.get(argument).fold(this) { edited =>
+      val current = edited.boundTo(row, path => hasEdit(path) && !isInEditConflict(path))
+      val told = row.shown.keys.filter(isInEditConflict).foldLeft(errors) { (told, path) =>
+        told.updatedWith(path)(_.map(_.map {
+          case error: ValidationError.Field if EditConflictMessage.isEditConflict(error) =>
+            error.copy(message = conflictMessage(path, current, row))
+          case other => other
+        }))
+      }
+      copy(editedRows = editedRows.updated(argument, current), errors = told)
+    }
+
+  // The refusal can arrive before the row that caused it.
+  private def conflictMessage(path: String, edited: EditedRow, row: BoundRow)(using
+      formSchema: FormSchema[A]
+  ): Message =
+    formSchema.form
+      .field(path)
+      .filterNot(_ => edited.refused.get(path) == row.shown.get(path))
+      .fold(EditConflictMessage.changedElsewhere)(definition =>
+        EditConflictMessage.of(definition.fieldDef, row.shown(path))
+      )
 
   def parse(using formSchema: FormSchema[A]): Either[List[ValidationError], A] =
     val temporalFields = temporalBounds.keySet ++ draftModes.keySet.filter(hasBadInput)
@@ -1117,12 +1153,7 @@ final case class FormHandle[A](
     val inputFailures = (temporalFailures ++ endpointFailures ++ selectFailures)
       .filterNot(failure => isUntouchedRowField(failure.field))
     val invalidInputFields = inputFailures.map(_.field).toSet
-    formSchema.parseBound(
-      drafts,
-      edits.keySet,
-      editedRows.view.mapValues(_.ref).toMap,
-      locale
-    ) match
+    formSchema.parseBound(drafts, edits.keySet, editedRows, locale) match
       case Right(value) if inputFailures.isEmpty => Right(value)
       case Right(_) => Left(inputFailures)
       case Left(schemaErrors) =>

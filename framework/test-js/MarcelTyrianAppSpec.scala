@@ -2533,6 +2533,24 @@ class MarcelTyrianAppSpec extends FunSuite:
     assertEquals(formOf(next.page).errorsOf("body").map(_.code.value), List("TOO_LONG"))
     assertEquals(next.error, None, "a handle owned the request, so no global banner")
 
+  test("an edit conflict opens one lasting notice, which the next save or page removes"):
+    val app = new TestApp()
+    val (form, reqId) = submittedForm
+    val changed = TestMessages.text("Someone else changed this note.")
+    val errors = List("title", "body").map(field =>
+      OperationError.Conflict(Some(field), FrameworkErrors.EditConflict, changed)
+    )
+    val before = model(page = Page.Home(HomeModel("hello", form)))
+    val (conflicted, _) =
+      app.update(withPending(before, reqId.value))(commandRejected(reqId.value, errors))
+    assertEquals(conflicted.toasts.map(_.title), List("Someone else changed this note."))
+    val (saving, _) = app.update(conflicted)(
+      Msg.Page(conflicted.pageEpoch, PageMsg.SubmitNote("again"))
+    )
+    assertEquals(saving.toasts, Nil)
+    val (moved, _) = app.update(conflicted)(Msg.RouteChanged("about"))
+    assertEquals(moved.toasts, Nil)
+
   test("a rejection no handle owns falls back to the global banner"):
     val app = new TestApp()
     val (form, _) = submittedForm

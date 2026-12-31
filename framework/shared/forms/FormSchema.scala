@@ -1,6 +1,6 @@
 package marcel.forms
 
-import marcel.core.{EntityDef, EntityName, Ref, Version}
+import marcel.core.{EntityDef, EntityName, Version}
 import marcel.entity.{Patch, PatchSchema}
 import marcel.i18n.Locale
 import marcel.schema.{FormField, SchemaEntityDoc, SchemaForm}
@@ -29,7 +29,7 @@ trait FormSchema[A]:
   private[marcel] def parseBound(
       drafts: Map[String, String],
       @unused edited: Set[String],
-      @unused rows: Map[String, Ref],
+      @unused rows: Map[String, EditedRow],
       locale: Locale
   ): Either[List[ValidationError], A] =
     parse(drafts, locale)
@@ -64,11 +64,11 @@ object FormSchema extends LowPriorityFormSchema:
     override private[marcel] def parseBound(
         drafts: Map[String, String],
         edited: Set[String],
-        rows: Map[String, Ref],
+        rows: Map[String, EditedRow],
         locale: Locale
     ): Either[List[ValidationError], A] =
       val patches = patchArgs.map { patchArg =>
-        val ref = rows.getOrElse(patchArg.argument, PatchArg.unbound(patchArg.argument))
+        val row = rows.getOrElse(patchArg.argument, PatchArg.unbound(patchArg.argument))
         val changes = patchArg.fields.collect {
           case field if field.definition.draftKeys.exists(key => edited(key.toString)) =>
             field.shapeField -> form.coerceFieldIn(field.definition, drafts, locale)
@@ -76,7 +76,7 @@ object FormSchema extends LowPriorityFormSchema:
         changes.flatMap(_._2.left.toOption).flatten match
           case Nil =>
             val values = changes.collect { case (field, Right(value)) => field -> value }
-            Right(patchArg.argument -> patchArg.patchJson(ref, values.toMap))
+            Right(patchArg.argument -> patchArg.patchJson(row.ref, values.toMap, row.seen))
           case errors => Left(errors)
       }
       val plainDrafts = drafts.filterNot((key, _) => patchDraftKeys.contains(key))

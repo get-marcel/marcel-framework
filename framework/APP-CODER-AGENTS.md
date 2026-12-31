@@ -748,6 +748,7 @@ case class RenameProjectCommand(project: Patch[ProjectName]) derives MarcelCodec
 object RenameProjectCommand extends Authed[RenameProjectCommand]:
   def access =
     AppAccess.memberOfProject[RenameProjectCommand](_.project.ref)
+  override def onConflict = OnConflict.LastWins
 
   def validate(args: RenameProjectCommand, db: Db, clock: Clock) = Nil
   def optimisticHint(args: RenameProjectCommand, db: Db) =
@@ -825,6 +826,7 @@ object Copy:
   val projectHasMaximumOpenTasks = copy("This project already has its maximum of open tasks.")
   val dueAfterProjectStart = copy("The due date must be after the project starts.")
   val emptyName = copy("Name cannot be empty.")
+  val taskChanged = copy("Someone else changed this task. Check the current value and save again.")
   val assistantCouldNotAnswer = copy("The assistant could not answer right now. Please try again.")
   val assistantNotConnected = copy("The assistant isn't connected yet. Ask an admin to check its API key.")
   val assistantRefusedRequest = copy("The assistant refused this request (code {code}). Contact support with this code.")
@@ -836,8 +838,9 @@ object Copy:
   // Always the final declaration in this object.
   val definitions = CopyCatalog.complete[Schema](
     bookARoom, helloName, bookingCount, slotTaken, moreHighChairsThanGuests,
-    projectHasMaximumOpenTasks, dueAfterProjectStart, emptyName, assistantCouldNotAnswer,
-    assistantNotConnected, assistantRefusedRequest, projectNotFound, bookingStatus, appScope
+    projectHasMaximumOpenTasks, dueAfterProjectStart, emptyName, taskChanged,
+    assistantCouldNotAnswer, assistantNotConnected, assistantRefusedRequest, projectNotFound,
+    bookingStatus, appScope
   )
 ```
 
@@ -962,8 +965,8 @@ what the person sees (`TaskDetails`, `ProjectName`), never for the verb
 fields fails with `PATCH_SHAPE_NAME_COLLISION`. The patch carries only the
 fields the person changed. A field it leaves out keeps its latest stored
 value, so two people editing different fields of one row both land, even
-from an offline browser; two writes to the same field land in commit order,
-and the later one wins.
+from an offline browser. When both edit the same field, the command's
+`onConflict` decides.
 
 <!-- compile-check -->
 ```scala
@@ -975,10 +978,36 @@ case class EditTaskCommand(task: Patch[TaskDetails], shouldNotifyProject: Boolea
 
 object EditTaskCommand extends Authed[EditTaskCommand]:
   def access = AccessRule.authenticated[Schema, EditTaskCommand]
+  override def onConflict = OnConflict.Reject(Copy.taskChanged)
   def validate(args: EditTaskCommand, db: Db, clock: Clock) = Nil
   def optimisticHint(args: EditTaskCommand, db: Db) =
     List(EventDraft.updateEntity(args.task))
 ```
+
+A command with a `Patch` argument declares `onConflict`, or it does not
+compile. It answers one question: this person changed the limit from 500 to
+800, but meanwhile someone else made it 600. What happens?
+
+- `OnConflict.Reject(Copy.x)` stores nothing. Choose it when overwriting would
+  lose a decision another person made: an amount, a limit, a date, a price, a
+  text several people write. The copy says what happened in the app's words
+  ("Someone else changed this budget. Check the current value and save
+  again."). The framework does the rest: it shows that message, marks each
+  field that changed with its current value, keeps what the person typed, and
+  takes a second save as their confirmation. The page adds nothing beyond
+  `FormUi.fieldErrorsPath` for each field.
+- `OnConflict.LastWins` stores the edit over the newer value. Choose it when
+  only one person edits the row, or the latest answer is the right one: a
+  preference, a personal note, a display name.
+
+Only a field both people changed, to different values, is a conflict.
+
+`Reject` compares the stored value with the one the person saw. A form bound
+with `bind(db)` records it. Anywhere else, such as a button on a row or a
+test, build the patch from the row on screen:
+`Patch.fromRow[TaskDetails](task).set(_.dueAt, None)`. `Patch.of(taskId)` does
+not know what was seen, so `Reject` refuses it with `UNVERIFIABLE_EDIT`, as it
+refuses an edit of a row the person's read rule hides.
 
 - Every command that edits an existing row takes a patch, even for one field.
   `row.update(_.copy(...))` stays for values the command decides itself
@@ -1789,7 +1818,7 @@ message, upstream status, identifiers, payload snippet.
   it (`TaskDetails`), `extends PatchShape[<EntityName>] derives
   PatchSchema` ("Edits send per-field patches"). A patch
   built in code, such as a test's, is
-  `Patch.of[TaskDetails](taskId).set(_.title, title).clear(_.dueAt)`.
+  `Patch.fromRow[TaskDetails](task).set(_.title, title).clear(_.dueAt)`.
 - Reserved entity method names: `update` and `delete` are framework
   extensions; case classes cannot declare them (compile error).
 - Commands (args case class + companion spec): `<Verb><Subject>Command`

@@ -603,6 +603,8 @@ object Copy:
   val assistantAnswerTooLong =
     copy("The assistant's answer was too long. Ask for less at once.")
 
+  val taskChanged = copy("Someone else changed this task. Check it and save again.")
+
   val noStudyTopics = copy("Add a topic before generating exercises.")
 
   val orderConfirmed = copy("Order confirmed")
@@ -705,6 +707,7 @@ object Copy:
     assistantRefusedRequest,
     assistantDeclinedRequest,
     assistantAnswerTooLong,
+    taskChanged,
     noStudyTopics,
     orderConfirmed,
     helloName,
@@ -1146,6 +1149,7 @@ case class UpdateArticleCommand(article: Patch[ArticleTitle]) derives MarcelCode
 
 object UpdateArticleCommand extends Authed[UpdateArticleCommand]:
   def access = AccessRule.authenticated[Schema, UpdateArticleCommand]
+  override def onConflict = OnConflict.LastWins
   def validate(args: UpdateArticleCommand, db: Db, clock: Clock) = Nil
   def optimisticHint(args: UpdateArticleCommand, db: Db) = List(
     EventDraft.updateEntity(args.article)

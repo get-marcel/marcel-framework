@@ -15,7 +15,7 @@ import marcel.core.{
   Ref,
   RefTo
 }
-import marcel.entity.User
+import marcel.entity.{RowReader, User}
 import marcel.macros.ReadRulesMacro
 import marcel.read.{
   CommittedState,
@@ -469,6 +469,17 @@ trait ReadPolicy[S]:
       defs: Map[EntityName, EntityDef[?]]
   ): RawDb =
     viewerRows(actor, db, defs).ofEntities(_ => true)
+
+  /** Tells whether `actor` may read a row of `db`, given their context there. */
+  private[marcel] final def rowReader(
+      actor: Option[User],
+      db: TypedDb[Any],
+      authContext: AuthContext
+  ): RowReader =
+    new RowReader:
+      private lazy val readRules = currentRules
+      def canRead[E](entityDef: EntityDef[E], row: E): Boolean =
+        readRules.isVisibleAs(entityDef, row, AccessCtx(actor, db.as[S], authContext))
 
   /** The rows of `db` that `actor` may read there. */
   private[marcel] final def viewerRows(

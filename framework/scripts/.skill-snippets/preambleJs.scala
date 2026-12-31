@@ -105,6 +105,7 @@ final case class UpdateItemCommand(item: Patch[ItemDetails]) derives MarcelCodec
 
 object UpdateItemCommand extends Authed[UpdateItemCommand]:
   def access = AccessRule.authenticated[Schema, UpdateItemCommand]
+  override def onConflict = OnConflict.LastWins
   def validate(args: UpdateItemCommand, db: Db, clock: Clock) = Nil
   def optimisticHint(args: UpdateItemCommand, db: Db) = List(EventDraft.updateEntity(args.item))
 
@@ -131,6 +132,7 @@ final case class AssignTaskCommand(task: Patch[TaskAssignee]) derives MarcelCode
 
 object AssignTaskCommand extends Authed[AssignTaskCommand]:
   def access = AccessRule.authenticated[Schema, AssignTaskCommand]
+  override def onConflict = OnConflict.LastWins
   def validate(args: AssignTaskCommand, db: Db, clock: Clock) = Nil
   def optimisticHint(args: AssignTaskCommand, db: Db) = List(EventDraft.updateEntity(args.task))
 

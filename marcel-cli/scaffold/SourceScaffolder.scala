@@ -69,7 +69,7 @@ object SourceScaffolder:
     val pendingShapes = pendingOperations
       .flatMap(_.args.collect { case argument: PatchArgument => argument.patch })
       .distinctBy(_.shape)
-      .filterNot(patch => active.patchShapes(patch.shape) || declared(patch.shape))
+      .filterNot(patch => declared(patch.shape))
     val sharedBlocks =
       pendingEnums.map(renderEnum) ++
         pendingProducts.map(renderDerivedProduct(_, scaffoldContext)) ++
@@ -500,6 +500,7 @@ ${fields.mkString(",\n")}
         ScaffoldRendering.commandSpec(
           value.ref,
           fields,
+          editsRow = value.args.exists(_.isInstanceOf[PatchArgument]),
           value.access,
           accessExpression,
           validation = "???",
@@ -615,6 +616,7 @@ $liveReads${edits.mkString}    div()(text("TODO: implement ${value.title}"))"""
     val command = ScaffoldRendering.commandSpec(
       ref,
       List(s"    id: RefTo[${entity.ref}]"),
+      editsRow = false,
       transition.access,
       ScaffoldRendering.accessExpression(transition.access, ref, scopes),
       validation = "???",

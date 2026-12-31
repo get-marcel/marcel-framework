@@ -2930,7 +2930,14 @@ object Runtime:
               argsMap = argsMap,
               callHandle = (db: TypedDb[Any], ports: CPorts, commandClock: Clock) =>
                 val (actorUser, authContext) = commandActor(db)
-                handler.handleOnErrors(db, args, actorUser, ports, commandClock, authContext)
+                handler.handleReading(opts.readPolicy.rowReader(actorUser, db, authContext))(
+                  db,
+                  args,
+                  actorUser,
+                  ports,
+                  commandClock,
+                  authContext
+                )
               ,
               actor = actor,
               causation = causation,
@@ -3005,7 +3012,9 @@ object Runtime:
                   argsMap = argsMap,
                   callHandle = (db: TypedDb[Any], ports: CPorts, commandClock: Clock) =>
                     val (actorUser, authContext) = commandActor(db)
-                    handler.handleFromJsonErrors(
+                    handler.handleJsonReading(
+                      opts.readPolicy.rowReader(actorUser, db, authContext)
+                    )(
                       db,
                       argsJson,
                       actorUser,

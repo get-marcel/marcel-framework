@@ -34,6 +34,7 @@ final case class CommandFormHandle[S, AuthContext, A](
   def bind(db: TypedDb[S])(using
       formSchema: FormSchema[A]
   ): SliceOne[CommandFormHandle[S, AuthContext, A]]
+  def conflictOf[B](field: FormPath[A, B])(using formSchema: FormSchema[A]): Option[B]
   def updateColorInput(
       field: FormPath[A, HexColor | Option[HexColor]],
       event: ColorInput.Event

@@ -81,6 +81,7 @@ abstract class CommandHandler[-S, -AuthContext, -Ports, A, P](
   def optimisticHint(args: A, db: TypedDb[S]): List[EventDraft] = spec.optimisticHint(args, db)
   def access: AccessRule[S, AuthContext, A, P] = spec.access
   override def overridesWritePolicy: Boolean = spec.overridesWritePolicy
+  override def onConflict: OnConflict = spec.onConflict
   override def serializationKey(args: A): Option[String] = spec.serializationKey(args)
 
   /** Framework-internal: the by-name invocation path (`invokeByName`) holds JSON args and needs the
@@ -165,6 +166,17 @@ abstract class CommandHandler[-S, -AuthContext, -Ports, A, P](
       clock: Clock,
       authContext: AuthContext
   ): Either[List[OperationError], List[EventDraft]] =
+    handleReading(RowReader.EveryRow)(db, args, actor, ports, clock, authContext)
+
+  /** `reader` tells which rows the actor may read, so an edit conflict reveals no other. */
+  private[marcel] final def handleReading(reader: RowReader)(
+      db: TypedDb[Any],
+      args: A,
+      actor: Option[User],
+      ports: Ports,
+      clock: Clock,
+      authContext: AuthContext
+  ): Either[List[OperationError], List[EventDraft]] =
     given schemaDb: TypedDb[S] = db.as[S]
     argsValidator.validate(args) match
       case err :: rest => Left((err :: rest).map(_.toOperationError))
@@ -173,9 +185,16 @@ abstract class CommandHandler[-S, -AuthContext, -Ports, A, P](
           case Left(accessErrors) => Left(accessErrors)
           case Right(proof) =>
             // May re-run on a read-set conflict; keep it pure and repeatable.
-            validate(args, schemaDb, clock) match
-              case err :: rest => Left(err :: rest)
-              case Nil => handleAt(args, proof, ports, clock).left.map(List(_))
+            PatchConflicts.errors(args, onConflict, db, reader) match
+              case Nil => validated(args, proof, ports, clock)
+              case conflicts => Left(conflicts)
+
+  private def validated(args: A, proof: P, ports: Ports, clock: Clock)(using
+      db: TypedDb[S]
+  ): Either[List[OperationError], List[EventDraft]] =
+    validate(args, db, clock) match
+      case err :: rest => Left(err :: rest)
+      case Nil => handleAt(args, proof, ports, clock).left.map(List(_))
 
   final def handleFromJson(
       db: TypedDb[Any],
@@ -197,7 +216,17 @@ abstract class CommandHandler[-S, -AuthContext, -Ports, A, P](
       clock: Clock,
       authContext: AuthContext
   ): Either[List[OperationError], List[EventDraft]] =
-    decodeArgs(argsJson).flatMap(handleOnErrors(db, _, actor, ports, clock, authContext))
+    handleJsonReading(RowReader.EveryRow)(db, argsJson, actor, ports, clock, authContext)
+
+  private[marcel] final def handleJsonReading(reader: RowReader)(
+      db: TypedDb[Any],
+      argsJson: Json,
+      actor: Option[User],
+      ports: Ports,
+      clock: Clock,
+      authContext: AuthContext
+  ): Either[List[OperationError], List[EventDraft]] =
+    decodeArgs(argsJson).flatMap(handleReading(reader)(db, _, actor, ports, clock, authContext))
 
   private[marcel] final def proveFromJson(
       argsJson: Json,

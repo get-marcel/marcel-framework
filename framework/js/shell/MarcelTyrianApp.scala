@@ -458,6 +458,25 @@ abstract class MarcelTyrianApp[Page[+_], PageMsg, AppState, AppMsg, S, AuthConte
         Cmd.Batch(command, logTechnical(s"page read unavailable: ${causes.mkString(", ")}"))
       )
 
+  private val editConflictNoticeId = ToastId("marcel-edit-conflict")
+
+  private def withEditConflictNotice(
+      model: Model[AppPage, AppState, AuthContext],
+      errors: List[OperationError]
+  ): Model[AppPage, AppState, AuthContext] =
+    errors
+      .find(OperationError.code(_) == FrameworkErrors.EditConflict)
+      .fold(model) { conflict =>
+        val title = t(OperationError.message(conflict))
+        val notice = ToastItem(editConflictNoticeId, title, None, ToastVariant.Error)
+        model.copy(toasts = notice :: withoutEditConflictNotice(model).toasts)
+      }
+
+  private def withoutEditConflictNotice(
+      model: Model[AppPage, AppState, AuthContext]
+  ): Model[AppPage, AppState, AuthContext] =
+    model.copy(toasts = model.toasts.filterNot(_.id == editConflictNoticeId))
+
   private def interpretSyncEffect(
       current: Model[AppPage, AppState, AuthContext],
       effect: ClientSync.Effect
@@ -822,7 +841,7 @@ abstract class MarcelTyrianApp[Page[+_], PageMsg, AppState, AppMsg, S, AuthConte
     val rejected =
       handleLifecycle.transform(model.page, HandleEvent.Reject(clientReqId, errors))
     if rejected.asInstanceOf[AnyRef] ne model.page.asInstanceOf[AnyRef] then
-      model.copy(page = rejected, error = None)
+      withEditConflictNotice(model.copy(page = rejected, error = None), errors)
     else
       val reason = errors.headOption
         .map(error => t(OperationError.message(error)))
@@ -1535,7 +1554,7 @@ abstract class MarcelTyrianApp[Page[+_], PageMsg, AppState, AppMsg, S, AuthConte
                   )
                 case Right((_, pending)) =>
                   val (dispatched, recovery) = applySync(
-                    model.copy(error = None),
+                    withoutEditConflictNotice(model).copy(error = None),
                     ClientSync.Event.Dispatched(pending, ClientSync.PageEpoch(model.pageEpoch))
                   )
                   val (enqueued, send) = outboxUpdate(
@@ -2126,7 +2145,7 @@ abstract class MarcelTyrianApp[Page[+_], PageMsg, AppState, AppMsg, S, AuthConte
       visitedPageUrls: Set[String] = Set.empty
   ): AppliedEffect =
     def enter(target: AppPage, targetUrl: String): AppliedEffect =
-      val next = model.copy(
+      val next = withoutEditConflictNotice(model).copy(
         page = target,
         pageEpoch = model.pageEpoch + 1,
         pendingProtectedPage = None,

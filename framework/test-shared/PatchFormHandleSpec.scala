@@ -75,7 +75,8 @@ class PatchFormHandleSpec extends FunSuite:
       "task/stay.last" -> "2026-06-05"
     )
     val edited = Set("task/description", "task/stay.last")
-    val parsed = schema.parseBound(drafts, edited, Map("task" -> taskId.toRef), Locale.En)
+    val parsed =
+      schema.parseBound(drafts, edited, Map("task" -> EditedRow(taskId.toRef)), Locale.En)
     val expected = Json.obj(
       "description" -> "new".asJson,
       "stay" -> DateInterval.Inclusive
@@ -87,7 +88,7 @@ class PatchFormHandleSpec extends FunSuite:
     assertEquals(parsed.map(_.task.ref), Right(taskId))
 
   test("a bound parse reports an emptied required field at its form name"):
-    val rows = Map("task" -> taskId.toRef)
+    val rows = Map("task" -> EditedRow(taskId.toRef))
     assertEquals(
       schema.parseBound(Map("task/title" -> ""), Set("task/title"), rows, Locale.En),
       Left(List(ValidationError.Field("task/title", ValidationCode.RequiredFieldMissing)))
