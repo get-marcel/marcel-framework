@@ -3,7 +3,7 @@ package marcel.runtime.store
 import marcel.runtime.*
 
 import cats.data.NonEmptyList
-import cats.effect.{IO, Resource}
+import cats.effect.{IO, Ref, Resource}
 import cats.effect.syntax.all.*
 import cats.syntax.all.*
 import fs2.Stream
@@ -189,7 +189,8 @@ final case class S3EventLogConfig(
     ttlMs: Long = S3EventLogConfig.DefaultTtlMs,
     renewMs: Long = S3EventLogConfig.DefaultRenewMs,
     shipRetry: ShipRetryPolicy = ShipRetryPolicy.Default,
-    copySchedule: DatabaseCopySchedule = DatabaseCopySchedule.Default
+    copySchedule: DatabaseCopySchedule = DatabaseCopySchedule.Default,
+    compaction: CompactionSchedule = CompactionSchedule.Default
 ):
   require(
     renewMs > 0 && renewMs < ttlMs,
@@ -224,12 +225,15 @@ object S3EventLog:
   private[marcel] def segmentBytes(events: NonEmptyList[Event]): Long =
     events.foldMap(event => segmentLine(event).getBytes("UTF-8").length + 1L)
 
-  /** `segment` as the chain reads it: from `readFrom` to its end. */
-  private[marcel] final case class ChainLink(segment: SegMeta, readFrom: Long):
+  /** `segment` as the chain reads it: from `readFrom` to `readTo`. */
+  private[marcel] final case class ChainLink(segment: SegMeta, readFrom: Long, readTo: Long):
     def after(seq: Long): Option[ChainLink] =
-      Option.when(segment.lastSeq > seq)(copy(readFrom = math.max(readFrom, seq + 1)))
+      Option.when(readTo > seq)(copy(readFrom = math.max(readFrom, seq + 1)))
+    def upTo(seq: Long): Option[ChainLink] =
+      Option.when(readFrom <= seq)(copy(readTo = math.min(readTo, seq)))
     def skippedEvents: Long = readFrom - segment.firstSeq
-    def isReadWhole: Boolean = skippedEvents == 0
+    def readEvents: Long = readTo - readFrom + 1
+    def isReadWhole: Boolean = readFrom == segment.firstSeq && readTo == segment.lastSeq
 
   // In one epoch, a later start can be a segment its writer never committed.
   private val byAuthority: Ordering[SegMeta] =
@@ -253,7 +257,12 @@ object S3EventLog:
             case Some(newest) if newest.lastSeq < expected =>
               walk(expected, upcoming, started - newest, chain)
             case Some(newest) =>
-              walk(newest.lastSeq + 1, upcoming, started, ChainLink(newest, expected) :: chain)
+              walk(
+                newest.lastSeq + 1,
+                upcoming,
+                started,
+                ChainLink(newest, expected, newest.lastSeq) :: chain
+              )
     val ordered = segments.sortBy(_.firstSeq)
     ordered.headOption.fold(Nil)(first =>
       walk(first.firstSeq, ordered, TreeSet.empty(using byAuthority), Nil)
@@ -272,6 +281,9 @@ object S3EventLog:
 
   // Bounds a merge in memory, and each merged segment boot prefetches.
   private[marcel] val DefaultCompactionMaxEvents = 1_000
+
+  // Merges run beside the app's writes, on a CPU that may be the only one.
+  private val CompactionReadConcurrency = 4
 
   private[marcel] def planCompaction(
       chain: List[ChainLink],
@@ -298,6 +310,9 @@ object S3EventLog:
           )
     val compactible = chain.dropRight(math.max(keepTail, 0))
     if compactible.size < minSegments then Nil else collectGroups(compactible, Nil)
+
+  // Each new attempt means that the writer merged segments during the last.
+  private val ReadAttempts = 5
 
   private val BulkReadAttemptTimeout = 2.minutes
 
@@ -594,23 +609,44 @@ final class S3EventLog private (
     }
 
   /** The gap-free chain HEAD covers, in event order and without its first `afterSeq` events. It
-    * holds at most `segmentReadConcurrency` undecoded segments ahead of the consumer.
+    * holds at most `segmentReadConcurrency` undecoded segments ahead of the consumer. When the
+    * writer merges segments that are still to be read, it goes on from the merged ones.
     */
   def canonicalEvents(uuid: String, afterSeq: Long = 0L): Stream[IO, Event] =
-    Stream
-      .evalSeq(canonicalChain(uuid).map(_.flatMap(_.after(afterSeq))))
-      .parEvalMap(segmentReadConcurrency)(link => getSegmentBody(link.segment).tupleLeft(link))
-      .flatMap((link, body) => decodeSegment(body, link.skippedEvents))
+    linksAfter(uuid, afterSeq, segmentReadConcurrency, ReadAttempts)
+      .flatMap((link, body) => decodeLink(link, body))
 
   /** Whether the canonical log has this event at this seq, and so the same events before it. */
   private[marcel] def holds(uuid: String, anchor: LogAnchor): IO[Boolean] =
-    canonicalChain(uuid)
-      .map(_.flatMap(_.after(anchor.seq - 1)).headOption)
-      .flatMap(_.flatTraverse { link =>
-        getSegmentBody(link.segment)
-          .flatMap(decodeSegment(_, link.skippedEvents).head.compile.last)
-      })
-      .map(_.exists(_.envelope.id == anchor.eventId))
+    linksAfter(uuid, anchor.seq - 1, maxConcurrent = 1, ReadAttempts).head
+      .flatMap((link, body) => decodeLink(link, body))
+      .head
+      .exists(_.envelope.id == anchor.eventId)
+      .compile
+      .lastOrError
+
+  // A merge can delete a listed segment, whose events are then in another one.
+  private def linksAfter(
+      uuid: String,
+      afterSeq: Long,
+      maxConcurrent: Int,
+      attemptsLeft: Int
+  ): Stream[IO, (ChainLink, Array[Byte])] =
+    Stream.eval(Ref.of[IO, Option[ChainLink]](None)).flatMap { missing =>
+      val found = Stream
+        .evalSeq(canonicalChain(uuid).map(_.flatMap(_.after(afterSeq))))
+        .parEvalMap(maxConcurrent)(link => findSegmentBody(link.segment).tupleLeft(link))
+        .evalMap((link, body) =>
+          missing.set(Some(link)).whenA(body.isEmpty).as(body.tupleLeft(link))
+        )
+        .unNoneTerminate
+      val rest = Stream.eval(missing.get).unNone.flatMap { link =>
+        if attemptsLeft > 1 then
+          linksAfter(uuid, link.readFrom - 1, maxConcurrent, attemptsLeft - 1)
+        else Stream.raiseError[IO](vanished(link.segment))
+      }
+      found ++ rest
+    }
 
   private[marcel] def databaseCopies(uuid: String): DatabaseCopyStore =
     DatabaseCopyStore(k(uuid), calls.bulkReads, calls.bulkWrites)
@@ -619,7 +655,10 @@ final class S3EventLog private (
     readHead(uuid).flatMap(orRaise("GET", headKey(uuid)))
 
   // Read HEAD before listing: a segment HEAD covers was PUT before HEAD moved.
-  private def canonicalChain(uuid: String, attemptsLeft: Int = 5): IO[List[ChainLink]] =
+  private def canonicalChain(
+      uuid: String,
+      attemptsLeft: Int = ReadAttempts
+  ): IO[List[ChainLink]] =
     def retry: IO[List[ChainLink]] =
       if attemptsLeft > 1 then canonicalChain(uuid, attemptsLeft - 1)
       else
@@ -637,11 +676,12 @@ final class S3EventLog private (
             )
         }
       case Some(head) =>
-        val listChain = listSegments.map(all => chooseChain(all.filter(_.lastSeq <= head.lastSeq)))
+        // A merge after the HEAD read can hold covered events and later ones.
+        val listChain = listSegments.map(chooseChain(_).flatMap(_.upTo(head.lastSeq)))
         // A merge between two pages of a listing can hide its events from it.
         (listChain, listChain).flatMapN { (chain, confirmed) =>
           if chain != confirmed then retry
-          else if chain.lastOption.fold(0L)(_.segment.lastSeq) == head.lastSeq then IO.pure(chain)
+          else if chain.lastOption.fold(0L)(_.readTo) == head.lastSeq then IO.pure(chain)
           else
             // A short chain under an unchanged HEAD is a log HEAD ran ahead of.
             readCanonicalHead(uuid).flatMap {
@@ -653,14 +693,19 @@ final class S3EventLog private (
 
   // Parallel reads preserve chain order so event order stays stable.
   private def getSegmentBodiesInOrder(segments: NonEmptyList[SegMeta]): IO[List[Array[Byte]]] =
-    segments.toList.parTraverseN(segmentReadConcurrency)(getSegmentBody)
+    segments.toList.parTraverseN(CompactionReadConcurrency)(getSegmentBody)
 
   private def getSegmentBody(segment: SegMeta): IO[Array[Byte]] =
-    calls.bulkReads.get(segment.key).flatMap(orRaise("GET", segment.key)).flatMap {
-      case None =>
-        IO.raiseError(new IllegalStateException(s"[s3-event-log] vanished segment ${segment.key}"))
-      case Some((bytes, _)) => IO.pure(bytes)
-    }
+    findSegmentBody(segment).flatMap(IO.fromOption(_)(vanished(segment)))
+
+  private def findSegmentBody(segment: SegMeta): IO[Option[Array[Byte]]] =
+    calls.bulkReads.get(segment.key).flatMap(orRaise("GET", segment.key)).map(_.map(_._1))
+
+  private def vanished(segment: SegMeta): IllegalStateException =
+    IllegalStateException(s"[s3-event-log] vanished segment ${segment.key}")
+
+  private def decodeLink(link: ChainLink, body: Array[Byte]): Stream[IO, Event] =
+    decodeSegment(body, link.skippedEvents).take(link.readEvents)
 
   // One segment can hold a whole log, so decode by page.
   private def decodeSegment(bytes: Array[Byte], skippedEvents: Long): Stream[IO, Event] =

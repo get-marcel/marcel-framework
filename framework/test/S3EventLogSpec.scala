@@ -563,7 +563,7 @@ class S3EventLogSpec extends CatsEffectSuite:
         List(s"$uuid/2/seg-1-2.ndjson", s"$uuid/2/seg-3-3.ndjson")
       )
 
-  test("a read retries when HEAD moves and compaction repacks between its HEAD read and listing"):
+  test("a read ends at the HEAD it read when a later merge spans it"):
     val ids = (1 to 2).map(i => f"019ecc8f-c1cd-7fc2-ace1-f9f02316380$i").toList
     for
       (base, ops) <- freshLog
@@ -587,7 +587,7 @@ class S3EventLogSpec extends CatsEffectSuite:
       segments <- ops.list(uuid).map(_.filter(_.contains("seg-")))
     yield
       assertEquals(segments, List(s"$uuid/1/seg-1-2.ndjson"))
-      assertEquals(tail.map(_.envelope.id.value), ids)
+      assertEquals(tail.map(_.envelope.id.value), ids.take(1))
 
   test("a log with segments but no HEAD refuses to be read"):
     for
@@ -740,6 +740,78 @@ class S3EventLogSpec extends CatsEffectSuite:
       )
       _ <- coverWithHead(log, count.toLong)
     yield (log, ops, events)
+
+  test("a read whose HEAD ends inside a later merge never returns an uncommitted event"):
+    val uncommitted = evt("019ecc8f-c1cd-7fc2-ace1-999999999999")
+    for
+      (log, ops, events) <- singleEventLog(1)
+      _ <- log.seedSegment(uuid, 1, 2, 2, List(uncommitted))
+      claimed <- log
+        .claimHead(uuid, epoch = 2, durableTailSeq = 1)
+        .flatMap(S3Failure.orRaise("HEAD"))
+      later = (2 to 9).toList.map(i => evt(f"019ecc8f-c1cd-7fc2-ace1-$i%012d"))
+      commit = (head: Head, event: Event) =>
+        val seq = head.lastSeq + 1
+        log.seedSegment(uuid, head.epoch, seq, seq, List(event)) *>
+          log.advanceHead(uuid, head, seq).flatMap(S3Failure.orRaise("HEAD"))
+      covered <- commit(claimed, later.head)
+      isMerged <- Ref.of[IO, Boolean](false)
+      commitAndMerge = later.tail.foldM(covered)(commit) *>
+        log.compact(uuid, IO.pure(2), minSegments = 2).compile.drain
+      paused = interleaved(ops, onList = isMerged.getAndSet(true).ifM(IO.unit, commitAndMerge))
+      read <- paused.canonicalEvents(uuid).compile.toList
+    yield assertEquals(read, events :+ later.head)
+
+  test("a read goes on from the merged segments when a merge deletes the ones it had listed"):
+    for
+      (log, ops, events) <- singleEventLog(8)
+      merge = log.compact(uuid, IO.pure(1), minSegments = 2, keepTail = 0).compile.drain
+      isMerged <- Ref.of[IO, Boolean](false)
+      paused = (key: String) =>
+        InMemoryS3Ops.logOver(new S3Ops:
+          def put(k: String, b: Array[Byte], p: Precondition) = ops.put(k, b, p)
+          def get(k: String) =
+            isMerged.getAndSet(true).ifM(IO.unit, merge).whenA(k == key) *> ops.get(k)
+          def list(prefix: String) = ops.list(prefix)
+          def deleteAll(k: List[String]) = ops.deleteAll(k)
+          def until(deadline: RetryDeadline) = this)
+      read <- paused(s"$uuid/1/seg-3-3.ndjson").canonicalEvents(uuid, afterSeq = 1).compile.toList
+      segments <- ops.list(uuid).map(_.filter(_.contains("seg-")))
+    yield
+      assertEquals(read, events.tail)
+      assertEquals(segments, List(s"$uuid/1/seg-1-8.ndjson"))
+
+  test("the log holds an anchor whose segment is merged during the look"):
+    for
+      (log, ops, events) <- singleEventLog(8)
+      merge = log.compact(uuid, IO.pure(1), minSegments = 2, keepTail = 0).compile.drain
+      paused = InMemoryS3Ops.logOver(new S3Ops:
+        def put(k: String, b: Array[Byte], p: Precondition) = ops.put(k, b, p)
+        def get(k: String) = merge.whenA(k.endsWith("seg-5-5.ndjson")) *> ops.get(k)
+        def list(prefix: String) = ops.list(prefix)
+        def deleteAll(k: List[String]) = ops.deleteAll(k)
+        def until(deadline: RetryDeadline) = this)
+      isHeld <- paused.holds(uuid, LogAnchor(5, events(4).envelope.id))
+      isOtherHeld <- log.holds(uuid, LogAnchor(5, events(3).envelope.id))
+      isLaterHeld <- log.holds(uuid, LogAnchor(9, events(4).envelope.id))
+    yield assertEquals((isHeld, isOtherHeld, isLaterHeld), (true, false, false))
+
+  test("a read of a log that lost a segment for good stops there"):
+    for
+      (_, ops, _) <- singleEventLog(3)
+      listed <- ops.list(uuid)
+      _ <- ops.deleteAll(List(s"$uuid/1/seg-2-2.ndjson"))
+      stale = InMemoryS3Ops.logOver(new S3Ops:
+        def put(k: String, b: Array[Byte], p: Precondition) = ops.put(k, b, p)
+        def get(k: String) = ops.get(k)
+        def list(prefix: String) = IO.pure(listed)
+        def deleteAll(k: List[String]) = ops.deleteAll(k)
+        def until(deadline: RetryDeadline) = this)
+      read <- stale.canonicalEvents(uuid).compile.toList.attempt
+    yield assertEquals(
+      read.left.map(_.getMessage),
+      Left(s"[s3-event-log] vanished segment $uuid/1/seg-2-2.ndjson")
+    )
 
   test(
     "the log stays whole when an older writer's merge lands before a newer writer's smaller one"

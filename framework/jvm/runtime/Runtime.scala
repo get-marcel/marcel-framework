@@ -815,27 +815,32 @@ object Runtime:
           )
         )
 
+  private def keepCompacting(appName: Option[String], state: S3LeaseState): IO[Nothing] =
+    val schedule = state.cfg.compaction
+    val lastSeq = state.head.get.map(_.lastSeq)
+    def waitForEventsAfter(seq: Long): IO[Unit] =
+      IO.sleep(schedule.checkEvery) *>
+        lastSeq.map(_ - seq >= schedule.everyEvents).ifM(IO.unit, waitForEventsAfter(seq))
+    lastSeq
+      .flatMap(compactOnce(appName, state) *> waitForEventsAfter(_))
+      .foreverM
+
   // A compaction failure must not stop the app.
-  private def maybeCompactInBackground(
-      appName: Option[String],
-      s3State: Option[S3LeaseState]
-  ): IO[Unit] =
-    s3State.traverse_ { st =>
-      st.s3log
-        .compact(st.appId, writerEpoch = st.head.get.map(_.epoch))
-        .evalMap(o =>
-          MarcelLog.line(
-            appName,
-            s"compaction: repacked ${o.segmentsCompacted} segments (seq ${o.firstSeq}..${o.lastSeq}) " +
-              s"into ${o.mergedKey}"
-          )
+  private def compactOnce(appName: Option[String], state: S3LeaseState): IO[Unit] =
+    state.s3log
+      .compact(state.appId, writerEpoch = state.head.get.map(_.epoch))
+      .evalMap(o =>
+        MarcelLog.line(
+          appName,
+          s"compaction: repacked ${o.segmentsCompacted} segments (seq ${o.firstSeq}..${o.lastSeq}) " +
+            s"into ${o.mergedKey}"
         )
-        .compile
-        .drain
-        .handleErrorWith(e =>
-          MarcelLog.line(appName, s"compaction: stopped after error (non-fatal): ${e.getMessage}")
-        )
-    }
+      )
+      .compile
+      .drain
+      .handleErrorWith(e =>
+        MarcelLog.line(appName, s"compaction: stopped after error (non-fatal): ${e.getMessage}")
+      )
 
   private def shipBootDelta(
       appName: Option[String],
@@ -1998,7 +2003,7 @@ object Runtime:
         promoted,
         writePoison,
         startJobWorker(opts, runtimeImpl, work.jobHandlers, jobDrainGate) *>
-          maybeCompactInBackground(opts.name, s3State).background.void *>
+          s3State.traverse_(keepCompacting(opts.name, _).background.void) *>
           (databaseCopies, s3State).tupled.traverse_((copies, lease) =>
             copies
               .keepRecent(

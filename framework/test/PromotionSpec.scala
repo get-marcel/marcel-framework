@@ -393,6 +393,24 @@ class PromotionSpec extends CatsEffectSuite:
       }
     yield ()
 
+  test("a running app merges its segments again after enough new events"):
+    val schedule = CompactionSchedule(everyEvents = 20, checkEvery = 20.millis)
+    for
+      (s3log, s3) <- InMemoryS3Ops.fresh
+      path <- freshPath
+      _ <- Runtime
+        .create(
+          opts(path, Some(s3log), leaseConfig = Some(S3EventLogConfig(compaction = schedule)))
+        )
+        .use { rt =>
+          val writeAndWaitForMerge =
+            (1 to 24).toList.traverse_(n => rt.append(member(s"member-$n"))) *>
+              segmentKeys(s3).iterateUntil(_.size < 24).timeout(5.seconds)
+          writeAndWaitForMerge *> writeAndWaitForMerge
+        }
+      eventCount <- s3log.canonicalEvents(uuid).compile.count
+    yield assertEquals(eventCount, 48L)
+
   test("a boot deletes the snapshot.json an older release left beside the database"):
     for
       directory <- IO(JFiles.createTempDirectory("promotion-spec-snapshot-"))
