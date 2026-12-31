@@ -822,7 +822,7 @@ object Copy:
   val bookingCount = plural(one = "{n} booking", other = "{n} bookings")
   val slotTaken = copy("The {time} slot is already taken.")
   val moreHighChairsThanGuests = copy("A booking cannot need more high chairs than guests.")
-  val projectHasMaximumOpenTasks = copy("This project already has its maximum of open tasks.")
+  val projectHasMaximumOpenTasks = copy("{project} takes up to {limit} open tasks. This would make {count}.")
   val dueAfterProjectStart = copy("The due date must be after the project starts.")
   val emptyName = copy("Name cannot be empty.")
   val assistantCouldNotAnswer = copy("The assistant could not answer right now. Please try again.")
@@ -1440,17 +1440,27 @@ table", "one active sprint per project", "never oversell stock", "no
 double-booking", "task due date after project start" — declare it in
 `shared/Invariants.scala`, never in handler or `validate` code. Read
 the `invariants` skill before writing any capacity/quota/overlap rule.
-A violation message is a `Copy` definition, never a literal, and a count
-bound reads the hydrated parent row:
+A violation message is a `Copy` definition, never a literal. A count bound
+reads the hydrated parent row, and its message can carry that row (`group`),
+the `limit` and what the refused change would make (`measured`):
 
 <!-- compile-check -->
 ```scala
+import marcel.i18n.Message
+
 val AppInvariants: InvariantSet =
   Invariants.exhaustive[Schema](
     Invariant.count[Task](_.projectId)
       .where(task => !task.done)
       .atMost((project, _) => project.openTaskLimit)
-      .message(Copy.projectHasMaximumOpenTasks),
+      .message(violation =>
+        Message(
+          Copy.projectHasMaximumOpenTasks,
+          "project" -> violation.group.name,
+          "limit" -> violation.limit,
+          "count" -> violation.measured
+        )
+      ),
     Invariant.row[Task](Copy.dueAfterProjectStart)((task, db) =>
       task.dueAt.forall(due =>
         db.view[Project].find(task.projectId).forall(project => due.isAfter(project.startAt))

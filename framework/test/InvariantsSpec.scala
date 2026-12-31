@@ -1,11 +1,12 @@
 package marcel.test
 
-import io.circe.Json
+import io.circe.{Decoder, Encoder, Json}
 
 import java.time.{Instant, LocalDate}
 import marcel.codec.*
 import marcel.core.*
 import marcel.entity.*
+import marcel.i18n.{Message, Messages}
 import marcel.policy.*
 import marcel.read.*
 import marcel.rules.*
@@ -360,6 +361,135 @@ class InvariantsSpec extends FunSuite:
     Invariants.validate(s2, defs, TypedDb.detached(fullTableState), List(createdEv(g3))) match
       case Left(err) => assertEquals(OperationError.sourceText(err), "Table is full")
       case Right(()) => fail("expected violation")
+
+  private def holdsUpTo(group: String, violation: AggregateViolation[?]): Message =
+    Message(
+      app.Copy.tableHoldsUpTo,
+      "table" -> group,
+      "limit" -> violation.limit,
+      "count" -> violation.measured
+    )
+
+  private val seatedWithValues =
+    tableCapacity.message(violation => holdsUpTo(violation.group.id.value, violation))
+
+  private def assertMessage(invariant: InvariantEntry[?], state: RawDb, event: Event)(
+      expected: String
+  )(using munit.Location): Unit =
+    val invariants = Invariants.unsafe(invariant)
+    val refusals = List(
+      Invariants.validate(invariants, defs, TypedDb.detached(state), List(event)),
+      Invariants.validateState(
+        invariants,
+        TypedDb.detached(Projection.applyEvent(state, event, defs))
+      )
+    )
+    refusals.foreach { refusal =>
+      assertEquals(
+        Messages.source(OperationError.message(assertViolation(refusal))),
+        expected
+      )
+    }
+
+  private val thirdGuest = createdEv(guest("g3", w1, Some(t1)))
+
+  test("a count's message carries the parent row, the limit and the refused count"):
+    assertMessage(seatedWithValues, fullTableState, thirdGuest)(
+      "t1 seats 2, and this would make 3"
+    )
+
+  test("a message with values goes before or after the re-check triggers"):
+    val triggersLast = seatedWithValues.dependsOn(_.weddingId).dependsOnAll[Item]
+    val triggersFirst = tableCapacity
+      .dependsOn(_.weddingId)
+      .dependsOnOptional(_.tableId)
+      .dependsOnAll[Item]
+      .message(violation => holdsUpTo(violation.group.id.value, violation))
+    List(triggersLast, triggersFirst).foreach(
+      assertMessage(_, fullTableState, thirdGuest)("t1 seats 2, and this would make 3")
+    )
+    assertEquals(
+      triggersFirst.invariants.map(inv => (inv.rowDeps.size, inv.recheckAllOn.size)),
+      List((2, 1))
+    )
+
+  test("the last message of an invariant wins, fixed or with values"):
+    val fixedLast = seatedWithValues.message(app.Copy.tableIsFull)
+    assertMessage(fixedLast, fullTableState, thirdGuest)("Table is full")
+    val valuesLast =
+      fixedLast.message(violation => Message(app.Copy.atMost, "max" -> violation.limit))
+    assertMessage(valuesLast, fullTableState, thirdGuest)("At most 2")
+
+  test("a sum's message measures the sum"):
+    val item = Item(RefTo("i1"), Instant.EPOCH, Instant.EPOCH, stock = 10)
+    def allocation(id: String, qty: Long) =
+      createdEv(Allocation(RefTo(id), Instant.EPOCH, Instant.EPOCH, item.id, qty))
+    val oversold =
+      stockNotOversold.message(violation => holdsUpTo(violation.group.id.value, violation))
+    assertMessage(oversold, stateOf(createdEv(item), allocation("a1", 7)), allocation("a2", 4))(
+      "i1 seats 10, and this would make 11"
+    )
+
+  test("the message of a value-keyed group carries the key, also under a constant limit"):
+    val oneBookingPerRoom = Invariant
+      .count[Booking](_.roomId)
+      .atMost(1)
+      .message(violation => holdsUpTo(violation.group, violation))
+    assertMessage(
+      oneBookingPerRoom,
+      stateOf(createdEv(booking("b1", "room-a", 100, 200))),
+      createdEv(booking("b2", "room-a", 300, 400))
+    )("room-a seats 1, and this would make 2")
+
+  test("an atLeast message measures zero for a group that lost its last row"):
+    val atLeastOneTable = Invariant
+      .count[Table](_.weddingId)
+      .atLeast(1)
+      .message(violation => holdsUpTo(violation.group.name, violation))
+    assertMessage(atLeastOneTable, stateOf(createdEv(w1), createdEv(t1)), deletedEv(t1))(
+      "W seats 1, and this would make 0"
+    )
+
+  test("a value key that does not decode still refuses, with the generated message"):
+    case class RoomCode(value: String)
+    given Encoder[RoomCode] = Encoder.encodeString.contramap(_.value)
+    given Decoder[RoomCode] = Decoder.failedWithMessage("unreadable")
+    val oneBookingPerRoom = Invariant
+      .count[Booking](booking => RoomCode(booking.roomId))
+      .atMost(1)
+      .message(violation => holdsUpTo(violation.group.value, violation))
+    assertMessage(
+      oneBookingPerRoom,
+      stateOf(createdEv(booking("b1", "room-a", 100, 200))),
+      createdEv(booking("b2", "room-a", 300, 400))
+    )("booking: at most 1 per group (found 2)")
+
+  test("a message that throws refuses the write until a fixed one replaces it"):
+    val careless = tableCapacity.message(violation =>
+      if violation.limit < 9 then throw IllegalStateException("no words")
+      else Message(app.Copy.tableIsFull)
+    )
+    def codeOf(event: Event) = Invariants
+      .validate(Invariants.unsafe(careless), defs, TypedDb.detached(fullTableState), List(event))
+      .left
+      .map(OperationError.code)
+    assertEquals(codeOf(thirdGuest), Left("INVARIANT_THREW"))
+    assertEquals(codeOf(createdEv(guest("g3", w1, Some(t2)))), Right(()))
+    assertMessage(careless.message(app.Copy.tableIsFull), fullTableState, thirdGuest)(
+      "Table is full"
+    )
+
+  test("a violation has only the fields of its own group"):
+    assert(
+      scala.compiletime.testing.typeChecks(
+        "tableCapacity.message(violation => Message(app.Copy.atMost, \"max\" -> violation.group.capacity))"
+      )
+    )
+    assert(
+      !scala.compiletime.testing.typeChecks(
+        "tableCapacity.message(violation => Message(app.Copy.atMost, \"max\" -> violation.group.stock))"
+      )
+    )
 
   // atLeast
 

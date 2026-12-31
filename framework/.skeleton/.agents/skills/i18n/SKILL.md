@@ -151,7 +151,8 @@ Everywhere else the framework asks for a sentence, the same rule holds:
 | --- | --- |
 | Access rules | `AccessRule.deny(FrameworkErrors.Forbidden, Copy.onlyOwnerCanCancel)` |
 | Invariants | `Invariant.row[Booking](Copy.roomAlreadyBooked)(...)` |
-| Invariant sets | `.message(Copy.tableIsFull)` |
+| Invariant `count` and `sum` | `.message(violation => Message(Copy.tableIsFull, "capacity" -> violation.limit, …))` |
+| Invariant `noOverlap` | `.message(Copy.roomAlreadyBooked)` |
 | Lookups | `db.bookings.findOrReject(id, "BOOKING_NOT_FOUND", Copy.bookingNotFound)` |
 | Validation codes | `ValidationCode.custom("TOO_MANY_GUESTS", Copy.tooManyGuests)` |
 | Write constraints | `WriteConstraint.reject(Copy.professionalDoesNotPerform)` |

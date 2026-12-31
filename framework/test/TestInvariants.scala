@@ -19,4 +19,4 @@ object TestInvariants:
         message = None
       )
     )
-    new InvariantSet(List(new InvariantEntry(entity, invariants)))
+    new InvariantSet(List(InvariantEntry(entity, invariants)))
