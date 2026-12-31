@@ -47,7 +47,11 @@ private[cli] object ScalaCliCompiler:
         "-Wconf:any:error",
         "--destination",
         destination.toString,
-        "--print-class-path"
+        "--print-class-path",
+        "--quiet",
+        "--suppress-outdated-dependency-warning",
+        "--suppress-experimental-feature-warning",
+        "--suppress-directives-in-multiple-files-warning"
       )
       for
         _ <- createDestination(destination)

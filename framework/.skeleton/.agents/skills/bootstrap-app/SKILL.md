@@ -286,18 +286,9 @@ For each new use case:
 ## 5. Verification (DO NOT SHIP WITHOUT RUNNING)
 
 ⚠️ **INVIOLABLE**: before declaring done, finish the `app-contract` skill's
-"Workflow": verify, tests, translation. The tests, from the app workspace:
-
-```bash
-scala-cli test . --platform jvm
-scala-cli test . --platform scala-js
-```
-
-(`test` compiles first internally — don't run standalone `compile`
-before `test`.)
-
-Both MUST PASS. If any fails, read the error, fix, run again until it
-passes. If you "forgot to run", the delivery is incomplete.
+"Workflow": translation, then `marcel build`, which MUST PASS. If it fails,
+read the errors, fix them all, and run it again until it passes. If you
+"forgot to run", the delivery is incomplete.
 
 Common failure causes:
 - JVM-only import (`java.nio`, `cats.effect`, `http4s`) in a `shared/`
@@ -318,7 +309,7 @@ Common failure causes:
 - Test not updated when a Msg changed (e.g. `Msg.NoOp` deleted but
   `HomePageSpec` still calls it).
 
-DO NOT ship without both passing.
+DO NOT ship without a passing `marcel build`.
 
 ## 6. Closing
 

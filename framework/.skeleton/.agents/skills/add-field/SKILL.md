@@ -236,15 +236,9 @@ command's ordered typed `args`, and the `fields` of each edit command's
 
 ## Verification
 
-```bash
-scala-cli test . --platform jvm
-scala-cli test . --platform scala-js
-```
-
-Both must pass. (`test` already compiles first.) The compile errors
-across handlers/specs/pages are the migration's own checklist —
-follow each one to its source and update the field. Then finish the
-`app-contract` skill's "Workflow" (verify, translation).
+The compile errors across handlers/specs/pages are the migration's own
+checklist — follow each one to its source and update the field. Then finish
+the `app-contract` skill's "Workflow" (translation, `marcel build`).
 
 ## Closing
 

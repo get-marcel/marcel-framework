@@ -68,16 +68,16 @@ Keep one secret for a real app: a new one signs everyone out.
 `marcel scala-cli` runs the SDK's scala-cli with the framework's libraries, as in
 `marcel scala-cli test . --platform jvm`.
 
-`marcel build` checks the app against its contract, runs its JVM tests and
-writes `dist/`, a Docker build context. Set
+`marcel build` checks the app against its contract, runs its tests, checks its
+translations and writes `dist/`, a Docker build context. It prints one line when all
+is well, and otherwise what failed in each check. `dist/build.log` has the full output.
+The page tests in `test-js/` need Node: without it, the build goes on and warns that
+they did not run. Set
 `DOCKER_DEFAULT_PLATFORM=linux/amd64` to build for an amd64 host from an ARM
 machine.
 
 If the build stops because it has too little memory to link the page, give it more
 than the default of 2 GB: `MARCEL_CLI_HEAP=4g marcel build`.
-
-It does not run the page tests in `test-js/`. With Node installed, run them as
-the app's `tests` skill says (`.agents/skills/tests/SKILL.md`).
 
 `infra/app-image/README.md`, inside `marcel-sdk/`, covers storage and hosting rules.
 

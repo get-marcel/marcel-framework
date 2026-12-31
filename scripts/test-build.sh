@@ -1,0 +1,122 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+repository_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+fixture_root="$(mktemp -d)"
+trap 'rm -rf "$fixture_root"' EXIT
+output="$fixture_root/output"
+
+fail() {
+  printf 'FAIL: %s\n' "$1" >&2
+  cat "$output" >&2
+  exit 1
+}
+
+sdk="$fixture_root/sdk with space"
+stubs="$fixture_root/bin"
+mkdir -p "$stubs" "$sdk/infra" "$sdk/framework/scripts" "$sdk/framework/.skeleton" \
+  "$sdk/framework/shared/resources/META-INF/marcel-framework"
+cp "$repository_root/infra/build-app.sh" "$sdk/infra/"
+touch "$sdk/framework/.skeleton/tailwind.config.js" \
+  "$sdk/framework/shared/resources/META-INF/marcel-framework/THIRD-PARTY-LIBRARIES.txt"
+cat > "$sdk/framework/scripts/use-framework-repository.sh" <<'EOS'
+framework_version_kind() { echo --release; }
+use_framework_repository() { export HAS_FRAMEWORK_REPOSITORY=1; }
+EOS
+: > "$sdk/framework/scripts/framework-version.sh"
+echo 'echo css > web/app.css' > "$sdk/infra/tailwind.sh"
+echo 'echo "views log"; exit "${VIEWS_EXIT:-0}"' > "$sdk/infra/package-views.sh"
+
+# Each stub prints noise, which a build must not show.
+cat > "$sdk/marcel" <<'EOS'
+#!/usr/bin/env bash
+echo "Picked up noise of marcel" >&2
+case "$1 $2" in
+  "app verify") echo "${VERIFY_REPORT:-Publish gate: passed.}"; exit "${VERIFY_EXIT:-0}" ;;
+  "app bundle") echo js > web/app.js ;;
+  "i18n check") echo "${I18N_REPORT:-Translations: up to date.}"; exit "${I18N_EXIT:-0}" ;;
+esac
+EOS
+cat > "$stubs/scala-cli" <<'EOS'
+#!/usr/bin/env bash
+[ -n "${HAS_FRAMEWORK_REPOSITORY:-}" ] || { echo "no framework repository"; exit 1; }
+arguments=" $* "
+if [ "$1" = package ]; then
+  [ -z "${PACKAGE_FAILS:-}" ] || { echo "[error] ./jvm/Main.scala:1:1"; exit 1; }
+  while [ "$1" != -o ]; do shift; done
+  echo jar > "$2"
+  exit 0
+fi
+echo "[marcel] noise of the app"
+printf '\033[32mapp.GoodSpec:\033[0m\n\033[32m  + \033[0madds 0.1s\n'
+case "$arguments" in
+  *scala-js*)
+    [[ "$NODE_OPTIONS" = *'--require="'*'/sdk with space/framework/jvm/resources/marcel-ui/runtime.js"' ]] \
+      || { echo "no UI runtime"; exit 1; }
+    failure="${PAGE_TESTS_FAIL:-}" ;;
+  *) failure="${SERVER_TESTS_FAIL:-}" ;;
+esac
+[ -n "$failure" ] || exit 0
+printf '\033[91m==> X app.%s\033[0m 0.1s\n  at %s/test/Spec.scala:3\n  + passes\n[marcel] noise after\n' \
+  "$failure" "$PWD"
+exit 1
+EOS
+printf '#!/bin/sh\ntrue\n' > "$stubs/java"
+printf '#!/bin/sh\ntrue\n' > "$stubs/node"
+chmod +x "$sdk/marcel" "$stubs"/*
+
+app="$fixture_root/app"
+mkdir -p "$app/.studio" "$app/web" "$app/test-js"
+touch "$app/.studio/app-contract.json" "$app/test-js/project.scala" "$app/test-js/PageSpec.scala"
+
+build() { PATH="$stubs:$PATH" bash "$sdk/infra/build-app.sh" "$app" "$app/dist" > "$output" 2>&1; }
+expect_line() { grep -qxF -- "$2" "$output" || fail "$1: did not print '$2'"; }
+expect_no_noise() { ! grep -qE 'noise|^  \+ ' "$output" || fail "$1: printed noise"; }
+
+build || fail "no problem: failed"
+[ "$(wc -l < "$output")" -eq 1 ] || fail "no problem: printed more than one line"
+grep -q "1 server test(s) and 1 page test(s) passed" "$output" || fail "no problem: wrong summary"
+[ -s "$app/dist/app.jar" ] && [ -s "$app/dist/web/app.js" ] || fail "no problem: files are missing"
+grep -q "noise of the app" "$app/dist/build.log" || fail "no problem: the log is incomplete"
+
+! VERIFY_EXIT=2 VERIFY_REPORT="  [error] STALE" I18N_EXIT=2 I18N_REPORT="  [error] I18N_PENDING" \
+  SERVER_TESTS_FAIL=ServerSpec PAGE_TESTS_FAIL=PageSpec build || fail "every check fails: passed"
+for line in "  [error] STALE" "==> X app.ServerSpec 0.1s" "  at test/Spec.scala:3" \
+  "==> X app.PageSpec 0.1s" "  [error] I18N_PENDING"; do
+  expect_line "every check fails" "$line"
+done
+expect_no_noise "every check fails"
+
+! VERIFY_EXIT=3 VERIFY_REPORT="does not compile" SERVER_TESTS_FAIL=ServerSpec build \
+  || fail "code that does not compile: passed"
+expect_line "code that does not compile" "does not compile"
+! grep -q ServerSpec "$output" || fail "code that does not compile: ran the tests"
+
+! PACKAGE_FAILS=1 build || fail "a failed step: passed"
+expect_line "a failed step" "[error] ./jvm/Main.scala:1:1"
+
+VERIFY_REPORT=$'Publish gate: passed. 1 warning.\n  [warning] PAGE_UNTESTED\n      hint: test it' build \
+  || fail "a warning: failed"
+expect_line "a warning" "  [warning] PAGE_UNTESTED"
+expect_line "a warning" "      hint: test it"
+expect_no_noise "a warning"
+
+VIEWS_EXIT=3 build || fail "views that do not compile: failed"
+expect_line "views that do not compile" "views log"
+grep -q "browsers draw every page" "$output" || fail "views that do not compile: no warning"
+
+# Each folder on PATH that has Node gives way to a copy without it.
+rm "$stubs/node"
+while node_directory="$(dirname "$(type -P node)")" && [ "$node_directory" != . ]; do
+  without_node="$(mktemp -d "$fixture_root/without-node.XXXXXX")"
+  ln -s "$node_directory"/* "$without_node/"
+  rm "$without_node/node"
+  PATH=":$PATH:"
+  PATH="${PATH//":$node_directory:"/":$without_node:"}"
+  PATH="${PATH#:}"
+  PATH="${PATH%:}"
+  hash -r
+done
+PAGE_TESTS_FAIL=PageSpec build || fail "no Node: failed"
+grep -q "WARNING: the page tests in test-js/ did not run" "$output" || fail "no Node: no warning"
+grep -q "1 server test(s) and no page tests passed" "$output" || fail "no Node: wrong summary"

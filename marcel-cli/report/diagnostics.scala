@@ -76,8 +76,7 @@ enum ReportSubject(
       extends ReportSubject(
         "Scaffold",
         cleanVerdict = "nothing to write",
-        footer =
-          Some("Scaffolding is not the publish gate: run `marcel app verify` before finishing.")
+        footer = Some("Scaffolding is not the publish gate: run `marcel build` before finishing.")
       )
   case PublishGate
       extends ReportSubject("Publish gate", cleanVerdict = "passed", conflictVerdict = "blocked")

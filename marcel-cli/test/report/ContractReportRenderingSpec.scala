@@ -139,24 +139,24 @@ class ContractReportRenderingSpec extends FunSuite:
     assert(unblockedText.startsWith("Scaffold: changed files.\n"), unblockedText)
   }
 
-  test("a scaffold report never reads as the gate, and always points at app verify") {
+  test("a scaffold report never reads as the gate, and always points at the build") {
     val clean = ContractReport.from(None, Nil).renderHuman(ReportSubject.Scaffold)
     assertEquals(
       clean,
       "Scaffold: nothing to write.\n" +
-        "Scaffolding is not the publish gate: run `marcel app verify` before finishing."
+        "Scaffolding is not the publish gate: run `marcel build` before finishing."
     )
     assert(!clean.contains("synchronized"), clean)
   }
 
-  test("a scaffold that could not run does not point at app verify") {
+  test("a scaffold that could not run does not point at the build") {
     List(
       ContractReport.invalid(Nil),
       ContractReport(status = ReportStatus.CompileError),
       ContractReport.toolError("boom")
     ).foreach { failed =>
       val text = failed.renderHuman(ReportSubject.Scaffold)
-      assert(!text.contains("marcel app verify"), text)
+      assert(!text.contains("marcel build"), text)
     }
   }
 

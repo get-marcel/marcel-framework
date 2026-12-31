@@ -53,7 +53,7 @@ reaches the browser, and `FRONTEND_STRING_URL` on one that links or navigates by
 string. `case class ChartProps(bars: List[Bar]): def total =
 bars.map(_.value).sum` is fine; `def width = dom.window.innerWidth` is not.
 
-Run it yourself before you hand the work back:
+`marcel build` includes this check. To run it alone, for example after a new port:
 
 ```console
 marcel app verify
