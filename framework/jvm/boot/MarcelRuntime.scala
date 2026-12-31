@@ -5,7 +5,9 @@ import cats.effect.unsafe.{IORuntime, IORuntimeBuilder, Scheduler}
 import java.util.concurrent.{Executors, ScheduledThreadPoolExecutor}
 import scala.concurrent.ExecutionContext
 
-/** Compute uses Cats Effect's default pool, or a [[SingleCpuPool]] in a process with one CPU. */
+/** Compute uses Cats Effect's default pool, or one whose idle threads sleep in a process with one
+  * CPU. In both, `IO.blocking` runs on platform threads.
+  */
 object MarcelRuntime:
   lazy val global: IORuntime = forCpus(Runtime.getRuntime.availableProcessors)
 
@@ -30,7 +32,7 @@ object MarcelRuntime:
     )
     // The default scheduler holds a cancelled timer until its time comes.
     timers.setRemoveOnCancelPolicy(true)
-    // Blocking stays on platform threads: a long call would hold the one carrier.
+    // No `setBlocking`: a virtual thread that computes holds the one carrier.
     IORuntimeBuilder()
       .setCompute(ExecutionContext.fromExecutor(compute), () => compute.shutdown())
       .setScheduler(Scheduler.fromScheduledExecutor(timers), () => timers.shutdown())

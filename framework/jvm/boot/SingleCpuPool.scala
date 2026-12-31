@@ -4,7 +4,7 @@ import java.util.concurrent.{LinkedBlockingQueue, ThreadPoolExecutor, TimeUnit}
 import java.util.concurrent.atomic.AtomicInteger
 import scala.concurrent.{BlockContext, CanAwait}
 
-// Cats Effect's own pool spins on one CPU; an idle thread sleeps here.
+// An idle thread must sleep: one that spins keeps the CPU from its waker.
 private[boot] final class SingleCpuPool
     extends ThreadPoolExecutor(
       SingleCpuPool.MinThreads,
@@ -14,20 +14,20 @@ private[boot] final class SingleCpuPool
       TimeUnit.SECONDS,
       LinkedBlockingQueue[Runnable]()
     ):
-  import SingleCpuPool.MinThreads
+  import SingleCpuPool.{MinThreads, SpareThreads}
 
   setThreadFactory(new ComputeThread(_))
 
   private val threadsInBlocking = AtomicInteger()
 
-  // Code under `blocking` can wait for a fiber that needs one more thread.
+  // Code under `blocking` can wait for a fiber that needs another thread.
   private def resize(): Unit = synchronized {
-    val needed = MinThreads.max(threadsInBlocking.get + 1)
-    if needed > getCorePoolSize then
-      setCorePoolSize(needed)
+    val neededThreads = MinThreads.max(threadsInBlocking.get + SpareThreads)
+    if neededThreads > getCorePoolSize then
+      setCorePoolSize(neededThreads)
       // A task being queued right now would not start the thread by itself.
       prestartAllCoreThreads(): Unit
-    else if needed == MinThreads then setCorePoolSize(MinThreads)
+    else if neededThreads == MinThreads then setCorePoolSize(MinThreads)
   }
 
   private final class ComputeThread(task: Runnable) extends Thread(task) with BlockContext:
@@ -35,13 +35,16 @@ private[boot] final class SingleCpuPool
     setDaemon(true)
 
     def blockOn[T](thunk: => T)(implicit permission: CanAwait): T =
-      val threads = threadsInBlocking.incrementAndGet()
+      val blockedThreads = threadsInBlocking.incrementAndGet()
       try
-        if threads >= MinThreads then resize()
+        if blockedThreads + SpareThreads > MinThreads then resize()
         // A nested `blocking` waits on this same thread, so it counts once.
         BlockContext.withBlockContext(BlockContext.defaultBlockContext)(thunk)
-      finally if threadsInBlocking.decrementAndGet() == MinThreads - 1 then resize()
+      finally if threadsInBlocking.decrementAndGet() + SpareThreads == MinThreads then resize()
 
 private[boot] object SingleCpuPool:
-  // One more than the CPUs, for work that waits without `blocking`.
-  val MinThreads = 2
+  // One of them can wait without `blocking` while the other runs fibers.
+  private val SpareThreads = 2
+
+  // The first `blocking` must not start a thread: every table read has one.
+  private val MinThreads = SpareThreads + 1

@@ -54,19 +54,28 @@ class MarcelRuntimeSpec extends munit.FunSuite:
             .surround(waiting.parReplicateA_(waiters))
       )
 
+  test("with one CPU, a wait outside `blocking` beside one inside it leaves a thread to end both"):
+    withSingleCpu:
+      val released = CountDownLatch(1)
+      val inside = IO(blocking(released.await()))
+      val outside = IO(released.await())
+      val release = IO.sleep(200.millis) *> IO(released.countDown())
+      try completes((inside, outside, release).parTupled.void)
+      finally released.countDown()
+
   test(
-    "with one CPU, one thread more than those that wait is alive, and two later under load"
+    "with one CPU, two threads more than those that wait are alive, and three later under load"
   ):
     withSingleCpu:
       val waiters = 20
       val released = CountDownLatch(1)
       val waiting = IO(blocking(released.await())).parReplicateA_(waiters).unsafeToFuture()
-      try awaitComputeThreads(waiters + 1)
+      try awaitComputeThreads(waiters + 2)
       finally released.countDown()
       completes(IO.fromFuture(IO.pure(waiting)))
       val reading = IO(blocking(Thread.sleep(1))) *> IO.sleep(5.millis)
       completes(
-        reading.foreverM.parReplicateA_(4).background.surround(IO.blocking(awaitComputeThreads(2)))
+        reading.foreverM.parReplicateA_(4).background.surround(IO.blocking(awaitComputeThreads(3)))
       )
 
   test("with one CPU, blocking calls that compute do not hold another one back"):
@@ -76,7 +85,7 @@ class MarcelRuntimeSpec extends munit.FunSuite:
       val computing = IO.blocking:
         while !hasRun.get && deadline.hasTimeLeft() do Thread.onSpinWait()
         hasRun.get
-      // As many as the carriers that virtual threads would have.
+      // Enough to fill any pool that has one thread per CPU.
       val calls = Runtime.getRuntime.availableProcessors
       val other = IO.sleep(200.millis) *> IO.blocking(hasRun.set(true))
       assertEquals(
