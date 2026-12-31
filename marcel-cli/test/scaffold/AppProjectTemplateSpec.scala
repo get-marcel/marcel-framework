@@ -134,6 +134,49 @@ final class AppProjectTemplateSpec extends FunSuite:
     }
   }
 
+  test("a render under the same version says once which edits of the author are gone") {
+    val workspace = temporaryDirectory("app-project-template-spec")
+    def pinnedRender() =
+      FrameworkJars.runVersionTool("render-pinned", "43.0.2", workspace.toString)
+    assertEquals(pinnedRender(), (0, ""))
+    val pristine = projectFile(workspace, "project.scala")
+    val gone =
+      "WARNING: project.scala had edits. It was written again and every edit to it is gone.\n"
+    val listed = "These lines of it are not in the new file:\n"
+    val advice = "Your own settings go in app-deps.scala. The top of project.scala says how."
+
+    List(
+      "-Xmax-inlines:512" -> "-Xmax-inlines:1024",
+      "//> using jvm 25" -> "//> using jvm 26",
+      "//> using platforms jvm scala-js\n" -> ""
+    ).foreach { (original, replacement) =>
+      assert(pristine.contains(original), original)
+      val edited = pristine.replace(original, replacement)
+      val _ = Files.writeString(workspace.resolve("project.scala"), edited)
+      val lostLines =
+        if replacement.isEmpty then ""
+        else listed + edited.linesIterator.filter(_.contains(replacement)).mkString + "\n"
+
+      assertEquals(pinnedRender(), (0, gone + lostLines + advice))
+      assertEquals(projectFile(workspace, "project.scala"), pristine)
+      assertEquals(pinnedRender(), (0, ""))
+    }
+  }
+
+  test("a framework update that changes an option is not taken for an edit") {
+    val workspace = temporaryDirectory("app-project-template-spec")
+    def pinnedRender(version: String) =
+      FrameworkJars.runVersionTool("render-pinned", version, workspace.toString)
+    assertEquals(pinnedRender("43.0.2"), (0, ""))
+    val current = projectFile(workspace, "project.scala")
+    val previous = current.replace("-Xmax-inlines:512", "-Xmax-inlines:256")
+    assertNotEquals(previous, current)
+    val _ = Files.writeString(workspace.resolve("project.scala"), previous)
+
+    assertEquals(pinnedRender("43.0.3"), (0, ""))
+    assertEquals(projectFile(workspace, "project.scala"), current)
+  }
+
   test("a relative workspace is refused and nothing is written under the framework") {
     val (status, message) =
       FrameworkJars.runVersionTool("render", "--release", "relative-workspace")

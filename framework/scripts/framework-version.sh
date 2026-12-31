@@ -218,15 +218,31 @@ publish_framework() {
   echo "$version"
 }
 
+warn_of_lost_edits() {
+  local file="$1" previous_file="$2" new_project="$3" lost_lines
+  # An empty pattern matches every line in some versions of BSD grep.
+  lost_lines="$(grep -vxF -f <(printf '%s\n' "$new_project" | grep .) "$previous_file" | grep '[^[:space:]]' || true)"
+  {
+    echo "WARNING: $file had edits. It was written again and every edit to it is gone."
+    [ -z "$lost_lines" ] || printf '%s\n' "These lines of it are not in the new file:" "$lost_lines"
+    echo "Your own settings go in app-deps.scala. The top of $file says how."
+  } >&2
+}
+
 write_project() {
-  local version="$1" workspace="$2" template rendered staged
+  local version="$1" workspace="$2" template file rendered staged is_same_version=false
   case "$workspace" in /*) ;; *) usage ;; esac
+  # Under one version the templates are the same, so a difference is an edit.
+  ! grep -qsF "::marcel-framework::$version\"" "$workspace/jvm/project.scala" || is_same_version=true
   while IFS= read -r template; do
-    rendered="$workspace/${template%.template}"
+    file="${template%.template}"
+    rendered="$workspace/$file"
     mkdir -p "$(dirname "$rendered")"
     # `marcel dev` rebuilds an app whose files were written.
     staged="$(sed "s/@FRAMEWORK_VERSION@/$version/g" "$FRAMEWORK_DIR/app-project/$template")"
-    [ "$staged" = "$(cat "$rendered" 2>/dev/null)" ] || printf '%s\n' "$staged" > "$rendered"
+    [ "$staged" != "$(cat "$rendered" 2>/dev/null)" ] || continue
+    if $is_same_version && [ -f "$rendered" ]; then warn_of_lost_edits "$file" "$rendered" "$staged"; fi
+    printf '%s\n' "$staged" > "$rendered"
   done < <(cd "$FRAMEWORK_DIR/app-project" && find . -name '*.scala.template' -type f | sed 's|^\./||')
 }
 
