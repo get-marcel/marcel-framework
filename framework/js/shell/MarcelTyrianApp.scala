@@ -458,24 +458,34 @@ abstract class MarcelTyrianApp[Page[+_], PageMsg, AppState, AppMsg, S, AuthConte
         Cmd.Batch(command, logTechnical(s"page read unavailable: ${causes.mkString(", ")}"))
       )
 
-  private val editConflictNoticeId = ToastId("marcel-edit-conflict")
+  private val EditConflictNoticePrefix = "marcel-edit-conflict-"
+
+  private def editConflictNoticeId(clientReqId: ClientReqId): ToastId =
+    ToastId(s"$EditConflictNoticePrefix$clientReqId")
 
   private def withEditConflictNotice(
       model: Model[AppPage, AppState, AuthContext],
+      clientReqId: ClientReqId,
       errors: List[OperationError]
   ): Model[AppPage, AppState, AuthContext] =
     errors
       .find(OperationError.code(_) == FrameworkErrors.EditConflict)
       .fold(model) { conflict =>
         val title = t(OperationError.message(conflict))
-        val notice = ToastItem(editConflictNoticeId, title, None, ToastVariant.Error)
-        model.copy(toasts = notice :: withoutEditConflictNotice(model).toasts)
+        val notice = ToastItem(editConflictNoticeId(clientReqId), title, None, ToastVariant.Error)
+        model.copy(toasts = notice :: model.toasts)
       }
 
-  private def withoutEditConflictNotice(
+  private def dismissSettledEditConflicts(
       model: Model[AppPage, AppState, AuthContext]
   ): Model[AppPage, AppState, AuthContext] =
-    model.copy(toasts = model.toasts.filterNot(_.id == editConflictNoticeId))
+    lazy val open =
+      if model.notFound.isDefined then Nil
+      else handleLifecycle.openEditConflicts(model.page).map(editConflictNoticeId)
+    def isSettled(toast: ToastItem) =
+      toast.id.value.startsWith(EditConflictNoticePrefix) && !open.contains(toast.id)
+    if model.toasts.exists(isSettled) then model.copy(toasts = model.toasts.filterNot(isSettled))
+    else model
 
   private def interpretSyncEffect(
       current: Model[AppPage, AppState, AuthContext],
@@ -841,7 +851,7 @@ abstract class MarcelTyrianApp[Page[+_], PageMsg, AppState, AppMsg, S, AuthConte
     val rejected =
       handleLifecycle.transform(model.page, HandleEvent.Reject(clientReqId, errors))
     if rejected.asInstanceOf[AnyRef] ne model.page.asInstanceOf[AnyRef] then
-      withEditConflictNotice(model.copy(page = rejected, error = None), errors)
+      withEditConflictNotice(model.copy(page = rejected, error = None), clientReqId, errors)
     else
       val reason = errors.headOption
         .map(error => t(OperationError.message(error)))
@@ -997,7 +1007,7 @@ abstract class MarcelTyrianApp[Page[+_], PageMsg, AppState, AppMsg, S, AuthConte
         val (next, command) = shellUpdate(model)(msg)
         val (modelWithTitle, titleCommand) = retitle(
           recordConnectionNotice(
-            discardAbandonedCommands(next),
+            dismissSettledEditConflicts(discardAbandonedCommands(next)),
             ConnectionObservation.ShellUpdated
           )
         )
@@ -1554,7 +1564,7 @@ abstract class MarcelTyrianApp[Page[+_], PageMsg, AppState, AppMsg, S, AuthConte
                   )
                 case Right((_, pending)) =>
                   val (dispatched, recovery) = applySync(
-                    withoutEditConflictNotice(model).copy(error = None),
+                    model.copy(error = None),
                     ClientSync.Event.Dispatched(pending, ClientSync.PageEpoch(model.pageEpoch))
                   )
                   val (enqueued, send) = outboxUpdate(
@@ -2145,7 +2155,7 @@ abstract class MarcelTyrianApp[Page[+_], PageMsg, AppState, AppMsg, S, AuthConte
       visitedPageUrls: Set[String] = Set.empty
   ): AppliedEffect =
     def enter(target: AppPage, targetUrl: String): AppliedEffect =
-      val next = withoutEditConflictNotice(model).copy(
+      val next = model.copy(
         page = target,
         pageEpoch = model.pageEpoch + 1,
         pendingProtectedPage = None,

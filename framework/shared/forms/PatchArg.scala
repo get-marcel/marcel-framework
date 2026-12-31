@@ -24,7 +24,7 @@ private[marcel] final case class PatchArg(
       )
     }
 
-  /** `edited` is keyed by shape field; `seen` by form path. */
+  // `edited` is keyed by shape field; `seen` by form path.
   def patchJson(ref: Ref, edited: Map[String, Json], seen: Map[String, Json]): Json =
     val shown = fields.flatMap(field => seen.get(field.path).map(field.shapeField -> _)).toMap
     PatchArg.encoded(schema, ref, edited, shown)
@@ -87,23 +87,28 @@ private[marcel] object PatchArg:
   ): Json =
     Patch(schema, RefTo[PatchShape.EntityOf[S]](ref.value), edited, seen).asJson
 
-/** `shown` holds the displayed row's values and `confirmed` the server's, both by form path. */
+// All three maps are keyed by form path.
 private[marcel] final case class BoundRow(
     drafts: Map[String, String],
     shown: Map[String, Json],
     confirmed: Map[String, Json]
 )
 
-/** `seen` holds, by form path, the value each field showed before the person edited it. `refused`
-  * holds what `seen` was for each field of the last save refused as an edit conflict.
-  */
+// Both maps are keyed by form path.
 private[marcel] final case class EditedRow(
     ref: Ref,
     bound: Option[BoundRow] = None,
     seen: Map[String, Json] = Map.empty,
-    refused: Map[String, Json] = Map.empty
+    refusedOver: Map[String, Json] = Map.empty
 ):
-  /** `isHeld` tells the fields whose `seen` value the person's edit rests on. */
   def boundTo(row: BoundRow, isHeld: String => Boolean): EditedRow =
     val held = seen.filter((path, _) => isHeld(path))
     copy(bound = Some(row), seen = row.shown.filterNot((path, _) => isHeld(path)) ++ held)
+
+  // None until the row that caused the refusal reaches this client.
+  def newerValue(path: String): Option[Json] =
+    for
+      rested <- refusedOver.get(path)
+      shown <- bound.flatMap(_.shown.get(path))
+      if shown != rested
+    yield shown

@@ -394,6 +394,20 @@ class ActiveSourceScaffolderSpec extends FunSuite:
     assert(pending.contains("  override def onConflict: OnConflict = ???"), pending)
   }
 
+  test("a public edit opens the update verb of its entity's write rule, though it stays pending") {
+    def accessWith(access: Access): String =
+      val edit = noteCommand("edit-memo", "EditMemoCommand", List(memoPatch), Effect.Update("memo"))
+      val root =
+        scaffoldNotes(ContractModel(entities = List(memo)), List(edit.copy(access = access)))
+      Files.readString(root.resolve("shared/Access.scala"))
+    val publicEdit = accessWith(Access.Public)
+    assert(publicEdit.contains("update = AccessRule.public"), publicEdit)
+    assert(publicEdit.contains("create = AccessRule.authenticated"), publicEdit)
+    assert(publicEdit.contains("delete = AccessRule.authenticated"), publicEdit)
+    val signedInEdit = accessWith(Access.Authenticated)
+    assert(signedInEdit.contains("WriteRule.authenticated[Memo]"), signedInEdit)
+  }
+
   test("a patch shape name another declaration holds scaffolds no shape and no command") {
     val memoEdit =
       noteCommand("edit-memo", "EditMemoCommand", List(memoPatch), Effect.Update("memo"))

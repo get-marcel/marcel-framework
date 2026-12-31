@@ -4,7 +4,7 @@ import java.nio.file.Files as JFiles
 import java.time.Instant
 
 import cats.effect.{IO, Resource}
-import io.circe.{Encoder, Json}
+import io.circe.{Decoder, Encoder, Json}
 import io.circe.syntax.*
 import marcel.async.Optimistic
 import marcel.boot.*
@@ -177,6 +177,53 @@ class EditConflictSpec extends CatsEffectSuite:
       List(Some("budgets/limit"))
     )
 
+  test("a command whose arguments are the patch itself is checked too"):
+    val patch = Patch.fromRow[BudgetDetails](budgetOf(500)).set(_.limit, 600)
+    val errors = PatchConflicts.errors(
+      patch,
+      OnConflict.Reject(budgetChanged),
+      rowsOf(budgetOf(800)),
+      RowReader.EveryRow
+    )
+    assertEquals(
+      errors,
+      List(OperationError.Conflict(Some("args/limit"), "EDIT_CONFLICT", budgetChanged))
+    )
+
+  test("a set seen in another order is no conflict"):
+    val stored = Board(RefTo("bo-1"), Instant.EPOCH, Instant.EPOCH, Set("a", "b", "c"))
+    val json = Json.obj(
+      "ref" -> "bo-1".asJson,
+      "fields" -> Json.obj("tags" -> List("d").asJson),
+      "seen" -> Json.obj("tags" -> List("c", "b", "a").asJson)
+    )
+    def errorsOver(board: Board): List[OperationError] = PatchConflicts.errors(
+      json.as[Patch[BoardDetails]].fold(throw _, identity),
+      OnConflict.Reject(budgetChanged),
+      marcel.testkit.TestDb.of[(boards: Board, memos: Memo)](row(board)),
+      RowReader.EveryRow
+    )
+    assertEquals(errorsOver(stored), Nil)
+    assertEquals(
+      errorsOver(stored.copy(tags = Set("a"))).map(OperationError.code),
+      List("EDIT_CONFLICT")
+    )
+
+  test("a generic spec that hides its Patch from the compiler refuses every patch as a defect"):
+    val edit = limitOf(budgetOf(500), 600)
+    HiddenEdit.handleOn(
+      rowsOf(budgetOf(500)),
+      edit,
+      None,
+      (),
+      SystemClock,
+      (),
+      RowReader.EveryRow
+    ) match
+      case Left(List(OperationError.Defect(DefectCode.UndeclaredOnConflict, Some(diagnostic)))) =>
+        assert(diagnostic.contains("override def onConflict"), diagnostic)
+      case other => fail(s"expected one defect, got $other")
+
   test("the wire form carries what was seen of the changed fields only, and reads back"):
     val patch = Patch.fromRow[BudgetDetails](budgetOf(500)).set(_.note, Some("x"))
     assertEquals(
@@ -236,6 +283,15 @@ object EditConflictSpec:
   final case class Memo(id: RefTo[Memo], createdAt: Instant, updatedAt: Instant, body: String)
       extends Entity[Memo] derives MarcelCodec, MarcelEntity
 
+  final case class Board(
+      id: RefTo[Board],
+      createdAt: Instant,
+      updatedAt: Instant,
+      tags: Set[String]
+  ) extends Entity[Board] derives MarcelCodec, MarcelEntity
+
+  final case class BoardDetails(tags: Set[String]) extends PatchShape[Board] derives PatchSchema
+
   final case class NewBudget(limit: Int, note: Option[String]) derives MarcelCodec
 
   final case class BudgetDetails(limit: Int, note: Option[String]) extends PatchShape[Budget]
@@ -294,6 +350,15 @@ object EditConflictSpec:
     def optimisticHint(args: EditBudgetsCommand, db: TypedDb[Any]) =
       args.budgets.map(EventDraft.updateEntity(_))
 
+  abstract class GenericSpec[A: Encoder: Decoder] extends CommandSpec[Any, Unit, A, Unit]:
+    def access = AccessRule.public[Any, A]
+    def validate(args: A, db: TypedDb[Any], clock: Clock) = Nil
+
+  object HiddenEditCommand extends GenericSpec[EditBudgetCommand]:
+    def optimisticHint(args: EditBudgetCommand, db: TypedDb[Any]) =
+      List(EventDraft.updateEntity(args.budget))
+
+  object HiddenEdit extends PureHandler[Any, Unit, EditBudgetCommand](HiddenEditCommand)
   object CreateBudget extends PureHandler[Any, Unit, CreateBudgetCommand](CreateBudgetCommand)
   object EditBudget extends PureHandler[Any, Unit, EditBudgetCommand](EditBudgetCommand)
   object OverwriteBudget

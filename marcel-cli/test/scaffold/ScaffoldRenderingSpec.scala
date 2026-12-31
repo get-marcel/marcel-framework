@@ -79,17 +79,17 @@ class ScaffoldRenderingSpec extends FunSuite:
   test("commandSpec leaves an edit's onConflict open and puts a longer hint below its signature") {
     val oneLine = ScaffoldRendering.commandSpec(
       "ArchiveCommand",
-      List("    id: RefTo[Order]"),
-      editsRow = false,
+      List(Field("note", "Note", ValueShape.Text())),
       Access.Public,
       "AccessRule.public[Schema, ArchiveCommand]",
       validation = "???",
-      optimisticHint = "???"
+      optimisticHint = "???",
+      scaffoldContext
     )
     assertEquals(
       oneLine,
       """case class ArchiveCommand(
-    id: RefTo[Order]
+    note: String
 ) derives MarcelCodec
 
 object ArchiveCommand extends Public[ArchiveCommand]:
@@ -99,12 +99,14 @@ object ArchiveCommand extends Public[ArchiveCommand]:
     )
     val multiLine = ScaffoldRendering.commandSpec(
       "ArchiveCommand",
-      Nil,
-      editsRow = true,
+      List(
+        PatchArgument("order", "Order", PatchOf("order", "OrderNote", NonEmptyList.one("note")))
+      ),
       Access.Authenticated,
       "access",
       validation = "Nil",
-      optimisticHint = "List(\n      draft\n    )"
+      optimisticHint = "List(\n      draft\n    )",
+      scaffoldContext
     )
     assert(
       multiLine.contains(

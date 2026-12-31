@@ -90,7 +90,7 @@ private[cli] object ActiveSourceScaffolder:
           path(CoreFile.Access),
           activeEntities,
           activeCrud,
-          contract.rule(_)
+          contract
         ),
         CoreFile.Invariants -> editInvariants(path(CoreFile.Invariants), activeEntities)
       )
@@ -438,15 +438,15 @@ private[cli] object ActiveSourceScaffolder:
       path: Path,
       entities: List[Entity],
       crud: List[Crud],
-      visibilityRule: Visibility.Custom => Rule
+      contract: Contract
   ): PlannedEdit =
     if entities.isEmpty then Right(None)
     else
       val before = read(path)
       val readEntries =
-        entities.flatMap(entity => renderReadRule(entity, visibilityRule).map(entity -> _))
+        entities.flatMap(entity => renderReadRule(entity, contract.rule(_)).map(entity -> _))
       val after = readEntries.foldLeftM(before) { case (source, (entity, readEntry)) =>
-        val writeEntry = renderWriteRule(entity, crud.filter(_.entity.ref == entity.ref))
+        val writeEntry = renderWriteRule(entity, crud.filter(_.entity.ref == entity.ref), contract)
         SourceEdit
           .insertIntoCall(source, RegistryCall.ReadRules, readEntry)
           .flatMap(SourceEdit.insertIntoCall(_, RegistryCall.WriteRules, writeEntry))
@@ -457,7 +457,7 @@ private[cli] object ActiveSourceScaffolder:
     case Public extends VerbAccess("public")
     case Authenticated extends VerbAccess("authenticated")
 
-  private def renderWriteRule(entity: Entity, crud: List[Crud]): String =
+  private def renderWriteRule(entity: Entity, crud: List[Crud], contract: Contract): String =
     if entity.ownership.nonEmpty then s"WriteRule.ownedBy[${entity.ref}]"
     else
       def access(isVerb: CrudKind => Boolean): VerbAccess =
@@ -469,7 +469,14 @@ private[cli] object ActiveSourceScaffolder:
         case _: CrudKind.Delete => true
         case _ => false
       }
-      val update = VerbAccess.Authenticated
+      // `crud` holds no updates: only the coder can write one.
+      val hasPublicUpdate = contract.document.commands.exists(command =>
+        command.access == Access.Public && command.effects.exists {
+          case update: Effect.Update => update.entity == entity.id
+          case _ => false
+        }
+      )
+      val update = if hasPublicUpdate then VerbAccess.Public else VerbAccess.Authenticated
       if Set(create, update, delete).size == 1 then s"WriteRule.${create.ruleName}[${entity.ref}]"
       else
         List(
@@ -582,13 +589,13 @@ ${args.mkString(",\n")}
         s"db.$entityLabel.find(args.${ScalaIdentifier.render(idArg.name)}).map(_.delete).toList"
     ScaffoldRendering.commandSpec(
       command.ref,
-      ScaffoldRendering.argumentLines(command.args, command.ref, scaffoldContext),
-      editsRow = false,
+      command.args,
       command.access,
       ScaffoldRendering
         .accessExpression(command.access, command.ref, scaffoldContext.contract.scopes),
       validation = "Nil",
-      optimisticHint = hint
+      optimisticHint = hint,
+      scaffoldContext
     )
 
   // Keep custom reads hidden until their rule is implemented.

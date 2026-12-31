@@ -165,6 +165,9 @@ object FrameworkCopy:
   val editConflictCurrentValue = copy("Current value: {value}")
   val editConflictEmptied = copy("This field was emptied while you were editing.")
   val editConflictChanged = copy("This value changed while you were editing.")
+  val booleanYes = copy("Yes")
+  val booleanNo = copy("No")
+  val weekOfYear = copy("Week {week}, {year}")
   val offlineActionNotSent = copy(
     "This action wasn't sent because the app was offline. Try again when you have a connection."
   )
@@ -646,6 +649,9 @@ object FrameworkCopy:
     editConflictCurrentValue,
     editConflictEmptied,
     editConflictChanged,
+    booleanYes,
+    booleanNo,
+    weekOfYear,
     offlineActionNotSent,
     serverUnavailableActionNotSent,
     commandHttpError,

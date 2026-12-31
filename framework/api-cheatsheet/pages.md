@@ -469,7 +469,8 @@ final case class ActionHandle[S, AuthContext, A](
     lastReqId: Option[ClientReqId] = None,
     lastError: Option[String] = None,
     confirmed: Boolean = false,
-    private[marcel] val submissions: Map[Json, ActionHandle.Submission] = Map.empty
+    private[marcel] val submissions: Map[Json, ActionHandle.Submission] = Map.empty,
+    private[marcel] val editConflict: Option[ClientReqId] = None
 ):
   def run(
       args: A,

@@ -74,7 +74,6 @@ object Patch:
       isEntity: PatchShape.EntityOf[S] <:< Entity[?]
   ): Patch[S]
   given encoder[S]: Encoder.AsObject[Patch[S]]
-    val seen = Option.when(patch.seen.nonEmpty)("seen" -> Json.fromFields(patch.seen))
   given decoder[S](using schema: PatchSchema[S]): Decoder[Patch[S]]
 ```
 

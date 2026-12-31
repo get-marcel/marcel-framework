@@ -5,6 +5,7 @@ import marcel.core.*
 import marcel.effects.*
 import marcel.entity.*
 import marcel.jobs.*
+import marcel.policy.RowReader
 import marcel.read.*
 import marcel.rules.*
 import marcel.sync.*

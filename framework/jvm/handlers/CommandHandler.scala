@@ -11,7 +11,6 @@ import marcel.server.*
 import io.circe.Json
 import marcel.appaccess.FrameworkAsyncWork
 import marcel.effects.Clock
-import marcel.i18n.FrameworkCopy
 
 /** Marks a framework-built-in handler as a SYSTEM handler: writes to `@systemEntity` entities are
   * allowed and row-level write rules are off (`WriteRowGate.system`). `CommandHandler.system` is a
@@ -148,34 +147,14 @@ abstract class CommandHandler[-S, -AuthContext, -Ports, A, P](
   ): Either[OperationError, List[EventDraft]] = handle(args, proof, ports)
 
   /** Runs the command over `db` read through schema `S`. */
-  final def handleOn(
+  private[marcel] final def handleOn(
       db: TypedDb[Any],
       args: A,
       actor: Option[User],
       ports: Ports,
       clock: Clock,
-      authContext: AuthContext
-  ): Either[OperationError, List[EventDraft]] =
-    handleOnErrors(db, args, actor, ports, clock, authContext).left.map(firstError)
-
-  final def handleOnErrors(
-      db: TypedDb[Any],
-      args: A,
-      actor: Option[User],
-      ports: Ports,
-      clock: Clock,
-      authContext: AuthContext
-  ): Either[List[OperationError], List[EventDraft]] =
-    handleReading(RowReader.EveryRow)(db, args, actor, ports, clock, authContext)
-
-  /** `reader` tells which rows the actor may read, so an edit conflict reveals no other. */
-  private[marcel] final def handleReading(reader: RowReader)(
-      db: TypedDb[Any],
-      args: A,
-      actor: Option[User],
-      ports: Ports,
-      clock: Clock,
-      authContext: AuthContext
+      authContext: AuthContext,
+      reader: RowReader
   ): Either[List[OperationError], List[EventDraft]] =
     given schemaDb: TypedDb[S] = db.as[S]
     argsValidator.validate(args) match
@@ -184,11 +163,12 @@ abstract class CommandHandler[-S, -AuthContext, -Ports, A, P](
         prove(args, actor, schemaDb, authContext) match
           case Left(accessErrors) => Left(accessErrors)
           case Right(proof) =>
-            // May re-run on a read-set conflict; keep it pure and repeatable.
+            // A conflict must not reveal a row the actor may not read.
             PatchConflicts.errors(args, onConflict, db, reader) match
               case Nil => validated(args, proof, ports, clock)
               case conflicts => Left(conflicts)
 
+  // May re-run on a read-set conflict; keep it pure and repeatable.
   private def validated(args: A, proof: P, ports: Ports, clock: Clock)(using
       db: TypedDb[S]
   ): Either[List[OperationError], List[EventDraft]] =
@@ -196,37 +176,16 @@ abstract class CommandHandler[-S, -AuthContext, -Ports, A, P](
       case err :: rest => Left(err :: rest)
       case Nil => handleAt(args, proof, ports, clock).left.map(List(_))
 
-  final def handleFromJson(
+  private[marcel] final def handleFromJson(
       db: TypedDb[Any],
       argsJson: Json,
       actor: Option[User],
       ports: Ports,
       clock: Clock,
-      authContext: AuthContext
-  ): Either[OperationError, List[EventDraft]] =
-    handleFromJsonErrors(db, argsJson, actor, ports, clock, authContext).left.map(
-      firstError
-    )
-
-  final def handleFromJsonErrors(
-      db: TypedDb[Any],
-      argsJson: Json,
-      actor: Option[User],
-      ports: Ports,
-      clock: Clock,
-      authContext: AuthContext
+      authContext: AuthContext,
+      reader: RowReader
   ): Either[List[OperationError], List[EventDraft]] =
-    handleJsonReading(RowReader.EveryRow)(db, argsJson, actor, ports, clock, authContext)
-
-  private[marcel] final def handleJsonReading(reader: RowReader)(
-      db: TypedDb[Any],
-      argsJson: Json,
-      actor: Option[User],
-      ports: Ports,
-      clock: Clock,
-      authContext: AuthContext
-  ): Either[List[OperationError], List[EventDraft]] =
-    decodeArgs(argsJson).flatMap(handleReading(reader)(db, _, actor, ports, clock, authContext))
+    decodeArgs(argsJson).flatMap(handleOn(db, _, actor, ports, clock, authContext, reader))
 
   private[marcel] final def proveFromJson(
       argsJson: Json,
@@ -238,11 +197,6 @@ abstract class CommandHandler[-S, -AuthContext, -Ports, A, P](
 
   private def decodeArgs(argsJson: Json): Either[List[OperationError], A] =
     argsDecoder.decodeJson(argsJson).left.map(err => List(OperationErrors.fromDecodingFailure(err)))
-
-  private def firstError(errors: List[OperationError]): OperationError =
-    errors.headOption.getOrElse(
-      OperationError.Form(FrameworkErrors.InvalidArgs, FrameworkCopy.invalidForm)
-    )
 
 /** Lift a `CommandSpec[S, A, Any]` into a schema-bound handler whose `handle` just replays
   * `optimisticHint` server-side. Used for commands where the optimistic events ARE the canonical

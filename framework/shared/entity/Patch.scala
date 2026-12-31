@@ -41,7 +41,6 @@ final class PatchSchema[S] @publicInBinary private[marcel] (
   private[marcel] def field[B](path: FormPath[S, B]): PatchSchema.Field[B] =
     fields(path.name).asInstanceOf[PatchSchema.Field[B]]
 
-  /** The shape's fields of an encoded entity row, each as its codec encodes it. */
   private[marcel] def valuesIn(row: Map[String, Json]): Map[String, Json] =
     fields.map((name, field) => name -> field.valueIn(row, name))
 
@@ -59,6 +58,10 @@ object PatchSchema:
       codec.decodeJson(row.getOrElse(name, Json.Null)).fold(throw _, identity)
 
     def valueIn(row: Map[String, Json], name: String): Json = codec(decodedIn(row, name))
+
+    // Compares decoded values: two orders of one `Set` are the same.
+    def isSame(left: Json, right: Json): Boolean =
+      left == right || codec.decodeJson(left) == codec.decodeJson(right)
 
   inline def derived[S](using shape: Mirror.ProductOf[S]): PatchSchema[S] =
     PatchSchema[S](
@@ -99,7 +102,7 @@ final class Patch[S] @publicInBinary private[marcel] (
     private[marcel] val fields: Map[String, Json],
     shown: Map[String, Json]
 ):
-  /** The value each changed field had on the row the person edited, where that is known. */
+  // Holds only changed fields whose shown value is known.
   private[marcel] lazy val seen: Map[String, Json] =
     shown.filter((name, _) => fields.contains(name))
 
@@ -159,12 +162,12 @@ object Patch:
     val shown = schema.valuesIn(encodeAsMap(row)(using entityDef.encoder))
     Patch(schema, RefTo(isEntity(row).id.value), Map.empty, shown)
 
-  given encoder[S]: Encoder.AsObject[Patch[S]] = Encoder.AsObject.instance { patch =>
-    val seen = Option.when(patch.seen.nonEmpty)("seen" -> Json.fromFields(patch.seen))
+  given encoder[S]: Encoder.AsObject[Patch[S]] = Encoder.AsObject.instance(patch =>
     JsonObject.fromIterable(
-      List("ref" -> patch.ref.value.asJson, "fields" -> Json.fromFields(patch.fields)) ++ seen
+      List("ref" -> patch.ref.value.asJson, "fields" -> Json.fromFields(patch.fields)) ++
+        Option.when(patch.seen.nonEmpty)("seen" -> Json.fromFields(patch.seen))
     )
-  }
+  )
 
   /** Stores each field as its codec re-encodes it, so input a field type normalizes on decode (an
     * `Email`'s case and whitespace) is stored in its canonical form.

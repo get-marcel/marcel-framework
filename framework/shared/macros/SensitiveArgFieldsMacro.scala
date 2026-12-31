@@ -11,8 +11,7 @@ import scala.quoted.*
   * type `A` and collects the names whose STATIC field type has `SensitiveValue` evidence in scope
   * (`Expr.summon[SensitiveValue[ft]]`). The redaction scan reads only top-level fields: redaction
   * replaces a whole top-level value. Sensitive effect parameters are independently protected by the
-  * effect-rewire macro. The same derivation refuses an args type that carries a `StoredFileRef`,
-  * and a spec that leaves open what its `Patch` does on a conflict.
+  * effect-rewire macro. The same derivation refuses an args type that carries a `StoredFileRef`.
   *
   * Lives in its own compilation unit because a Scala 3 macro must be defined separately from where
   * it is spliced (`SensitiveArgFields.derived`).

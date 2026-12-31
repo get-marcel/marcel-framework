@@ -62,13 +62,14 @@ class CommandValidationRuntimeSpec extends CatsEffectSuite:
       Right(Nil)
 
   test("alias-style handler with forwarded validator still enforces the args validator"):
-    val result = AliasValidatedHandler.handleOnErrors(
+    val result = AliasValidatedHandler.handleOn(
       TypedDb.detached(Map.empty),
       ValidatedArgs(name = " ", capacity = 0),
       actor = None,
       ports = (),
       clock = SystemClock,
-      authContext = ()
+      authContext = (),
+      reader = RowReader.EveryRow
     )
     result match
       case Left(errors) =>

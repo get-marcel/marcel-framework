@@ -13,7 +13,8 @@ final case class ActionHandle[S, AuthContext, A](
     lastReqId: Option[ClientReqId] = None,
     lastError: Option[String] = None,
     confirmed: Boolean = false,
-    private[marcel] val submissions: Map[Json, ActionHandle.Submission] = Map.empty
+    private[marcel] val submissions: Map[Json, ActionHandle.Submission] = Map.empty,
+    private[marcel] val editConflict: Option[ClientReqId] = None
 ):
   /** Once retry is offered, the same arguments resend the original request. Different arguments
     * start an independent request on this handle.
@@ -41,7 +42,8 @@ final case class ActionHandle[S, AuthContext, A](
                 lastReqId = Some(submission.id),
                 pending = true,
                 lastError = None,
-                confirmed = false
+                confirmed = false,
+                editConflict = None
               )
               (recovery.fold(active)(phase => active.withRecoveryFeedback(phase)), PageEffect.None)
         case None =>
@@ -53,7 +55,8 @@ final case class ActionHandle[S, AuthContext, A](
                 copy(
                   lastReqId = None,
                   lastError = Some(t(OperationError.message(err))),
-                  confirmed = false
+                  confirmed = false,
+                  editConflict = None
                 ),
                 PageEffect.None
               )
@@ -71,13 +74,14 @@ final case class ActionHandle[S, AuthContext, A](
         lastReqId = Some(submission.id),
         lastError = None,
         confirmed = false,
-        submissions = submissions.updated(encoded, submission)
+        submissions = submissions.updated(encoded, submission),
+        editConflict = None
       ),
       PageEffect.Command(spec, args, reqId = Some(submission.id))
     )
 
   def confirm(clientReqId: ClientReqId): ActionHandle[S, AuthContext, A] =
-    settle(clientReqId, isConfirmed = true, None)
+    settle(clientReqId, isConfirmed = true, None, isEditConflict = false)
 
   def reject(
       clientReqId: ClientReqId,
@@ -90,16 +94,18 @@ final case class ActionHandle[S, AuthContext, A](
         errors.headOption.fold(t(FrameworkCopy.actionRejected))(error =>
           t(OperationError.message(error))
         )
-      )
+      ),
+      isEditConflict = errors.exists(OperationError.code(_) == FrameworkErrors.EditConflict)
     )
 
   def fail(clientReqId: ClientReqId, message: Message): ActionHandle[S, AuthContext, A] =
-    settle(clientReqId, isConfirmed = false, Some(t(message)))
+    settle(clientReqId, isConfirmed = false, Some(t(message)), isEditConflict = false)
 
   private def settle(
       clientReqId: ClientReqId,
       isConfirmed: Boolean,
-      error: => Option[String]
+      error: => Option[String],
+      isEditConflict: Boolean
   ): ActionHandle[S, AuthContext, A] =
     val remaining = submissions.filterNot((_, submission) => submission.id == clientReqId)
     if lastReqId.contains(clientReqId) then
@@ -108,10 +114,15 @@ final case class ActionHandle[S, AuthContext, A](
         lastReqId = None,
         lastError = error,
         confirmed = isConfirmed,
-        submissions = remaining
+        submissions = remaining,
+        editConflict = Option.when(isEditConflict)(clientReqId)
       )
     else if remaining.size == submissions.size then this
-    else copy(submissions = remaining)
+    else
+      copy(
+        submissions = remaining,
+        editConflict = Option.when(isEditConflict)(clientReqId).orElse(editConflict)
+      )
 
   private[marcel] def retains(clientReqId: ClientReqId): Boolean =
     submissions.valuesIterator.exists(_.id == clientReqId)
@@ -132,7 +143,7 @@ final case class ActionHandle[S, AuthContext, A](
       if phase.canRetry then Message(FrameworkCopy.actionRetryOriginal) else phase.message
     copy(pending = !phase.canRetry, lastError = Some(t(message)))
 
-  def clearError: ActionHandle[S, AuthContext, A] = copy(lastError = None)
+  def clearError: ActionHandle[S, AuthContext, A] = copy(lastError = None, editConflict = None)
 
   def clearConfirmed: ActionHandle[S, AuthContext, A] = copy(confirmed = false)
 

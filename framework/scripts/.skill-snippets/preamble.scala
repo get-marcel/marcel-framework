@@ -229,6 +229,17 @@ object StartChatThreadHandler extends Handler(StartChatThreadCommand):
   ): Either[OperationError, List[EventDraft]] =
     Right(List(ChatThread.create(NewChatThread(args.title)).draft))
 
+case class ChatThreadTitle(title: String) extends PatchShape[ChatThread] derives PatchSchema
+
+case class RenameChatThreadCommand(thread: Patch[ChatThreadTitle]) derives MarcelCodec
+
+object RenameChatThreadCommand extends Authed[RenameChatThreadCommand]:
+  def access = AccessRule.authenticated[Schema, RenameChatThreadCommand]
+  override def onConflict = OnConflict.Reject(Copy.threadChanged)
+  def validate(args: RenameChatThreadCommand, db: Db, clock: Clock) = Nil
+  def optimisticHint(args: RenameChatThreadCommand, db: Db) =
+    List(EventDraft.updateEntity(args.thread))
+
 // --- Invoice entity + command, consumed by the designated permissions-read-policy
 //     snippet (a read rule asserted in both directions through `world.viewedBy`) ---
 
@@ -604,6 +615,7 @@ object Copy:
     copy("The assistant's answer was too long. Ask for less at once.")
 
   val taskChanged = copy("Someone else changed this task. Check it and save again.")
+  val threadChanged = copy("Someone else changed this thread. Check it and save again.")
 
   val noStudyTopics = copy("Add a topic before generating exercises.")
 
@@ -708,6 +720,7 @@ object Copy:
     assistantDeclinedRequest,
     assistantAnswerTooLong,
     taskChanged,
+    threadChanged,
     noStudyTopics,
     orderConfirmed,
     helloName,

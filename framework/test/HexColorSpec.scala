@@ -166,10 +166,11 @@ class HexColorSpec extends FunSuite:
       actor = None,
       ports = (),
       clock = SystemClock,
-      authContext = ()
+      authContext = (),
+      reader = RowReader.EveryRow
     )
     result match
-      case Left(OperationError.Field(field, code, message, _)) =>
+      case Left(List(OperationError.Field(field, code, message, _))) =>
         assertEquals((field, code), ("required", "INVALID_HEX_COLOR"))
         assertEquals(Messages.source(message), "Choose a valid color")
         assertEquals(FrameworkCatalog.ptBr(message), "Escolha uma cor válida")

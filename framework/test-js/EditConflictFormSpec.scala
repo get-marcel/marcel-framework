@@ -6,7 +6,7 @@ import io.circe.Json
 import io.circe.syntax.*
 import marcel.codec.*
 import marcel.core.*
-import marcel.effects.Clock
+import marcel.effects.{Clock, ReadEffect}
 import marcel.entity.*
 import marcel.forms.*
 import marcel.i18n.{I18n, Messages, TestMessages, t}
@@ -31,6 +31,11 @@ class EditConflictFormSpec extends FunSuite:
 
   private val form: Form =
     CommandFormHandle.from[Any, Unit, EditPlanCommand, Unit](EditPlan).editing(_.plan, planId)
+
+  private def at(instant: Instant)(form: Form): Form = form.copy(clock = ClockAt(instant))
+
+  // Long after the refusal, unlike the second click of a double click.
+  private def deliberate(form: Form): Form = at(Instant.now.plusSeconds(60))(form)
 
   private def dbWith(plan: Plan): TypedDb[Any] =
     TestDb.of[(plans: Plan, others: Other)](row(plan))
@@ -82,8 +87,32 @@ class EditConflictFormSpec extends FunSuite:
     assertEquals(messages(shown, name), List("Current value: B"))
     assertEquals(shown.conflictOf(name), Some("B"))
     assertEquals(shown.conflictOf(note), None)
-    val (_, _, patch) = sent(shown, plan("B"))
+    val (_, _, patch) = sent(deliberate(shown), plan("B"))
     assertEquals(seenIn(patch), Json.obj("name" -> "B".asJson))
+
+  test("the second click of a double click confirms nothing, a later save does"):
+    val refusedAt = Instant.parse("2026-06-01T12:00:00Z")
+    val edited = typed(open(at(refusedAt)(form), plan("A")), name.name, "mine")
+    val (saving, reqId, _) = sent(edited, plan("A"))
+    val shown = open(refused(saving, reqId, name), plan("B"))
+    val (ignored, effect) =
+      at(refusedAt.plusMillis(300))(shown).submit(None, dbWith(plan("B")), ())
+    assertEquals(effect, PageEffect.None)
+    assertEquals(messages(ignored, name), List("Current value: B"))
+    val (_, _, patch) = sent(at(refusedAt.plusMillis(1500))(ignored), plan("B"))
+    assertEquals(seenIn(patch), Json.obj("name" -> "B".asJson))
+
+  test("typing back the original value, or the newer one, leaves nothing to save"):
+    val edited = typed(open(form, plan("A")), name.name, "mine")
+    val restored = typed(open(edited, plan("B")), name.name, "A")
+    assertEquals(restored.hasEdits, false)
+    val (unsent, effect) = restored.submit(None, dbWith(plan("B")), ())
+    assertEquals(effect, PageEffect.None)
+    assertEquals(unsent.valueOf(name.name), "B")
+    val (saving, reqId, _) = sent(edited, plan("A"))
+    val accepted = typed(open(refused(saving, reqId, name), plan("B")), name.name, "B")
+    assertEquals(accepted.hasEdits, false)
+    assertEquals(accepted.openEditConflict, None)
 
   test("editing a refused field again rests on the value the person was shown"):
     val (saving, reqId, _) = sent(typed(open(form, plan("A")), name.name, "mine"), plan("A"))
@@ -92,7 +121,7 @@ class EditConflictFormSpec extends FunSuite:
     val (_, _, patch) = sent(open(again, plan("C")), plan("C"))
     assertEquals(seenIn(patch), Json.obj("name" -> "B".asJson))
 
-  test("a number, an emptied field and an enum each say what they can"):
+  test("a number, an emptied field and an enum each say their current value"):
     val before = plan("A").copy(note = Some("n"))
     val edits = typed(
       typed(typed(open(form, before), limit.name, "7"), note.name, "x"),
@@ -109,7 +138,7 @@ class EditConflictFormSpec extends FunSuite:
     val now = open(conflicted, before.copy(limit = 9, note = None, status = PlanStatus.Paused))
     assertEquals(messages(now, limit), List("Current value: 9"))
     assertEquals(messages(now, note), List("This field was emptied while you were editing."))
-    assertEquals(messages(now, status), List("This value changed while you were editing."))
+    assertEquals(messages(now, status), List("Current value: Paused"))
     assertEquals(now.conflictOf(note), Some(None))
     assertEquals(now.conflictOf(status), Some(PlanStatus.Paused))
 
@@ -127,6 +156,9 @@ class EditConflictFormSpec extends FunSuite:
     assertEquals(seenIn(patch), Json.obj("name" -> "A".asJson))
 
 object EditConflictFormSpec:
+  final case class ClockAt(instant: Instant) extends Clock:
+    def now_!()(using ReadEffect): Instant = instant
+
   val planId: RefTo[Plan] = RefTo[Plan]("p-1")
   val planChanged = TestMessages.text("Someone else changed this plan.")
 

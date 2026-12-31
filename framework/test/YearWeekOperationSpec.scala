@@ -41,7 +41,15 @@ class YearWeekOperationSpec extends FunSuite:
       .fold(error => fail(error.message), identity)
     assertEquals(summon[Encoder[Weeks]].apply(decoded).noSpaces, packet.noSpaces)
     assertEquals(
-      Handler.handleFromJsonErrors(TypedDb.detached(Map.empty), packet, None, (), SystemClock, ()),
+      Handler.handleFromJson(
+        TypedDb.detached(Map.empty),
+        packet,
+        None,
+        (),
+        SystemClock,
+        (),
+        RowReader.EveryRow
+      ),
       Right(Nil)
     )
     assertEquals(
@@ -63,7 +71,15 @@ class YearWeekOperationSpec extends FunSuite:
         List(OperationError.Field(field, YearWeek.Code, ValidationCode.InvalidWeek.message))
       assertEquals(
         Handler
-          .handleFromJsonErrors(TypedDb.detached(Map.empty), packet, None, (), SystemClock, ()),
+          .handleFromJson(
+            TypedDb.detached(Map.empty),
+            packet,
+            None,
+            (),
+            SystemClock,
+            (),
+            RowReader.EveryRow
+          ),
         Left(expected)
       )
       assertEquals(

@@ -23,6 +23,7 @@ enum DefectCode(val wire: String):
   case EffectDataModeMismatch extends DefectCode("EFFECT_DATA_MODE_MISMATCH")
   case JobDataModeMismatch extends DefectCode("JOB_DATA_MODE_MISMATCH")
   case UnverifiableEdit extends DefectCode("UNVERIFIABLE_EDIT")
+  case UndeclaredOnConflict extends DefectCode("UNDECLARED_ON_CONFLICT")
   case CaptureSourceFieldMissing extends DefectCode("CAPTURE_SOURCE_FIELD_MISSING")
 
 object DefectCode:

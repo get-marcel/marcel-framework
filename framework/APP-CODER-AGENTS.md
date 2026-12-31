@@ -985,7 +985,9 @@ compile. It answers one question: this person changed the limit from 500 to
   again."). The framework does the rest: it shows that message, marks each
   field that changed with its current value, keeps what the person typed, and
   takes a second save as their confirmation. The page adds nothing beyond
-  `FormUi.fieldErrorsPath` for each field.
+  `FormUi.fieldErrorsPath` for each field, except for a reference or a JSON
+  field: there the framework only says that the value changed, and the page
+  names the current one from `form.conflictOf(field)`.
 - `OnConflict.LastWins` stores the edit over the newer value. Choose it when
   only one person edits the row, or the latest answer is the right one: a
   preference, a personal note, a display name.
@@ -998,6 +1000,9 @@ test, build the patch from the row on screen:
 `Patch.fromRow[TaskDetails](task).set(_.dueAt, None)`. `Patch.of(taskId)` does
 not know what was seen, so `Reject` refuses it with `UNVERIFIABLE_EDIT`, as it
 refuses an edit of a row the person's read rule hides.
+
+Prove a `Reject` with a scenario of two people editing one field: the `tests`
+skill, "An edit through a `Patch`".
 
 - Every command that edits an existing row takes a patch, even for one field.
   `row.update(_.copy(...))` stays for values the command decides itself

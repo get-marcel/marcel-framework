@@ -233,8 +233,9 @@ field meanwhile, the page needs no code: the framework shows the command's
 message, `FormUi.fieldErrorsPath` shows the field's current value, the person's
 text stays, and a second Save confirms it. So render `fieldErrorsPath` for
 every editable field, and `bind(db)` in `update` as above, which is what
-records the value the person saw. To show the current value your own way, such
-as a label for an enum, read `form.conflictOf(field)` on the bound form.
+records the value the person saw. For a reference or a JSON field it only says
+that the value changed: name the current one, such as the assignee's name, from
+`form.conflictOf(field)` on the bound form.
 
 `Absent` is rare (someone deleted the row while it was open); a short message
 is enough. Never seed an edit form with `setValue`/`setDraft` from the row:

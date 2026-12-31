@@ -180,7 +180,8 @@ without anyone having decided that it may.
   Its command does not compile until it declares what happens when one of those
   fields changed in the meantime: refuse with a message, or let the last save win
   ([source](shared/entity/OnConflict.scala)). On a refusal, the runtime shows the
-  message and the form marks each field with its current value.
+  message and the form marks each field with its current value. For a reference
+  or a JSON value it says only that it changed; the page names the new one.
 - **Gap:** a command that writes a row from plain arguments, without a `Patch`,
   compiles and overwrites. Using a patch is only guidance, in
   [`APP-CODER-AGENTS.md`](APP-CODER-AGENTS.md).

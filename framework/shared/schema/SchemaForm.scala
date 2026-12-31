@@ -51,7 +51,7 @@ import java.time.{Instant, LocalDate, LocalTime, YearMonth}
 import java.time.format.{DateTimeFormatter, DateTimeFormatterBuilder, ResolverStyle}
 import java.time.temporal.ChronoField
 import java.util.concurrent.TimeUnit
-import marcel.i18n.{Locale, Message}
+import marcel.i18n.{Locale, Message, Messages}
 import scala.annotation.unused
 import scala.compiletime.{constValue, erasedValue}
 import scala.concurrent.duration.FiniteDuration
@@ -655,6 +655,10 @@ final case class FormHandle[A](
 
   private lazy val confirmedValues: Map[String, Json] = boundRows.flatMap(_.confirmed).toMap
 
+  // While a save is in flight, `seen` is not yet what the save stores.
+  private def seenValue(field: String): Option[Json] =
+    if submitting then None else editedRows.values.flatMap(_.seen.get(field)).headOption
+
   private[marcel] lazy val drafts: Map[String, String] =
     defaultDrafts ++ boundRows.flatMap(_.drafts) ++ edits
 
@@ -1059,13 +1063,15 @@ final case class FormHandle[A](
         coercedIn(values).map(definition.canonical(_, locale))
       val isAtBaseline = formSchema.patchFields.get(field) match
         case Some(patchField) =>
-          val edited = coercedIn(drafts).flatMap(patchField.canonical)
-          edited.isDefined && edited == confirmedValues.get(field)
+          val baselines = confirmedValues.get(field) ++ seenValue(field)
+          coercedIn(drafts)
+            .flatMap(patchField.canonical)
+            .exists(edited => baselines.exists(patchField.schemaField.isSame(edited, _)))
         case None =>
           val edited = canonicalIn(drafts)
           edited.isDefined && edited == canonicalIn(defaultDrafts)
       if keys.exists(edits.contains) && !keys.exists(hasBadInput) && isAtBaseline then
-        dropEdits(keys)
+        dropEdits(keys).withoutEditConflict(field)
       else this
     }
 
@@ -1088,34 +1094,37 @@ final case class FormHandle[A](
   private[marcel] def isInEditConflict(field: String): Boolean =
     errors.getOrElse(field, Nil).exists(EditConflictMessage.isEditConflict)
 
-  /** Shows the row `argument` edits as it now stands. An edited field keeps the value it was edited
-    * from, except in a conflict: there the person sees the current value, so the next save rests on
-    * that one.
-    */
-  private[marcel] def withBoundRow(argument: String, row: BoundRow)(using
+  private[marcel] def hasEditConflict: Boolean = errors.keysIterator.exists(isInEditConflict)
+
+  private def withoutEditConflict(field: String): FormHandle[A] =
+    if isInEditConflict(field) then
+      copy(errors = errors - field, errorOrigins = errorOrigins - field)
+    else this
+
+  private[marcel] def withBoundRow(argument: String, row: BoundRow, messages: Messages)(using
       formSchema: FormSchema[A]
   ): FormHandle[A] =
     editedRows.get(argument).fold(this) { edited =>
+      // In a conflict the person sees the new value, so the next save rests on it.
       val current = edited.boundTo(row, path => hasEdit(path) && !isInEditConflict(path))
       val told = row.shown.keys.filter(isInEditConflict).foldLeft(errors) { (told, path) =>
         told.updatedWith(path)(_.map(_.map {
           case error: ValidationError.Field if EditConflictMessage.isEditConflict(error) =>
-            error.copy(message = conflictMessage(path, current, row))
+            error.copy(message = conflictMessage(path, current, messages))
           case other => other
         }))
       }
       copy(editedRows = editedRows.updated(argument, current), errors = told)
     }
 
-  // The refusal can arrive before the row that caused it.
-  private def conflictMessage(path: String, edited: EditedRow, row: BoundRow)(using
+  private def conflictMessage(path: String, edited: EditedRow, messages: Messages)(using
       formSchema: FormSchema[A]
   ): Message =
     formSchema.form
       .field(path)
-      .filterNot(_ => edited.refused.get(path) == row.shown.get(path))
-      .fold(EditConflictMessage.changedElsewhere)(definition =>
-        EditConflictMessage.of(definition.fieldDef, row.shown(path))
+      .zip(edited.newerValue(path))
+      .fold(EditConflictMessage.changedElsewhere)((definition, newer) =>
+        EditConflictMessage.of(definition, newer, messages)
       )
 
   def parse(using formSchema: FormSchema[A]): Either[List[ValidationError], A] =
