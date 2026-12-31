@@ -85,12 +85,6 @@ class TrackingDbSpec extends FunSuite:
     assert(t2.sawWholeDb)
   }
 
-  test("rawDb delegates values untouched — inner maps are reference-identical") {
-    val tracking = new TrackingDb(TypedDb.detached(sample))
-    assert(tracking.rawDb(members) eq sample(members))
-    assert(tracking.rawDb.get(posts).get eq sample(posts))
-  }
-
   test("staleness uses exact entity-map identity and fences misses plus whole-db reads") {
     val memberRead = new TrackingDb(TypedDb.detached(sample))
     val _ = memberRead.rawDb.get(members)
@@ -116,6 +110,78 @@ class TrackingDbSpec extends FunSuite:
     val wholeRead = new TrackingDb(TypedDb.detached(sample))
     val _ = wholeRead.rawDb.keySet
     assert(wholeRead.isStaleAgainst(sample.updated(posts, Map(Ref("p2") -> row("changed")))))
+  }
+
+  private def isStaleAfter(read: RawDb => Any)(change: RawDb => RawDb): Boolean =
+    val tracking = new TrackingDb(TypedDb.detached(sample))
+    val _ = read(tracking.rawDb)
+    tracking.isStaleForCommand(CommittedState(change(sample), EventId("later"), None))
+
+  private def withMember(ref: String, name: String)(db: RawDb): RawDb =
+    db.updated(members, db(members).updated(Ref(ref), row(name)))
+
+  private def withoutMember(ref: String)(db: RawDb): RawDb =
+    db.updated(members, db(members).removed(Ref(ref)))
+
+  test("a row looked up by ref is stale for a command only when that row changed") {
+    val lookups = List[RawDb => Any](
+      _(members).get(Ref("m1")),
+      _(members).contains(Ref("m1")),
+      db => EntityRows.absent(db(members), Set(Ref("m1"))),
+      db => TypedDb.detached[Any](db).view(using memberDef).find(RefTo[Json]("m1"))
+    )
+    lookups.foreach { lookup =>
+      assert(!isStaleAfter(lookup)(identity))
+      assert(!isStaleAfter(lookup)(withMember("m2", "bob")))
+      assert(isStaleAfter(lookup)(withMember("m1", "alicia")))
+      assert(isStaleAfter(lookup)(withoutMember("m1")))
+      assert(isStaleAfter(lookup)(_.removed(members)))
+    }
+  }
+
+  test("a row looked up outside a command is stale when any row of the entity changed") {
+    val tracking = new TrackingDb(TypedDb.detached(sample))
+    val _ = tracking.rawDb(members).get(Ref("m1"))
+    assert(tracking.isStaleAgainst(withMember("m2", "bob")(sample)))
+    assert(!tracking.isStaleAgainst(sample.updated(posts, Map.empty)))
+  }
+
+  test("a ref that had no row is stale once it has one") {
+    val lookup = (db: RawDb) => db(members).get(Ref("m2"))
+    assert(isStaleAfter(lookup)(withMember("m2", "bob")))
+    assert(!isStaleAfter(lookup)(withMember("m3", "carol")))
+  }
+
+  test("any read but a lookup by ref is stale when any row of the entity changed") {
+    def view(db: RawDb) = TypedDb.detached[Any](db).view(using memberDef)
+    val reads = List[RawDb => Any](
+      _(members).iterator,
+      _(members).keysIterator,
+      _(members).valuesIterator,
+      _(members).keySet,
+      _(members).size,
+      _(members).isEmpty,
+      _(members).filter(_ => false),
+      _(members).updated(Ref("m9"), row("derived")),
+      _(members).removed(Ref("m1")),
+      view(_).all,
+      view(_).count,
+      view(_).referencingByField("name", Ref("nobody"))
+    )
+    reads.zipWithIndex.foreach { (read, index) =>
+      assert(isStaleAfter(read)(withMember("m2", "bob")), s"read $index")
+      assert(!isStaleAfter(read)(_.updated(posts, Map.empty)), s"read $index")
+    }
+  }
+
+  test("a lookup by ref does not narrow another read of the same entity") {
+    val read = (db: RawDb) => (db(members).size, db(members).get(Ref("m1")))
+    assert(isStaleAfter(read)(withMember("m2", "bob")))
+  }
+
+  test("an entity's absence and a whole-db read are fenced") {
+    assert(isStaleAfter(_.get(absent))(_.updated(absent, Map(Ref("g1") -> row("appeared")))))
+    assert(isStaleAfter(_.keySet)(_.updated(posts, Map(Ref("p2") -> row("changed")))))
   }
 
   test("acquiring keysIterator marks the whole db read before a single element is consumed") {
@@ -186,6 +252,7 @@ class TrackingDbSpec extends FunSuite:
     assertEquals(tracking.observed, ObservedEntities.WholeDb)
     assert(!tracking.isStaleForCommand(atCursor))
     assert(tracking.isStaleForCommand(movedCursor))
+    assert(tracking.isStaleForCommand(atCursor.copy(rows = sample.updated(posts, Map.empty))))
   }
 
   test("a handler that read no history is not stale when only the cursor moved") {
