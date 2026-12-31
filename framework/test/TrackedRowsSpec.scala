@@ -12,7 +12,7 @@ class TrackedRowsSpec extends FunSuite:
   private val rows: Map[Ref, EntityInstance] =
     Map(Ref("a") -> Map("name" -> "Ana".asJson), Ref("b") -> Map("name" -> "Bia".asJson))
 
-  /** What `read` returned, the refs it looked up, and whether it read every row. */
+  /** The answer of `read`, the refs looked up, and if it read every row. */
   private def reported[A](read: TrackedRows => A): (A, Set[Ref], Boolean) =
     val refs = AtomicReference(Set.empty[Ref])
     val didReadEveryRow = AtomicBoolean(false)

@@ -7,6 +7,7 @@ import marcel.boot.*
 import marcel.core.*
 import marcel.effects.{Clock, CommandPortRegistry}
 import marcel.handlers.*
+import marcel.i18n.TestMessages
 import marcel.policy.*
 import marcel.read.*
 import marcel.runtime.*
@@ -38,8 +39,8 @@ class CommandConflictSpec extends CatsEffectSuite:
     def validate(args: NoArgs, db: TypedDb[Any], clock: Clock) = Nil
     def optimisticHint(args: NoArgs, db: TypedDb[Any]) = Nil
 
-  /** Its first run waits, after `decide` read the state, until `resume` opens. */
-  private final class ParkedHandler(decide: RawDb => EventDraft)
+  /** Its first run waits for `resume` once `decide` has read the state. */
+  private final class ParkedHandler(decide: RawDb => Either[OperationError, EventDraft])
       extends CommandHandler[Any, Unit, Any, NoArgs, Unit](DecideSpec):
     val runs = AtomicInteger(0)
     val hasRead = CountDownLatch(1)
@@ -52,7 +53,7 @@ class CommandConflictSpec extends CatsEffectSuite:
       if runs.incrementAndGet() == 1 then
         hasRead.countDown()
         resume.await()
-      Right(List(draft))
+      draft.map(List(_))
 
   private def created(ref: String, count: Int): EventDraft =
     EventDraft.EntityCreated(
@@ -67,13 +68,20 @@ class CommandConflictSpec extends CatsEffectSuite:
   private def countAt(db: RawDb, ref: String): Int =
     db(counter)(Ref(ref))("count").as[Int].fold(throw _, identity)
 
-  /** How often a command that runs `decide` ran when `concurrent` commits after its first read, and
-    * the counts after both.
-    */
+  private def countOf(db: RawDb): Int =
+    TypedDb.detached[Any](db).view(using counterDef).count
+
+  private final case class Race(
+      runs: Int,
+      rejection: List[OperationError],
+      counts: Map[Ref, Int]
+  )
+
+  /** Runs `decide`, with `concurrent` committed after its first read. */
   private def racing(
-      decide: RawDb => EventDraft,
+      decide: RawDb => Either[OperationError, EventDraft],
       concurrent: EventDraft
-  ): IO[(Int, Map[Ref, Int])] =
+  ): IO[Race] =
     val handler = ParkedHandler(decide)
     for
       directory <- IO.blocking(Files.createTempDirectory("command-conflict-spec-"))
@@ -87,38 +95,49 @@ class CommandConflictSpec extends CatsEffectSuite:
         ports = (),
         handlers = List(handler)
       )
-      counts <- Runtime.create(options).use { runtime =>
+      (rejection, counts) <- Runtime.create(options).use { runtime =>
         for
           _ <- runtime.appendBatch(List(created("a", 10), created("b", 20)))
           command <- runtime.invoke(handler, NoArgs(), clientReqId = ClientReqId("race")).start
           _ <- IO.blocking(handler.hasRead.await())
           _ <- runtime.appendBatch(List(concurrent)).guarantee(IO(handler.resume.countDown()))
-          _ <- command.joinWithNever
+          rejection <- command.joinWithNever.as(Nil).recover { case CommandRejectedError(errors) =>
+            errors.toList
+          }
           state <- runtime.state
-        yield state(counter).keys.map(ref => ref -> countAt(state, ref.value)).toMap
+        yield (rejection, state(counter).keys.map(ref => ref -> countAt(state, ref.value)).toMap)
       }
-    yield (handler.runs.get, counts)
+    yield Race(handler.runs.get, rejection, counts)
 
   test("a commit to another row does not run a lookup by id again"):
-    racing(db => counted("a", countAt(db, "a") + 1), counted("b", 21))
-      .assertEquals((1, Map(Ref("a") -> 11, Ref("b") -> 21)))
+    racing(db => Right(counted("a", countAt(db, "a") + 1)), counted("b", 21))
+      .assertEquals(Race(1, Nil, Map(Ref("a") -> 11, Ref("b") -> 21)))
 
   test("a commit to the row looked up runs the handler again, on its new value"):
-    racing(db => counted("a", countAt(db, "a") + 1), counted("a", 100))
-      .assertEquals((2, Map(Ref("a") -> 101, Ref("b") -> 20)))
+    racing(db => Right(counted("a", countAt(db, "a") + 1)), counted("a", 100))
+      .assertEquals(Race(2, Nil, Map(Ref("a") -> 101, Ref("b") -> 20)))
 
   test("a commit to a row that was read and not written runs the handler again"):
-    racing(db => counted("a", countAt(db, "b")), counted("b", 50))
-      .assertEquals((2, Map(Ref("a") -> 50, Ref("b") -> 50)))
+    racing(db => Right(counted("a", countAt(db, "b"))), counted("b", 50))
+      .assertEquals(Race(2, Nil, Map(Ref("a") -> 50, Ref("b") -> 50)))
 
   test("a row created where a lookup found none runs the handler again"):
     racing(
-      db => counted("a", if db(counter).contains(Ref("c")) then 1 else 0),
+      db => Right(counted("a", if db(counter).contains(Ref("c")) then 1 else 0)),
       created("c", 30)
-    ).assertEquals((2, Map(Ref("a") -> 1, Ref("b") -> 20, Ref("c") -> 30)))
+    ).assertEquals(Race(2, Nil, Map(Ref("a") -> 1, Ref("b") -> 20, Ref("c") -> 30)))
 
   test("a created row runs a handler that counted the rows again"):
     racing(
-      db => counted("a", TypedDb.detached[Any](db).view(using counterDef).count),
+      db => Right(counted("a", countOf(db))),
       created("c", 30)
-    ).assertEquals((2, Map(Ref("a") -> 3, Ref("b") -> 20, Ref("c") -> 30)))
+    ).assertEquals(Race(2, Nil, Map(Ref("a") -> 3, Ref("b") -> 20, Ref("c") -> 30)))
+
+  test("a creation under a limit is rejected when a concurrent one takes the last place"):
+    val full = OperationError.Form("FULL", TestMessages.text("Only three counters fit."))
+    racing(
+      db => Either.cond(countOf(db) < 3, created("d", 40), full),
+      created("c", 30)
+    ).assertEquals(
+      Race(2, List(full), Map(Ref("a") -> 10, Ref("b") -> 20, Ref("c") -> 30))
+    )

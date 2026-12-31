@@ -106,11 +106,13 @@ object CreateBookingCommand extends Public[CreateBookingCommand]:
   <code>HANDLER_THREW</code> rejection; nothing is persisted.</li>
   <li><strong>Handlers may run more than once per command.</strong> They execute <em>outside</em> the
   writer lock against a snapshot; if a concurrent commit touched something the handler read, the
-  runtime transparently re-evaluates against fresh state. A lookup by id reads that one row. Every
-  other read (<code>all</code>, <code>where</code>, <code>count</code>, rows by reference) reads the
-  whole entity, so a commit to any of its rows re-runs the handler. The mental model is
-  optimistic concurrency (STM-style): your handler ran against a snapshot, someone committed first,
-  so it re-runs. Every external call is made again, and a discarded evaluation's calls still happened, so a command
+  runtime transparently re-evaluates against fresh state. A lookup by id reads that one row, even
+  when it finds none. Every other read of rows (<code>all</code>, <code>where</code>,
+  <code>count</code>, <code>latest</code>, rows by reference) reads the whole entity, so a commit
+  to any of its rows re-runs the handler. A handler that reads history re-runs after any commit.
+  The mental model is optimistic concurrency
+  (STM-style): your handler ran against a snapshot, someone committed first, so it re-runs. Every
+  external call is made again, and a discarded evaluation's calls still happened, so a command
   handler holds only <code>ReadEffect</code>: it reads, decides, and emits. Its calls carry no
   provider idempotency key: only a write capability has <code>idempotencyKey</code>. A write
   it decides happens after its batch commits: an idempotent one in the handler of an event it

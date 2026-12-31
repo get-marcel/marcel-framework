@@ -22,7 +22,6 @@ private[marcel] final class TrackedRows(
     onRow(ref)
     rows.get(ref)
 
-  /** Those of `refs` that no row has. */
   def absent(refs: Set[Ref]): Set[Ref] =
     refs.foreach(onRow)
     EntityRows.absent(rows, refs)

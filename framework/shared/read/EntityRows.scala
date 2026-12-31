@@ -16,20 +16,20 @@ private[marcel] object EntityRows:
   /** The `rows` that `isReadable` lets through. Each row keeps the verdict of its first check. */
   def settling(rows: Map[Ref, EntityInstance])(
       isReadable: EntityInstance => Boolean
-  ): Map[Ref, EntityInstance] = untracked(rows) match
+  ): Map[Ref, EntityInstance] = readingEveryRow(rows) match
     case indexed: IndexedRows => SettledIndexedRows(indexed, isReadable)
     case inMemory => inMemory.filter((_, row) => isReadable(row))
 
   // Tracked rows would hide the index, and miss the caches keyed by identity.
-  private def untracked(rows: Map[Ref, EntityInstance]): Map[Ref, EntityInstance] = rows match
+  private def readingEveryRow(rows: Map[Ref, EntityInstance]): Map[Ref, EntityInstance] = rows match
     case tracked: TrackedRows => tracked.everyRow
     case _ => rows
 
   // Settled rows in memory answer faster than the index they came from.
   private def current(rows: Map[Ref, EntityInstance]): Map[Ref, EntityInstance] =
-    untracked(rows) match
+    readingEveryRow(rows) match
       case settling: SettledIndexedRows => settling.settled.getOrElse(settling)
-      case untracked => untracked
+      case unsettled => unsettled
 
   def all[A](definition: EntityDef[A], rows: Map[Ref, EntityInstance]): List[EntityRecord[A]] =
     current(rows) match
@@ -105,27 +105,28 @@ private[marcel] object EntityRows:
       version: Map[Ref, EntityInstance],
       other: Map[Ref, EntityInstance]
   ): Iterator[Ref] =
-    val suspects = version match
-      case indexed: IndexedRows => indexed.mayDifferFrom(other)
-      case _ => None
-    suspects
+    suspects(version, other)
       .getOrElse(version.keySet ++ other.keySet)
       .iterator
       .filter(ref => version.get(ref) != other.get(ref))
 
-  /** Whether one of `refs` may not have the same row in both versions, or has it in only one. Rows
-    * that find their changes by index may also say so of a ref that differs in neither.
-    */
-  def mayDifferAt(
+  /** Whether one of `refs` has a row in only one of two versions, or not the same row in both. */
+  def isDifferentAt(
       refs: Set[Ref],
       version: Map[Ref, EntityInstance],
       other: Map[Ref, EntityInstance]
   ): Boolean =
-    def suspects = version match
-      case indexed: IndexedRows => indexed.mayDifferFrom(other)
-      case _ => None
     !(version eq other) &&
-    suspects.getOrElse(refs.filter(ref => version.get(ref) != other.get(ref))).exists(refs)
+      suspects(version, other)
+        .fold(refs)(refs.intersect)
+        .exists(ref => version.get(ref) != other.get(ref))
+
+  private def suspects(
+      version: Map[Ref, EntityInstance],
+      other: Map[Ref, EntityInstance]
+  ): Option[Set[Ref]] = version match
+    case indexed: IndexedRows => indexed.mayDifferFrom(other)
+    case _ => None
 
   def absent(rows: Map[Ref, EntityInstance], refs: Set[Ref]): Set[Ref] = rows match
     case tracked: TrackedRows => tracked.absent(refs)
@@ -181,7 +182,7 @@ private[marcel] object EntityRows:
   def sharing(rows: Map[Ref, EntityInstance], key: UniqueKey)(
       valuesOf: EntityInstance => Option[List[Json]]
   ): Option[(Ref, Ref)] =
-    val visited = untracked(rows)
+    val visited = readingEveryRow(rows)
     def visitAll = visited.iterator
       .flatMap((ref, row) => valuesOf(row).map(_ -> ref))
       .toList
@@ -193,7 +194,7 @@ private[marcel] object EntityRows:
       case _ => visitAll
 
   def grouped[A](rows: Map[Ref, EntityInstance], grouping: RowGrouping[A]): GroupedRows[A] =
-    val visited = untracked(rows)
+    val visited = readingEveryRow(rows)
     val indexed = visited match
       case indexed: IndexedRows => indexed.grouped(grouping)
       case _ => None

@@ -1646,9 +1646,10 @@ the effect handler's events into the response patch.
 execute outside the global writer lock against a state snapshot; if a
 concurrent commit touches what the handler read, the runtime
 re-evaluates it against fresh state (bounded, transparent — clients
-never see a conflict error). A lookup by id reads that one row; any
-other read (`all`, `where`, `count`, rows by reference) reads every row
-of the entity. Every `_!` call made through the supplied
+never see a conflict error). A lookup by id reads that one row, even
+when it finds none; any other read of rows (`all`, `where`, `count`,
+`latest`, rows by reference) reads every row of the entity; a history
+read conflicts with any commit. Every `_!` call made through the supplied
 `ports` value runs again in each evaluation, and a discarded
 evaluation's calls still happened: that is why a command holds only
 `ReadEffect` and makes no write. The command's clock and random draws stay the same
