@@ -136,7 +136,7 @@ final class CompiledInvariant[A] private[marcel] (
     val rowDeps: List[DependencyHop[A]],
     /** Writes to any of these entities re-check every group (bounds reading global state). */
     val recheckAllOn: Set[EntityName],
-    /** User-supplied violation message replacing the generated one. */
+    /** User-supplied fixed message, replacing the one that the checks write. */
     val message: Option[Message]
 ):
   /** The key of the group that a row belongs to. `None` ⇒ the row doesn't participate. */
@@ -144,44 +144,25 @@ final class CompiledInvariant[A] private[marcel] (
     case Some(grouping) => grouping.membershipOf(row).map(_.group)
     case None => Some(Json.fromString(ref.value))
 
-  private[marcel] def withMessage(msg: Message): CompiledInvariant[A] =
-    new CompiledInvariant(
-      kind,
-      checkKeys,
-      checkAll,
-      grouping,
-      parentTrigger,
-      rowDeps,
-      recheckAllOn,
-      Some(msg)
-    )
+  private[marcel] def withMessage(msg: Message): CompiledInvariant[A] = copy(message = Some(msg))
 
-  /** The same invariant, whose checks write their own message. */
+  /** Drops a fixed message, since the checks bring their own. */
   private[marcel] def withChecks(checks: AggregateChecks): CompiledInvariant[A] =
-    new CompiledInvariant(
-      kind,
-      checks.ofKeys,
-      checks.ofAll,
-      grouping,
-      parentTrigger,
-      rowDeps,
-      recheckAllOn,
-      message = None
-    )
+    copy(checkKeys = checks.ofKeys, checkAll = checks.ofAll, message = None)
 
   private[marcel] def withRowDep(dep: DependencyHop[A]): CompiledInvariant[A] =
-    new CompiledInvariant(
-      kind,
-      checkKeys,
-      checkAll,
-      grouping,
-      parentTrigger,
-      rowDeps :+ dep,
-      recheckAllOn,
-      message
-    )
+    copy(rowDeps = rowDeps :+ dep)
 
   private[marcel] def withRecheckAllOn(entity: EntityName): CompiledInvariant[A] =
+    copy(recheckAllOn = recheckAllOn + entity)
+
+  private def copy(
+      checkKeys: (Set[Json], TypedDb[Any]) => Option[OperationError] = this.checkKeys,
+      checkAll: TypedDb[Any] => Option[OperationError] = this.checkAll,
+      rowDeps: List[DependencyHop[A]] = this.rowDeps,
+      recheckAllOn: Set[EntityName] = this.recheckAllOn,
+      message: Option[Message] = this.message
+  ): CompiledInvariant[A] =
     new CompiledInvariant(
       kind,
       checkKeys,
@@ -189,7 +170,7 @@ final class CompiledInvariant[A] private[marcel] (
       grouping,
       parentTrigger,
       rowDeps,
-      recheckAllOn + entity,
+      recheckAllOn,
       message
     )
 
@@ -337,11 +318,13 @@ object InvariantEntry:
         change: CompiledInvariant[A] => CompiledInvariant[A]
     ): InvariantEntry[A] = new PlainEntry(entity, invariants.map(change))
 
-/** What a `count` or `sum` measured when it refused a write: "at most `limit`, would be
-  * `measured`".
+/** What a `count` or `sum` compared when it refused a write.
   *
   * @param group
-  *   the parent row for a ref key, or the key itself for a value key
+  *   the parent row as the refused write would leave it for a ref key, or the key itself for a
+  *   value key
+  * @param limit
+  *   the bound given to `atMost` or `atLeast`
   * @param measured
   *   the count or the sum with the refused change already in it
   */
@@ -356,7 +339,7 @@ private[marcel] final case class AggregateChecks(
 final class AggregateEntry[A, B] private[marcel] (
     val entity: EntityDef[A],
     val invariants: List[CompiledInvariant[A]],
-    checksWith: (AggregateViolation[B] => Message) => AggregateChecks
+    checksWith: Option[AggregateViolation[B] => Message] => AggregateChecks
 ) extends InvariantEntry[A]:
   type Self = AggregateEntry[A, B]
 
@@ -364,12 +347,17 @@ final class AggregateEntry[A, B] private[marcel] (
       change: CompiledInvariant[A] => CompiledInvariant[A]
   ): AggregateEntry[A, B] = new AggregateEntry(entity, invariants.map(change), checksWith)
 
+  // The generated checks come back so that a replaced function no longer runs.
+  override def message(msg: Message): AggregateEntry[A, B] =
+    withInvariants(_.withChecks(checksWith(None)).withMessage(msg))
+
   /** Replace the generated message with one that carries the values of the violation:
-    * `.message(violation => Message(Copy.tableIsFull, "limit" -> violation.limit))`. The person who
-    * is refused reads it, so take from `group` only what they may see.
+    * `.message(violation => Message(Copy.tableSeatsUpTo, "limit" -> violation.limit))`. The person
+    * who is refused reads it, so take from `group` only what they may see. If it throws, the write
+    * is refused with `INVARIANT_THREW`, like any throw in an invariant.
     */
   def message(messageOf: AggregateViolation[B] => Message): AggregateEntry[A, B] =
-    withInvariants(_.withChecks(checksWith(messageOf)))
+    withInvariants(_.withChecks(checksWith(Some(messageOf))))
 
 /** Every entity's invariants, exhaustively. Build with `Invariants.exhaustive[Schema](...)` — the
   * macro errors at compile time when a schema entity is missing. `Invariant.none[E]` is the
@@ -671,7 +659,7 @@ final class AggregateBuilder[E, B] private (
           message = None
         )
       ),
-      messageOf => checks(Some(messageOf))
+      checks
     )
 
 private def rowsOf(ed: EntityDef[?], db: TypedDb[Any]): Map[Ref, EntityInstance] =

@@ -1,6 +1,6 @@
 package marcel.test
 
-import io.circe.Json
+import io.circe.{Decoder, Encoder, Json}
 
 import java.time.{Instant, LocalDate}
 import marcel.codec.*
@@ -362,14 +362,16 @@ class InvariantsSpec extends FunSuite:
       case Left(err) => assertEquals(OperationError.sourceText(err), "Table is full")
       case Right(()) => fail("expected violation")
 
-  private val seatedWithValues = tableCapacity.message(violation =>
+  private def holdsUpTo(group: String, violation: AggregateViolation[?]): Message =
     Message(
       app.Copy.tableHoldsUpTo,
-      "table" -> violation.group.id.value,
+      "table" -> group,
       "limit" -> violation.limit,
       "count" -> violation.measured
     )
-  )
+
+  private val seatedWithValues =
+    tableCapacity.message(violation => holdsUpTo(violation.group.id.value, violation))
 
   private def assertMessage(invariant: InvariantEntry[?], state: RawDb, event: Event)(
       expected: String
@@ -402,14 +404,7 @@ class InvariantsSpec extends FunSuite:
       .dependsOn(_.weddingId)
       .dependsOnOptional(_.tableId)
       .dependsOnAll[Item]
-      .message(violation =>
-        Message(
-          app.Copy.tableHoldsUpTo,
-          "table" -> violation.group.id.value,
-          "limit" -> violation.limit,
-          "count" -> violation.measured
-        )
-      )
+      .message(violation => holdsUpTo(violation.group.id.value, violation))
     List(triggersLast, triggersFirst).foreach(
       assertMessage(_, fullTableState, thirdGuest)("t1 seats 2, and this would make 3")
     )
@@ -429,14 +424,8 @@ class InvariantsSpec extends FunSuite:
     val item = Item(RefTo("i1"), Instant.EPOCH, Instant.EPOCH, stock = 10)
     def allocation(id: String, qty: Long) =
       createdEv(Allocation(RefTo(id), Instant.EPOCH, Instant.EPOCH, item.id, qty))
-    val oversold = stockNotOversold.message(violation =>
-      Message(
-        app.Copy.tableHoldsUpTo,
-        "table" -> violation.group.id.value,
-        "limit" -> violation.group.stock,
-        "count" -> violation.measured
-      )
-    )
+    val oversold =
+      stockNotOversold.message(violation => holdsUpTo(violation.group.id.value, violation))
     assertMessage(oversold, stateOf(createdEv(item), allocation("a1", 7)), allocation("a2", 4))(
       "i1 seats 10, and this would make 11"
     )
@@ -445,14 +434,7 @@ class InvariantsSpec extends FunSuite:
     val oneBookingPerRoom = Invariant
       .count[Booking](_.roomId)
       .atMost(1)
-      .message(violation =>
-        Message(
-          app.Copy.tableHoldsUpTo,
-          "table" -> violation.group,
-          "limit" -> violation.limit,
-          "count" -> violation.measured
-        )
-      )
+      .message(violation => holdsUpTo(violation.group, violation))
     assertMessage(
       oneBookingPerRoom,
       stateOf(createdEv(booking("b1", "room-a", 100, 200))),
@@ -463,19 +445,26 @@ class InvariantsSpec extends FunSuite:
     val atLeastOneTable = Invariant
       .count[Table](_.weddingId)
       .atLeast(1)
-      .message(violation =>
-        Message(
-          app.Copy.tableHoldsUpTo,
-          "table" -> violation.group.name,
-          "limit" -> violation.limit,
-          "count" -> violation.measured
-        )
-      )
+      .message(violation => holdsUpTo(violation.group.name, violation))
     assertMessage(atLeastOneTable, stateOf(createdEv(w1), createdEv(t1)), deletedEv(t1))(
       "W seats 1, and this would make 0"
     )
 
-  test("a message that throws refuses the write and spares the ones that pass"):
+  test("a value key that does not decode still refuses, with the generated message"):
+    case class RoomCode(value: String)
+    given Encoder[RoomCode] = Encoder.encodeString.contramap(_.value)
+    given Decoder[RoomCode] = Decoder.failedWithMessage("unreadable")
+    val oneBookingPerRoom = Invariant
+      .count[Booking](booking => RoomCode(booking.roomId))
+      .atMost(1)
+      .message(violation => holdsUpTo(violation.group.value, violation))
+    assertMessage(
+      oneBookingPerRoom,
+      stateOf(createdEv(booking("b1", "room-a", 100, 200))),
+      createdEv(booking("b2", "room-a", 300, 400))
+    )("booking: at most 1 per group (found 2)")
+
+  test("a message that throws refuses the write until a fixed one replaces it"):
     val careless = tableCapacity.message(violation =>
       if violation.limit < 9 then throw IllegalStateException("no words")
       else Message(app.Copy.tableIsFull)
@@ -486,6 +475,9 @@ class InvariantsSpec extends FunSuite:
       .map(OperationError.code)
     assertEquals(codeOf(thirdGuest), Left("INVARIANT_THREW"))
     assertEquals(codeOf(createdEv(guest("g3", w1, Some(t2)))), Right(()))
+    assertMessage(careless.message(app.Copy.tableIsFull), fullTableState, thirdGuest)(
+      "Table is full"
+    )
 
   test("a violation has only the fields of its own group"):
     assert(
