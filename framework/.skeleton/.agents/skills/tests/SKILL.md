@@ -26,18 +26,19 @@ they ARE the templates.
 
 ## How to run
 
-From the app workspace (default cwd):
+`marcel build` runs every test, with the other checks, and prints only what
+failed. Run it when the work is ready, not after each edit. Page tests need Node:
+without it, the build skips them and says so.
+
+To repeat one platform's tests while you fix a failure, from the app workspace:
 
 ```bash
-scala-cli test . --platform jvm
-scala-cli test . --platform scala-js
+marcel scala-cli test . --platform jvm
+marcel scala-cli test . --platform scala-js
 ```
 
-With the Marcel SDK, `marcel scala-cli` runs the SDK's own scala-cli, with the
-framework's libraries.
-
-Page tests that render UI components need the framework's UI runtime
-preloaded in Node. A platform may supply it. Otherwise preload the SDK's:
+Run that way, page tests that render UI components need the framework's UI
+runtime preloaded in Node. A platform may supply it. Otherwise preload the SDK's:
 
 ```bash
 NODE_OPTIONS="--require=\"$(dirname "$(command -v marcel)")/framework/jvm/resources/marcel-ui/runtime.js\"" \
@@ -47,11 +48,9 @@ NODE_OPTIONS="--require=\"$(dirname "$(command -v marcel)")/framework/jvm/resour
 (`test` compiles first internally — don't run standalone `compile`
 before `test`, you'll wait through the same compile twice.)
 
-⚠️ **Never finish with a red test.** Both commands must pass before
-the work is done. The app's build runs the JVM suite again — scenario tests
-included — and stops on any failure. Treat it as a backstop: run both
-commands yourself and fix failures before finishing. If a test still fails after your best
-effort, say so explicitly instead of implying success.
+⚠️ **Never finish with a red test.** `marcel build` must pass before the work is
+done. If a test still fails after your best effort, or the page tests could not
+run, say so explicitly instead of implying success.
 
 ## Layer 0 — Scenario tests (`test/ScenarioSpec.scala`)
 
@@ -1154,5 +1153,4 @@ as done:
 5. If the use case involves any access/read/write rule: the Layer-5
    deny-side tests for the rules it declares (see the mapping above).
 
-Then run `scala-cli test . --platform jvm` and
-`scala-cli test . --platform scala-js`. Both must pass.
+Then run `marcel build`, which must pass.

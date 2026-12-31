@@ -1,8 +1,14 @@
-Check the app against its contract, run its JVM tests and package it in dist/.
+Check the app against its contract, run its tests and package it in dist/.
 
 Usage: marcel build [--workspace PATH] [--image TAG]
 
   --workspace PATH   The app's folder (default: the current one)
   --image TAG        Also build a Docker image with this tag
+
+It prints one line when all is well, and otherwise what failed. One run reports
+the contract, the server tests, the page tests and the translations together,
+unless the app does not compile. dist/build.log has the full output.
+
+The page tests need Node. Without it the build goes on and says they did not run.
 
 dist/ is a Docker build context. marcel deploy runs this command for you.

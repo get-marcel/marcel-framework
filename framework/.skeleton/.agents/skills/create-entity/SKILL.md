@@ -538,15 +538,9 @@ identifier change vs the legacy `Codec.AsObject`).
 
 ## Verification
 
-```bash
-scala-cli test . --platform jvm
-scala-cli test . --platform scala-js
-```
-
-Both must pass. (`test` already compiles first — don't run standalone
-`compile` before `test`.) If only jvm passes, you imported something
-JVM-only in a `shared/` file. Then finish the `app-contract` skill's
-"Workflow" (verify, translation).
+Finish the `app-contract` skill's "Workflow" (translation, `marcel build`).
+If only the server compiles, you imported something JVM-only in a `shared/`
+file.
 
 ## Closing
 

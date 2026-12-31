@@ -28,10 +28,13 @@ say who runs one, such as how approval arrives; follow them.
    interface edits. Register handlers, queries, entities, and routes deliberately; scaffolding never
    activates them automatically.
 5. Resolve differences between code and contract in favor of the validated contract. Never edit
-   managed `marcel-contract:start/end` comments.
-6. Run `marcel app verify`, then the JVM and Scala.js tests (`tests` skill), and fix what fails.
-7. Run `marcel i18n sync` and write the translations it lists (`i18n` skill): a text without one
+   managed `marcel-contract:start/end` comments. While you edit, the only check you need is
+   `marcel dev status`.
+6. Run `marcel i18n sync` and write the translations it lists (`i18n` skill): a text without one
    fails the app's build.
+7. Run `marcel build`, once, when the code and its tests are written. It checks the app against its
+   contract, runs all its tests and checks the translations, and one run reports what failed in
+   each. Fix that and run it again until it passes.
 
 A change that leaves the contract identical (bug fix, refactor, layout) needs no approval: leave the
 file untouched, implement directly, and finish with steps 6 and 7.

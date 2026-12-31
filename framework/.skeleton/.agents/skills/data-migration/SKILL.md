@@ -513,8 +513,7 @@ class SeedDemoOrdersSpec extends CatsEffectSuite:
 ## Verification
 
 ```bash
-scala-cli test . --platform jvm     # spec passes
-scala-cli test . --platform scala-js
+marcel build     # spec passes
 ```
 
 End-to-end smoke (after the app is rebuilt):

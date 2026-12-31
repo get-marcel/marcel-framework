@@ -65,6 +65,7 @@ jobs:
           bash scripts/test-help.sh
           bash scripts/test-install.sh
           bash scripts/test-deploy.sh
+          bash scripts/test-build.sh
           bash scripts/test-sbt.sh
           bash scripts/test-check-row-samples.sh
           scripts/sbt.sh skillBlocks/test
@@ -338,6 +339,7 @@ jobs:
             val all: PublicPages = PublicPages(DescribedPage("/")(PageInfo("Home", "The first page")))
           EOF
           "$marcel" build --workspace "$RUNNER_TEMP/fresh-app" --image fresh-app
+          grep "== run the page tests (exit 0)" "$RUNNER_TEMP/fresh-app/dist/build.log"
           unzip -l "$RUNNER_TEMP/fresh-app/dist/app.jar" META-INF/marcel-framework/LICENSE
           test -s "$RUNNER_TEMP/fresh-app/dist/web/assets/third-party-libraries.txt"
           head -c 200 "$RUNNER_TEMP/fresh-app/dist/web/app.js" | grep -q FSL-1.1-ALv2

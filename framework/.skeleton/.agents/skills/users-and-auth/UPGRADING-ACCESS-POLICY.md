@@ -3,8 +3,8 @@
 This guide moves the entry an older app chose in `AppMain` into the contract's
 `accessPolicy`.
 
-Done when `marcel app scaffold` and `marcel app verify` pass and `AppMain`
-overrides neither `allowPublicRegistration` nor `firstAdminScopes`.
+Done when `marcel app scaffold` and `marcel build` pass and `AppMain` overrides
+neither `allowPublicRegistration` nor `firstAdminScopes`.
 
 1. Read the overrides in `AppMain`, then add their values to the contract's
    `accessPolicy`, shaped as the app-contract skill's "Top level" section
@@ -21,7 +21,7 @@ overrides neither `allowPublicRegistration` nor `firstAdminScopes`.
    the `given` `AppMain` needs; never edit that file. It may still report a
    compile error from the old overrides.
 3. Delete the removed overrides from `AppMain`.
-4. Run `marcel app scaffold` and `marcel app verify` again.
+4. Run `marcel app scaffold` again, then `marcel build`.
 
 Leave an existing entity or rule that decides who may use the app, such as a
 members table, in place and report it; an upgrade never removes behavior.

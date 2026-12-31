@@ -6,9 +6,9 @@ meanwhile.
 
 ## The upgrade
 
-Done when `marcel app verify` passes and the app's tests pass. Edit commands
-and their contract entries stay as they are: a command that takes a reference
-and the values it writes onto that row remains valid.
+Done when `marcel build` passes. Edit commands and their contract entries stay
+as they are: a command that takes a reference and the values it writes onto
+that row remains valid.
 
 The compiler reports what changed. `form.values` is now `edits`, which holds
 only what was set on the form, keyed by draft key (an interval's two ends are
