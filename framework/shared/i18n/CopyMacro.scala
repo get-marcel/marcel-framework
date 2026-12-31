@@ -654,7 +654,7 @@ object CopyMacro:
   /** The one field name a manifest may be assigned to. */
   val ManifestFieldName = "definitions"
 
-  /** Runs last, so the errors about the expression itself are reported first. */
+  /** Runs last, so errors about the expression itself come first. */
   private def requireManifestOwner(what: String)(using quotes: Quotes): Unit =
     import quotes.reflect.*
     def enclosingModule(symbol: Symbol): Option[Symbol] =
