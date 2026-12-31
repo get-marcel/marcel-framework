@@ -347,7 +347,8 @@ Order:
 
 If the new entity is a "main thing" (e.g. `employee`, `order`, `task`),
 the frontend has to display + create it. If it's auxiliary (relational
-link), it usually appears inside the parent's view, no separate page.
+link), it usually appears under its parent, in the parent's page or in one inside it
+(`/projects/:projectId/members`; `app-contract`, `navigation`).
 
 For a main entity:
 
