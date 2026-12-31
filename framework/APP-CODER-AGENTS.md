@@ -801,7 +801,7 @@ rule and diagram prose). Same when the user describes things in PT
 `checklist`). The generated `marcel-contract:start/end` context blocks are
 English one-way projections: never edit them by hand.
 
-**The app is nevertheless SHOWN in Portuguese**, and not by writing Portuguese.
+**The app is nevertheless SHOWN in Portuguese**, and not by writing Portuguese in code.
 Every sentence you author is DECLARED once in `shared/Copy.scala` and named at
 its call sites. Name each definition, verbosely, from its sentence's own
 words (`saveProduct` for "Save product"). Before reusing one, read its
@@ -886,23 +886,15 @@ field, a schema enum with no `EnumCopy`, and a `t`/`tn`/`fmt` in a field
 evaluated at construction (`val title = t(Copy.x)` on an object — use `def`)
 are all BUILD errors at the call site.
 
-**You do not translate by hand.** `marcel i18n translate` reconciles `web/i18n/pt-BR.json`
-against `app.Copy.definitions` — scaffolding what is missing, pruning what no
-definition asks for — and does the same for `.studio/app-contract.pt-BR.json`,
-then fills every `null` through a model when `ANTHROPIC_API_KEY` is set. Run
-it once the change is finished, because every run with a key is a paid model
-call. For wording the user dictated word for word, run `translate` to create
-its entry, then overwrite that entry's value with the exact wording
-(`translate` never overwrites a value). Both `marcel i18n` commands need
-`--jar PATH` or `--contract-only`; the `i18n` skill has the commands.
-`marcel i18n check` is the build's translation gate and reads only those two JSON files — it never compiles and never
-reads a line of your code; a full run reads the manifest out of the PACKAGED
-jar, so it needs `--jar PATH`. What fails it is a definition with no entry, a
-translation whose shape or placeholders contradict the definition, a catalog
-that does not decode, or a ContractTranslation that drifted from the contract. An entry
-still untranslated is a warning, not a failure. The app build's test step
-sets `MARCEL_LOCALE=en`, so an app that a spec starts through `AppRunner` shows the English copy you
-wrote. Full rules: the `i18n` skill.
+**You translate the app, in `web/i18n/pt-BR.json` and nowhere else.** Once its texts are
+final, run `marcel i18n sync` with `marcel dev` running: it creates an entry for each
+definition, empties the ones whose English changed and removes the unused ones. Then write
+the translations it lists. `marcel dev status` lists what is still missing, and
+`marcel build` refuses an app with a definition that has no translation, was translated from
+English that has since changed, or whose translation contradicts its shape or placeholders.
+Only the languages in `AppMain`'s `locales` count, and English needs no file. The app build's
+test step sets `MARCEL_LOCALE=en`, so an app that a spec starts through `AppRunner` shows the
+English copy you wrote. Full rules: the `i18n` skill.
 
 AppContract v13 represents per-row temporal behavior in top-level `temporalRules`. Commands that
 establish or move the anchor use `schedule: "temporal-rule"`. The CLI compares only the stable

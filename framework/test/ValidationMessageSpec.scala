@@ -123,7 +123,7 @@ class ValidationMessageSpec extends FunSuite:
 
   test("every built-in template has a non-pending entry in the pt-BR catalog"):
     // Declared in `FrameworkCopy` is not the same as translated: a template scaffolded as
-    // `null` by `marcel i18n translate` would still render its English to a Portuguese reader.
+    // `null` by `marcel i18n sync` would still render its English to a Portuguese reader.
     val untranslated = builtInCodes
       .map(_.definition.key)
       .filterNot(template => ptBrCatalog.messages.get(template).exists(_ != CatalogEntry.Pending))

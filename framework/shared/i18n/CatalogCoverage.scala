@@ -11,7 +11,10 @@ enum CatalogCoverage:
   /** Carried, but with nothing in it yet — `null`, `{one: null, other: null}`, or blank. */
   case Pending(override val key: String, id: String)
 
-  /** Translated, but no definition claims it; `translate` prunes it. */
+  /** Translated from an English text that has changed since. */
+  case Stale(override val key: String, id: String, translatedFrom: String, english: String)
+
+  /** Translated, but no definition claims it; `marcel i18n sync` prunes it. */
   case Orphan(override val key: String)
 
   /** A plural translated as a single string, or the reverse. */
@@ -25,20 +28,20 @@ enum CatalogCoverage:
       found: Set[String]
   )
 
-  /** Whether this stops a publish. "Not translated yet" and "nothing reads this any more" are
-    * states a half-translated app legitimately passes through; a wrong SHAPE is not — it renders a
-    * literal `{name}` or drops information, and no English fallback repairs it.
+  /** Whether this stops a build. An app never ships a text its reader's language lacks; an entry
+    * nothing reads any more is harmless.
     */
   def isError: Boolean = this match
-    case Missing(_, _) => true
-    case ShapeMismatch(_, _, _) => true
-    case PlaceholderMismatch(_, _, _, _) => true
-    case Pending(_, _) => false
     case Orphan(_) => false
+    case Missing(_, _) | Pending(_, _) | Stale(_, _, _, _) | ShapeMismatch(_, _, _) |
+        PlaceholderMismatch(_, _, _, _) =>
+      true
 
   def render: String = this match
     case Missing(key, id) => s"'$key' (Copy.$id) has no entry"
     case Pending(key, id) => s"'$key' (Copy.$id) is not translated yet"
+    case Stale(key, id, translatedFrom, english) =>
+      s"'$key' (Copy.$id) was translated from \"$translatedFrom\", which is now \"$english\""
     case Orphan(key) => s"'$key' is translated but no definition asks for it any more"
     case ShapeMismatch(key, id, isPluralExpected) =>
       if isPluralExpected then s"'$key' (Copy.$id) is a plural but is translated as a single value"
@@ -55,8 +58,12 @@ object CatalogCoverage:
   /** The whole comparison, in a deterministic order: the source manifest's own order first (so a
     * report reads like the `Copy` object), then the orphans by key.
     */
-  def of(source: CopyCatalog, catalog: Catalog): List[CatalogCoverage] =
-    val declared = source.entries.flatMap(entry => coverageOf(entry, catalog))
+  def of(
+      source: CopyCatalog,
+      catalog: Catalog,
+      sourceTexts: SourceTexts = SourceTexts.empty
+  ): List[CatalogCoverage] =
+    val declared = source.entries.flatMap(entry => coverageOf(entry, catalog, sourceTexts))
     val claimedKeys = source.entries.flatMap(claimedKeysOf).toSet
     val orphanMessages = catalog.messages.keys.toList.sorted
       .filterNot(claimedKeys.contains)
@@ -77,19 +84,47 @@ object CatalogCoverage:
       cases.map(value => CopyKey.enumCase(enumName, value.caseName))
     case other => List(other.key)
 
-  private def coverageOf(entry: CopyEntry, catalog: Catalog): List[CatalogCoverage] = entry match
+  private def coverageOf(
+      entry: CopyEntry,
+      catalog: Catalog,
+      sourceTexts: SourceTexts
+  ): List[CatalogCoverage] = entry match
     case CopyEntry.Text(id, _, _, placeholders) =>
       messageCoverage(entry.key, id, placeholders.toSet, isPlural = false, catalog)
-    case CopyEntry.Plural(id, _, _, _, placeholders) =>
-      messageCoverage(entry.key, id, placeholders.toSet, isPlural = true, catalog)
+    case CopyEntry.Plural(id, _, other, _, placeholders) =>
+      val issues = messageCoverage(entry.key, id, placeholders.toSet, isPlural = true, catalog)
+      val isTranslated = issues.forall {
+        case PlaceholderMismatch(_, _, _, _) => true
+        case _ => false
+      }
+      Option
+        .when(isTranslated)(sourceTexts.plurals.get(entry.key))
+        .flatten
+        .flatMap(staleness(entry.key, id, _, other))
+        .fold(issues)(List(_))
     case CopyEntry.Enum(id, enumName, cases) =>
       cases.flatMap { value =>
         val key = CopyKey.enumCase(enumName, value.caseName)
         catalog.enums.get(enumName).flatMap(_.get(value.caseName)) match
           case None => List(CatalogCoverage.Missing(key, id))
           case Some(label) if label.isBlank => List(CatalogCoverage.Pending(key, id))
-          case Some(_) => Nil
+          case Some(_) =>
+            sourceTexts.enums
+              .get(enumName)
+              .flatMap(_.get(value.caseName))
+              .flatMap(staleness(key, id, _, value.label))
+              .toList
       }
+
+  private def staleness(
+      key: String,
+      id: String,
+      translatedFrom: String,
+      english: String
+  ): Option[CatalogCoverage] =
+    Option.when(translatedFrom != english)(
+      CatalogCoverage.Stale(key, id, translatedFrom, english)
+    )
 
   private def messageCoverage(
       key: String,

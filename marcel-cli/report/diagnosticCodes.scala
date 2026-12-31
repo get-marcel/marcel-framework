@@ -124,14 +124,11 @@ enum CompletenessCode(val severity: Severity = Severity.Error) extends Diagnosti
   case PageUntested extends CompletenessCode(Severity.Warning)
   case TriggerWiredOutsidePage extends CompletenessCode(Severity.Warning)
 
-/** Catalog and ContractTranslation coverage, shape and translator findings. */
+/** Catalog and ContractTranslation coverage and shape findings. */
 enum I18nCode(val severity: Severity = Severity.Error) extends DiagnosticCode:
   case I18nAuthCopyUnknown, I18nDuplicateKey, I18nFileInvalid, I18nMissing
-  case I18nPlaceholderMismatch, I18nShapeMismatch, TranslationMissing
+  case I18nPending, I18nPlaceholderMismatch, I18nShapeMismatch, I18nStale, TranslationMissing
   case I18nOrphan extends I18nCode(Severity.Warning)
-  case I18nPending extends I18nCode(Severity.Warning)
-  case I18nTranslationRejected extends I18nCode(Severity.Warning)
-  case I18nTranslatorUnavailable extends I18nCode(Severity.Warning)
   case TranslationOrphan extends I18nCode(Severity.Warning)
   case TranslationPending extends I18nCode(Severity.Warning)
 

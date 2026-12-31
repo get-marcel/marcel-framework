@@ -15,18 +15,6 @@ class CliEnvSpec extends FunSuite:
     assertEquals(CliEnv.value("KEY", env()), None)
   }
 
-  test("the i18n variables are read here and nowhere else") {
-    val configured = env(
-      "ANTHROPIC_API_KEY" -> "secret",
-      "MARCEL_I18N_MODEL" -> "claude-haiku-4-5",
-      "MARCEL_I18N_BASE_URL" -> "http://localhost:9999"
-    )
-    assertEquals(CliEnv.anthropicApiKey(configured), Some("secret"))
-    assertEquals(CliEnv.i18nModel(configured), Some("claude-haiku-4-5"))
-    assertEquals(CliEnv.i18nBaseUrl(configured), Some("http://localhost:9999"))
-    assertEquals(CliEnv.anthropicApiKey(env()), None)
-  }
-
   test("MARCEL_CONTRACT_SCHEMA wins, then a framework root, then the contract's own sibling") {
     val contract = Path.of("/apps/demo/.studio/app-contract.json")
     assertEquals(

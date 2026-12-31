@@ -18,11 +18,18 @@ class DevStatusSpec extends FunSuite:
     NonEmptyList.one(DevProblem(DevStep.CompileServer, "[error] jvm/A.scala:1:1"))
   private val failed = DevOutcome.Failed(problems)
 
-  private val ready = DevStatus.Ready("http://localhost:8080/", true, "/app/data/dev/app.log")
+  private def readyWith(translationFindings: List[String]) =
+    DevStatus.Ready(
+      "http://localhost:8080/",
+      true,
+      "/app/data/dev/app.log",
+      translationFindings
+    )
+  private val ready = readyWith(Nil)
   private val notReady = DevStatus.Failed(problems, "/app/data/dev/app.log")
 
   test("a state answers once the build has ended") {
-    assertEquals(DevStatus.of(state(DevOutcome.Ready), hasDevAccount = true), Some(ready))
+    assertEquals(DevStatus.of(state(DevOutcome.Ready(Nil)), hasDevAccount = true), Some(ready))
     assertEquals(DevStatus.of(state(failed), hasDevAccount = true), Some(notReady))
     assertEquals(DevStatus.of(state(DevOutcome.Building), hasDevAccount = true), None)
   }
@@ -63,6 +70,21 @@ class DevStatusSpec extends FunSuite:
     )
   }
 
+  test("a ready app lists what its translations miss, and is still ready") {
+    val untranslated = readyWith(List("web/i18n/pt-BR.json: 'Book'"))
+    assertEquals(untranslated.exitCode, 0)
+    assertEquals(
+      untranslated.toString.linesIterator.drop(3).toList,
+      List(
+        "marcel build will refuse this app until its translations are complete (1):",
+        "  web/i18n/pt-BR.json: 'Book'",
+        "Run marcel i18n sync, then write the translations it lists in web/i18n/."
+      )
+    )
+    val many = readyWith(List.tabulate(23)(index => s"finding $index"))
+    assert(many.toString.contains("finding 19\n  and 3 more\n"), many.toString)
+  }
+
   test("a failed build prints what failed") {
     assertEquals(
       notReady.toString,
@@ -76,7 +98,7 @@ class DevStatusSpec extends FunSuite:
     val workspace = WorkspaceLayout(Files.createTempDirectory("marcel-dev-status"))
     val dev = DevDirectory(workspace)
     val held = dev.lock().getOrElse(fail("the lock is free"))
-    dev.writeState(state(DevOutcome.Ready, SourceSnapshot.read(workspace).fingerprint))
+    dev.writeState(state(DevOutcome.Ready(Nil), SourceSnapshot.read(workspace).fingerprint))
     workspace.write("jvm/AppMain.scala", "saved after the build")
     Using.resource(Executors.newVirtualThreadPerTaskExecutor()) { executor =>
       val answer = executor.submit(() => DevStatus.await(workspace))

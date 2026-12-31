@@ -72,7 +72,7 @@ class DevDirectorySpec extends FunSuite:
     assertEquals(dev.readState(), None)
     List(
       DevOutcome.Building,
-      DevOutcome.Ready,
+      DevOutcome.Ready(List("a finding")),
       DevOutcome.Failed(NonEmptyList.one(DevProblem(DevStep.CompileServer, "[error] no")))
     ).foreach { outcome =>
       val sources = Fingerprint.of(Nil)

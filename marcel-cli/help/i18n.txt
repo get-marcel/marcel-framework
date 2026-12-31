@@ -1,14 +1,18 @@
-Check or fill in the app's translations.
+Check or prepare the app's translations.
 
 Usage:
-  marcel i18n check       (--jar PATH | --contract-only) [OPTIONS]
-  marcel i18n translate   (--jar PATH | --contract-only) [OPTIONS]
+  marcel i18n check   [--jar PATH | --contract-only] [OPTIONS]
+  marcel i18n sync    [--jar PATH | --contract-only] [OPTIONS]
 
-  --jar PATH         The packaged app to read the texts from
-  --contract-only    Only the contract's own translations, with no packaged app
+  --jar PATH         A packaged app to read the texts from (default: the app
+                     that marcel dev runs)
+  --contract-only    The contract's own translation instead of the app's texts
   --json             Print the report as JSON
   --workspace PATH   The app's folder (default: the current one)
 
-check reports translation coverage and never writes. translate reconciles the
-catalogs and fills them through Anthropic's API, which charges for each run that
-translates. Without a key in ANTHROPIC_API_KEY it only reconciles.
+sync gives each text of the app an entry in web/i18n/<language>.json, for each
+language the app declares besides English. It empties the entries whose English
+changed, removes the unused ones and keeps every other translation. It does not
+translate: write what it lists in the file.
+
+check never writes. Both exit with 2 while a translation is missing.

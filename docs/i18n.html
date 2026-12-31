@@ -23,7 +23,7 @@ presentation boundary, and changing what a user reads never touches Scala.
 <aside class="box analogy"><span class="tag">If you know…</span>
 gettext: the key <em>is</em> the English sentence, so a missing entry degrades to readable English
 instead of to <code>booking.title</code>, and the catalog is legible to a non-programmer. Unlike
-gettext there is no <code>.po</code> toolchain — the catalog is plain JSON the CLI writes.
+gettext there is no <code>.po</code> toolchain — the catalog is plain JSON.
 </aside>
 
 <h3 id="two-files">10.1 Two files, both data</h3>
@@ -78,6 +78,12 @@ catalog it kept for that language, else the English source.
   },
   "enums": {
     "BookingStatus": { "Pending": "Pendente", "Confirmed": "Confirmado", "Cancelled": "Cancelado" }
+  },
+  "sourceTexts": {
+    "plurals": { "{n} booking": "{n} bookings" },
+    "enums": {
+      "BookingStatus": { "Pending": "Pending", "Confirmed": "Confirmed", "Cancelled": "Cancelled" }
+    }
   }
 }</code></pre>
 </figure>
@@ -90,9 +96,10 @@ entries are keyed by the Scala enum's simple type name and case name — <em>not
 English label, because "Active" translates to <em>Ativo</em> or <em>Ativa</em> depending on which
 enum it belongs to. "To be translated" has three spellings, one per shape: <code>null</code> for a
 message, <code>{"one": null, "other": null}</code> for a plural, <code>""</code> for an enum label.
-An unknown top-level section is a boot error; a half-scaffolded catalog is not — an app whose
-translations are pending still boots and renders English. An entry no definition asks for any more
-is an ORPHAN, and the next <code>translate</code> drops it.
+<code>sourceTexts</code> records the English that a key does not show; the runtime ignores it.
+An unknown top-level section is a boot error; a half-written catalog is not — an app whose
+translations are pending still boots and renders English under <code>marcel dev</code>. An entry no definition asks for any more
+is an ORPHAN, and the next <code>marcel i18n sync</code> drops it.
 </p>
 
 <h3 id="wrapping">10.2 One manifest, and nothing else</h3>
@@ -314,7 +321,7 @@ nor a date; it stays an app-local helper whose text goes through <code>t(...)</c
 copy.
 </aside>
 
-<h3 id="cli">10.5 The manifest owns the keys, <code>marcel i18n</code> owns the values</h3>
+<h3 id="cli">10.5 The manifest owns the keys, whoever writes the app owns the values</h3>
 
 <p>
 Editing a translation VALUE must never need a rebuild — that is the whole point of putting the
@@ -330,79 +337,66 @@ after <code>withLabels</code>. It is compiled into the artifact like any other v
 </p>
 
 <p>
-<strong><code>marcel i18n</code> owns the JSON side.</strong> For a full run it reads that value out
-of the PACKAGED assembly — <code>marcel.i18n.CopyCatalogPrinter</code> runs in a separate JVM
-against <code>--jar</code> and prints a versioned document — so the command still never compiles the
-app and never reads a line of its code. That is execution of a pure interface, not a TASTy walk, and
-a change to translations alone needs no new build to check.
+<strong>Whoever writes the app owns the JSON side</strong>, person or agent.
+<code>marcel i18n</code> prepares the file and says what is missing, and never translates. It reads
+the manifest and the app's languages out of the compiled app:
+<code>marcel.i18n.CopyCatalogPrinter</code> runs in a separate JVM and prints a versioned document.
+So a change to translations alone needs no new build to check.
 </p>
 
 <figure class="code">
 <figcaption>terminal</figcaption>
-<pre><code># Full run: needs the assembly, so it comes AFTER packaging.
-marcel i18n check     --jar data/app.jar [--json]   # analysis only — the publish gate
-marcel i18n translate --jar data/app.jar [--json]   # reconcile both files, then translate
+<pre><code>marcel i18n sync     # prepare web/i18n/ for the app that marcel dev runs
+marcel i18n check    # the same findings, without writing
+marcel dev status    # lists them too
 
-# Spec phase, before any artifact exists — the contract translation file alone.
-marcel i18n check     --contract-only [--json]
-marcel i18n translate --contract-only [--json]</code></pre>
+marcel i18n check --jar data/app.jar    # a packaged app: what marcel build runs
+marcel i18n sync  --contract-only       # the contract translation file alone</code></pre>
 </figure>
 
 <p>
-Exactly one of <code>--jar PATH</code> and <code>--contract-only</code> is required. Which artifact
-was just built is the caller's knowledge — guessing between <code>data/app.jar</code> and another
-build's output is how a stale jar gets reported as the truth.
+<code>sync</code> reconciles the catalog with the manifest: a missing text becomes
+<code>null</code>, a missing plural <code>{"one": null, "other": null}</code>, a missing enum case
+<code>""</code>, and an entry nothing asks for goes away. A translation stays while its key, its
+shape and its English do, with a human-written plural <code>zero</code>.
 </p>
 
 <p>
-<code>check</code> decodes the catalog through the framework's own strict reader, compares it with
-the manifest, and compares the contract translation file to the contract's entries by stable id. <code>translate</code>
-reconciles both files against their source of truth — a missing text scaffolded as
-<code>null</code>, a missing plural as <code>{"one": null, "other": null}</code>, a missing enum case
-as <code>""</code>, an entry nothing asks for dropped, an existing translation kept under the same
-key AND shape (with a human-written plural <code>zero</code>) — then fills every pending entry in
-BOTH files through a small model (<code>ANTHROPIC_API_KEY</code>, <code>MARCEL_I18N_MODEL</code>),
-validating every answer's placeholders and plural shape. Anything invalid stays pending and is
-reported, and the run ends by re-running the same comparison <code>check</code> reports, so the
-report describes the files now on disk.
+The key of a message is its English, so rewording it asks for a new translation by itself. An enum
+label and a plural's <code>other</code> form are not in the key. <code>sync</code> records them under
+<code>sourceTexts</code>, so a change to either is caught too.
+</p>
+
+<p>
+Only the languages the app declares in <code>locales</code> need a catalog, and English never does.
 </p>
 
 <p>
 Three rules live in the framework, not the CLI. <code>CatalogCoverage.of</code> is the one
-comparison <code>check</code> reports and the runtime fallback assumes, so "missing" means the same
-in both. <code>Catalog.render</code> writes sorted JSON through the codec that reads it back, so a
-one-value change is a one-line diff. A file that is not JSON, or JSON the codec refuses
-(<code>CatalogUnreadable</code>), is reported and never overwritten, and pending entries boot and
-render as English — only problems no fallback repairs, such as placeholder mismatches, fail the load.
+comparison <code>check</code> reports, so "missing" means the same as in the runtime fallback.
+<code>CatalogFile</code> writes sorted JSON and reads it back, so a one-value change is a one-line
+diff. A file that is not JSON, or JSON the codec refuses (<code>CatalogUnreadable</code>), is
+reported and never overwritten: it may be the only copy of someone's work.
 </p>
 
-<aside class="box refuses"><span class="tag">Refused at the publish gate</span>
+<aside class="box refuses"><span class="tag">Refused by <code>marcel build</code></span>
 <ul>
 <li><code>I18N_MISSING</code> — a definition the catalog has no entry for.</li>
+<li><code>I18N_PENDING</code> — an entry with no translation yet.</li>
+<li><code>I18N_STALE</code> — a translation written from an enum label or a plural that has since
+changed.</li>
 <li><code>I18N_SHAPE_MISMATCH</code> — a plural translated as a single value, or the reverse.</li>
 <li><code>I18N_PLACEHOLDER_MISMATCH</code> — a translation whose <code>{name}</code> set differs
 from the definition's.</li>
 <li><code>I18N_FILE_INVALID</code> — a catalog that does not decode: an unknown section, a broken
 plural shape, a <code>locale</code> that contradicts the file name.</li>
-<li><code>TRANSLATION_MISSING</code> — a contract entry the translation file does not carry at
-all: the two have drifted apart.</li>
 </ul>
 <p class="footnote">
-<strong>Pending is not invalid.</strong> <code>I18N_PENDING</code>, <code>I18N_ORPHAN</code>,
-<code>TRANSLATION_PENDING</code> and <code>I18N_TRANSLATOR_UNAVAILABLE</code> are warnings — they
-are exactly what a <code>translate</code> with no API key writes, and failing on them would fail every
-run made without one. The app ships with English fallbacks and the next <code>translate</code>
-retries. A translation file that does not exist at all is pending too, not an error: an app before its first
-spec phase has not drifted from anything.
+<strong><code>marcel dev</code> refuses none of them.</strong> While the app is being written, a text
+without a translation shows its English, and <code>marcel dev status</code> lists it. The contract
+translation is not part of the build: the app never reads it.
 </p>
 </aside>
-
-<p class="footnote">
-Rewording an English sentence creates a NEW key and orphans the old one, and the old translation is
-deliberately not migrated onto it: changed English may mean changed meaning, so the translator is
-asked again. A catalog that did not decode is never rewritten — a human's only copy of that work is
-not ours to destroy in order to recover automatically.
-</p>
 
 <h3 id="tests">10.6 Tests run in English</h3>
 

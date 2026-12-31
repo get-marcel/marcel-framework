@@ -16,7 +16,11 @@ final case class DevProblem(step: DevStep, output: String) derives Codec.AsObjec
 
 enum DevOutcome derives Codec.AsObject:
   case Building
-  case Ready
+
+  /** @param translationFindings
+    *   what `marcel build` would refuse in the app's translations
+    */
+  case Ready(translationFindings: List[String])
   case Failed(problems: NonEmptyList[DevProblem])
 
 /** What a running `marcel dev` tells `marcel dev status` and the open pages.

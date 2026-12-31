@@ -1,9 +1,10 @@
 package marcel.cli.dev
 
 import io.circe.Codec
-import io.circe.parser.decode
+import io.circe.parser.{decode, parse}
 import io.circe.syntax.*
 import marcel.cli.workspace.WorkspaceLayout
+import marcel.i18n.AppCopy
 
 import java.nio.channels.{FileChannel, FileLock, OverlappingFileLockException}
 import java.nio.file.{Files, NoSuchFileException, Path, StandardOpenOption}
@@ -29,6 +30,7 @@ final class DevDirectory(workspace: WorkspaceLayout):
   private val processFile: Path = root.resolve("app-process.json")
   private val lockFile: Path = root.resolve("lock")
   private val startingFile: Path = root.resolve("starting-pid")
+  private val appCopyFile: String = s"$Location/build/app-copy.json"
   private val stateFile: String = s"$Location/web/${ReloadScript.StatePath}"
 
   /** The [[ReloadScript]] as a file, for the pages that do not load the app's script. */
@@ -92,6 +94,16 @@ final class DevDirectory(workspace: WorkspaceLayout):
 
   def deleteState(): Unit =
     val _ = Files.deleteIfExists(workspace.resolve(stateFile))
+
+  /** What the running app says, for `marcel i18n`; `None` when it could not be read. */
+  def readAppCopy(): Option[AppCopy] =
+    workspace.read(appCopyFile).flatMap(parse(_).flatMap(AppCopy.decode).toOption)
+
+  def writeAppCopy(copy: AppCopy): Unit =
+    workspace.write(appCopyFile, AppCopy.encode(copy).noSpaces)
+
+  def deleteAppCopy(): Unit =
+    val _ = Files.deleteIfExists(workspace.resolve(appCopyFile))
 
   /** Keeps one secret, so a restart signs nobody out. */
   def createAuthSecret(): Unit =

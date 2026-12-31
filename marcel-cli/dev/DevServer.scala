@@ -3,6 +3,7 @@ package marcel.cli.dev
 import cats.data.NonEmptyList
 import marcel.cli.compile.ScalaCliCompiler
 import marcel.cli.env.CliEnv
+import marcel.cli.i18n.AppCopyReader
 import marcel.cli.workspace.WorkspaceLayout
 import marcel.effects.LocalFileStorage
 import marcel.server.{
@@ -19,6 +20,7 @@ import java.net.{InetSocketAddress, Socket}
 import java.nio.channels.FileLock
 import java.nio.file.{Files, Path}
 import java.util.UUID
+import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicReference
 import java.util.concurrent.locks.ReentrantLock
 import scala.annotation.tailrec
@@ -50,6 +52,8 @@ final class DevServer(workspace: WorkspaceLayout, port: Int, sdkRoot: Path, http
     ).jarOf,
     () => SourceSnapshot.read(workspace).fingerprintOf(BuildPart.Page)
   )
+  private val translations =
+    DevTranslations(workspace, directory, AppCopyReader.readClasspath(_, deploymentVariables))
   private val running = AtomicReference(Option.empty[RunningApp])
   // Held to start or stop the app and to write its state.
   private val appLock = ReentrantLock()
@@ -114,15 +118,20 @@ final class DevServer(workspace: WorkspaceLayout, port: Int, sdkRoot: Path, http
     val isAccountKnown = runningVersion.isDefined && directory.hasDevAccount
     publish(snapshot, DevOutcome.Building)
     val (parts, outcome) = update(snapshot, previous)
-    publish(snapshot, outcome.fold(DevOutcome.Failed(_), _ => DevOutcome.Ready))
+    publish(
+      snapshot,
+      outcome.fold(DevOutcome.Failed(_), ready => DevOutcome.Ready(ready.translationFindings))
+    )
     outcome match
       case Left(problems) => sayFailed(problems)
-      case Right(app) =>
+      case Right(ready) =>
         val seconds = (System.nanoTime() - startedAt) / 1e9
         say(f"ready at $url ($seconds%.1f s)")
         if directory.hasDevAccount && !isAccountKnown then say(DevAccount.signInHint)
+        if ready.translationFindings.nonEmpty then
+          say("the translations are not complete: marcel dev status lists what is missing")
         running.get.foreach(_.process.echoOutput())
-        views.buildAfterwards(app)(say)
+        views.buildAfterwards(ready.app)(say)
     val next = awaitChange(snapshot, outcome.fold(_.toList, _ => Nil))
     say(s"rebuilding: ${summary(next.changedSince(snapshot))}")
     watch(next, parts)
@@ -130,16 +139,26 @@ final class DevServer(workspace: WorkspaceLayout, port: Int, sdkRoot: Path, http
   private def update(
       snapshot: SourceSnapshot,
       previous: BuiltParts
-  ): (BuiltParts, Either[NonEmptyList[DevProblem], BuiltApp]) =
+  ): (BuiltParts, Either[NonEmptyList[DevProblem], ReadyApp]) =
     try
       val (parts, built) = build.update(snapshot, previous)
       parts -> built.flatMap { app =>
         views.withdrawUnlessFrom(app)
-        serve(AppVersion.of(snapshot), app).map(_ => app)
+        serveWithFindings(AppVersion.of(snapshot), app)
       }
     catch
       case NonFatal(error) =>
         BuiltParts() -> Left(NonEmptyList.one(DevProblem(DevStep.RunBuild, error.toString)))
+
+  // Reading the app's texts starts a process, so it runs beside the start.
+  private def serveWithFindings(
+      version: AppVersion,
+      app: BuiltApp
+  ): Either[NonEmptyList[DevProblem], ReadyApp] =
+    Using.resource(Executors.newVirtualThreadPerTaskExecutor()) { executor =>
+      val checking = executor.submit(() => translations.findings(app.server))
+      serve(version, app).map(_ => ReadyApp(app, checking.get()))
+    }
 
   private def runningVersion: Option[AppVersion] =
     running.get.filter(_.process.isAlive).map(_.version)
@@ -267,6 +286,8 @@ object DevServer:
   private val ListedChanges = 3
   private val LoopbackAddresses = List("127.0.0.1", "::1")
   private val ConnectMillis = 500
+
+  private final case class ReadyApp(app: BuiltApp, translationFindings: List[String])
 
   private final case class RunningApp(process: AppProcess, version: AppVersion)
 

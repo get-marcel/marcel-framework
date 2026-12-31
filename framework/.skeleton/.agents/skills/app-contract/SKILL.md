@@ -7,9 +7,8 @@ description: Edit or validate `.studio/app-contract.json`, Marcel's strict AppCo
 
 Treat `.studio/app-contract.json` as product intent and public-interface contract. Everything here
 is **English** — ContractText as much as IDs, field names, scopes and Scala `ref`s. Its Portuguese
-lives in the ContractTranslation `.studio/app-contract.pt-BR.json`, which
-`marcel i18n translate` fills; never translate the contract by hand (see the `i18n`
-skill).
+lives in the ContractTranslation `.studio/app-contract.pt-BR.json`, which the app never reads:
+leave that file alone unless your instructions or an error of `marcel contract validate` ask for it.
 
 ## Workflow
 
@@ -31,8 +30,8 @@ say who runs one, such as how approval arrives; follow them.
 5. Resolve differences between code and contract in favor of the validated contract. Never edit
    managed `marcel-contract:start/end` comments.
 6. Run `marcel app verify`, then the JVM and Scala.js tests (`tests` skill), and fix what fails.
-7. Run `marcel i18n translate` (`i18n` skill), unless your platform does it: a new text without a
-   catalog entry fails the app's build.
+7. Run `marcel i18n sync` and write the translations it lists (`i18n` skill): a text without one
+   fails the app's build.
 
 A change that leaves the contract identical (bug fix, refactor, layout) needs no approval: leave the
 file untouched, implement directly, and finish with steps 6 and 7.
@@ -112,7 +111,6 @@ the contract (`users-and-auth` skill).
 Give each lifecycle transition an English `title` describing the business action,
 especially internal transitions without a command use case. For example, use
 `"title": "Confirm payment"`; `ref` remains the Scala command identifier.
-`marcel i18n translate` translates these labels.
 
 The logged-in account is the system entity `user`. It is never declared in `model.entities`, and a
 field or argument typed `{"kind": "reference", "entity": "user"}` is the ONLY way to identify an

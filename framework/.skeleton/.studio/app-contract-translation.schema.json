@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://marcel.dev/schema/app-contract-translation-v1.json",
   "title": "ContractTranslation",
-  "description": "Translations of the AppContract's ContractText fields for one locale, mirroring .studio/app-contract.json by stable id. Machine fields (id, ref, name, scope, key, enforcement codes, every structural discriminant) never appear here — translating them would break the contract instead of localising it. Every leaf is a string or null; null means 'to be translated' and is what `marcel i18n translate` scaffolds.",
+  "description": "Translations of the AppContract's ContractText fields for one locale, mirroring .studio/app-contract.json by stable id. Machine fields (id, ref, name, scope, key, enforcement codes, every structural discriminant) never appear here — translating them would break the contract instead of localising it. Every leaf is a string or null; null means 'to be translated' and is what `marcel i18n sync --contract-only` writes.",
   "type": "object",
   "required": ["schemaVersion", "locale"],
   "additionalProperties": false,

@@ -6,7 +6,7 @@ import marcel.cli.cloud.*
 import marcel.cli.commands.*
 import marcel.cli.dev.*
 import marcel.cli.env.CliEnv
-import marcel.cli.i18n.*
+import marcel.cli.i18n.I18nMode
 import marcel.cli.inspection.inventory.*
 import marcel.cli.report.*
 import marcel.cli.workspace.*
@@ -89,7 +89,7 @@ object Main:
       runCloud(command).fold(Outcome.CloudRefusal(_), Outcome.Cloud(_))
     case Command.I18n(workspace, _, mode, scope) =>
       Outcome.Report(
-        I18nCommand.run(workspace, I18nOptions(mode = mode, scope = scope), translatorTransport),
+        I18nCommand.run(workspace, mode, scope),
         ReportSubject.Translations
       )
 
@@ -108,12 +108,6 @@ object Main:
       val httpClient = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(2)).build()
       DevServer(workspace, port, sdkRoot, httpClient).run()
     }
-
-  private def translatorTransport(): HttpTransport =
-    JdkHttpTransport(
-      HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(20)).build(),
-      requestTimeout = Duration.ofMinutes(3)
-    )
 
   private[cli] enum Command:
     def isJson: Boolean = false
@@ -201,7 +195,7 @@ object Main:
         case "app" :: "dev" :: "status" :: rest => Some(Selected.AppDevStatus -> rest)
         case "app" :: "dev" :: rest => Some(Selected.AppDev -> rest)
         case "i18n" :: "check" :: rest => Some(Selected.I18n(I18nMode.Check) -> rest)
-        case "i18n" :: "translate" :: rest => Some(Selected.I18n(I18nMode.Translate) -> rest)
+        case "i18n" :: "sync" :: rest => Some(Selected.I18n(I18nMode.Sync) -> rest)
         case group :: verb :: rest =>
           commonOptionsCommands.get((group, verb)).map(Selected.CommonOptions(_) -> rest)
         case _ => None
@@ -229,7 +223,7 @@ object Main:
           if parsed.i18nScope.isDefined then Left(scopeConflict)
           else
             pathOf(value, "--jar").flatMap(path =>
-              read(command, tail, parsed.copy(i18nScope = Some(I18nScope.Full(path))))
+              read(command, tail, parsed.copy(i18nScope = Some(I18nScope.PackagedApp(path))))
             )
         case "--jar" :: _ if command.isI18n => Left("--jar needs a path.")
         case "--contract-only" :: tail if command.isI18n =>
@@ -248,10 +242,7 @@ object Main:
         case Selected.AppDev => Right(Command.AppDev(parsed.workspace, parsed.port))
         case Selected.AppDevStatus => Right(Command.AppDevStatus(parsed.workspace))
         case Selected.I18n(mode) =>
-          for
-            scope <- parsed.i18nScope.toRight("marcel i18n requires --jar PATH or --contract-only.")
-            _ <- scope match
-              case I18nScope.Full(appJar) if !Files.isRegularFile(appJar) =>
-                Left(s"--jar must point at a packaged app jar: $appJar")
-              case _ => Right(())
-          yield Command.I18n(parsed.workspace, parsed.isJson, mode, scope)
+          parsed.i18nScope.getOrElse(I18nScope.RunningApp) match
+            case I18nScope.PackagedApp(appJar) if !Files.isRegularFile(appJar) =>
+              Left(s"--jar must point at a packaged app jar: $appJar")
+            case scope => Right(Command.I18n(parsed.workspace, parsed.isJson, mode, scope))

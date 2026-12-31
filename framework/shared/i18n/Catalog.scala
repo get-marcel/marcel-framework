@@ -48,15 +48,6 @@ object CatalogEntry:
     }
   )
 
-/** Why a locale file is unreadable; `translate` must not overwrite it. */
-enum CatalogUnreadable:
-  case NotJson(detail: String)
-  case NotACatalog(detail: String)
-
-  def render: String = this match
-    case NotJson(detail) => s"not valid JSON: $detail"
-    case NotACatalog(detail) => detail
-
 /** The translations for one locale: message keys (the English source text) to entries, plus enum
   * labels keyed by enum type name and case name.
   */
@@ -77,53 +68,11 @@ object Catalog:
     case CatalogEntry.Text(value) => value.isBlank
     case CatalogEntry.Plural(one, other, _) => one.isBlank || other.isBlank
 
-  /** Sorted JSON, read back by the same codec. */
-  def render(catalog: Catalog): String =
-    val messages = Json.obj(
-      catalog.messages.toList.sortBy(_._1).map((key, entry) => key -> entry.asJson)*
-    )
-    val enums = Json.obj(
-      catalog.enums.toList
-        .sortBy(_._1.value)
-        .map((enumName, labels) =>
-          enumName.value -> Json.obj(labels.toList.sortBy(_._1).map((c, l) => c -> l.asJson)*)
-        )*
-    )
-    // circe indents an EMPTY object across three lines, one of which is nothing but whitespace.
-    // A catalog with no enums is the common case, so it is collapsed to `{}` here.
-    val printed = CatalogPrinter
-      .print(
-        Json.obj(
-          "locale" -> catalog.locale.asJson,
-          "messages" -> messages,
-          "enums" -> enums
-        )
-      )
-    EmptyObjectPattern.replaceAllIn(printed, "{}") + "\n"
-
-  /** The exact inverse of [[render]], and the reader every WRITER of a catalog uses before it
-    * rewrites one, so "this file cannot be read" means the same thing everywhere.
-    */
-  def parse(raw: String): Either[CatalogUnreadable, Catalog] =
-    io.circe.parser
-      .parse(raw)
-      .left
-      .map(failure => CatalogUnreadable.NotJson(failure.message))
-      .flatMap(_.as[Catalog].left.map(failure => CatalogUnreadable.NotACatalog(failure.getMessage)))
-
-  private val KnownSections = Set("locale", "messages", "enums")
-
-  /** Two-space indent with no space before the colon — ordinary JSON as an editor and every diff
-    * tool expect it. circe's own `spaces2` writes `"key" : value`, which is valid and reads wrong.
-    */
-  private val CatalogPrinter =
-    io.circe.Printer.spaces2.copy(colonLeft = "", objectCommaLeft = "", arrayCommaLeft = "")
-
-  private val EmptyObjectPattern = "\\{\\s*\\}".r
+  private val KnownSections = Set("locale", "messages", "enums", SourceTexts.Section)
 
   /** Strict on purpose: an unknown top-level section is almost always a typo (`message`,
-    * `enumLabels`) that would otherwise silently translate nothing, and a catalog is written by a
-    * tool, not by hand.
+    * `enumLabels`) that would otherwise silently translate nothing. [[SourceTexts]] is accepted and
+    * left out: only the tools that write the file read it.
     */
   given Codec[Catalog] = Codec.from(
     (cursor: HCursor) =>
@@ -242,10 +191,10 @@ enum CatalogProblem:
   case EmptyEnumLabel(enumName: EnumName, caseName: String)
 
   /** Whether this is "not translated YET" rather than a defect. The two are different states and
-    * only the second may stop anything: an empty value is what a writer leaves behind when the
-    * translator was unreachable or answered something invalid, and an app whose catalog is half
-    * scaffolded renders English and must still boot. A placeholder mismatch is the opposite — it
-    * renders a literal `{name}` or silently drops information, and no fallback repairs it.
+    * only the second may stop the app: an empty value is an entry `marcel i18n sync` just wrote,
+    * and an app that is still being translated renders English and must still boot. A placeholder
+    * mismatch is the opposite — it renders a literal `{name}` or silently drops information, and no
+    * fallback repairs it.
     */
   def isPending: Boolean = this match
     case PlaceholderMismatch(_, _, _) => false

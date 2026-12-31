@@ -138,10 +138,12 @@ class CopyManifestSpec extends FunSuite:
       Left(CopyCatalogUndecodable.UnsupportedProtocolVersion(99, CopyCatalog.ProtocolVersion))
     )
 
-  test("CopyCatalogPrinter reads app.Copy without touching anything else in the app"):
-    // What `marcel i18n --jar` runs in a subprocess. `app.Copy` is pure definitions, so loading it
-    // is safe in a way loading `AppMain` — secrets, paths, effects — would not be.
+  test("CopyCatalogPrinter reads the app's copy and the languages it declares"):
     assertEquals(CopyCatalogPrinter.catalogOf().map(_.entries), Right(manifest.entries))
+    assertEquals(
+      CopyCatalogPrinter.localesOf().map(_.supported),
+      Right(app.AppMain.locales.supported)
+    )
 
   test("a scope enum's EnumCopy, found by derives through Copy.given, is what the printer reads"):
     assertEquals(
@@ -160,7 +162,7 @@ class CopyManifestSpec extends FunSuite:
       )
     )
 
-  test("CopyCatalogPrinter emits UTF-8 even when the subprocess stdout encoding is ASCII"):
+  test("CopyCatalogPrinter emits only UTF-8 JSON, also when the app prints as it loads"):
     val javaExecutable = Path.of(System.getProperty("java.home"), "bin", "java").toString
     val stdoutPath = Files.createTempFile("copy-catalog-printer", ".stdout")
     val stderrPath = Files.createTempFile("copy-catalog-printer", ".stderr")
@@ -182,13 +184,15 @@ class CopyManifestSpec extends FunSuite:
       assert(process.waitFor(30, TimeUnit.SECONDS), "printer subprocess timed out")
       val stderr = Files.readString(stderrPath, StandardCharsets.UTF_8)
       assertEquals(process.exitValue(), 0, stderr)
-      val printedCatalog = io.circe.parser
+      val printed = io.circe.parser
         .parse(Files.readString(stdoutPath, StandardCharsets.UTF_8))
         .left
         .map(_.message)
-        .flatMap(CopyCatalog.decode(_).left.map(_.render))
+        .flatMap(AppCopy.decode(_).left.map(_.render))
         .fold(failure => fail(failure), identity)
-      assertEquals(printedCatalog.entries, manifest.entries)
+      assertEquals(printed.definitions.entries, manifest.entries)
+      assertEquals(printed.locales, app.AppMain.locales.supported)
+      assert(stderr.contains(app.AppMain.LoadingLine), stderr)
     finally
       if process.isAlive then process.destroyForcibly(): Unit
       Files.deleteIfExists(stdoutPath): Unit

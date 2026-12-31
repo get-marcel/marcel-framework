@@ -6,14 +6,14 @@ import java.nio.file.{Files, Path}
 import scala.concurrent.duration.DurationInt
 
 /** Covers timeouts and malformed output from the isolated printer process. */
-class AppCopyCatalogReaderSpec extends FunSuite:
+class AppCopyReaderSpec extends FunSuite:
 
   private val jar: Path =
     val file = Files.createTempFile("marcel-copy-reader", ".jar")
     file.toFile.deleteOnExit()
     file
 
-  private def shell(script: String): Path => List[String] =
+  private def shell(script: String): String => List[String] =
     _ => List("/bin/sh", "-c", script)
 
   private def read(
@@ -21,22 +21,24 @@ class AppCopyCatalogReaderSpec extends FunSuite:
       timeout: scala.concurrent.duration.Duration = 30.seconds,
       drainGrace: scala.concurrent.duration.Duration = 5.seconds
   ) =
-    AppCopyCatalogReader.read(jar, timeout, shell(script), drainGrace)
+    AppCopyReader.readJar(jar, timeout, shell(script), drainGrace)
 
   private val document =
-    """{"protocolVersion":1,"definitions":[
+    """{"locales":["en","pt-BR"],"copy":{"protocolVersion":1,"definitions":[
       |{"id":"signIn","kind":"text","key":"Sign in","source":"Sign in","placeholders":[]},
       |{"id":"openAction","kind":"text","key":"verb|Open","source":"Open","context":"verb","placeholders":[]},
       |{"id":"bookingCount","kind":"plural","key":"{n} booking","one":"{n} booking","other":"{n} bookings","placeholders":[]},
       |{"id":"status","kind":"enum","key":"enums.Status","enumName":"Status","cases":[{"case":"Open","label":"Open"}]}
-      |]}""".stripMargin.replace("\n", "")
+      |]}}""".stripMargin.replace("\n", "")
 
   test("the real printer command requests UTF-8 from packaged printers"):
-    assert(AppCopyCatalogReader.printerCommand(jar).contains("-Dstdout.encoding=UTF-8"))
+    assert(AppCopyReader.printerCommand("app.jar").contains("-Dstdout.encoding=UTF-8"))
 
   test("a printed manifest decodes into the definitions the app declares"):
-    val catalog =
+    val copy =
       read(s"cat <<'JSON'\n$document\nJSON").fold(failure => fail(failure.render), identity)
+    val catalog = copy.definitions
+    assertEquals(copy.translatedLocales, List(marcel.i18n.Locale.PtBr))
     assertEquals(catalog.entries.map(_.id), List("signIn", "openAction", "bookingCount", "status"))
     assertEquals(catalog.byId("openAction").map(_.key), Some("verb|Open"))
     assertEquals(catalog.enumLabel(marcel.core.EnumName("Status"), "Open"), Some("Open"))
@@ -44,7 +46,7 @@ class AppCopyCatalogReaderSpec extends FunSuite:
   test("a jar that is not there is named, and nothing is spawned"):
     val missing = Path.of("/definitely/not/here.jar")
     assertEquals(
-      AppCopyCatalogReader.read(missing, 30.seconds, shell("echo nope")),
+      AppCopyReader.readJar(missing, 30.seconds, shell("echo nope")),
       Left(I18nFailure.AppArtifactUnreadable(missing.toString, "is not a file"))
     )
 
@@ -55,7 +57,7 @@ class AppCopyCatalogReaderSpec extends FunSuite:
     })
 
   test("a protocol version this tool does not speak is refused rather than guessed at"):
-    val future = """{"protocolVersion":99,"definitions":[]}"""
+    val future = """{"locales":["en"],"copy":{"protocolVersion":99,"definitions":[]}}"""
     assert(read(s"echo '$future'").swap.exists {
       case I18nFailure.UnexpectedShape(_, detail) => detail.contains("protocol version 99")
       case other => fail(s"expected a shape failure, got $other")
@@ -100,7 +102,7 @@ class AppCopyCatalogReaderSpec extends FunSuite:
     assert(elapsed < 30000L, s"the timeout took ${elapsed}ms")
 
   test("a manifest printed alongside a flood of stderr is still read"):
-    val catalog =
+    val copy =
       read(s"head -c 200000 /dev/zero | tr '\\0' 'x' >&2; cat <<'JSON'\n$document\nJSON")
         .fold(failure => fail(failure.render), identity)
-    assertEquals(catalog.entries.map(_.id).head, "signIn")
+    assertEquals(copy.definitions.entries.map(_.id).head, "signIn")

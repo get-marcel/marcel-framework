@@ -75,7 +75,9 @@ object ContractTranslationAnalysis:
     catch
       case NonFatal(error) =>
         ContractTranslationStatus.Invalid(
-          NonEmptyList.one(fileInvalid(translationFile, s"could not be read: ${error.getMessage}"))
+          NonEmptyList.one(
+            TranslationFiles.invalid(translationFile, s"could not be read: ${error.getMessage}")
+          )
         )
 
   private[cli] def analyze(
@@ -88,20 +90,20 @@ object ContractTranslationAnalysis:
     ContractTranslation.decode(raw) match
       case Left(failure: I18nFailure.MalformedJson) =>
         ContractTranslationStatus.Invalid(
-          NonEmptyList.one(fileInvalid(translationRelativePath, failure.render))
+          NonEmptyList.one(TranslationFiles.invalid(translationRelativePath, failure.render))
         )
       case Left(failure) =>
         ContractTranslationStatus.Invalid(
           NonEmptyList.ofInitLast(
             schemaProblems(workspace, raw, translationRelativePath),
-            fileInvalid(translationRelativePath, failure.render)
+            TranslationFiles.invalid(translationRelativePath, failure.render)
           )
         )
       case Right(translation) if translation.locale != locale =>
         ContractTranslationStatus.Invalid(
           NonEmptyList.ofInitLast(
             schemaProblems(workspace, raw, translationRelativePath),
-            fileInvalid(
+            TranslationFiles.invalid(
               translationRelativePath,
               s"declares locale '${translation.locale.tag}' but is named for '${locale.tag}'"
             )
@@ -157,7 +159,7 @@ object ContractTranslationAnalysis:
       I18nCode.TranslationMissing,
       relativePath,
       s"contract entry '${path.render}' is not in the translation file",
-      hint = Some("Run marcel i18n translate to scaffold and fill it.")
+      hint = Some("Run marcel i18n sync --contract-only, then translate it.")
     )
 
   private[cli] def translationPending(relativePath: String, path: ContractKey): Diagnostic =
@@ -174,7 +176,7 @@ object ContractTranslationAnalysis:
       I18nCode.TranslationOrphan,
       relativePath,
       s"'${path.render}' is not a field of the contract",
-      hint = Some("Run marcel i18n translate to prune it.")
+      hint = Some("Run marcel i18n sync --contract-only to remove it.")
     )
 
   private def pendingDiagnostic(
@@ -186,16 +188,7 @@ object ContractTranslationAnalysis:
       I18nCode.TranslationPending,
       relativePath,
       s"contract entry '${path.render}' $reason",
-      hint = Some("Run marcel i18n translate with ANTHROPIC_API_KEY set to fill it.")
-    )
-
-  private def fileInvalid(relativePath: String, message: String): Diagnostic =
-    Diagnostic(
-      I18nCode.I18nFileInvalid,
-      relativePath,
-      message,
-      hint =
-        Some("Run marcel i18n translate to rewrite the file through the framework's own writer.")
+      hint = Some("Run marcel i18n sync --contract-only, then translate it.")
     )
 
   private def schemaProblems(

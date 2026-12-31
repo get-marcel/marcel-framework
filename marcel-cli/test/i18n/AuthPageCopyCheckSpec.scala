@@ -35,7 +35,7 @@ class AuthPageCopyCheckSpec extends FunSuite:
         "{{copy:app.missing}} {{copy:app.missing}}"
     )
 
-    val issues = AuthPageCopyCheck.check(root, CopySource.App(appCopy))
+    val issues = AuthPageCopyCheck.check(root, appCopy)
 
     assertEquals(issues.map(_.code), List(I18nCode.I18nAuthCopyUnknown))
     assertEquals(issues.map(_.path), List("web/auth-login.html"))
@@ -49,13 +49,7 @@ class AuthPageCopyCheckSpec extends FunSuite:
     write(root, "web/index.html", "{{copy:app.missing}}")
     write(root, "web/auth-custom.html", "{{copy:app.missing}}")
 
-    assertEquals(AuthPageCopyCheck.check(root, CopySource.App(appCopy)), Nil)
-
-  test("contract-only mode does not inspect auth overrides without an artifact"):
-    val root = WorkspaceLayout(Files.createTempDirectory("marcel-auth-copy-check"))
-    write(root, "web/auth-login.js", "const label = '{{copy:app.missing}}';")
-
-    assertEquals(AuthPageCopyCheck.check(root, CopySource.ContractOnly), Nil)
+    assertEquals(AuthPageCopyCheck.check(root, appCopy), Nil)
 
   test("malformed UTF-8 in an auth override is a file diagnostic"):
     val root = WorkspaceLayout(Files.createTempDirectory("marcel-auth-copy-check"))
@@ -63,7 +57,7 @@ class AuthPageCopyCheckSpec extends FunSuite:
     Files.createDirectories(path.getParent)
     Files.write(path, Array(0xc3.toByte)): Unit
 
-    val issues = AuthPageCopyCheck.check(root, CopySource.App(appCopy))
+    val issues = AuthPageCopyCheck.check(root, appCopy)
 
     assertEquals(issues.map(_.code), List(I18nCode.I18nFileInvalid))
     assertEquals(issues.map(_.path), List("web/auth-login.html"))
@@ -73,7 +67,7 @@ class AuthPageCopyCheckSpec extends FunSuite:
     val root = WorkspaceLayout(Files.createTempDirectory("marcel-auth-copy-check"))
     Files.createDirectories(root.resolve("web/auth-register.html"))
 
-    val issues = AuthPageCopyCheck.check(root, CopySource.App(appCopy))
+    val issues = AuthPageCopyCheck.check(root, appCopy)
 
     assertEquals(issues.map(_.code), List(I18nCode.I18nFileInvalid))
     assertEquals(issues.map(_.path), List("web/auth-register.html"))

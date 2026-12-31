@@ -23,9 +23,10 @@ This app is written with Marcel, a fullstack Scala 3 framework.
 - The server's output is in `data/dev/app.log`. `data/dev/` holds the user's local
   data: ask before deleting it.
 - `marcel dev status` does not run tests. Before you finish, run
+  `marcel i18n sync` and translate what it lists (`i18n` skill), then
   `marcel app verify`, which checks the app against its contract, and the tests
-  (`tests` skill). `marcel build` does both, without the page tests, and builds
-  what a host runs.
+  (`tests` skill). `marcel build` runs both checks, without the page
+  tests, refuses a text without a translation, and builds what a host runs.
 - `marcel deploy` publishes the app on the user's Fly.io account, where the first one
   creates resources that cost money, or with `--to cloud` on Marcel Cloud. Run it only
   when the user asks.
