@@ -86,11 +86,35 @@ const answer = async (response: (clientReqId: string) => Response): Promise<void
   await until("the answer", () => document.querySelector("[aria-busy='true']") === null);
   await settled();
 };
-const press = async (id: string): Promise<void> => {
-  element(id).focus();
-  element(id).click();
+type RealInput = { method: string; params: Record<string, string | number> };
+const send = async (...inputs: RealInput[]): Promise<void> => {
+  document.body.dataset.input = JSON.stringify(inputs);
+  await until("the real input", () => document.body.dataset.input === undefined);
   await settled();
 };
+const pressEnter = (): Promise<void> => {
+  const key = { key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 };
+  const method = "Input.dispatchKeyEvent";
+  return send(
+    { method, params: { ...key, type: "keyDown", text: "\r" } },
+    { method, params: { ...key, type: "keyUp" } },
+  );
+};
+const clickBlankPage = (): Promise<void> => {
+  const { clientWidth, clientHeight } = document.documentElement;
+  const at = { x: clientWidth - 5, y: clientHeight - 5, button: "left", clickCount: 1 };
+  if (document.elementFromPoint(at.x, at.y)?.closest("#root")) throw new Error("no blank page");
+  const method = "Input.dispatchMouseEvent";
+  return send(
+    { method, params: { ...at, type: "mousePressed" } },
+    { method, params: { ...at, type: "mouseReleased" } },
+  );
+};
+const press = async (id: string): Promise<void> => {
+  element(id).focus();
+  await pressEnter();
+};
+const frame = () => new Promise(requestAnimationFrame);
 const type = (id: string, text: string): void => {
   input(id).focus();
   input(id).select();
@@ -107,6 +131,10 @@ const run = async (): Promise<void> => {
 
   await press("open");
   type("note", "Lunch");
+  for (const attempt of ["first", "second"]) {
+    await press("save");
+    check(`the ${attempt} refusal by the form itself`, [commandCount, focused()], [0, "amount"]);
+  }
   type("amount", "2");
   await settled();
   await save();
@@ -123,7 +151,16 @@ const run = async (): Promise<void> => {
   );
   element("save").click();
   await settled();
-  check("a second click sends nothing", [commandCount, element("saves").textContent], [1, "1"]);
+  check("a second click sends nothing", [commandCount, element("saves").textContent], [1, "3"]);
+  await press("note");
+  check(
+    "Enter in a read-only field sends nothing and keeps the focus",
+    [commandCount, element("saves").textContent, focused()],
+    [1, "3", "note"],
+  );
+  await answer(() => refused(""));
+
+  await save();
   await answer(() => refused("amount"));
   check("a refused field gets the focus", focused(), "amount");
   check("and can be edited", input("amount").readOnly, false);
@@ -136,6 +173,34 @@ const run = async (): Promise<void> => {
   element("search").focus();
   await answer(() => refused("amount"));
   check("a person who moved on keeps their place", focused(), "search");
+
+  await save();
+  await clickBlankPage();
+  check("a click on blank page lets the focus go", focused(), "nothing");
+  await answer(() => refused("amount"));
+  check("and a refusal does not take it back", focused(), "nothing");
+
+  await save();
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.id = "drawing";
+  svg.setAttribute("tabindex", "0");
+  document.body.append(svg);
+  svg.focus();
+  await answer(() => refused("amount"));
+  check("nor from a focused drawing", focused(), "drawing");
+
+  input("save").focus();
+  element<HTMLFormElement>("entry-form").addEventListener(
+    "submit",
+    (event) => {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+    },
+    { capture: true, once: true },
+  );
+  element("save").click();
+  await settled();
+  check("an earlier error waits for the app to answer", focused(), "save");
 
   input("disabled-while-saving").focus();
   element<HTMLFormElement>("entry-form").requestSubmit();
@@ -151,6 +216,63 @@ const run = async (): Promise<void> => {
     [document.getElementById("entry-form"), focused()],
     [null, "open"],
   );
+
+  type("tag", "food");
+  await settled();
+  await pressEnter();
+  await sent();
+  check("a field that empties itself keeps the focus", [focused(), input("tag").value], ["tag", ""]);
+  await answer(() => refused("tag"));
+  check("and after a refusal", [focused(), input("tag").value], ["tag", "food"]);
+  await pressEnter();
+  await sent();
+  await answer(accepted);
+  check("and once accepted", [focused(), input("tag").value], ["tag", ""]);
+
+  type("tag", "home");
+  await settled();
+  await press("add-tag");
+  await sent();
+  await answer(accepted);
+  input("tag").setAttribute("aria-invalid", "true");
+  await settled();
+  check("a later error does not take the focus", focused(), "add-tag");
+  input("tag").removeAttribute("aria-invalid");
+
+  element("search").focus();
+  element("search").blur();
+  input("open").disabled = true;
+  await settled();
+  input("open").disabled = false;
+  await settled();
+  check("an unrelated change does not bring the focus back", focused(), "nothing");
+
+  await press("delete-phone");
+  await press("confirm-delete");
+  await sent();
+  await answer(accepted);
+  check(
+    "a row deleted in a dialog passes the focus to the next row",
+    [document.getElementById("phone"), focused()],
+    [null, "rent"],
+  );
+
+  await press("close");
+  check("content that replaces the button gets the focus", focused(), "closed");
+  element("closed").dispatchEvent(new FocusEvent("blur"));
+  check("and keeps it while the window is away", element("closed").getAttribute("tabindex"), "-1");
+
+  const list = document.createElement("ul");
+  list.innerHTML = "<li><button id='first'></button></li><li></li><li id='third'></li>";
+  document.body.append(list);
+  element("first").focus();
+  list.firstElementChild!.remove();
+  await frame();
+  list.firstElementChild!.remove();
+  await settled();
+  check("two rows gone in a row pass it to the third", focused(), "third");
+  list.remove();
+  await settled();
 
   await press("undo-power");
   await sent();
@@ -169,6 +291,13 @@ const run = async (): Promise<void> => {
   check("an empty list passes it to the title above", focused(), "links-title");
   element("search").focus();
   check("the title leaves no trace", element("links-title").hasAttribute("tabindex"), false);
+
+  await press("open");
+  input("note").focus();
+  location.hash = "again";
+  await until("the new page", () => document.getElementById("entry-form") === null);
+  await settled();
+  check("a new page starts with no focus", focused(), "nothing");
 };
 
 const finish = (status: "passed" | "failed", text: string): void => {

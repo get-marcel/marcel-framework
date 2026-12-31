@@ -1464,7 +1464,8 @@ object FormUi:
       form: CommandFormHandle[?, ?, ?],
       shouldDisableWhenSubmitting: Boolean = true
   ): List[Attr[M]] =
-    boolAttr(form.isFieldLocked(shouldDisableWhenSubmitting), "readonly")
+    val isLocked = form.isFieldLocked(shouldDisableWhenSubmitting)
+    boolAttr(isLocked, "readonly") ++ boolAttr(isLocked, "aria-disabled", "true")
 
   private def fieldNameOr(name: String, fieldName: String): String =
     if name.nonEmpty then name else fieldName

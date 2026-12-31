@@ -13,13 +13,12 @@ import marcel.read.*
 import marcel.routes.*
 import marcel.rules.*
 import marcel.transport.OperationRejectedResponse
-import marcel.ui.{Button, Checkbox, FormUi, Input}
+import marcel.ui.{AlertDialog, AlertDialogContent, Button, Checkbox, FormUi, Input}
 import tyrian.*
 import tyrian.Html.*
 
 import scala.scalajs.js.annotation.{JSExport, JSExportTopLevel}
 
-/** A small ledger whose commands the driver answers. */
 @JSExportTopLevel("PageFocusFixture")
 object PageFocusFixture
     extends MarcelTyrianApp[
@@ -34,6 +33,9 @@ object PageFocusFixture
   final case class SaveEntryCommand(note: String, amount: String) derives MarcelCodec
   object SaveEntryCommand extends PublicSpec[SaveEntryCommand]
 
+  final case class AddTagCommand(tag: String) derives MarcelCodec
+  object AddTagCommand extends PublicSpec[AddTagCommand]
+
   final case class UndoLinkCommand(link: String) derives MarcelCodec
   object UndoLinkCommand extends PublicSpec[UndoLinkCommand]
 
@@ -46,7 +48,10 @@ object PageFocusFixture
       isEntryOpen: Boolean = false,
       entry: CommandFormHandle[Any, Unit, SaveEntryCommand] = SaveEntryCommand.form,
       saves: Int = 0,
-      links: List[String] = List("rent", "power", "water"),
+      addTag: CommandFormHandle[Any, Unit, AddTagCommand] = AddTagCommand.form.clearOnConfirm,
+      links: List[String] = List("phone", "rent", "power", "water"),
+      deleting: Option[String] = None,
+      isClosed: Boolean = false,
       undoing: String = "",
       undo: ActionHandle[Any, Unit, UndoLinkCommand] = UndoLinkCommand.action
   )
@@ -59,6 +64,10 @@ object PageFocusFixture
     case NoteEdited(observation: Input.Observation)
     case AmountEdited(observation: Input.Observation)
     case SaveClicked
+    case TagEdited(observation: Input.Observation)
+    case TagSubmitted
+    case DeleteClicked(link: String)
+    case CloseClicked
     case UndoClicked(link: String)
     case Ignored
 
@@ -79,7 +88,8 @@ object PageFocusFixture
       confirmed: ConfirmedCommand
   ): Option[Out[M]] = page match
     case Page.Ledger(model) if confirmed.is(UndoLinkCommand) =>
-      Some((model.copy(links = model.links.filterNot(_ == model.undoing)), PageEffect.None))
+      val links = model.links.filterNot(_ == model.undoing)
+      Some((model.copy(links = links, deleting = None), PageEffect.None))
     case Page.Ledger(model) if confirmed.is(SaveEntryCommand) =>
       Some((model.copy(isEntryOpen = false), PageEffect.None))
     case _ => None
@@ -97,10 +107,16 @@ object PageFocusFixture
         Button(elemId = "open", onClick = Some(PageMsg.EntryToggled))(text("New entry")),
         output(id := "saves")(text(model.saves.toString)),
         div(id := "entry")(if model.isEntryOpen then entryForm(model) else Empty),
+        tagForm(model),
         h2(id := "links-title")(text("Links")),
         ul(model.links.map(link => linkRow(link, model))*),
         h2(text("Archive")),
-        input(id := "search")
+        input(id := "search"),
+        div(
+          if model.isClosed then h3(id := "closed")(text("Month closed"))
+          else Button(elemId = "close", onClick = Some(PageMsg.CloseClicked))(text("Close"))
+        ),
+        div(model.deleting.fold(Empty)(deleteDialog(_, model)))
       )
 
   private def entryForm(model: LedgerModel): Html[PageMsg] =
@@ -119,6 +135,25 @@ object PageFocusFixture
       Button(elemId = "cancel", onClick = Some(PageMsg.EntryToggled))(text("Cancel"))
     )
 
+  private def tagForm(model: LedgerModel): Html[PageMsg] =
+    Html.form(id := "tag-form", onSubmit(PageMsg.TagSubmitted))(
+      FormUi.input(model.addTag, _.tag, onInput = PageMsg.TagEdited(_)),
+      FormUi.fieldErrors(model.addTag, _.tag),
+      FormUi.submitButton(model.addTag, idle = "Add", busy = "Adding", elemId = "add-tag")
+    )
+
+  private def deleteDialog(link: String, model: LedgerModel): Html[PageMsg] =
+    AlertDialog()(
+      AlertDialogContent()(
+        h2(text("Delete?")),
+        Button(
+          elemId = "confirm-delete",
+          busy = model.undo.pending,
+          onClick = Some(PageMsg.UndoClicked(link))
+        )(text("Delete"))
+      )
+    )
+
   private def linkRow(link: String, model: LedgerModel): Html[PageMsg] =
     li(id := link)(
       span(text(link)),
@@ -126,7 +161,10 @@ object PageFocusFixture
         elemId = s"undo-$link",
         busy = model.undo.pending && model.undoing == link,
         onClick = Some(PageMsg.UndoClicked(link))
-      )(text("Undo"))
+      )(text("Undo")),
+      Button(elemId = s"delete-$link", onClick = Some(PageMsg.DeleteClicked(link)))(
+        text("Delete")
+      )
     ).setKey(link)
 
   def viewAuthed[M](
@@ -156,6 +194,13 @@ object PageFocusFixture
         case PageMsg.SaveClicked =>
           val (entry, effect) = model.entry.submit(viewer.actor, db, authContext)
           (model.copy(entry = entry, saves = model.saves + 1), effect)
+        case PageMsg.TagEdited(observation) =>
+          (model.copy(addTag = model.addTag.setInput(_.tag, observation)), PageEffect.None)
+        case PageMsg.TagSubmitted =>
+          val (addTag, effect) = model.addTag.submit(viewer.actor, db, authContext)
+          (model.copy(addTag = addTag), effect)
+        case PageMsg.DeleteClicked(link) => (model.copy(deleting = Some(link)), PageEffect.None)
+        case PageMsg.CloseClicked => (model.copy(isClosed = true), PageEffect.None)
         case PageMsg.UndoClicked(link) =>
           val (undo, effect) =
             model.undo.run(UndoLinkCommand(link), viewer.actor, db, authContext)

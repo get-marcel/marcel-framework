@@ -41,6 +41,9 @@ After a framework upgrade, if Month reset code still compiles but leaves native 
 segments, cached initial state is reused as a reset, or styling expects a direct-child month input,
 follow `UPGRADING-MONTH-RESETS.md` beside this skill.
 
+After a framework upgrade, if a button with `busy` still compiles but no longer reacts to
+clicks, follow `UPGRADING-BUSY-BUTTONS.md` beside this skill.
+
 ## Auth tiers and the loading gate (framework-owned)
 
 Every `Page` case binds its model type and extends exactly one tier
@@ -1397,8 +1400,9 @@ components would have given you:
    (focusable + Enter/Space), never an `onClick` on a `div`/`span`. Don't
    remove the focus ring without replacing it (see the `ui-design`
    skill). When the focused button leaves the page with its row, form or
-   dialog, the framework moves the focus to the next row, to what opened the
-   form or dialog, or to the heading above, so give each section a heading.
+   dialog, the framework moves the focus to the next row, to the heading of
+   what replaced it, to what opened the form or dialog, or to the heading
+   above, so give each section a heading.
 
 This is a floor, not a full audit — no ARIA authoring beyond the above,
 and no automated a11y test suite is required.

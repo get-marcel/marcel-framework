@@ -52,6 +52,11 @@ enum ButtonType:
   * ```
   */
 object Button:
+  private val busyAttributes = List("aria-busy" -> "true", "aria-disabled" -> "true")
+
+  private[marcel] val busySelector: String =
+    busyAttributes.map((name, value) => s"[$name='$value']").mkString("button", "", "")
+
   private[ui] val base: String =
     "inline-flex shrink-0 items-center justify-center gap-2 rounded-md text-label " +
       "whitespace-nowrap transition-all outline-none focus-visible:border-ring " +
@@ -113,8 +118,7 @@ object Button:
       ) ++
         nonEmptyAttr(elemId)(id := _) ++
         boolAttr(disabled && !busy, "disabled") ++
-        boolAttr(busy, "aria-disabled", "true") ++
-        boolAttr(busy, "aria-busy", "true") ++
+        busyAttributes.filter(_ => busy).map(attribute(_, _)) ++
         onClick.toList.map(m => Html.onClick(m)) ++
         attrs
     button(built*)(content*)

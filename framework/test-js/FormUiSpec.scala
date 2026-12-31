@@ -169,6 +169,7 @@ class FormUiSpec extends FunSuite:
       FormUi.inputPath[String, SignUp, Email](submittingForm, emailPath, onInput = echo)
     )
     assert(out.contains("""readonly="""""), out)
+    assert(out.contains("""aria-disabled="true""""), out)
     assert(!out.contains("""disabled="""""), out)
 
   test("inputPath can opt out of the in-flight lock"):
@@ -181,6 +182,7 @@ class FormUiSpec extends FunSuite:
       )
     )
     assert(!out.contains("""readonly="""""), out)
+    assert(!out.contains("""aria-disabled="""), out)
 
   test("inputPath carries the requested input type"):
     val out = render(

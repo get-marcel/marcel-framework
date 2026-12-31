@@ -289,6 +289,7 @@ abstract class MarcelTyrianApp[Page[+_], PageMsg, AppState, AppMsg, S, AuthConte
     schemaEntities.list.map(e => e.name -> e).toMap
 
   private val cacheReadBudget = 100.millis
+  private val pageFocus = PageFocus()
 
   private lazy val schemaHash: SyncSchemaHash = SyncSchema.hash(entityDefs)
   private lazy val ephemeralEntityNames: Set[EntityName] =
@@ -976,6 +977,10 @@ abstract class MarcelTyrianApp[Page[+_], PageMsg, AppState, AppMsg, S, AuthConte
     msg =>
       try
         val (next, command) = shellUpdate(model)(msg)
+        if next.pageEpoch != model.pageEpoch then pageFocus.pageEntered()
+        msg match
+          case Msg.Page(_, _) | Msg.Session(_, Msg.App(_)) => pageFocus.messageHandled()
+          case _ => ()
         val (modelWithTitle, titleCommand) = retitle(
           recordConnectionNotice(
             discardAbandonedCommands(next),
@@ -2003,9 +2008,9 @@ abstract class MarcelTyrianApp[Page[+_], PageMsg, AppState, AppMsg, S, AuthConte
         yield releaseVisible *> releaseShown *> releaseResumed
       )(release => release)
     val pageFocusSub: Sub[IO, Msg[PageMsg, AppMsg, AuthContext, AppPage]] =
-      Sub.make[IO, Msg[PageMsg, AppMsg, AuthContext, AppPage], Unit]("page-focus")(_ =>
-        PageFocus.install
-      )(_ => IO.unit)
+      Sub.make[IO, Msg[PageMsg, AppMsg, AuthContext, AppPage], IO[Unit]]("page-focus")(_ =>
+        pageFocus.install
+      )(release => release)
     val pageReadSub: Sub[IO, Msg[PageMsg, AppMsg, AuthContext, AppPage]] =
       val session = model.sync.session
       Sub.make[IO, Msg[PageMsg, AppMsg, AuthContext, AppPage], () => Unit](

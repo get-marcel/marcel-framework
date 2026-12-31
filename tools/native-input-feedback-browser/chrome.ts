@@ -13,7 +13,11 @@ type FixtureOutcome =
 type Deadline = number & { readonly __brand: "Deadline" };
 
 type RuntimeEvaluation = { readonly expression: string; readonly awaitPromise?: boolean; readonly returnByValue?: boolean };
-type DevToolsParams = RuntimeEvaluation | { readonly url: string } | { readonly enabled: boolean } | Readonly<Record<never, never>>;
+type RequestedInput = {
+  readonly method: "Input.dispatchKeyEvent" | "Input.dispatchMouseEvent";
+  readonly params: Readonly<Record<string, string | number>>;
+};
+type DevToolsParams = RuntimeEvaluation | { readonly url: string } | { readonly enabled: boolean } | RequestedInput["params"] | Readonly<Record<never, never>>;
 
 type DevToolsResponse = {
   readonly id: number;
@@ -217,6 +221,16 @@ async function evaluate$(
   return response.result?.result?.value ?? "";
 }
 
+// A fixture asks for real keys and clicks through `data-input` on its body.
+async function sendRequestedInput$(devTools: DevTools, deadline: Deadline): Promise<void> {
+  const requested = await evaluate$(devTools, "document.body?.dataset.input ?? ''", deadline);
+  if (requested === "") return;
+  for (const { method, params } of JSON.parse(requested) as readonly RequestedInput[]) {
+    await devTools.send(method, params, deadline);
+  }
+  await evaluate$(devTools, "delete document.body.dataset.input; ''", deadline);
+}
+
 async function stopChrome$(chrome: ChildProcess): Promise<void> {
   if (chrome.pid === undefined || chrome.exitCode !== null || chrome.signalCode !== null) {
     return;
@@ -284,6 +298,7 @@ async function pollFixture$(
     await devTools.send("Page.navigate", { url }, deadline);
     while (performance.now() < deadline) {
       await sleep(POLL_INTERVAL_MS);
+      await sendRequestedInput$(devTools, deadline);
       const status = await evaluate$(devTools, "document.body?.dataset.status ?? ''", deadline);
       result = await evaluate$(
         devTools,
