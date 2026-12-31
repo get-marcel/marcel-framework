@@ -53,11 +53,7 @@ reaches the browser, and `FRONTEND_STRING_URL` on one that links or navigates by
 string. `case class ChartProps(bars: List[Bar]): def total =
 bars.map(_.value).sum` is fine; `def width = dom.window.innerWidth` is not.
 
-`marcel build` includes this check. To run it alone, for example after a new port:
-
-```console
-marcel app verify
-```
+`marcel build` includes this check.
 
 ## Decision rule
 
@@ -710,7 +706,7 @@ user what the browser or the platform cannot do.
 
 ## Done when
 
-- [ ] `marcel app verify` reports no `FRONTEND_*` diagnostic.
+- [ ] `marcel build` passes, so it reports no `FRONTEND_*` diagnostic.
 - [ ] Nothing here duplicates a port the framework already ships (clipboard, element focus/scroll, keystrokes, viewport).
 - [ ] Every browser call sits in `js/widgets/` or `js/ports/`; the page and `App.scala` name nothing from `org.scalajs.dom` or `scala.scalajs.js`.
 - [ ] A widget: `mount`/`propsChanged`/`unmount`, its DOM in `shadow`, its fiber under `runUntilUnmount`, `Props` and `WidgetEvent` deriving `MarcelCodec`.

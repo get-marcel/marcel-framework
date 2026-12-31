@@ -47,9 +47,12 @@ if [ "$1" = package ]; then
   exit 0
 fi
 echo "Downloading https://noise"
-echo "[marcel] noise of the app"
+echo "[marcel] boot-timing: noise of the app"
+printf '[marcel] boot: effective visibility:\n  noise : (public OR sameUser(noiseId))\n'
+echo "[marcel] event type=EntityCreated entity=noise ref=1"
 [ -z "${KILLS_BUILD:-}" ] || { kill -9 "$PPID"; exit 1; }
 printf '\033[32mapp.GoodSpec:\033[0m\n\033[32m  + \033[0madds 0.1s\n'
+[ -z "${SKIPS_TESTS:-}" ] || printf '==> i app.GoodSpec.later ignored 0.0s\n==> s app.GoodSpec.other skipped 0.0s\n'
 case "$arguments" in
   *scala-js*)
     [[ "$NODE_OPTIONS" = *'--require="'*'/sdk with space/framework/jvm/resources/marcel-ui/runtime.js"' ]] \
@@ -59,7 +62,9 @@ case "$arguments" in
 esac
 [ -n "$failure" ] || exit 0
 printf '\033[91m==> X app.%s\033[0m 0.1s\n  at %s/test/Spec.scala:3\n' "$failure" "$PWD"
-printf 'refused:\nError: row 3\n  + added line\n  + passes 0.1s\n[marcel] noise after\nthe process died\n'
+printf 'refused:\nError: row 3\n  + added line\n  + passes 0.1s\n[marcel] promote: the boot state is canonical, noise\n'
+printf '[marcel] async hook failed job=Remind\n[marcel] event type=JobFailed job=1\n'
+printf 'zero \0 byte\nbad \377 byte\nthe process died\n'
 mkdir -p .scala-build/stacktraces
 echo "trace of $failure" > .scala-build/stacktraces/1.log
 exit 1
@@ -73,19 +78,24 @@ mkdir -p "$app/.studio" "$app/web" "$app/test-js"
 touch "$app/.studio/app-contract.json" "$app/test-js/project.scala" "$app/test-js/PageSpec.scala"
 
 build() { TMPDIR="$fixture_root" PATH="$stubs:$PATH" bash "$sdk/infra/build-app.sh" "$app" "$app/dist" > "$output" 2>&1; }
-expect_line() { grep -qxF -- "$2" "$output" || fail "$1: did not print '$2'"; }
-expect_no_noise() { ! grep -qE 'noise|^  \+ .* 0\.1s' "$output" || fail "$1: printed noise"; }
+expect_line() { LC_ALL=C grep -aqxF -- "$2" "$output" || fail "$1: did not print '$2'"; }
+expect_no_noise() { ! LC_ALL=C grep -aqE 'noise|^  \+ .* 0\.1s' "$output" || fail "$1: printed noise"; }
 
 build || fail "no problem: failed"
 [ "$(wc -l < "$output")" -eq 1 ] || fail "no problem: printed more than one line"
-grep -q "1 server test(s) and 1 page test(s) passed" "$output" || fail "no problem: wrong summary"
+grep -qF "Server tests: 1 passed. Page tests: 1 passed." "$output" || fail "no problem: wrong summary"
 [ -s "$app/dist/app.jar" ] && [ -s "$app/dist/web/app.js" ] || fail "no problem: files are missing"
 grep -q "noise of the app" "$app/dist/build.log" || fail "no problem: the log is incomplete"
+
+SKIPS_TESTS=1 build || fail "skipped tests: failed"
+grep -qF "Server tests: 1 passed, 2 ignored or skipped." "$output" || fail "skipped tests: wrong summary"
 
 ! VERIFY_EXIT=2 VERIFY_REPORT="  [error] STALE" I18N_EXIT=2 I18N_REPORT="  [error] I18N_PENDING" \
   SERVER_TESTS_FAIL=ServerSpec PAGE_TESTS_FAIL=PageSpec build || fail "every check fails: passed"
 for line in "  [error] STALE" "==> X app.ServerSpec 0.1s" "  at test/Spec.scala:3" \
   "refused:" "Error: row 3" "  + added line" "the process died" \
+  "[marcel] async hook failed job=Remind" "[marcel] event type=JobFailed job=1" \
+  $'bad \377 byte' \
   "==> X app.PageSpec 0.1s" "  [error] I18N_PENDING"; do
   expect_line "every check fails" "$line"
 done
@@ -94,7 +104,7 @@ grep -q "trace of PageSpec" "$app/dist/build.log" || fail "every check fails: th
 
 ! KILLS_BUILD=1 build || fail "a killed build: passed"
 grep -qxF "== run the server tests" "$app/dist/build.log" || fail "a killed build: the log has no step"
-[ "$(tail -n 1 "$app/dist/build.log")" = "[marcel] noise of the app" ] \
+[ "$(tail -n 1 "$app/dist/build.log")" = "[marcel] event type=EntityCreated entity=noise ref=1" ] \
   || fail "a killed build: the log has no output of the step"
 
 ! VERIFY_EXIT=3 VERIFY_REPORT="does not compile" SERVER_TESTS_FAIL=ServerSpec build \
@@ -119,7 +129,7 @@ grep -q "browsers draw every page" "$output" || fail "views that do not compile:
 
 mv "$app/test-js/PageSpec.scala" "$fixture_root/"
 build || fail "no page tests: failed"
-grep -q "1 server test(s) passed; the app has no page tests" "$output" || fail "no page tests: wrong summary"
+grep -qF "Server tests: 1 passed. Page tests: none in the app." "$output" || fail "no page tests: wrong summary"
 mv "$fixture_root/PageSpec.scala" "$app/test-js/"
 
 # Each folder on PATH that has Node gives way to a copy without it.
@@ -136,4 +146,4 @@ while node_directory="$(dirname "$(type -P node)")" && [ "$node_directory" != . 
 done
 PAGE_TESTS_FAIL=PageSpec build || fail "no Node: failed"
 grep -q "WARNING: the page tests in test-js/ did not run" "$output" || fail "no Node: no warning"
-grep -q "1 server test(s) passed; the page tests did not run" "$output" || fail "no Node: wrong summary"
+grep -qF "Server tests: 1 passed. Page tests: did not run." "$output" || fail "no Node: wrong summary"

@@ -29,6 +29,22 @@ class ScalaCliCompilerWarningPolicySpec extends FunSuite:
         assert(log.contains("Unrecognized directive: unknownDirective"), log)
       case result => fail(s"expected a rejected directive, got $result")
 
+  test("a rejected app's log has the error and none of scala-cli's hints"):
+    val dependency = "//> using dep org.scalameta::munit::1.0.0\n"
+    withWorkspace(dependency + "object Broken:\n  val number: Int = \"text\"") { workspace =>
+      List(
+        "Dependency" -> s"${dependency}object Dependency",
+        "Experimental" -> "//> using target.platform jvm\nobject Experimental"
+      ).foreach: (name, source) =>
+        Files.writeString(workspace.root.resolve(s"jvm/$name.scala"), source): Unit
+      ScalaCliCompiler.withCompiled(workspace, Platform.Jvm)(_ => ())
+    } match
+      case Left(ScalaCliCompiler.Failure.SourcesRejected(log)) =>
+        assert(log.contains("Required: Int"), log)
+        List("munit is outdated", "is experimental", "directives detected in multiple files")
+          .foreach(hint => assert(!log.contains(hint), log))
+      case result => fail(s"expected a type error, got $result")
+
   private def withWorkspace[A](source: String)(use: WorkspaceLayout => A): A =
     val root = Files.createTempDirectory("scala-cli-compiler-warning-policy-")
     try

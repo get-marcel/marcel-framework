@@ -4,7 +4,7 @@
 //> using dep "org.typelevel::munit-cats-effect::2.0.0"
 
 // Source dirs are passed on the CLI — scala-cli has no //> using source directive.
-// Run from app root:  scala-cli test . --platform jvm
+// `marcel build` runs these tests.
 //
 // This scope runs the SCENARIO tests too (`test/ScenarioSpec.scala`): `MarcelSimulator` and the
 // typed scenario DSL live in the framework JVM jar that `jvm/project.scala` already puts on this

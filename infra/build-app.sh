@@ -36,20 +36,30 @@ run_step() {
   echo "== $STEP_TITLE" >> "$BUILD_LOG"
   log_lines="$(wc -l < "$BUILD_LOG")"
   "$@" >> "$BUILD_LOG" 2>&1 || status=$?
-  sed -e $'s/\x1b\\[[0-9;]*[A-Za-z]//g' -e "s|$STAGE/||g" "$BUILD_LOG" > "$SCRATCH/clean-log"
+  LC_ALL=C sed -e $'s/\x1b\\[[0-9;]*[A-Za-z]//g' -e "s|$STAGE/||g" "$BUILD_LOG" > "$SCRATCH/clean-log"
   cat "$SCRATCH/clean-log" > "$BUILD_LOG"
   tail -n "+$((log_lines + 1))" "$BUILD_LOG" > "$STEP_OUTPUT"
   echo "== $STEP_TITLE (exit $status)" >> "$BUILD_LOG"
   return "$status"
 }
 
-# Only exact shapes, so that no line of a failure is lost.
+# Only routine lines: any other one may be the only sign of a failure.
 cat > "$SCRATCH/noise" <<'EOF'
 ^Publish gate: passed\.$
 ^Translations: up to date\.$
 ^  \+ .* [0-9.]+s$
 ^[A-Za-z0-9_.]+Spec:$
-^\[(marcel|storage)\]
+^\[storage\] (readAll|append|replaceAfter) path=
+^\[marcel\] boot-timing:
+^\[marcel\] boot: (reading event store at |effective visibility:$|WARNING (this app has authenticated commands|no active user holds the builder's roles))
+^  [A-Za-z0-9]+ +: \(*(public|authenticated|hidden|sameUser\(|opaque access rule|UNSAFE OPAQUE)
+^\[marcel\] promote: the boot state is canonical
+^\[marcel\] (temporal rules|app\.crons|tracked effects) reconciled
+^\[marcel\] (invoke|invokeByName|invokeQuery|invokeWebhook|cmd\.invoked|cmd\.dedup) (name|handler)=
+^\[marcel\] (appendBatch|appendInternalBatchWhen) .*causation=
+^\[marcel\] event type=[A-Za-z]+(Created|Updated|Deleted|Invoked|Requested|Materialized|Attempted|Renewed|Succeeded|Produced|Granted|Revoked) [a-z]
+^\[marcel\] effect\.call .* outcome=ok$
+^\[marcel\] query db\.
 ^Picked up _?JAVA_
 ^SLF4J
 ^WARNING: .*(sun\.misc\.Unsafe|LazyVals|java\.lang\.System|native access|native-access)
@@ -62,7 +72,7 @@ EOF
 
 show_output() {
   local shown="$SCRATCH/shown" count
-  grep -vE -f "$SCRATCH/noise" "$STEP_OUTPUT" > "$shown" || true
+  LC_ALL=C grep -avE -f "$SCRATCH/noise" "$STEP_OUTPUT" > "$shown" || true
   count="$(wc -l < "$shown")"
   head -n "$SHOWN_LINES" "$shown" >&2
   [ "$count" -le "$SHOWN_LINES" ] || echo "($((count - SHOWN_LINES)) more lines in $BUILD_LOG)" >&2
@@ -82,7 +92,14 @@ FAILED_CHECKS=0
 report_failed_check() { show_failure; FAILED_CHECKS=$((FAILED_CHECKS + 1)); }
 check_step() { run_step "$@" || { report_failed_check; return 1; }; }
 
-count_passed_tests() { grep -c '^  + ' "$STEP_OUTPUT" || true; }
+count_tests() { LC_ALL=C grep -acE "$1" "$STEP_OUTPUT" || true; }
+summarize_tests() {
+  local summary skipped
+  summary="$(count_tests '^  \+ ') passed"
+  skipped="$(count_tests '^==> [is] ')"
+  [ "$skipped" -eq 0 ] || summary+=", $skipped ignored or skipped"
+  echo "$summary"
+}
 
 source framework/scripts/use-framework-repository.sh
 VERSION_KIND="$(framework_version_kind)" || die "bad framework version kind"
@@ -123,25 +140,23 @@ require_step "package the server" scala-cli package project.scala shared jvm "${
   --platform jvm --main-class marcel.server.AppRunner --assembly --preamble=false -o "$JAR" -f \
   --suppress-directives-in-multiple-files-warning
 
-PASSED_TESTS=""
 if check_step "run the server tests" \
   env MARCEL_LOCALE=en scala-cli test . "${SCALA_CLI_OPTIONS[@]}" --platform jvm; then
-  PASSED_TESTS="$(count_passed_tests) server test(s)"
+  SERVER_TESTS="$(summarize_tests)"
 fi
 
 if [ -z "$(find test-js -name '*.scala' ! -name project.scala 2>/dev/null)" ]; then
-  PASSED_TESTS+=" passed; the app has no page tests"
+  PAGE_TESTS="none in the app"
 elif ! command -v node >/dev/null; then
-  PASSED_TESTS+=" passed; the page tests did not run"
+  PAGE_TESTS="did not run"
   warn "the page tests in test-js/ did not run, because they need Node and it is not installed"
 # Pages that draw UI components need this script in Node first.
 elif check_step "run the page tests" \
   env NODE_OPTIONS="${NODE_OPTIONS:-} --require=\"$REPO/framework/jvm/resources/marcel-ui/runtime.js\"" \
   scala-cli test . "${SCALA_CLI_OPTIONS[@]}" --platform scala-js; then
-  PASSED_TESTS+=" and $(count_passed_tests) page test(s) passed"
+  PAGE_TESTS="$(summarize_tests)"
 fi
 
-# The copy manifest lives inside the jar.
 if check_step "check the translations" "$REPO/marcel" i18n check --jar "$JAR"; then
   show_output
 fi
@@ -180,4 +195,5 @@ rm -rf "$OUT_ABS/web"
 cp -R web "$OUT_ABS/web"
 # The image runs as another user, whatever this machine's umask is.
 chmod -R a+rX "$OUT_ABS/web" "$OUT_ABS/app.jar"
-echo "Built $OUT_ABS: the contract and the translations match, and $PASSED_TESTS."
+echo "Built $OUT_ABS: the contract and the translations match." \
+  "Server tests: $SERVER_TESTS. Page tests: $PAGE_TESTS."

@@ -26,5 +26,5 @@ text is a number. `registerNumber`, `withNumberRules`, `numberRules`,
    `kind = NumberKind.Integer` for a whole-number type and
    `NumberKind.Decimal` otherwise; give each `FieldDef.Num` pattern a third
    argument.
-6. Run the page tests and check that each numeric input shows its minimum
+6. Run `marcel build` and check that each numeric input shows its minimum
    and step.
