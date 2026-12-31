@@ -311,7 +311,6 @@ object S3EventLog:
     val compactible = chain.dropRight(math.max(keepTail, 0))
     if compactible.size < minSegments then Nil else collectGroups(compactible, Nil)
 
-  // Each new attempt means that the writer merged segments during the last.
   private val ReadAttempts = 5
 
   private val BulkReadAttemptTimeout = 2.minutes
@@ -613,12 +612,12 @@ final class S3EventLog private (
     * writer merges segments that are still to be read, it goes on from the merged ones.
     */
   def canonicalEvents(uuid: String, afterSeq: Long = 0L): Stream[IO, Event] =
-    linksAfter(uuid, afterSeq, segmentReadConcurrency, ReadAttempts)
+    linksAfter(uuid, afterSeq, segmentReadConcurrency)
       .flatMap((link, body) => decodeLink(link, body))
 
   /** Whether the canonical log has this event at this seq, and so the same events before it. */
   private[marcel] def holds(uuid: String, anchor: LogAnchor): IO[Boolean] =
-    linksAfter(uuid, anchor.seq - 1, maxConcurrent = 1, ReadAttempts).head
+    linksAfter(uuid, anchor.seq - 1, maxConcurrent = 1).head
       .flatMap((link, body) => decodeLink(link, body))
       .head
       .exists(_.envelope.id == anchor.eventId)
@@ -629,24 +628,35 @@ final class S3EventLog private (
   private def linksAfter(
       uuid: String,
       afterSeq: Long,
-      maxConcurrent: Int,
-      attemptsLeft: Int
+      maxConcurrent: Int
   ): Stream[IO, (ChainLink, Array[Byte])] =
-    Stream.eval(Ref.of[IO, Option[ChainLink]](None)).flatMap { missing =>
-      val found = Stream
-        .evalSeq(canonicalChain(uuid).map(_.flatMap(_.after(afterSeq))))
-        .parEvalMap(maxConcurrent)(link => findSegmentBody(link.segment).tupleLeft(link))
-        .evalMap((link, body) =>
-          missing.set(Some(link)).whenA(body.isEmpty).as(body.tupleLeft(link))
-        )
-        .unNoneTerminate
-      val rest = Stream.eval(missing.get).unNone.flatMap { link =>
-        if attemptsLeft > 1 then
-          linksAfter(uuid, link.readFrom - 1, maxConcurrent, attemptsLeft - 1)
-        else Stream.raiseError[IO](vanished(link.segment))
+    def listAfter(seq: Long): IO[List[ChainLink]] =
+      canonicalChain(uuid).map(_.flatMap(_.after(seq)))
+
+    def listAgainFrom(missing: ChainLink, attemptsLeft: Int): IO[List[ChainLink]] =
+      val links = if attemptsLeft > 0 then listAfter(missing.readFrom - 1) else IO.pure(Nil)
+      links.ensure(vanished(missing.segment))(
+        _.headOption.exists(_.readFrom == missing.readFrom)
+      )
+
+    def read(links: List[ChainLink], attemptsLeft: Int): Stream[IO, (ChainLink, Array[Byte])] =
+      Stream.eval(Ref.of[IO, Option[ChainLink]](None)).flatMap { missing =>
+        val found = Stream
+          .emits(links)
+          .parEvalMap(maxConcurrent)(link => findSegmentBody(link.segment).tupleLeft(link))
+          .evalMap((link, body) =>
+            missing.set(Some(link)).whenA(body.isEmpty).as(body.tupleLeft(link))
+          )
+          .unNoneTerminate
+        val rest = Stream.eval(missing.get).unNone.flatMap { link =>
+          val hasAdvanced = !links.headOption.contains(link)
+          val nextAttemptsLeft = if hasAdvanced then ReadAttempts else attemptsLeft - 1
+          Stream.eval(listAgainFrom(link, nextAttemptsLeft)).flatMap(read(_, nextAttemptsLeft))
+        }
+        found ++ rest
       }
-      found ++ rest
-    }
+
+    Stream.eval(listAfter(afterSeq)).flatMap(read(_, ReadAttempts))
 
   private[marcel] def databaseCopies(uuid: String): DatabaseCopyStore =
     DatabaseCopyStore(k(uuid), calls.bulkReads, calls.bulkWrites)
@@ -680,12 +690,17 @@ final class S3EventLog private (
         val listChain = listSegments.map(chooseChain(_).flatMap(_.upTo(head.lastSeq)))
         // A merge between two pages of a listing can hide its events from it.
         (listChain, listChain).flatMapN { (chain, confirmed) =>
+          val isCut = chain.lastOption.exists(link => link.readTo < link.segment.lastSeq)
           if chain != confirmed then retry
-          else if chain.lastOption.fold(0L)(_.readTo) == head.lastSeq then IO.pure(chain)
+          else if chain.lastOption.fold(0L)(_.readTo) == head.lastSeq && !isCut then IO.pure(chain)
           else
-            // A short chain under an unchanged HEAD is a log HEAD ran ahead of.
             readCanonicalHead(uuid).flatMap {
+              // A short chain under an unchanged HEAD is a log HEAD ran ahead of.
               case Some(current) if current.etag == head.etag => IO.pure(chain)
+              // A HEAD that a new writer lowered may not cover the cut segment.
+              case Some(current)
+                  if isCut && current.epoch == head.epoch && current.lastSeq >= head.lastSeq =>
+                IO.pure(chain)
               case _ => retry
             }
         }
@@ -730,11 +745,11 @@ final class S3EventLog private (
       out.toByteArray
 
   /** Merges each group of small segments in turn, and ends early once a later epoch owns HEAD.
-    * `writerEpoch` is read before each merge.
+    * `writerEpoch` is read before each merge, and is `None` once this process stopped writing.
     */
   def compact(
       uuid: String,
-      writerEpoch: IO[Long],
+      writerEpoch: IO[Option[Long]],
       minSegments: Int = DefaultCompactionMinSegments,
       keepTail: Int = DefaultCompactionKeepTail,
       maxEvents: Int = DefaultCompactionMaxEvents
@@ -744,8 +759,9 @@ final class S3EventLog private (
       .evalMap { group =>
         // This can go stale during a merge; chooseChain covers late merges.
         (writerEpoch, readCanonicalHead(uuid)).flatMapN { (epoch, head) =>
-          val isFenced = head.exists(_.epoch > epoch)
-          Option.unless(isFenced)(mergeGroup(uuid, epoch, group)).sequence
+          epoch
+            .filterNot(own => head.exists(_.epoch > own))
+            .traverse(mergeGroup(uuid, _, group))
         }
       }
       .unNoneTerminate

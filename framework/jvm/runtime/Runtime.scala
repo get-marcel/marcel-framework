@@ -815,20 +815,31 @@ object Runtime:
           )
         )
 
-  private def keepCompacting(appName: Option[String], state: S3LeaseState): IO[Nothing] =
+  private def keepCompacting(
+      appName: Option[String],
+      state: S3LeaseState,
+      isWriter: IO[Boolean]
+  ): IO[Nothing] =
     val schedule = state.cfg.compaction
-    val lastSeq = state.head.get.map(_.lastSeq)
-    def waitForEventsAfter(seq: Long): IO[Unit] =
-      IO.sleep(schedule.checkEvery) *>
-        lastSeq.map(_ - seq >= schedule.everyEvents).ifM(IO.unit, waitForEventsAfter(seq))
-    lastSeq
-      .flatMap(compactOnce(appName, state) *> waitForEventsAfter(_))
-      .foreverM
+    def look(compactedSeq: Option[Long]): IO[Option[Long]] =
+      (isWriter, state.head.get.map(_.lastSeq)).flatMapN { (isWriterNow, lastSeq) =>
+        val isDue = compactedSeq.forall(lastSeq - _ >= schedule.everyEvents)
+        if isWriterNow && isDue then
+          compactOnce(appName, state, isWriter).map(Option.when(_)(lastSeq))
+        else IO.pure(compactedSeq)
+      }
+    Option.empty[Long].iterateForeverM(look(_) <* IO.sleep(schedule.checkEvery))
 
-  // A compaction failure must not stop the app.
-  private def compactOnce(appName: Option[String], state: S3LeaseState): IO[Unit] =
+  /** Whether the pass ended. A failure is logged, since it must not stop the app. */
+  private def compactOnce(
+      appName: Option[String],
+      state: S3LeaseState,
+      isWriter: IO[Boolean]
+  ): IO[Boolean] =
+    val writerEpoch =
+      (isWriter, state.head.get).mapN((isWriterNow, head) => Option.when(isWriterNow)(head.epoch))
     state.s3log
-      .compact(state.appId, writerEpoch = state.head.get.map(_.epoch))
+      .compact(state.appId, writerEpoch)
       .evalMap(o =>
         MarcelLog.line(
           appName,
@@ -838,8 +849,11 @@ object Runtime:
       )
       .compile
       .drain
+      .productR(isWriter)
       .handleErrorWith(e =>
-        MarcelLog.line(appName, s"compaction: stopped after error (non-fatal): ${e.getMessage}")
+        MarcelLog
+          .line(appName, s"compaction: stopped after error (non-fatal): ${e.getMessage}")
+          .as(false)
       )
 
   private def shipBootDelta(
@@ -1998,17 +2012,18 @@ object Runtime:
           promoteOrRaise(runtimeImpl)
         case Promotion.OnRequest =>
           MarcelLog.line(opts.name, "boot: awaiting promotion"))
+      isWriter = writerState.get.map(_ == WriterState.Writer)
       _ <- whenPromoted(
         opts.name,
         promoted,
         writePoison,
         startJobWorker(opts, runtimeImpl, work.jobHandlers, jobDrainGate) *>
-          s3State.traverse_(keepCompacting(opts.name, _).background.void) *>
+          s3State.traverse_(keepCompacting(opts.name, _, isWriter).background.void) *>
           (databaseCopies, s3State).tupled.traverse_((copies, lease) =>
             copies
               .keepRecent(
                 tables.stamp.toOption,
-                isWriter = writerState.get.map(_ == WriterState.Writer),
+                isWriter,
                 writerEpoch = lease.head.get.map(_.epoch),
                 eventCount = eventCountRef.get,
                 seqOf = store.positionOf

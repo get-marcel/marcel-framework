@@ -553,7 +553,7 @@ class S3EventLogSpec extends CatsEffectSuite:
       _ <- coverWithHead(log, 2)
       _ <- log.seedSegment(uuid, 2, 3, 3, List(evt(ids(2))))
       tail <- log.readContiguousTail(uuid)
-      compacted <- log.compact(uuid, IO.pure(2), minSegments = 2, keepTail = 0).compile.toList
+      compacted <- log.compact(uuid, IO.pure(Some(2)), minSegments = 2, keepTail = 0).compile.toList
       segments <- ops.list(uuid).map(_.filter(_.contains("seg-")))
     yield
       assertEquals(tail.map(_.envelope.id.value), ids.take(2))
@@ -580,7 +580,7 @@ class S3EventLogSpec extends CatsEffectSuite:
             IO.unlessA(wasRaced)(
               base.seedSegment(uuid, 1, 2, 2, List(evt(ids(1)))) *>
                 coverWithHead(base, 2) *>
-                base.compact(uuid, IO.pure(1), minSegments = 2, keepTail = 0).compile.drain
+                base.compact(uuid, IO.pure(Some(1)), minSegments = 2, keepTail = 0).compile.drain
             ) *> ops.list(prefix)
           }
       tail <- InMemoryS3Ops.logOver(racing).readContiguousTail(uuid)
@@ -636,7 +636,7 @@ class S3EventLogSpec extends CatsEffectSuite:
       before <- log.readContiguousTail(uuid)
       segsBefore <- ops.list(uuid).map(_.count(_.contains("seg-")))
       // keepTail=2 leaves seq 7,8; minSegments=2 → repack seq 1..6 into one.
-      out <- log.compact(uuid, IO.pure(1), minSegments = 2, keepTail = 2).compile.toList
+      out <- log.compact(uuid, IO.pure(Some(1)), minSegments = 2, keepTail = 2).compile.toList
       after <- log.readContiguousTail(uuid)
       segsAfter <- ops.list(uuid).map(_.count(_.contains("seg-")))
     yield
@@ -654,9 +654,9 @@ class S3EventLogSpec extends CatsEffectSuite:
         log.seedSegment(uuid, 1, i.toLong, i.toLong, List(evt(ids(i - 1))))
       )
       _ <- coverWithHead(log, 5)
-      first <- log.compact(uuid, IO.pure(1), minSegments = 2, keepTail = 0).compile.toList
+      first <- log.compact(uuid, IO.pure(Some(1)), minSegments = 2, keepTail = 0).compile.toList
       // Everything is now one merged segment → below minSegments → second run does nothing.
-      second <- log.compact(uuid, IO.pure(1), minSegments = 2, keepTail = 0).compile.toList
+      second <- log.compact(uuid, IO.pure(Some(1)), minSegments = 2, keepTail = 0).compile.toList
       tail <- log.readContiguousTail(uuid)
     yield
       assertEquals(first.map(o => (o.firstSeq, o.lastSeq)), List((1L, 5L)))
@@ -680,7 +680,7 @@ class S3EventLogSpec extends CatsEffectSuite:
         def until(deadline: RetryDeadline) = this)
       compact = (target: S3EventLog) =>
         target
-          .compact(uuid, IO.pure(1), minSegments = 2, keepTail = 1, maxEvents = 3)
+          .compact(uuid, IO.pure(Some(1)), minSegments = 2, keepTail = 1, maxEvents = 3)
           .compile
           .toList
       crashed <- compact(withoutDeletes).attempt
@@ -702,9 +702,9 @@ class S3EventLogSpec extends CatsEffectSuite:
       )
       _ <- log.claimHead(uuid, epoch = 2, durableTailSeq = 3)
       before <- ops.list(uuid)
-      fenced <- log.compact(uuid, IO.pure(1), minSegments = 2, keepTail = 0).compile.toList
+      fenced <- log.compact(uuid, IO.pure(Some(1)), minSegments = 2, keepTail = 0).compile.toList
       after <- ops.list(uuid)
-      owner <- log.compact(uuid, IO.pure(2), minSegments = 2, keepTail = 0).compile.toList
+      owner <- log.compact(uuid, IO.pure(Some(2)), minSegments = 2, keepTail = 0).compile.toList
     yield
       assertEquals(fenced, Nil)
       assertEquals(after, before)
@@ -715,18 +715,19 @@ class S3EventLogSpec extends CatsEffectSuite:
       (log, _) <- freshLog
       _ <- log.seedSegment(uuid, 1, 1, 1, List(evt("019ecc8f-c1cd-7fc2-ace1-f9f023163801")))
       _ <- coverWithHead(log, 1)
-      out <- log.compact(uuid, IO.pure(1), minSegments = 16, keepTail = 4).compile.toList
+      out <- log.compact(uuid, IO.pure(Some(1)), minSegments = 16, keepTail = 4).compile.toList
     yield assertEquals(out, Nil)
 
   private def interleaved(
       ops: InMemoryS3Ops,
       beforePut: IO[Unit] = IO.unit,
+      beforeGet: String => IO[Unit] = _ => IO.unit,
       afterDelete: IO[Unit] = IO.unit,
       onList: IO[Unit] = IO.unit
   ): S3EventLog =
     InMemoryS3Ops.logOver(new S3Ops:
       def put(k: String, b: Array[Byte], p: Precondition) = beforePut *> ops.put(k, b, p)
-      def get(k: String) = ops.get(k)
+      def get(k: String) = beforeGet(k) *> ops.get(k)
       def list(prefix: String) = onList *> ops.list(prefix)
       def deleteAll(k: List[String]) = ops.deleteAll(k) *> afterDelete
       def until(deadline: RetryDeadline) = this)
@@ -757,7 +758,7 @@ class S3EventLogSpec extends CatsEffectSuite:
       covered <- commit(claimed, later.head)
       isMerged <- Ref.of[IO, Boolean](false)
       commitAndMerge = later.tail.foldM(covered)(commit) *>
-        log.compact(uuid, IO.pure(2), minSegments = 2).compile.drain
+        log.compact(uuid, IO.pure(Some(2)), minSegments = 2).compile.drain
       paused = interleaved(ops, onList = isMerged.getAndSet(true).ifM(IO.unit, commitAndMerge))
       read <- paused.canonicalEvents(uuid).compile.toList
     yield assertEquals(read, events :+ later.head)
@@ -765,17 +766,14 @@ class S3EventLogSpec extends CatsEffectSuite:
   test("a read goes on from the merged segments when a merge deletes the ones it had listed"):
     for
       (log, ops, events) <- singleEventLog(8)
-      merge = log.compact(uuid, IO.pure(1), minSegments = 2, keepTail = 0).compile.drain
+      merge = log.compact(uuid, IO.pure(Some(1)), minSegments = 2, keepTail = 0).compile.drain
       isMerged <- Ref.of[IO, Boolean](false)
-      paused = (key: String) =>
-        InMemoryS3Ops.logOver(new S3Ops:
-          def put(k: String, b: Array[Byte], p: Precondition) = ops.put(k, b, p)
-          def get(k: String) =
-            isMerged.getAndSet(true).ifM(IO.unit, merge).whenA(k == key) *> ops.get(k)
-          def list(prefix: String) = ops.list(prefix)
-          def deleteAll(k: List[String]) = ops.deleteAll(k)
-          def until(deadline: RetryDeadline) = this)
-      read <- paused(s"$uuid/1/seg-3-3.ndjson").canonicalEvents(uuid, afterSeq = 1).compile.toList
+      paused = interleaved(
+        ops,
+        beforeGet =
+          key => isMerged.getAndSet(true).ifM(IO.unit, merge).whenA(key.endsWith("seg-3-3.ndjson"))
+      )
+      read <- paused.canonicalEvents(uuid, afterSeq = 1).compile.toList
       segments <- ops.list(uuid).map(_.filter(_.contains("seg-")))
     yield
       assertEquals(read, events.tail)
@@ -784,34 +782,65 @@ class S3EventLogSpec extends CatsEffectSuite:
   test("the log holds an anchor whose segment is merged during the look"):
     for
       (log, ops, events) <- singleEventLog(8)
-      merge = log.compact(uuid, IO.pure(1), minSegments = 2, keepTail = 0).compile.drain
-      paused = InMemoryS3Ops.logOver(new S3Ops:
-        def put(k: String, b: Array[Byte], p: Precondition) = ops.put(k, b, p)
-        def get(k: String) = merge.whenA(k.endsWith("seg-5-5.ndjson")) *> ops.get(k)
-        def list(prefix: String) = ops.list(prefix)
-        def deleteAll(k: List[String]) = ops.deleteAll(k)
-        def until(deadline: RetryDeadline) = this)
+      merge = log.compact(uuid, IO.pure(Some(1)), minSegments = 2, keepTail = 0).compile.drain
+      paused = interleaved(ops, beforeGet = key => merge.whenA(key.endsWith("seg-5-5.ndjson")))
       isHeld <- paused.holds(uuid, LogAnchor(5, events(4).envelope.id))
       isOtherHeld <- log.holds(uuid, LogAnchor(5, events(3).envelope.id))
       isLaterHeld <- log.holds(uuid, LogAnchor(9, events(4).envelope.id))
     yield assertEquals((isHeld, isOtherHeld, isLaterHeld), (true, false, false))
 
-  test("a read of a log that lost a segment for good stops there"):
+  private def assertReadFailsOnLostSegment(lostSeq: Int, isListedAgain: Boolean): IO[Unit] =
     for
-      (_, ops, _) <- singleEventLog(3)
-      listed <- ops.list(uuid)
-      _ <- ops.deleteAll(List(s"$uuid/1/seg-2-2.ndjson"))
-      stale = InMemoryS3Ops.logOver(new S3Ops:
-        def put(k: String, b: Array[Byte], p: Precondition) = ops.put(k, b, p)
-        def get(k: String) = ops.get(k)
-        def list(prefix: String) = IO.pure(listed)
-        def deleteAll(k: List[String]) = ops.deleteAll(k)
-        def until(deadline: RetryDeadline) = this)
-      read <- stale.canonicalEvents(uuid).compile.toList.attempt
+      (log, ops, events) <- singleEventLog(3)
+      lostKey = s"$uuid/1/seg-$lostSeq-$lostSeq.ndjson"
+      restore = log.seedSegment(uuid, 1, lostSeq, lostSeq, List(events(lostSeq - 1))).void
+      read <- interleaved(
+        ops,
+        beforeGet = key => ops.deleteAll(List(lostKey)).whenA(key == lostKey),
+        onList = restore.whenA(isListedAgain)
+      ).canonicalEvents(uuid).compile.toList.attempt
     yield assertEquals(
       read.left.map(_.getMessage),
-      Left(s"[s3-event-log] vanished segment $uuid/1/seg-2-2.ndjson")
+      Left(s"[s3-event-log] vanished segment $lostKey")
     )
+
+  test("a read fails when a segment it listed is gone and no other holds its events"):
+    List(1, 2, 3).traverse_(assertReadFailsOnLostSegment(_, isListedAgain = false))
+
+  test("a read fails when a segment stays listed but is never there"):
+    assertReadFailsOnLostSegment(lostSeq = 2, isListedAgain = true)
+
+  test("a read goes on for as long as it advances between merges"):
+    for
+      (log, ops, events) <- singleEventLog(8)
+      listings <- Ref.of[IO, Int](0)
+      // Each attempt lists twice, and the nth one loses the nth segment.
+      replaceNext = (key: String) =>
+        listings.get.map(_ / 2).flatMap { seq =>
+          IO.whenA(key == s"$uuid/1/seg-$seq-$seq.ndjson")(
+            log.seedSegment(uuid, 2, seq, seq, List(events(seq - 1))) *> ops.deleteAll(List(key))
+          )
+        }
+      read <- interleaved(ops, beforeGet = replaceNext, onList = listings.update(_ + 1))
+        .canonicalEvents(uuid)
+        .compile
+        .toList
+      attempts <- listings.get.map(_ / 2)
+    yield assertEquals((read, attempts), (events, 9))
+
+  test("a read whose HEAD a new writer lowered returns no uncommitted event"):
+    val uncommitted = List(3, 4).map(i => evt(f"019ecc8f-c1cd-7fc2-ace1-$i%012d"))
+    for
+      (log, ops, events) <- singleEventLog(2)
+      ahead <- log.claimHead(uuid, epoch = 1, durableTailSeq = 3).flatMap(S3Failure.orRaise("HEAD"))
+      isLowered <- Ref.of[IO, Boolean](false)
+      lowerAndStore = log.lowerHead(uuid, ahead, chainEnd = 2) *>
+        log.seedSegment(uuid, 1, 3, 4, uncommitted).void
+      read <- interleaved(ops, onList = isLowered.getAndSet(true).ifM(IO.unit, lowerAndStore))
+        .canonicalEvents(uuid)
+        .compile
+        .toList
+    yield assertEquals(read, events)
 
   test(
     "the log stays whole when an older writer's merge lands before a newer writer's smaller one"
@@ -822,7 +851,7 @@ class S3EventLogSpec extends CatsEffectSuite:
       sources = (1 to 6).toList.map(i => s"$uuid/1/seg-$i-$i.ndjson")
       olderMerge = log.seedSegment(uuid, 1, 1, 6, events.take(6)) *> ops.deleteAll(sources)
       newerCompaction <- interleaved(ops, beforePut = olderMerge)
-        .compact(uuid, IO.pure(2), minSegments = 2, keepTail = 2, maxEvents = 2)
+        .compact(uuid, IO.pure(Some(2)), minSegments = 2, keepTail = 2, maxEvents = 2)
         .compile
         .toList
         .attempt
@@ -847,7 +876,7 @@ class S3EventLogSpec extends CatsEffectSuite:
       _ <- log.seedSegment(uuid, 1, 1, 4, events.take(4)) *> ops.deleteAll(singles(1, 4))
       // The older writer read events 1 to 7 before the newer merges.
       merged <- log
-        .compact(uuid, IO.pure(2), minSegments = 2, keepTail = 2, maxEvents = 4)
+        .compact(uuid, IO.pure(Some(2)), minSegments = 2, keepTail = 2, maxEvents = 4)
         .compile
         .toList
       _ <- log.seedSegment(uuid, 1, 1, 7, events.take(7))
@@ -855,7 +884,7 @@ class S3EventLogSpec extends CatsEffectSuite:
       segments <- ops.list(uuid).map(_.filter(_.contains("seg-")))
       read <- log.readContiguousTail(uuid)
       again <- log
-        .compact(uuid, IO.pure(2), minSegments = 2, keepTail = 0, maxEvents = 4)
+        .compact(uuid, IO.pure(Some(2)), minSegments = 2, keepTail = 0, maxEvents = 4)
         .compile
         .toList
       readAgain <- log.readContiguousTail(uuid)
@@ -926,7 +955,7 @@ class S3EventLogSpec extends CatsEffectSuite:
       _ <- coverWithHead(log, 200)
       boot = (epoch: Long) =>
         log.claimHead(uuid, epoch, durableTailSeq = 0) *>
-          log.compact(uuid, IO.pure(epoch), maxEvents = 12).compile.toList
+          log.compact(uuid, IO.pure(Some(epoch)), maxEvents = 12).compile.toList
       first <- boot(2)
       segments <- ops.list(uuid)
       later <- List(3L, 4L).traverse(boot)
@@ -946,7 +975,7 @@ class S3EventLogSpec extends CatsEffectSuite:
       (log, ops, events) <- singleEventLog(7)
       listings <- Ref.of[IO, Int](0)
       merged <- interleaved(ops, onList = listings.update(_ + 1))
-        .compact(uuid, IO.pure(1), minSegments = 2, keepTail = 0, maxEvents = 3)
+        .compact(uuid, IO.pure(Some(1)), minSegments = 2, keepTail = 0, maxEvents = 3)
         .compile
         .toList
       listed <- listings.get
@@ -963,13 +992,27 @@ class S3EventLogSpec extends CatsEffectSuite:
       epoch <- Ref.of[IO, Long](1)
       handoff = log.claimHead(uuid, epoch = 2, durableTailSeq = 4) *> epoch.set(epochAfterHandoff)
       merged <- interleaved(ops, afterDelete = handoff)
-        .compact(uuid, epoch.get, minSegments = 2, keepTail = 0, maxEvents = 2)
+        .compact(uuid, epoch.get.map(Some(_)), minSegments = 2, keepTail = 0, maxEvents = 2)
         .compile
         .toList
     yield merged.map(_.mergedKey)
 
   test("compact stops at the next group once another writer owns HEAD"):
     mergedAcrossHandoff(epochAfterHandoff = 1).assertEquals(List(s"$uuid/1/seg-1-2.ndjson"))
+
+  test("compact stops at the next group once its process stopped writing"):
+    for
+      (_, ops, _) <- singleEventLog(4)
+      epoch <- Ref.of[IO, Option[Long]](Some(1))
+      merged <- interleaved(ops, afterDelete = epoch.set(None))
+        .compact(uuid, epoch.get, minSegments = 2, keepTail = 0, maxEvents = 2)
+        .compile
+        .toList
+    yield assertEquals(merged.map(_.mergedKey), List(s"$uuid/1/seg-1-2.ndjson"))
+
+  test("a compaction schedule that never waits between looks is refused"):
+    val error = intercept[IllegalArgumentException](CompactionSchedule(checkEvery = Duration.Zero))
+    assertEquals(error.getMessage, "requirement failed: checkEvery (0 days) must be > 0")
 
   test("compact goes on under the epoch of a writer that resumed after a failed reload"):
     mergedAcrossHandoff(epochAfterHandoff = 2)
