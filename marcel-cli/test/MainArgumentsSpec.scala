@@ -1,6 +1,7 @@
 package marcel.cli
 
-import marcel.cli.i18n.{I18nMode, I18nScope}
+import marcel.cli.commands.I18nScope
+import marcel.cli.i18n.I18nMode
 import marcel.cli.Main.Command
 import marcel.cli.workspace.WorkspaceLayout
 import munit.FunSuite
@@ -38,11 +39,11 @@ class MainArgumentsSpec extends FunSuite:
       )
     )
     assertEquals(
-      parse("i18n", "translate", "--contract-only").map {
+      parse("i18n", "sync", "--contract-only").map {
         case Command.I18n(_, _, mode, _) => mode
         case other => fail(s"expected an i18n command, got $other")
       },
-      Right(I18nMode.Translate)
+      Right(I18nMode.Sync)
     )
     assertEquals(
       parse("i18n", "check", "--sync", "--contract-only").left.toOption,
@@ -50,10 +51,13 @@ class MainArgumentsSpec extends FunSuite:
     )
   }
 
-  test("marcel i18n requires exactly one scope") {
+  test("marcel i18n takes one scope at most, and the running app without one") {
     assertEquals(
-      parse("i18n", "check").left.toOption,
-      Some("marcel i18n requires --jar PATH or --contract-only.")
+      parse("i18n", "check").map {
+        case Command.I18n(_, _, _, scope) => scope
+        case other => fail(s"expected an i18n command, got $other")
+      },
+      Right(I18nScope.RunningApp)
     )
     assert(
       parse("i18n", "check", "--jar", jar, "--contract-only").left.toOption
@@ -68,7 +72,7 @@ class MainArgumentsSpec extends FunSuite:
         case Command.I18n(_, _, _, scope) => scope
         case other => fail(s"expected an i18n command, got $other")
       },
-      Right(I18nScope.Full(existingJar))
+      Right(I18nScope.PackagedApp(existingJar))
     )
   }
 
@@ -99,11 +103,11 @@ class MainArgumentsSpec extends FunSuite:
       Some("--workspace needs a path.")
     )
     assertEquals(
-      parse("i18n", "translate", "--contract-only", "--workspace").left.toOption,
+      parse("i18n", "sync", "--contract-only", "--workspace").left.toOption,
       Some("--workspace needs a path.")
     )
     assertEquals(
-      parse("i18n", "translate", "--contract-only", "--workspace", "/tmp/app").map {
+      parse("i18n", "sync", "--contract-only", "--workspace", "/tmp/app").map {
         case Command.I18n(workspace, _, _, _) => workspace
         case other => fail(s"expected an i18n command, got $other")
       },
@@ -218,7 +222,7 @@ class MainArgumentsSpec extends FunSuite:
 
   test("a workspace path the platform cannot represent is a Left, not a throw") {
     assertEquals(
-      parse("i18n", "translate", "--contract-only", "--workspace", "bad\u0000path").left.toOption,
+      parse("i18n", "sync", "--contract-only", "--workspace", "bad\u0000path").left.toOption,
       Some("--workspace is not a valid path: bad\u0000path")
     )
   }

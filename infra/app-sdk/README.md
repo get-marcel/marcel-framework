@@ -81,9 +81,10 @@ the app's `tests` skill says (`.agents/skills/tests/SKILL.md`).
 
 `infra/app-image/README.md`, inside `marcel-sdk/`, covers storage and hosting rules.
 
-The build fails when a text in `shared/Copy.scala` has no entry in
-`web/i18n/pt-BR.json`. `marcel i18n translate` adds it; the app's `i18n` skill
-has the commands.
+The build fails when a text in `shared/Copy.scala` has no translation in a language
+the app declares. With `marcel dev` running, `marcel i18n sync` adds the entries to
+`web/i18n/pt-BR.json`, and whoever writes the app, person or agent, translates them
+there. The app's `i18n` skill has the rules.
 
 The three `project.scala` files at the root and in `jvm/` and `js/` belong to
 the framework. `marcel build` writes them again with the SDK's framework version,

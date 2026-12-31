@@ -5,8 +5,8 @@ import marcel.i18n.*
 /** The app's English source-copy manifest.
   *
   * Keep every user-facing sentence here; `t`, `tn`, `Message`, and `OperationError` accept these
-  * definitions instead of raw English. Do not write Portuguese in source: `marcel i18n translate`
-  * maintains the translation catalog from this manifest.
+  * definitions instead of raw English. Do not write Portuguese in source: it goes in
+  * `web/i18n/pt-BR.json`, whose entries `marcel i18n sync` creates from this manifest.
   *
   * `definitions` must remain the final field. Its macro requires every definition exactly once and
   * an `EnumCopy` for every stored enum.

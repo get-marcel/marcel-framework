@@ -16,7 +16,7 @@ class FrameworkCatalogCoverageSpec extends FunSuite:
   private val ptBrCatalog: Catalog = FrameworkCatalog.ptBrCatalog
 
   private def coverage: List[CatalogCoverage] =
-    CatalogCoverage.of(FrameworkCopy.definitions, ptBrCatalog)
+    CatalogCoverage.of(FrameworkCopy.definitions, ptBrCatalog, SourceTexts.empty)
 
   test("the framework catalog is valid"):
     assertEquals(Catalog.validate(ptBrCatalog), Nil)
