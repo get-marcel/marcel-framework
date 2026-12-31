@@ -5,15 +5,21 @@ import cats.effect.unsafe.{IORuntime, IORuntimeBuilder}
 import java.util.concurrent.Executors
 import scala.concurrent.ExecutionContext
 
-/** Blocking uses virtual threads; compute uses Cats Effect's default pool. */
+/** Blocking uses virtual threads. Compute uses Cats Effect's default pool, or a [[SingleCpuPool]]
+  * in a process with one CPU.
+  */
 object MarcelRuntime:
-  lazy val global: IORuntime =
+  lazy val global: IORuntime = forCpus(Runtime.getRuntime.availableProcessors)
+
+  private[marcel] def forCpus(cpuCount: Int): IORuntime =
     val blockingExecutor = Executors.newThreadPerTaskExecutor(
       Thread.ofVirtual().name("marcel-blocking-", 0L).factory()
     )
-    IORuntimeBuilder()
-      .setBlocking(
-        ExecutionContext.fromExecutor(blockingExecutor),
-        () => blockingExecutor.shutdown()
-      )
-      .build()
+    val builder = IORuntimeBuilder().setBlocking(
+      ExecutionContext.fromExecutor(blockingExecutor),
+      () => blockingExecutor.shutdown()
+    )
+    if cpuCount > 1 then builder.build()
+    else
+      val pool = SingleCpuPool()
+      builder.setCompute(ExecutionContext.fromExecutor(pool), () => pool.shutdown()).build()
