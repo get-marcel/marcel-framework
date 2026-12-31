@@ -11,7 +11,7 @@ import marcel.handlers.*
 import marcel.policy.*
 import marcel.read.*
 import marcel.runtime.*
-import marcel.runtime.store.{EventStore, Shipper}
+import marcel.runtime.store.{EventStore, LoggedEvents, Shipper}
 import marcel.server.*
 import marcel.sync.*
 import marcel.effects.{Clock, CommandPortRegistry}
@@ -325,7 +325,7 @@ class EphemeralEntitySpec extends CatsEffectSuite:
       shipStarted <- Deferred[IO, Unit]
       acknowledge <- Deferred[IO, Unit]
       shipper = new Shipper:
-        def ship(firstSeq: Long, lastSeq: Long, events: List[Event]): IO[Unit] =
+        def ship(logged: LoggedEvents): IO[Unit] =
           shipStarted.complete(()).void *> acknowledge.get
       _ <- Runtime
         .create(opts(path).copy(shipperOverride = Some(shipper), shipQueueMaxInflight = 2))
@@ -408,7 +408,7 @@ class EphemeralEntitySpec extends CatsEffectSuite:
       shipStarted <- Deferred[IO, Unit]
       acknowledge <- Deferred[IO, Unit]
       shipper = new Shipper:
-        def ship(firstSeq: Long, lastSeq: Long, events: List[Event]): IO[Unit] =
+        def ship(logged: LoggedEvents): IO[Unit] =
           shipStarted.complete(()).void *> acknowledge.get
       _ <- Runtime
         .create(opts(path).copy(shipperOverride = Some(shipper), shipQueueMaxInflight = 2))

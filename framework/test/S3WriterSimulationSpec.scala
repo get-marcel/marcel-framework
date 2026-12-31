@@ -12,7 +12,7 @@ import java.time.Instant
 import scala.concurrent.duration.*
 import scala.util.Random
 
-/** Writers that overlap, merges and readers, on an S3 that delays, loses answers and repeats. */
+/** Writers that overlap, merges and readers, on an S3 that delays and fails. */
 class S3WriterSimulationSpec extends CatsEffectSuite:
   import S3WriterSimulationSpec.*
 
@@ -25,13 +25,22 @@ class S3WriterSimulationSpec extends CatsEffectSuite:
         val counts = reports.foldMap(_.counts)
         assertEquals(reports.filter(_.problems.nonEmpty), Nil)
         // Without these the schedules would not test what they are for.
-        List("commits", "commits refused", "commits unknown", "merges", "segment puts", LatePut)
+        List(
+          "commits",
+          "commits refused",
+          "commits unknown",
+          RepeatedCommit,
+          "merges",
+          "segment puts",
+          LatePut
+        )
           .foreach(what => assert(counts.getOrElse(what, 0) > 0, s"no $what in $counts"))
       }
 
 object S3WriterSimulationSpec:
   private val FirstSeed = 1
   private val SeedCount = 150
+  private val RepeatedCommit = "commits repeated"
   private val LatePut = "head put applied after its writer gave up on it"
 
   private final case class Report(seed: Int, problems: List[String], counts: Map[String, Int])
@@ -70,12 +79,13 @@ object S3WriterSimulationSpec:
           case Left(_) => IO.unit
         }
         count(s"$kind puts") *> int(100).flatMap {
-          case roll if roll < 78 => send <* pause
-          case roll if roll < 84 => send *> pause.as(Left(lost))
-          case roll if roll < 89 => late.start *> pause.as(Left(lost))
-          case roll if roll < 93 => late.start *> send <* pause
-          case roll if roll < 97 => pause.as(Left(lost))
-          case _ => pause.as(Left(S3Failure.Conflict))
+          case roll if roll < 74 => send <* pause
+          case roll if roll < 80 => send *> pause.as(Left(lost))
+          case roll if roll < 85 => late.start *> pause.as(Left(lost))
+          case roll if roll < 89 => late.start *> send <* pause
+          case roll if roll < 93 => pause.as(Left(lost))
+          case roll if roll < 96 => pause.as(Left(S3Failure.Conflict))
+          case _ => pause.as(Left(S3Failure.Rejected(403, "AccessDenied")))
         }
       def get(key: String) = chance(4).ifM(
         pause.as(Left(lost)),
@@ -144,6 +154,18 @@ object S3WriterSimulationSpec:
             .void
         )
 
+      // As a promotion that is asked for again after an unknown outcome.
+      def commit(
+          shipper: S3EventLogShipper,
+          batch: LoggedEvents,
+          repeats: Int
+      ): IO[CommitOutcome] =
+        shipper.commit(batch).flatMap {
+          case CommitOutcome.Unknown(_) if repeats > 0 =>
+            count(RepeatedCommit) *> pause *> commit(shipper, batch, repeats - 1)
+          case outcome => IO.pure(outcome)
+        }
+
       def write(shipper: S3EventLogShipper, epoch: Long, from: Long, left: Int): IO[Unit] =
         if left == 0 then IO.unit
         else
@@ -151,20 +173,21 @@ object S3WriterSimulationSpec:
             size <- chance(10).ifM(int(6).map(_ + 6), int(3).map(_ + 1))
             batch = List.tabulate(size)(i => event(s"$epoch:${from + i}"))
             last = from + size - 1
-            outcome <- shipper.commit(from, last, batch)
+            repeats <- int(3)
+            outcome <- commit(shipper, logged(from, batch), repeats)
             _ <- chance(12).ifM((pause *> merge(epoch)).start.void, IO.unit)
             _ <- pause
             _ <- outcome match
-              case SegmentCommit.Committed(_) =>
+              case CommitOutcome.Committed(_) =>
                 val mine = batch.zipWithIndex.map((e, i) => (from + i, e.envelope.id.value)).toMap
                 acked
                   .modify(all => (all ++ mine, mine.keySet.intersect(all.keySet)))
                   .flatMap(twice =>
                     problem(s"seq acknowledged twice: $twice").whenA(twice.nonEmpty)
                   ) *> count("commits") *> write(shipper, epoch, last + 1, left - 1)
-              case SegmentCommit.NotCommitted(_) =>
+              case CommitOutcome.NotCommitted(_) =>
                 refused.update(_ ++ ids(batch)) *> count("commits refused")
-              case SegmentCommit.Unknown(_) => count("commits unknown")
+              case CommitOutcome.Unknown(_) => count("commits unknown")
           yield ()
 
       val writer: IO[Unit] =
@@ -174,19 +197,19 @@ object S3WriterSimulationSpec:
           _ <- head.traverse_ { claimed =>
             readAll(s"boot $epoch").flatMap(_.traverse_ { events =>
               val seen = events.size.toLong
-              // A boot reads after its claim; more events mean that it was replaced meanwhile.
+              // More events than its claim held mean that it was replaced.
               if seen != claimed.lastSeq then count("replaced during boot")
               else
                 for
                   headEvents <- int(5).map(_ + 2)
-                  fastBytes <- int(600).map(_ + 200)
+                  headBytes <- int(600).map(_ + 200)
                   budget <- chance(50).ifM(int(6).map(_ + 1), IO.pure(40))
                   shipper = S3EventLogShipper(
                     Uuid,
                     Ref.unsafe(claimed),
                     IO.pure(ShipRetryPolicy(budget.seconds, 250.millis, 5.seconds, 500.millis)),
                     log,
-                    HeadCapacity(headEvents, bytes = 900, fastBytes)
+                    HeadCapacity(headEvents, headBytes)
                   )
                   commits <- int(25)
                   _ <- write(shipper, epoch, seen + 1, commits)
@@ -195,7 +218,7 @@ object S3WriterSimulationSpec:
           }
         yield ()
 
-      // Follows the log as a prepared machine does: only what comes after its own end.
+      // As a prepared machine does: only what comes after its own end.
       def follow(own: Vector[String], left: Int): IO[Unit] =
         if left == 0 then reads.update(("standby", own.toList) :: _)
         else

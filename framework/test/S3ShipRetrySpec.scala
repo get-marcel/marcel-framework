@@ -286,7 +286,6 @@ class S3ShipRetrySpec extends CatsEffectSuite:
       yield ()
     )
 
-  /** Commits once with the events in HEAD, which is one PUT, and once with them in a segment. */
   private def testInHeadAndInSegment(name: String)(body: HeadCapacity => IO[Unit]): Unit =
     test(s"$name, in HEAD")(body(HeadCapacity.Default))
     test(s"$name, in a segment")(body(NoHeadCapacity))
@@ -332,13 +331,13 @@ class S3ShipRetrySpec extends CatsEffectSuite:
 
   testInHeadAndInSegment("a takeover is NotCommitted below the batch and Unknown at or past it"):
     capacity =>
-      def shipAfterTakeover(claimedSeq: Long): IO[SegmentCommit] =
+      def shipAfterTakeover(claimedSeq: Long): IO[CommitOutcome] =
         for
           fixture <- newFixture
           head <- fixture.claim(epoch = 1L)
           shipper <- fixture.shipperFrom(head, capacity = capacity)
           _ <- fixture.claim(epoch = 2L, durableTailSeq = claimedSeq)
-          outcome <- shipper.commit(1L, 2L, twoEvents)
+          outcome <- shipper.commit(logged(1L, twoEvents))
         yield outcome
       for
         below <- shipAfterTakeover(claimedSeq = 1L)
@@ -346,11 +345,15 @@ class S3ShipRetrySpec extends CatsEffectSuite:
       yield
         assertEquals(
           below,
-          SegmentCommit.NotCommitted(ShipStop.HeadTakenOver(1L, Head(2L, 1L, "etag-3")))
+          CommitOutcome.NotCommitted(
+            ShipStop.HeadTakenOver(1L, Head(HeadBody.ofSegments(2L, 1L), "etag-3"))
+          )
         )
         assertEquals(
           atBatchEnd,
-          SegmentCommit.Unknown(ShipStop.HeadTakenOver(1L, Head(2L, 2L, "etag-3")))
+          CommitOutcome.Unknown(
+            ShipStop.HeadTakenOver(1L, Head(HeadBody.ofSegments(2L, 2L), "etag-3"))
+          )
         )
 
   testInHeadAndInSegment("a missing HEAD stops the ship as not committed"): capacity =>
@@ -359,8 +362,8 @@ class S3ShipRetrySpec extends CatsEffectSuite:
       head <- fixture.claim(epoch = 1L)
       shipper <- fixture.shipperFrom(head, capacity = capacity)
       _ <- fixture.s3.deleteAll(List(headKey))
-      outcome <- shipper.commit(1L, 2L, twoEvents)
-    yield assertEquals(outcome, SegmentCommit.NotCommitted(ShipStop.HeadMissing))
+      outcome <- shipper.commit(logged(1L, twoEvents))
+    yield assertEquals(outcome, CommitOutcome.NotCommitted(ShipStop.HeadMissing))
 
   testInHeadAndInSegment("HEAD moved elsewhere on our own epoch leaves the ship unknown"):
     capacity =>
@@ -369,18 +372,18 @@ class S3ShipRetrySpec extends CatsEffectSuite:
         head <- fixture.claim(epoch = 1L)
         shipper <- fixture.shipperFrom(head, capacity = capacity)
         moved <- fixture.canonical.advanceHead(uuid, head, lastSeq = 5L).map(_.toOption.get)
-        outcome <- shipper.commit(1L, 2L, twoEvents)
-      yield assertEquals(outcome, SegmentCommit.Unknown(ShipStop.HeadMoved(head, moved)))
+        outcome <- shipper.commit(logged(1L, twoEvents))
+      yield assertEquals(outcome, CommitOutcome.Unknown(ShipStop.HeadMoved(head, moved)))
 
   test("a local HEAD short of the chain stops the ship before any S3 call"):
     for
       fixture <- newFixture
       head <- fixture.claim(epoch = 1L)
       shipper <- fixture.shipperFrom(head)
-      outcome <- shipper.commit(3L, 4L, twoEvents)
+      outcome <- shipper.commit(logged(3L, twoEvents))
       calls <- fixture.callCount(_ => true)
     yield
-      assertEquals(outcome, SegmentCommit.NotCommitted(ShipStop.HeadBehindChain(0L, 2L)))
+      assertEquals(outcome, CommitOutcome.NotCommitted(ShipStop.HeadBehindChain(0L, 2L)))
       assertEquals(calls, 0)
 
   testInHeadAndInSegment(
@@ -394,12 +397,12 @@ class S3ShipRetrySpec extends CatsEffectSuite:
         _ <- fixture.answerInTurn(isHeadPut)(turn =>
           if turn <= 2 then Fault.Fail(S3Failure.Conflict) else Fault.Pass
         )
-        outcome <- shipper.commit(1L, 2L, twoEvents)
+        outcome <- shipper.commit(logged(1L, twoEvents))
         headPuts <- fixture.callCount(isHeadPut)
         headLastSeq <- fixture.headLastSeq
       yield
         outcome match
-          case SegmentCommit.Committed(committed) => assertEquals(committed.lastSeq, 2L)
+          case CommitOutcome.Committed(committed) => assertEquals(committed.lastSeq, 2L)
           case other => fail(s"the ship ended $other")
         assertEquals(headPuts, 3)
         assertEquals(headLastSeq, 2L)
@@ -416,12 +419,12 @@ class S3ShipRetrySpec extends CatsEffectSuite:
         _ <- fixture.answerInTurn(isHeadPut)(turn =>
           if turn == 1 then Fault.FailThenApply(down, after = 20.seconds) else Fault.Fail(down)
         )
-        outcome <- shipper.commit(1L, 2L, twoEvents)
+        outcome <- shipper.commit(logged(1L, twoEvents))
         headAtStop <- fixture.headLastSeq
         _ <- IO.sleep(15.seconds)
         headLater <- fixture.headLastSeq
       yield
-        assertEquals(outcome, SegmentCommit.Unknown(ShipStop.OutOfTime(10.seconds, down)))
+        assertEquals(outcome, CommitOutcome.Unknown(ShipStop.OutOfTime(10.seconds, down)))
         assertEquals((headAtStop, headLater), (0L, 2L))
     )
 
@@ -437,13 +440,13 @@ class S3ShipRetrySpec extends CatsEffectSuite:
           IO.pure(if isHeadPut(call) then Fault.Slow(by = 1.minute) else Fault.Pass)
         )
         startedAt <- IO.monotonic
-        outcome <- shipper.commit(1L, 2L, twoEvents)
+        outcome <- shipper.commit(logged(1L, twoEvents))
         elapsed <- IO.monotonic.map(_ - startedAt)
         headReads <- fixture.callCount(_ == Call.Get(headKey))
       yield
         assertEquals(
           outcome,
-          SegmentCommit.Unknown(ShipStop.OutOfTime(10.seconds, FaultyS3Ops.timedOut))
+          CommitOutcome.Unknown(ShipStop.OutOfTime(10.seconds, FaultyS3Ops.timedOut))
         )
         assertEquals((elapsed, headReads), (10.seconds, 0))
     )
@@ -464,10 +467,10 @@ class S3ShipRetrySpec extends CatsEffectSuite:
           )
         )
         startedAt <- IO.monotonic
-        outcome <- shipper.commit(1L, 2L, twoEvents)
+        outcome <- shipper.commit(logged(1L, twoEvents))
         elapsed <- IO.monotonic.map(_ - startedAt)
       yield
-        assertEquals(outcome, SegmentCommit.NotCommitted(ShipStop.Refused(accessDenied)))
+        assertEquals(outcome, CommitOutcome.NotCommitted(ShipStop.Refused(accessDenied)))
         assertEquals(elapsed, Duration.Zero)
     )
 
@@ -489,8 +492,8 @@ class S3ShipRetrySpec extends CatsEffectSuite:
             headPuts.get.map(turn => if turn >= 2 then Fault.Fail(down) else Fault.Pass)
           case _ => IO.pure(Fault.Pass)
         }
-        outcome <- shipper.commit(1L, 2L, twoEvents)
-      yield assertEquals(outcome, SegmentCommit.Unknown(ShipStop.Refused(accessDenied)))
+        outcome <- shipper.commit(logged(1L, twoEvents))
+      yield assertEquals(outcome, CommitOutcome.Unknown(ShipStop.Refused(accessDenied)))
     )
 
   testInHeadAndInSegment(
@@ -501,9 +504,9 @@ class S3ShipRetrySpec extends CatsEffectSuite:
       head <- fixture.claim(epoch = 1L)
       shipper <- fixture.shipperFrom(head, capacity = capacity)
       _ <- fixture.s3.put(headKey, "not json".getBytes("UTF-8"), Precondition.IfMatch(head.etag))
-      outcome <- shipper.commit(1L, 2L, twoEvents)
+      outcome <- shipper.commit(logged(1L, twoEvents))
     yield outcome match
-      case SegmentCommit.Unknown(ShipStop.HeadUnreadable(_)) => ()
+      case CommitOutcome.Unknown(ShipStop.HeadUnreadable(_)) => ()
       case other => fail(s"the ship ended $other")
 
   test("lowering a HEAD past the chain is tried once, and its failure is not retried"):
@@ -514,10 +517,10 @@ class S3ShipRetrySpec extends CatsEffectSuite:
         ahead <- fixture.claim(epoch = 1L, durableTailSeq = 5L)
         shipper <- fixture.shipperFrom(ahead, tenSeconds)
         _ <- fixture.fail(isHeadPut)
-        outcome <- shipper.commit(3L, 4L, twoEvents)
+        outcome <- shipper.commit(logged(3L, twoEvents))
         headPuts <- fixture.callCount(isHeadPut)
       yield
-        assertEquals(outcome, SegmentCommit.NotCommitted(ShipStop.HeadNotLowered(ahead, 2L, down)))
+        assertEquals(outcome, CommitOutcome.NotCommitted(ShipStop.HeadNotLowered(ahead, 2L, down)))
         assertEquals(headPuts, 1)
     )
 
@@ -526,19 +529,24 @@ class S3ShipRetrySpec extends CatsEffectSuite:
       fixture <- newFixture
       head <- fixture.claim(epoch = 1L)
       first <- fixture.shipperFrom(head, capacity = HeadCapacity.Default)
-      committed <- first.commit(1L, 2L, twoEvents)
+      committed <- first.commit(logged(1L, twoEvents))
       ahead <- fixture.claim(epoch = 1L)
       shipper <- fixture.shipperFrom(ahead)
-      outcome <- shipper.commit(2L, 3L, twoEvents)
+      outcome <- shipper.commit(logged(2L, twoEvents))
       headLastSeq <- fixture.headLastSeq
     yield
-      assert(committed.isInstanceOf[SegmentCommit.Committed], committed)
-      assertEquals(outcome, SegmentCommit.NotCommitted(ShipStop.HeadPastChain(ahead, 1L)))
+      assert(committed.isInstanceOf[CommitOutcome.Committed], committed)
+      assertEquals(
+        outcome,
+        CommitOutcome.NotCommitted(
+          ShipStop.HeadNotLowered(ahead, 1L, S3Failure.HeadHoldsEvents(ahead))
+        )
+      )
       assertEquals(headLastSeq, 2L)
 
   private val longWaits = ShipRetryPolicy(10.seconds, 4.seconds, 4.seconds, 1.second)
 
-  private def shipThroughOutage(endsAt: FiniteDuration): IO[(SegmentCommit, FiniteDuration, Int)] =
+  private def shipThroughOutage(endsAt: FiniteDuration): IO[(CommitOutcome, FiniteDuration, Int)] =
     TestControl.executeEmbed(
       for
         fixture <- newFixture
@@ -550,7 +558,7 @@ class S3ShipRetrySpec extends CatsEffectSuite:
             if call.isSegment && now - startedAt < endsAt then Fault.Fail(down) else Fault.Pass
           )
         )
-        outcome <- shipper.commit(1L, 2L, twoEvents)
+        outcome <- shipper.commit(logged(1L, twoEvents))
         elapsed <- IO.monotonic.map(_ - startedAt)
         segmentPuts <- fixture.callCount(_.isSegment)
       yield (outcome, elapsed, segmentPuts)
@@ -558,14 +566,14 @@ class S3ShipRetrySpec extends CatsEffectSuite:
 
   test("the last try starts with one attempt bound of the budget left, and no try follows it"):
     shipThroughOutage(endsAt = 1.minute).map { (outcome, elapsed, segmentPuts) =>
-      assertEquals(outcome, SegmentCommit.NotCommitted(ShipStop.OutOfTime(10.seconds, down)))
+      assertEquals(outcome, CommitOutcome.NotCommitted(ShipStop.OutOfTime(10.seconds, down)))
       assertEquals((elapsed, segmentPuts), (9.seconds, 4))
     }
 
   test("an outage that ends before the shortened last wait commits on the last try"):
     shipThroughOutage(endsAt = 8500.millis).map { (outcome, elapsed, segmentPuts) =>
       outcome match
-        case SegmentCommit.Committed(committed) => assertEquals(committed.lastSeq, 2L)
+        case CommitOutcome.Committed(committed) => assertEquals(committed.lastSeq, 2L)
         case other => fail(s"the ship ended $other")
       assertEquals((elapsed, segmentPuts), (9.seconds, 4))
     }
@@ -589,13 +597,13 @@ class S3ShipRetrySpec extends CatsEffectSuite:
               .map(turn => if turn == 1 then Fault.Fail(S3Failure.Conflict) else Fault.Pass)
           case _ => IO.pure(Fault.Pass)
         }
-        outcome <- shipper.commit(1L, 2L, twoEvents)
+        outcome <- shipper.commit(logged(1L, twoEvents))
         segmentPutCount <- segmentPuts.get
         headPutCount <- headPuts.get
         headLastSeq <- fixture.headLastSeq
       yield
         outcome match
-          case SegmentCommit.Committed(committed) => assertEquals(committed.lastSeq, 2L)
+          case CommitOutcome.Committed(committed) => assertEquals(committed.lastSeq, 2L)
           case other => fail(s"the ship ended $other")
         assertEquals((segmentPutCount, headPutCount, headLastSeq), (1, 2, 2L))
     )
@@ -620,11 +628,11 @@ class S3ShipRetrySpec extends CatsEffectSuite:
               .map(turn => if turn == 1 then Fault.Fail(down) else Fault.Pass)
           case _ => IO.pure(Fault.Pass)
         }
-        outcome <- shipper.commit(1L, 2L, twoEvents)
+        outcome <- shipper.commit(logged(1L, twoEvents))
         segmentPutCount <- segmentPuts.get
       yield
         outcome match
-          case SegmentCommit.Committed(committed) => assertEquals(committed.lastSeq, 2L)
+          case CommitOutcome.Committed(committed) => assertEquals(committed.lastSeq, 2L)
           case other => fail(s"the ship ended $other")
         assertEquals(segmentPutCount, 1)
     )
@@ -643,13 +651,13 @@ class S3ShipRetrySpec extends CatsEffectSuite:
               else Fault.Pass
             )
           )
-          first <- shipper.commit(1L, 2L, twoEvents)
+          first <- shipper.commit(logged(1L, twoEvents))
           _ <- fixture.answerInTurn(_ == Call.Get(headKey))(_ => Fault.Fail(down))
-          second <- shipper.commit(1L, 2L, twoEvents)
+          second <- shipper.commit(logged(1L, twoEvents))
           headLastSeq <- fixture.headLastSeq
         yield
-          assertEquals(first, SegmentCommit.Unknown(ShipStop.OutOfTime(10.seconds, down)))
-          assertEquals(second, SegmentCommit.Unknown(ShipStop.OutOfTime(10.seconds, down)))
+          assertEquals(first, CommitOutcome.Unknown(ShipStop.OutOfTime(10.seconds, down)))
+          assertEquals(second, CommitOutcome.Unknown(ShipStop.OutOfTime(10.seconds, down)))
           assertEquals(headLastSeq, 2L)
       )
 
@@ -660,8 +668,32 @@ class S3ShipRetrySpec extends CatsEffectSuite:
       shipper <- fixture.shipperFrom(head)
       _ <- fixture.canonical.seedSegment(uuid, epoch = 1L, firstSeq = 1L, lastSeq = 2L, Nil)
       _ <- fixture.fail(isHeadPut, accessDenied)
-      outcome <- shipper.commit(1L, 2L, twoEvents)
-    yield assertEquals(outcome, SegmentCommit.Unknown(ShipStop.Refused(accessDenied)))
+      outcome <- shipper.commit(logged(1L, twoEvents))
+    yield assertEquals(outcome, CommitOutcome.Unknown(ShipStop.Refused(accessDenied)))
+
+  testInHeadAndInSegment(
+    "a repeated ship after an unanswered HEAD write stays unknown when S3 refuses HEAD"
+  ): capacity =>
+    TestControl.executeEmbed(
+      for
+        fixture <- newFixture
+        head <- fixture.claim(epoch = 1L)
+        shipper <- fixture.shipperFrom(head, tenSeconds, capacity)
+        _ <- fixture.faults.set(call =>
+          IO.pure(
+            if isHeadPut(call) then Fault.FailThenApply(down, after = 1.minute) else Fault.Pass
+          )
+        )
+        first <- shipper.commit(logged(1L, twoEvents))
+        _ <- fixture.fail(isHeadPut, accessDenied)
+        second <- shipper.commit(logged(1L, twoEvents))
+        _ <- IO.sleep(2.minutes)
+        headLater <- fixture.headLastSeq
+      yield
+        assertEquals(first, CommitOutcome.Unknown(ShipStop.OutOfTime(10.seconds, down)))
+        assertEquals(second, CommitOutcome.Unknown(ShipStop.Refused(accessDenied)))
+        assertEquals(headLater, 2L)
+    )
 
   test("a repeated ship commits from HEAD when S3 refuses a HEAD write that already landed"):
     for
@@ -671,8 +703,8 @@ class S3ShipRetrySpec extends CatsEffectSuite:
       _ <- fixture.canonical.seedSegment(uuid, epoch = 1L, firstSeq = 1L, lastSeq = 2L, Nil)
       landed <- fixture.canonical.advanceHead(uuid, head, lastSeq = 2L).map(_.toOption.get)
       _ <- fixture.fail(isHeadPut, accessDenied)
-      outcome <- shipper.commit(1L, 2L, twoEvents)
-    yield assertEquals(outcome, SegmentCommit.Committed(landed))
+      outcome <- shipper.commit(logged(1L, twoEvents))
+    yield assertEquals(outcome, CommitOutcome.Committed(landed))
 
   testInHeadAndInSegment(
     "a HEAD write refused as stale while HEAD cannot be read leaves the ship unknown"
@@ -684,8 +716,8 @@ class S3ShipRetrySpec extends CatsEffectSuite:
         shipper <- fixture.shipperFrom(head, tenSeconds, capacity)
         _ <- fixture.claim(epoch = 2L, durableTailSeq = 9L)
         _ <- fixture.fail(_ == Call.Get(headKey))
-        outcome <- shipper.commit(1L, 2L, twoEvents)
-      yield assertEquals(outcome, SegmentCommit.Unknown(ShipStop.OutOfTime(10.seconds, down)))
+        outcome <- shipper.commit(logged(1L, twoEvents))
+      yield assertEquals(outcome, CommitOutcome.Unknown(ShipStop.OutOfTime(10.seconds, down)))
     )
 
   test("a refusal on the ship path stops the writer without retrying"):

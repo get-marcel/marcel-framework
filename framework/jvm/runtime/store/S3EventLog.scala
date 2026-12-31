@@ -34,7 +34,7 @@ import scala.concurrent.duration.*
 import scala.jdk.CollectionConverters.*
 import scala.jdk.DurationConverters.*
 
-// HEAD alone says what is in the log; readers ignore the segments it does not cover.
+// HEAD alone says what is in the log; readers ignore segments past its end.
 
 enum S3Failure:
   /** No answer settles the request: it may have been applied. */
@@ -49,6 +49,9 @@ enum S3Failure:
   /** A claim under `claimedEpoch` found HEAD owned by a later epoch, and sent no write. */
   case HeadOwnedByLaterEpoch(claimedEpoch: Long, head: Head)
 
+  /** Lowering `head` would lose the events only it holds, so no write was sent. */
+  case HeadHoldsEvents(head: Head)
+
   case Rejected(statusCode: Int, errorCode: String)
 
   /** The retry deadline left no time to send the request. */
@@ -56,24 +59,24 @@ enum S3Failure:
 
   def cause: Option[Throwable] = this match
     case Inconclusive(error) => Some(error)
-    case PreconditionFailed | Conflict | HeadOwnedByLaterEpoch(_, _) | Rejected(_, _) |
-        DeadlinePassed =>
+    case PreconditionFailed | Conflict | HeadOwnedByLaterEpoch(_, _) | HeadHoldsEvents(_) |
+        Rejected(_, _) | DeadlinePassed =>
       None
 
   def isInconclusive: Boolean = this match
     case Inconclusive(_) => true
-    case PreconditionFailed | Conflict | HeadOwnedByLaterEpoch(_, _) | Rejected(_, _) |
-        DeadlinePassed =>
+    case PreconditionFailed | Conflict | HeadOwnedByLaterEpoch(_, _) | HeadHoldsEvents(_) |
+        Rejected(_, _) | DeadlinePassed =>
       false
 
   def isConditionLost: Boolean = this match
     case PreconditionFailed | Conflict | HeadOwnedByLaterEpoch(_, _) => true
-    case Inconclusive(_) | Rejected(_, _) | DeadlinePassed => false
+    case Inconclusive(_) | HeadHoldsEvents(_) | Rejected(_, _) | DeadlinePassed => false
 
   def isRefusal: Boolean = this match
     case Rejected(_, _) => true
     case Inconclusive(_) | PreconditionFailed | Conflict | HeadOwnedByLaterEpoch(_, _) |
-        DeadlinePassed =>
+        HeadHoldsEvents(_) | DeadlinePassed =>
       false
 
   def raised(operation: String): IllegalStateException =
@@ -86,6 +89,8 @@ enum S3Failure:
     case Conflict => "S3 conditional-write conflict (409)"
     case HeadOwnedByLaterEpoch(claimedEpoch, head) =>
       s"HEAD belongs to epoch ${head.epoch} at seq ${head.lastSeq}, later than epoch $claimedEpoch"
+    case HeadHoldsEvents(head) =>
+      s"HEAD alone holds the events from seq ${head.segmentsEnd + 1} to ${head.lastSeq}"
     case Rejected(statusCode, errorCode) => s"S3 rejected the request ($statusCode $errorCode)"
     case DeadlinePassed => "S3 request not sent: the retry deadline passed"
 
@@ -264,21 +269,22 @@ object S3EventLog:
       walk(first.firstSeq, ordered, TreeSet.empty(using byAuthority), Nil)
     )
 
-  /** The committed log: `segments` in order, then the `recent` events of HEAD. */
-  private final case class CanonicalLog(
+  /** The segments of the committed log, then HEAD's events from `recentFrom`. */
+  private final case class LogContents(
       segments: List[ChainLink],
-      segmentsEnd: Long,
+      recentFrom: Long,
       recent: EventLines
   ):
-    def after(seq: Long): CanonicalLog =
-      val skippedRecent = math.max(seq - segmentsEnd, 0L).toInt
-      copy(
-        segments = segments.flatMap(_.after(seq)),
-        recent = EventLines(recent.lines.drop(skippedRecent))
+    def after(seq: Long): LogContents =
+      val readFrom = math.max(recentFrom, seq + 1)
+      LogContents(
+        segments.flatMap(_.after(seq)),
+        readFrom,
+        EventLines(recent.lines.drop((readFrom - recentFrom).toInt))
       )
 
-  private object CanonicalLog:
-    val empty: CanonicalLog = CanonicalLog(Nil, 0L, EventLines.empty)
+  private object LogContents:
+    val empty: LogContents = LogContents(Nil, recentFrom = 1L, EventLines.empty)
 
   final case class CompactionOutcome(
       firstSeq: Long,
@@ -556,7 +562,7 @@ final class S3EventLog private (
     ops
       .get(headKey(uuid))
       .flatMap(_.traverse(_.traverse { (bytes, etag) =>
-        IO.fromEither(HeadBody.parse(bytes)).map(Head.of(_, etag))
+        IO.fromEither(HeadBody.parse(bytes)).map(Head(_, etag))
       }))
 
   /** Moves HEAD to `epoch` with the log it covers, or starts an empty log. A HEAD of a later epoch
@@ -566,28 +572,32 @@ final class S3EventLog private (
     readHead(uuid).flatMap {
       case Left(failure) => IO.pure(Left(failure))
       case Right(None) =>
-        val body = HeadBody(epoch, segmentsEnd = 0L)
+        val body = HeadBody.ofSegments(epoch, segmentsEnd = 0L)
         calls.control
           .put(headKey(uuid), body.toBytes, Precondition.IfAbsent)
-          .map(_.map(Head.of(body, _)))
+          .map(_.map(Head(body, _)))
       case Right(Some(prev)) if prev.epoch > epoch =>
         IO.pure(Left(S3Failure.HeadOwnedByLaterEpoch(epoch, prev)))
       case Right(Some(prev)) =>
-        putHead(calls.control, uuid, prev, HeadBody(epoch, prev.segmentsEnd, prev.recent))
+        putHead(calls.control, uuid, prev, prev.body.claimedBy(epoch))
     }
 
-  /** Moves a HEAD a pre-104.0.0 shipper left past `chainEnd` back to it, or finds it there. */
+  /** Moves a HEAD a pre-104.0.0 shipper left past `chainEnd` back to it, or finds it there. A HEAD
+    * with events stays as it is, and the call fails with `HeadHoldsEvents`.
+    */
   def lowerHead(uuid: String, head: Head, chainEnd: Long): IO[Either[S3Failure, Head]] =
-    putHead(calls.control, uuid, head, HeadBody(head.epoch, chainEnd)).flatMap {
-      case Right(lowered) => IO.pure(Right(lowered))
-      case Left(failure) =>
-        readHead(uuid).attempt.map {
-          case Right(Right(Some(found)))
-              if found.epoch == head.epoch && found.lastSeq == chainEnd =>
-            Right(found)
-          case _ => Left(failure)
-        }
-    }
+    if !head.recent.isEmpty then IO.pure(Left(S3Failure.HeadHoldsEvents(head)))
+    else
+      putHead(calls.control, uuid, head, HeadBody.ofSegments(head.epoch, chainEnd)).flatMap {
+        case Right(lowered) => IO.pure(Right(lowered))
+        case Left(failure) =>
+          readHead(uuid).attempt.map {
+            case Right(Right(Some(found)))
+                if found.epoch == head.epoch && found.lastSeq == chainEnd =>
+              Right(found)
+            case _ => Left(failure)
+          }
+      }
 
   private def putHead(
       ops: S3Ops,
@@ -597,7 +607,7 @@ final class S3EventLog private (
   ): IO[Either[S3Failure, Head]] =
     ops
       .put(headKey(uuid), next.toBytes, Precondition.IfMatch(head.etag))
-      .map(_.map(Head.of(next, _)))
+      .map(_.map(Head(next, _)))
 
   // A 409 gives no evidence the segment was stored.
   private def putSegment(
@@ -631,15 +641,15 @@ final class S3EventLog private (
 
   // A merge can delete a listed segment, whose events are then in another one.
   private def eventsAfter(uuid: String, afterSeq: Long, maxConcurrent: Int): Stream[IO, Event] =
-    def readAgainFrom(missing: ChainLink, attemptsLeft: Int): IO[CanonicalLog] =
+    def readAgainFrom(missing: ChainLink, attemptsLeft: Int): IO[LogContents] =
       val log =
         if attemptsLeft > 0 then canonicalLog(uuid).map(_.after(missing.readFrom - 1))
-        else IO.pure(CanonicalLog.empty)
+        else IO.pure(LogContents.empty)
       log.ensure(vanished(missing.segment))(
         _.segments.headOption.exists(_.readFrom == missing.readFrom)
       )
 
-    def read(log: CanonicalLog, attemptsLeft: Int): Stream[IO, Event] =
+    def read(log: LogContents, attemptsLeft: Int): Stream[IO, Event] =
       Stream.eval(Ref.of[IO, Option[ChainLink]](None)).flatMap { missing =>
         val inSegments = Stream
           .emits(log.segments)
@@ -668,8 +678,8 @@ final class S3EventLog private (
     readHead(uuid).flatMap(orRaise("GET", headKey(uuid)))
 
   // Read HEAD before listing: a segment HEAD covers was PUT before HEAD moved.
-  private def canonicalLog(uuid: String, attemptsLeft: Int = ReadAttempts): IO[CanonicalLog] =
-    def retry: IO[CanonicalLog] =
+  private def canonicalLog(uuid: String, attemptsLeft: Int = ReadAttempts): IO[LogContents] =
+    def retry: IO[LogContents] =
       if attemptsLeft > 1 then canonicalLog(uuid, attemptsLeft - 1)
       else
         IO.raiseError(
@@ -679,7 +689,7 @@ final class S3EventLog private (
     readCanonicalHead(uuid).flatMap {
       case None =>
         listSegments.flatMap { segments =>
-          if segments.isEmpty then IO.pure(CanonicalLog.empty)
+          if segments.isEmpty then IO.pure(LogContents.empty)
           else
             IO.raiseError(
               new IllegalStateException(s"[s3-event-log] $uuid has segments but no HEAD")
@@ -690,7 +700,7 @@ final class S3EventLog private (
         val listChain = listSegments.map(chooseChain(_).flatMap(_.upTo(head.segmentsEnd)))
         // A merge between two pages of a listing can hide its events from it.
         (listChain, listChain).flatMapN { (chain, confirmed) =>
-          val log = CanonicalLog(chain, head.segmentsEnd, head.recent)
+          val log = LogContents(chain, recentFrom = head.segmentsEnd + 1, head.recent)
           val chainEnd = chain.lastOption.fold(0L)(_.readTo)
           val isCut = chain.lastOption.exists(link => link.readTo < link.segment.lastSeq)
           if chain != confirmed then retry

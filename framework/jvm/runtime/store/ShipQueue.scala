@@ -12,13 +12,13 @@ import cats.syntax.all.*
 
 /** Returns only after the committed batch is durable in the canonical log. */
 trait Shipper:
-  def ship(firstSeq: Long, lastSeq: Long, events: List[Event]): IO[Unit]
+  def ship(logged: LoggedEvents): IO[Unit]
 
 object Shipper:
 
   /** SQLite's local fsync is canonical when no remote log is configured. */
   val noop: Shipper = new Shipper:
-    def ship(firstSeq: Long, lastSeq: Long, events: List[Event]): IO[Unit] = IO.unit
+    def ship(logged: LoggedEvents): IO[Unit] = IO.unit
 
 /** Events that the log holds one after another, from `firstSeq` on. */
 final case class LoggedEvents(firstSeq: Long, events: NonEmptyList[Event]):
@@ -130,8 +130,7 @@ final class ShipQueue[A] private (
 
   private def shipTogether(logged: List[LoggedEvents]): IO[Unit] =
     NonEmptyList.fromList(logged).traverse_ { commits =>
-      val segment = LoggedEvents(commits.head.firstSeq, commits.flatMap(_.events))
-      shipper.ship(segment.firstSeq, segment.lastSeq, segment.events.toList)
+      shipper.ship(LoggedEvents(commits.head.firstSeq, commits.flatMap(_.events)))
     }
 
   private def publish(entry: ShipEntry[A]): IO[Unit] =
@@ -163,7 +162,7 @@ object ShipQueue:
   /** Bounds fsynced batches exposed to box loss before canonical upload. */
   val DefaultMaxInflight = 256
 
-  /** A segment holds more only when one commit alone does. */
+  /** A ship holds more only when one commit alone does. */
   val MaxSegmentBytes: Long = 1024L * 1024L
 
   private def segments[A](

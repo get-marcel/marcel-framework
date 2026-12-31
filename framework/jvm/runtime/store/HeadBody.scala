@@ -30,12 +30,17 @@ object EventLines:
   def parse(bytes: Array[Byte]): EventLines = EventLines(String(bytes, UTF_8).split('\n').toVector)
 
 /** What HEAD stores: the log is the segments up to `segmentsEnd`, then `recent`. */
-final case class HeadBody(epoch: Long, segmentsEnd: Long, recent: EventLines = EventLines.empty):
+final case class HeadBody(epoch: Long, segmentsEnd: Long, recent: EventLines):
   def lastSeq: Long = segmentsEnd + recent.size
 
-  /** A JSON line about the log, then the recent events, deflated. A release from before HEAD held
-    * events reads the line alone, so it can take the app back until a commit adds one.
-    */
+  def claimedBy(epoch: Long): HeadBody = copy(epoch = epoch)
+
+  def withRecent(events: EventLines): HeadBody = copy(recent = recent ++ events)
+
+  /** The same log, once a segment holds the recent events. */
+  def inSegments: HeadBody = HeadBody.ofSegments(epoch, lastSeq)
+
+  /** A JSON line about the log, then the recent events, if there are any, deflated. */
   lazy val toBytes: Array[Byte] =
     val header = HeadBody.Header(HeadBody.Format, epoch, lastSeq, recent.size)
     val line = header.asJson.noSpaces.getBytes(UTF_8)
@@ -45,7 +50,7 @@ final case class HeadBody(epoch: Long, segmentsEnd: Long, recent: EventLines = E
 object HeadBody:
   private val LineBreak: Byte = '\n'
 
-  /** The version of the whole log's layout in S3, so a release refuses one it does not know. */
+  // The version of the whole log's layout in S3, not only of HEAD.
   private val Format = 2
 
   private final case class Header(format: Int, epoch: Long, lastSeq: Long, recentEvents: Int)
@@ -65,11 +70,14 @@ object HeadBody:
     Using(InflaterInputStream(ByteArrayInputStream(bytes)))(_.readAllBytes()).toEither.left
       .map(error => ParsingFailure(s"HEAD's recent events do not inflate: $error", error))
 
+  def ofSegments(epoch: Long, segmentsEnd: Long): HeadBody =
+    HeadBody(epoch, segmentsEnd, EventLines.empty)
+
   def parse(bytes: Array[Byte]): Either[Error, HeadBody] =
     val (line, rest) = bytes.span(_ != LineBreak)
     val header = String(line, UTF_8)
     decode[HeadFormat](header).flatMap(_.format match
-      case None => decode[UnversionedHead](header).map(old => HeadBody(old.epoch, old.lastSeq))
+      case None => decode[UnversionedHead](header).map(old => ofSegments(old.epoch, old.lastSeq))
       case Some(Format) =>
         for
           about <- decode[Header](header)
@@ -84,34 +92,29 @@ object HeadBody:
               Nil
             )
           )
+          _ <- Either.cond(
+            about.lastSeq >= recent.size,
+            (),
+            DecodingFailure(
+              s"HEAD ends at seq ${about.lastSeq} and holds ${recent.size} events",
+              Nil
+            )
+          )
         yield HeadBody(about.epoch, about.lastSeq - recent.size, recent)
       case Some(other) =>
         Left(DecodingFailure(s"this release reads log format $Format, and S3 has $other", Nil)))
 
 /** HEAD as one version of its S3 object, which `etag` names. */
-final case class Head(
-    epoch: Long,
-    lastSeq: Long,
-    etag: String,
-    recent: EventLines = EventLines.empty
-):
-  def segmentsEnd: Long = lastSeq - recent.size
+final case class Head(body: HeadBody, etag: String):
+  export body.{epoch, lastSeq, recent, segmentsEnd}
 
-object Head:
-  def of(body: HeadBody, etag: String): Head = Head(body.epoch, body.lastSeq, etag, body.recent)
+/** How much HEAD may hold. With zero of either, every commit stores a segment. */
+final case class HeadCapacity(events: Int, bytes: Int):
+  require(events >= 0, s"events ($events) must be >= 0")
+  require(bytes >= 0, s"bytes ($bytes) must be >= 0")
 
-/** How much HEAD may hold, in events and in stored bytes. Past `fastBytes` its PUT takes longer. */
-final case class HeadCapacity(events: Int, bytes: Int, fastBytes: Int):
-  /** Whether HEAD should take a commit, given what it would hold with it and with it alone. A
-    * commit that takes HEAD past `fastBytes` stores a segment, so that the next ones are fast
-    * again, unless it is past them by itself.
-    */
-  def fits(withRecent: HeadBody, alone: => HeadBody): Boolean =
-    withRecent.recent.size <= events && {
-      val size = withRecent.toBytes.length
-      size <= fastBytes || (size <= bytes && alone.toBytes.length > fastBytes)
-    }
+  def fits(head: HeadBody): Boolean = head.recent.size <= events && head.toBytes.length <= bytes
 
 object HeadCapacity:
   // Tigris answers a PUT of up to 1 KB in half the time of a larger one.
-  val Default: HeadCapacity = HeadCapacity(events = 32, bytes = 16 * 1024, fastBytes = 1024)
+  val Default: HeadCapacity = HeadCapacity(events = 32, bytes = 1024)

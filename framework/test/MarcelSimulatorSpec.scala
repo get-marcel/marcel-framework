@@ -671,6 +671,7 @@ class SimulatorStorageIsolationSpec extends SalonScenarioSuite:
   import marcel.runtime.store.{
     EventStore,
     FlyMachineId,
+    LoggedEvents,
     MachineAddress,
     Precondition,
     RetryDeadline,
@@ -724,7 +725,7 @@ class SimulatorStorageIsolationSpec extends SalonScenarioSuite:
       throw AssertionError("an injected event store is forbidden")
 
   private object ForbiddenShipper extends Shipper:
-    def ship(firstSeq: Long, lastSeq: Long, events: List[Event]): IO[Unit] =
+    def ship(logged: LoggedEvents): IO[Unit] =
       reached("the app's shipper")
 
   private object ForbiddenFileStorage extends FileStorageBackend:

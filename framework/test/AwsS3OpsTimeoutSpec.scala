@@ -169,9 +169,9 @@ class AwsS3OpsTimeoutSpec extends CatsEffectSuite:
 
   test("a ship-path HEAD write to an endpoint that trickles headers makes one bounded attempt"):
     withLog(tricklingHeaders) { (endpoint, log) =>
-      val head = Head(epoch = 1L, lastSeq = 0L, etag = "etag")
+      val head = Head(HeadBody.ofSegments(epoch = 1L, segmentsEnd = 0L), etag = "etag")
       shipPathOf(log)
-        .flatMap(calls => timed(calls.replaceHead("app", head, HeadBody(1L, 1L))))
+        .flatMap(calls => timed(calls.replaceHead("app", head, HeadBody.ofSegments(1L, 1L))))
         .map { (advanced, elapsed) =>
           assertInconclusive(advanced)
           assertOneBoundedAttempt(elapsed, endpoint)

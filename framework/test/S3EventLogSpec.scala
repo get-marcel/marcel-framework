@@ -83,21 +83,24 @@ class S3EventLogSpec extends CatsEffectSuite:
   test("S3Failure and ShipStop render the reason an operator reads, with any cause"):
     val reset = SocketException("Connection reset")
     val unnamed = EOFException()
-    val head = Head(epoch = 1L, lastSeq = 2L, etag = "etag-2")
+    val head = Head(HeadBody.ofSegments(epoch = 1L, segmentsEnd = 2L), etag = "etag-2")
     val refused: S3Failure.Rejected = S3Failure.Rejected(403, "AccessDenied")
     val rendered = List(
       S3Failure.Inconclusive(reset) -> "S3 call inconclusive: Connection reset",
       S3Failure.Inconclusive(unnamed) -> "S3 call inconclusive: java.io.EOFException",
       S3Failure.PreconditionFailed -> "S3 precondition failed (412)",
       S3Failure.Conflict -> "S3 conditional-write conflict (409)",
-      S3Failure.HeadOwnedByLaterEpoch(1L, head.copy(epoch = 3L)) ->
+      S3Failure.HeadOwnedByLaterEpoch(1L, head.copy(head.body.claimedBy(3L))) ->
         "HEAD belongs to epoch 3 at seq 2, later than epoch 1",
+      S3Failure.HeadHoldsEvents(
+        Head(HeadBody(1L, segmentsEnd = 2L, EventLines.of(eventsOf(3 to 4))), "etag-4")
+      ) -> "HEAD alone holds the events from seq 3 to 4",
       refused -> "S3 rejected the request (403 AccessDenied)",
       S3Failure.DeadlinePassed -> "S3 request not sent: the retry deadline passed",
-      ShipStop.HeadTakenOver(1L, head.copy(epoch = 2L)) ->
+      ShipStop.HeadTakenOver(1L, head.copy(head.body.claimedBy(2L))) ->
         "HEAD belongs to epoch 2 at seq 2; this writer holds 1",
       ShipStop.HeadMissing -> "HEAD is missing",
-      ShipStop.HeadMoved(head, head.copy(lastSeq = 5L, etag = "etag-5")) ->
+      ShipStop.HeadMoved(head, Head(HeadBody.ofSegments(1L, 5L), "etag-5")) ->
         "HEAD moved to seq 5 on epoch 1; expected seq 2",
       ShipStop.HeadBehindChain(2L, 4L) -> "HEAD covers seq 2, short of seq 4",
       ShipStop.HeadNotLowered(head, 1L, S3Failure.Inconclusive(reset)) ->
@@ -123,8 +126,8 @@ class S3EventLogSpec extends CatsEffectSuite:
     )
     assertEquals(
       List(
-        ShipStoppedException("app", 1L, 2L, SegmentCommit.NotCommitted(ShipStop.HeadMissing)),
-        ShipStoppedException("app", 1L, 2L, SegmentCommit.Unknown(ShipStop.HeadMissing))
+        ShipStoppedException("app", 1L, 2L, CommitOutcome.NotCommitted(ShipStop.HeadMissing)),
+        ShipStoppedException("app", 1L, 2L, CommitOutcome.Unknown(ShipStop.HeadMissing))
       ).map(_.getMessage),
       List(
         "[ship] app seq 1..2 did not commit: HEAD is missing",
@@ -133,16 +136,18 @@ class S3EventLogSpec extends CatsEffectSuite:
     )
 
   test("S3Failure tells a request that may have applied from one that lost its condition"):
+    val head = Head(HeadBody.ofSegments(epoch = 2L, segmentsEnd = 0L), etag = "etag-1")
     val failures = List(
       S3Failure.Inconclusive(SocketException("Connection reset")),
       S3Failure.PreconditionFailed,
       S3Failure.Conflict,
-      S3Failure.HeadOwnedByLaterEpoch(1L, Head(epoch = 2L, lastSeq = 0L, etag = "etag-1")),
+      S3Failure.HeadOwnedByLaterEpoch(1L, head),
+      S3Failure.HeadHoldsEvents(head),
       S3Failure.Rejected(403, "AccessDenied"),
       S3Failure.DeadlinePassed
     )
-    assertEquals(failures.map(_.isInconclusive), List(true, false, false, false, false, false))
-    assertEquals(failures.map(_.isConditionLost), List(false, true, true, true, false, false))
+    assertEquals(failures.filter(_.isInconclusive), failures.take(1))
+    assertEquals(failures.filter(_.isConditionLost), failures.slice(1, 4))
 
   test("RetryDeadline leaves no usable time under one millisecond, the SDK timer's unit"):
     val deadline = RetryDeadline(10.seconds)
@@ -417,7 +422,7 @@ class S3EventLogSpec extends CatsEffectSuite:
         s"B's lease must survive A's stale release; got $stillHeld"
       )
 
-  test("advanceHead is the HEAD version check: a stale HEAD etag 412s before any ack"):
+  test("a HEAD write under the ETag of an earlier HEAD answers 412 and changes nothing"):
     for
       (log, _) <- freshLog
       h0 <- log.claimHead(uuid, epoch = 1).map(_.toOption.get)
@@ -440,7 +445,7 @@ class S3EventLogSpec extends CatsEffectSuite:
       aHead <- log.claimHead(uuid, aLease.epoch).map(_.toOption.get)
       aHeadRef <- Ref.of[IO, Head](aHead)
       shipperA = new S3EventLogShipper(uuid, aHeadRef, IO.pure(ShipRetryPolicy.Default), log)
-      _ <- shipperA.ship(1, 1, List(evt("019ecc8f-c1cd-7fc2-ace1-f9f023163801"))) // A ships fine
+      _ <- shipperA.ship(logged(1, List(evt("019ecc8f-c1cd-7fc2-ace1-f9f023163801"))))
       // B takes over: the lease has expired, so B acquires epoch 2 and claims HEAD (bumps the ETag).
       bLease <- log.acquireOrFail(uuid, "B", nowMs = 1_000_000, ttlMs = 100).map {
         case AcquireOutcome.Acquired(l) => l
@@ -448,7 +453,7 @@ class S3EventLogSpec extends CatsEffectSuite:
       }
       _ <- log.claimHeadAt(uuid, bLease.epoch, durableTailSeq = 1).map(_.toOption.get)
       // A's next ship must 412 on the HEAD advance and fail-stop.
-      fenced <- shipperA.ship(2, 2, List(evt("019ecc8f-c1cd-7fc2-ace1-f9f023163802"))).attempt
+      fenced <- shipperA.ship(logged(2, List(evt("019ecc8f-c1cd-7fc2-ace1-f9f023163802")))).attempt
     yield
       assert(bLease.epoch > aLease.epoch, "B took a higher epoch")
       assertEquals(
@@ -592,7 +597,7 @@ class S3EventLogSpec extends CatsEffectSuite:
   private def eventsOf(range: Range): List[Event] =
     range.toList.map(i => evt(f"019ecc8f-c1cd-7fc2-ace1-$i%012d"))
 
-  private val threeEvents = HeadCapacity(events = 3, bytes = 10_000, fastBytes = 10_000)
+  private val threeEvents = HeadCapacity(events = 3, bytes = 10_000)
 
   /** A shipper of the epoch, once it claimed HEAD. */
   private def shipperOf(
@@ -618,7 +623,7 @@ class S3EventLogSpec extends CatsEffectSuite:
       shipper <- shipperOf(log, epoch = 1, threeEvents)
       steps <- events.zipWithIndex.traverse { (event, index) =>
         for
-          _ <- shipper.ship(index + 1L, index + 1L, List(event))
+          _ <- shipper.ship(logged(index + 1L, List(event)))
           segments <- ops.list(uuid).map(_.filter(_.contains("seg-")).map(_.split('/').last))
           head <- storedHead(ops)
           read <- log.readContiguousTail(uuid)
@@ -641,21 +646,24 @@ class S3EventLogSpec extends CatsEffectSuite:
         )
       )
 
-  test("a commit past the bytes HEAD may hold stores a segment"):
-    val events = eventsOf(1 to 2)
+  test("a commit past the bytes HEAD may hold stores a segment, with recent events or alone"):
+    val events = eventsOf(1 to 4)
     val storedBytes = HeadBody(1, segmentsEnd = 0, EventLines.of(events.take(1))).toBytes.length
-    val oneEvent = HeadCapacity(events = 9, bytes = storedBytes, fastBytes = 0)
+    val oneEvent = HeadCapacity(events = 9, bytes = storedBytes)
     for
       (log, ops) <- freshLog
       shipper <- shipperOf(log, epoch = 1, oneEvent)
-      _ <- shipper.ship(1, 1, events.take(1))
+      _ <- shipper.ship(logged(1, events.take(1)))
       inHead <- storedHead(ops)
-      _ <- shipper.ship(2, 2, events.drop(1))
-      inSegment <- storedHead(ops)
+      _ <- shipper.ship(logged(2, events.slice(1, 2)))
+      withRecent <- storedHead(ops)
+      _ <- shipper.ship(logged(3, events.drop(2)))
+      alone <- storedHead(ops)
       read <- log.readContiguousTail(uuid)
     yield
       assertEquals(inHead, HeadBody(1, segmentsEnd = 0, EventLines.of(events.take(1))))
-      assertEquals(inSegment, HeadBody(1, segmentsEnd = 2))
+      assertEquals(withRecent, HeadBody.ofSegments(1, segmentsEnd = 2))
+      assertEquals(alone, HeadBody.ofSegments(1, segmentsEnd = 4))
       assertEquals(read, events)
 
   test("a new writer keeps the recent events of the one before, which can commit no more"):
@@ -663,15 +671,15 @@ class S3EventLogSpec extends CatsEffectSuite:
     for
       (log, ops) <- freshLog
       old <- shipperOf(log, epoch = 1, HeadCapacity.Default)
-      _ <- old.ship(1, 2, events.take(2))
+      _ <- old.ship(logged(1, events.take(2)))
       next <- shipperOf(log, epoch = 2, HeadCapacity.Default)
       claimed <- storedHead(ops)
-      late <- old.commit(3, 3, eventsOf(9 to 9))
-      _ <- next.ship(3, 4, events.drop(2))
+      late <- old.commit(logged(3, eventsOf(9 to 9)))
+      _ <- next.ship(logged(3, events.drop(2)))
       read <- log.readContiguousTail(uuid)
     yield
       assertEquals(claimed, HeadBody(2, segmentsEnd = 0, EventLines.of(events.take(2))))
-      assert(late.isInstanceOf[SegmentCommit.NotCommitted], late)
+      assert(late.isInstanceOf[CommitOutcome.NotCommitted], late)
       assertEquals(read, events)
 
   test("a segment stored in vain is never read, whatever the next writer commits over it"):
@@ -679,12 +687,12 @@ class S3EventLogSpec extends CatsEffectSuite:
     for
       (log, _) <- freshLog
       old <- shipperOf(log, epoch = 1, HeadCapacity.Default)
-      _ <- old.ship(1, 2, events.take(2))
+      _ <- old.ship(logged(1, events.take(2)))
       // The old writer's next commit reached S3 without its HEAD write.
       _ <- log.seedSegment(uuid, 1, 1, 4, events.take(2) ++ eventsOf(98 to 99))
       next <- shipperOf(log, epoch = 2, threeEvents)
       reads <- (3 to 7).toList.traverse(seq =>
-        next.ship(seq, seq, List(events(seq - 1))) *> log.readContiguousTail(uuid)
+        next.ship(logged(seq, List(events(seq - 1)))) *> log.readContiguousTail(uuid)
       )
       _ <- log.compact(uuid, IO.pure(Some(2)), minSegments = 1, keepTail = 0).compile.drain
       merged <- log.readContiguousTail(uuid)
@@ -695,8 +703,8 @@ class S3EventLogSpec extends CatsEffectSuite:
     for
       (log, _) <- freshLog
       shipper <- shipperOf(log, epoch = 1, threeEvents)
-      _ <- shipper.ship(1, 4, events.take(4))
-      _ <- shipper.ship(5, 6, events.drop(4))
+      _ <- shipper.ship(logged(1, events.take(4)))
+      _ <- shipper.ship(logged(5, events.drop(4)))
       reads <- (0 to 7).toList.traverse(seq => log.canonicalEvents(uuid, seq.toLong).compile.toList)
       held <- events.zipWithIndex.traverse((event, index) =>
         log.holds(uuid, LogAnchor(index + 1L, event.envelope.id))
@@ -711,8 +719,8 @@ class S3EventLogSpec extends CatsEffectSuite:
     for
       (log, ops) <- freshLog
       shipper <- shipperOf(log, epoch = 1, threeEvents)
-      _ <- shipper.ship(1, 4, events.take(4))
-      _ <- shipper.ship(5, 5, events.drop(4))
+      _ <- shipper.ship(logged(1, events.take(4)))
+      _ <- shipper.ship(logged(5, events.drop(4)))
       _ <- ops.deleteAll(List(s"$uuid/1/seg-1-4.ndjson"))
       read <- log.readContiguousTail(uuid).attempt
     yield assertEquals(
@@ -737,11 +745,11 @@ class S3EventLogSpec extends CatsEffectSuite:
       before <- log.readContiguousTail(uuid)
       shipper <- shipperOf(log, epoch = 2, HeadCapacity.Default)
       claimed <- storedHead(ops)
-      _ <- shipper.ship(5, 6, events.drop(4))
+      _ <- shipper.ship(logged(5, events.drop(4)))
       after <- log.readContiguousTail(uuid)
     yield
       assertEquals(before, events.take(4))
-      assertEquals(claimed, HeadBody(2, segmentsEnd = 4))
+      assertEquals(claimed, HeadBody.ofSegments(2, segmentsEnd = 4))
       assertEquals(after, events)
 
   test("a log with segments but no HEAD refuses to be read"):

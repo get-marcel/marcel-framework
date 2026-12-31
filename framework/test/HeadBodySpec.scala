@@ -34,22 +34,24 @@ class HeadBodySpec extends FunSuite:
 
   test("HEAD ends at its last recent event, or with the segments when it holds none"):
     assertEquals(HeadBody(epoch = 3L, segmentsEnd = 40L, twoEvents).lastSeq, 42L)
-    assertEquals(HeadBody(epoch = 3L, segmentsEnd = 40L).lastSeq, 40L)
+    assertEquals(HeadBody.ofSegments(epoch = 3L, segmentsEnd = 40L).lastSeq, 40L)
 
   test("parse reads back what toBytes stores, a line break and an accent in an event included"):
     val recent = EventLines.of(List(event("1", "first\nsecond"), event("2", "ação \u2028")))
-    List(HeadBody(1L, 0L), HeadBody(3L, 40L, twoEvents), HeadBody(3L, 40L, recent)).foreach(body =>
-      assertEquals(HeadBody.parse(body.toBytes), Right(body))
-    )
+    List(HeadBody.ofSegments(1L, 0L), HeadBody(3L, 40L, twoEvents), HeadBody(3L, 40L, recent))
+      .foreach(body => assertEquals(HeadBody.parse(body.toBytes), Right(body)))
 
   test("parse reads the HEAD of a log from before HEAD had a format"):
-    assertEquals(parse("""{"epoch":7,"lastSeq":12}"""), Right(HeadBody(7L, segmentsEnd = 12L)))
+    assertEquals(
+      parse("""{"epoch":7,"lastSeq":12}"""),
+      Right(HeadBody.ofSegments(7L, segmentsEnd = 12L))
+    )
 
   test("a release from before HEAD held events reads only a HEAD without any"):
     final case class OldHeadBody(epoch: Long, lastSeq: Long) derives Codec.AsObject
     def readByOldRelease(body: HeadBody): Option[OldHeadBody] =
       decode[OldHeadBody](String(body.toBytes, "UTF-8")).toOption
-    assertEquals(readByOldRelease(HeadBody(3L, 40L)), Some(OldHeadBody(3L, 40L)))
+    assertEquals(readByOldRelease(HeadBody.ofSegments(3L, 40L)), Some(OldHeadBody(3L, 40L)))
     assertEquals(readByOldRelease(HeadBody(3L, 40L, twoEvents)), None)
 
   test("parse refuses a format this release does not know, even one with the fields it knows"):
@@ -71,10 +73,21 @@ class HeadBodySpec extends FunSuite:
   test("parse refuses an empty HEAD"):
     assert(parse("").isLeft)
 
-  test("Head.of keeps what the body says under its ETag"):
-    val head = Head.of(HeadBody(3L, 40L, twoEvents), "etag")
-    assertEquals(head, Head(3L, lastSeq = 42L, "etag", twoEvents))
-    assertEquals(head.segmentsEnd, 40L)
+  test("parse refuses a HEAD that holds more events than its log"):
+    val stored = String(HeadBody(3L, 0L, twoEvents).toBytes, "ISO-8859-1")
+    val shorter = stored.replace("\"lastSeq\":2", "\"lastSeq\":1")
+    assertEquals(
+      HeadBody.parse(shorter.getBytes("ISO-8859-1")).left.map(_.getMessage),
+      Left("DecodingFailure at : HEAD ends at seq 1 and holds 2 events")
+    )
+
+  test("a claim and a new segment keep where the log ends, and a commit moves it"):
+    val body = HeadBody(3L, segmentsEnd = 40L, twoEvents)
+    val added = EventLines.of(List(event("3")))
+    assertEquals(body.claimedBy(4L), HeadBody(4L, 40L, twoEvents))
+    assertEquals(body.inSegments, HeadBody(3L, 42L, EventLines.empty))
+    assertEquals(body.withRecent(added), HeadBody(3L, 40L, twoEvents ++ added))
+    assertEquals(body.withRecent(added).lastSeq, 43L)
 
   test("byteCount counts UTF-8 bytes and a line break for each line"):
     assertEquals(EventLines(Vector("ação", "b")).byteCount, 9L)
@@ -83,19 +96,9 @@ class HeadBodySpec extends FunSuite:
   test("++ joins the lines in order"):
     assertEquals(EventLines(Vector("a")) ++ EventLines(Vector("b")), EventLines(Vector("a", "b")))
 
-  private val head = HeadBody(1L, segmentsEnd = 0L, twoEvents)
-  private val size = head.toBytes.length
-
-  private def fits(events: Int, bytes: Int, fastBytes: Int, aloneSize: Int): Boolean =
-    val oneEvent = EventLines(twoEvents.lines.take(1))
-    val alone = if aloneSize == size then head else HeadBody(1L, segmentsEnd = 0L, oneEvent)
-    HeadCapacity(events, bytes, fastBytes).fits(head, alone)
-
-  test("HEAD takes a commit while it stays within the fast bytes and the events"):
-    assert(fits(events = 2, bytes = size, fastBytes = size, aloneSize = 0))
-    assert(!fits(events = 1, bytes = size, fastBytes = size, aloneSize = 0))
-
-  test("HEAD takes a commit past the fast bytes only when the commit is past them alone"):
-    assert(!fits(events = 2, bytes = size, fastBytes = size - 1, aloneSize = 0))
-    assert(fits(events = 2, bytes = size, fastBytes = size - 1, aloneSize = size))
-    assert(!fits(events = 2, bytes = size - 1, fastBytes = size - 1, aloneSize = size))
+  test("HEAD takes events up to its capacity, in events and in stored bytes"):
+    val head = HeadBody(1L, segmentsEnd = 0L, twoEvents)
+    val size = head.toBytes.length
+    assert(HeadCapacity(events = 2, bytes = size).fits(head))
+    assert(!HeadCapacity(events = 1, bytes = size).fits(head))
+    assert(!HeadCapacity(events = 2, bytes = size - 1).fits(head))

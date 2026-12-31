@@ -611,7 +611,7 @@ class EntityTableRepoSpec extends CatsEffectSuite:
       reached <- Deferred[IO, Unit]
       acknowledged <- Deferred[IO, Unit]
       shipper = new Shipper:
-        def ship(firstSeq: Long, lastSeq: Long, events: List[Event]): IO[Unit] =
+        def ship(logged: LoggedEvents): IO[Unit] =
           reached.complete(()) *> acknowledged.get
       seen <- Runtime.create(options(path).copy(shipperOverride = Some(shipper))).use { runtime =>
         for

@@ -1,5 +1,6 @@
 package marcel.test
 
+import cats.data.NonEmptyList
 import cats.effect.{IO, Ref}
 import marcel.core.Event
 import marcel.runtime.*
@@ -47,8 +48,10 @@ private[test] object InMemoryS3Ops:
 
   def logOver(ops: S3Ops): S3EventLog = S3EventLog.over(ops)
 
-/** Makes every commit store a segment, as one too large for HEAD does. */
-private[test] val NoHeadCapacity: HeadCapacity = HeadCapacity(events = 0, bytes = 0, fastBytes = 0)
+private[test] val NoHeadCapacity: HeadCapacity = HeadCapacity(events = 0, bytes = 0)
+
+private[test] def logged(firstSeq: Long, events: List[Event]): LoggedEvents =
+  LoggedEvents(firstSeq, NonEmptyList.fromListUnsafe(events))
 
 extension (log: S3EventLog)
   private[test] def shipPath: IO[ShipCalls] =
@@ -57,8 +60,7 @@ extension (log: S3EventLog)
   private[test] def readContiguousTail(uuid: String): IO[List[Event]] =
     log.canonicalEvents(uuid).compile.toList
 
-  /** Claims HEAD and, when it ends before `durableTailSeq`, has it cover the segments up to there.
-    */
+  // Never moves HEAD back.
   private[test] def claimHeadAt(
       uuid: String,
       epoch: Long,
@@ -66,7 +68,7 @@ extension (log: S3EventLog)
   ): IO[Either[S3Failure, Head]] =
     log.claimHead(uuid, epoch).flatMap {
       case Right(head) if head.lastSeq < durableTailSeq =>
-        shipPath.flatMap(_.replaceHead(uuid, head, HeadBody(epoch, durableTailSeq)))
+        shipPath.flatMap(_.replaceHead(uuid, head, HeadBody.ofSegments(epoch, durableTailSeq)))
       case claimed => IO.pure(claimed)
     }
 
@@ -85,7 +87,7 @@ extension (log: S3EventLog)
       head: Head,
       lastSeq: Long
   ): IO[Either[S3Failure, Head]] =
-    shipPath.flatMap(_.replaceHead(uuid, head, HeadBody(head.epoch, lastSeq)))
+    shipPath.flatMap(_.replaceHead(uuid, head, HeadBody.ofSegments(head.epoch, lastSeq)))
 
   private[test] def acquireOrFail(
       uuid: String,

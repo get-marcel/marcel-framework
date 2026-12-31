@@ -68,7 +68,7 @@ trait EventStore:
   /** Append a batch atomically. Durable (fsynced) when the IO completes. Returns the contiguous
     * `seq` range assigned to the batch — `Some((firstSeq, lastSeq))` — or `None` for an empty
     * batch. The range is gap-free because the table is INSERT-only and a single writer holds the
-    * write lock; the ship fiber keys each S3 segment on it.
+    * write lock; the log in S3 holds the batch at the same seqs.
     */
   def append(events: List[Event]): IO[Option[(Long, Long)]]
 
