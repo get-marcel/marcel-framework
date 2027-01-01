@@ -23,7 +23,9 @@ private[marcel] object EventStoreFormat:
       _.executeQuery("PRAGMA user_version").getInt(1)
     )
 
-  /** Leaves the file at `path` in this format. `connection` is its only one, in autocommit. */
+  /** Leaves the file at `path` in this format. `connection` is its only one, in autocommit. When it
+    * raises, close the connection: that leaves the file as it was.
+    */
   def prepare(connection: Connection, path: Path): Unit = of(connection) match
     case Version => ()
     case 0 =>
@@ -51,24 +53,18 @@ private[marcel] object EventStoreFormat:
   private def convertJsonRows(connection: Connection, path: Path): Unit =
     println(s"[storage] converting the event log to format $Version path=$path")
     connection.setAutoCommit(false)
-    try
-      EventBlockRepo.createTables(connection)
-      Using.resource(EventBlockRepo(connection))(log =>
-        jsonRows(connection)(rows =>
-          log.store(rows.map((seq, payload) => StoredEvent(seq, parsed(seq, payload))))
-        )
+    EventBlockRepo.createTables(connection)
+    Using.resource(EventBlockRepo(connection))(log =>
+      jsonRows(connection)(rows =>
+        log.store(rows.map((seq, payload) => StoredEvent(seq, parsed(seq, payload))))
       )
-      val count = comparedCount(connection)
-      execute(connection, "DROP TABLE events")
-      execute(connection, s"PRAGMA user_version=$Version")
-      connection.commit()
-      println(s"[storage] converted the event log path=$path events=$count")
-    catch
-      case error: Throwable =>
-        try connection.rollback()
-        catch case failure: Throwable => error.addSuppressed(failure)
-        throw error
-    finally connection.setAutoCommit(true)
+    )
+    val count = comparedCount(connection)
+    execute(connection, "DROP TABLE events")
+    execute(connection, s"PRAGMA user_version=$Version")
+    connection.commit()
+    connection.setAutoCommit(true)
+    println(s"[storage] converted the event log path=$path events=$count")
     // Without the free space it needs, the file only stays larger.
     try execute(connection, "VACUUM")
     catch case error: Exception => println(s"[storage] could not shrink path=$path: $error")

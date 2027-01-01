@@ -207,8 +207,8 @@
   Service, and return/translate its result. A Service is required when a mutation is non-trivial,
   has a blocking rule, or can originate from more than one path.
 - **Replay is deterministic and never re-executes external effects.**
-- **Storage is JSON; framework and generated code are typed.**
-  Conversion happens at the boundaries.
+- **Events are JSON; framework and generated code are typed.** Conversion happens at the
+  boundaries. `marcel app events` prints the stored events, which a SQLite tool cannot show.
 - **App authorization is explicit.** Every app entity must be listed in
   `AppReadPolicy.rules` with `ReadRules.exhaustive`, including public
   and hidden entities. Every app command must declare `access`; use

@@ -1,7 +1,14 @@
 package marcel.runtime.store
 
 import marcel.runtime.*
-import marcel.runtime.db.{EntityTableRepo, EntityTables, EventBlockRepo, StoredEvent, TableReads}
+import marcel.runtime.db.{
+  EntityTableRepo,
+  EntityTables,
+  EventBlockRepo,
+  EventCbor,
+  StoredEvent,
+  TableReads
+}
 
 import cats.effect.std.{Dispatcher, Mutex}
 import cats.effect.{IO, Outcome, Resource}
@@ -75,7 +82,7 @@ trait EventStore:
 
   /** Exactly the events `EntityHistory.rows(entityDef, ref, log).selects` selects from the log up
     * to and including `cursor`, in log order: the input `EntityHistory.of` needs for the record.
-    * Reads O(record events + their origins) rows through indexes and sees every local commit, so
+    * Reads O(record events + their origins) blocks through indexes and sees every local commit, so
     * `cursor` may be ahead of the canonical durable cursor. The empty cursor reads an empty log; a
     * cursor this store does not hold is corrupted state and raises.
     */
@@ -183,10 +190,10 @@ object EventStore:
             IO.println(s"[storage] append path=$path events=${events.size}") *>
               IO.blocking {
                 try
-                  val before = logWriter.lastSeq
                   logWriter.append(events.map(_.asJson))
+                  val last = logWriter.lastSeq
                   logWriter.commit()
-                  Some((before + 1, before + events.size))
+                  Some((last - events.size + 1, last))
                 catch
                   case e: Throwable =>
                     // If rollback itself throws (connection invalidated, I/O error) the original
@@ -247,29 +254,30 @@ object EventStore:
                 )
               def upToCursor(stored: Vector[StoredEvent]): List[Event] =
                 stored.iterator.takeWhile(_.seq <= cursorSeq).map(eventOf).toList
-              val ofRecord = upToCursor(historyReader.near(List(ref.value)))
-              val selection = EntityHistory.rows(entityDef, ref, ofRecord)
+              val nearRecord = historyReader.near(ref.value)(_.toVector)
+              val selection = EntityHistory.rows(entityDef, ref, upToCursor(nearRecord))
               val causes = selection.causes.map(_.value)
-              val keys = causes ++ selection.migrationTxns.map(_.value) + ref.value
-              upToCursor(historyReader.near(keys, ids = causes)).filter(selection.selects)
+              val keys = causes ++ selection.migrationTxns.map(EventBlockRepo.migrationKey)
+              upToCursor(historyReader.alsoNear(nearRecord, keys, ids = causes))
+                .filter(selection.selects)
             }
           }
 
       private[marcel] def readCommand(id: ClientReqId): IO[Option[List[Event]]] =
         commandMutex.lock.surround {
           IO.blocking {
+            val storedId = ClientReqId(EventCbor.storedText(id.value))
+            val nearCommand = commandReader.near(id.value)(_.toVector)
             for
-              accepted <- commandReader
-                .near(List(id.value))
-                .reverseIterator
+              accepted <- nearCommand.reverseIterator
                 .map(eventOf)
                 .collectFirst {
-                  case event: Event.CommandInvoked if event.clientReqId == id => event
-                  case event: Event.CommandRejected if event.clientReqId == id => event
+                  case event: Event.CommandInvoked if event.clientReqId == storedId => event
+                  case event: Event.CommandRejected if event.clientReqId == storedId => event
                 }
               txn = accepted.envelope.txn
             yield commandReader
-              .near(List(txn.value))
+              .alsoNear(nearCommand, keys = List(txn.value), ids = Nil)
               .map(eventOf)
               .filter(_.envelope.txn == txn)
               .toList
@@ -291,14 +299,13 @@ object EventStore:
             IO.blocking {
               val lastSeq = reader.seqOf(durableCursor).getOrElse(0L)
               def oldestFirst(key: String)(isMatch: Event => Boolean): List[(Long, Event)] =
-                reader
-                  .near(List(key))
-                  .iterator
-                  .takeWhile(_.seq <= lastSeq)
-                  .map(placedEvent)
-                  .filter((_, event) => isMatch(event))
-                  .take(query.limit)
-                  .toList
+                reader.near(key)(
+                  _.takeWhile(_.seq <= lastSeq)
+                    .map(placedEvent)
+                    .filter((_, event) => isMatch(event))
+                    .take(query.limit)
+                    .toList
+                )
               query.filter match
                 case Runtime.OperatorEventFilter.Transaction(txn) =>
                   oldestFirst(txn)(_.envelope.txn.value == txn)
@@ -321,10 +328,8 @@ object EventStore:
   def appendTo(path: Path)(events: List[Event]): IO[Unit] =
     open(path).use(_.append(events).void)
 
-  /** Test/tooling convenience: the raw persisted JSON payloads, in commit order. Lets callers
-    * assert on exactly what was stored without a decode/re-encode round trip. Opens a writer
-    * connection and runs `initSchema` (idempotent) so a path never written returns an empty list
-    * rather than a "no such table" error.
+  /** Test/tooling convenience: the stored events as JSON, in commit order. Prepares the file first,
+    * so a path never written gives an empty list.
     */
   def readAllPayloads(path: Path): IO[List[String]] =
     connection(path, readOnly = false)
@@ -343,7 +348,7 @@ object EventStore:
   private def eventOf(stored: StoredEvent): Event =
     stored.json.as[Event] match
       case Right(event) => event
-      // The log is corrupted or a codec regressed: stop instead of skipping the event.
+      // A corrupt log or a codec regression: stop, never skip the event.
       case Left(error) =>
         throw new RuntimeException(s"corrupted event row: $error — ${stored.json.noSpaces}")
 

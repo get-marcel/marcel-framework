@@ -413,7 +413,7 @@ private[marcel] object EntityTableRepo:
       transaction {
         val indexNamesBefore = indexNames()
         (tables.tables.flatMap(_.createIndexes) ++ keyTables.map(_.createIndex)).foreach(execute)
-        val eventCount = Using.resource(EventBlockRepo(connection))(_.lastSeq)
+        val eventCount = EventBlockRepo.lastSeq(connection)
         if indexNames() != indexNamesBefore || !eventCountAtAnalysis().exists(eventCount < _ * 2)
         then analyze(eventCount)
       }

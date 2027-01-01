@@ -251,10 +251,11 @@ Application state has one canonical logical source: the append-only event histor
   the whole log when neither file is usable. Boot does not encode the events of such a file again,
   so `EventStoreFormat.Version` covers their encoding too. Copy only after promotion: before it, the
   file holds boot events that S3 lacks. See `docs/adr/0006-database-copy.md`.
-- **Events in SQLite:** `EventBlockRepo` keeps the events of a commit in one row, as deflated CBOR,
-  with tables that find it by id, record, command, job or transaction. To look events up by another
-  field, add a key there and a new format version. Only names from code may get a number in
-  `event_names`, which never loses one. A new format converts the last one and compares every event
+- **Events in SQLite:** `EventBlockRepo` keeps up to 32 consecutive events that were added together
+  in one row, as deflated CBOR, with tables that find it by id, record, command, job or transaction.
+  To look events up by another field, add a key there and a new format version. `event_names` never
+  loses a name, so a name that a client can choose, like that of a command argument, must not get a
+  number there; it may use one that exists. A new format converts the last one and compares every event
   before it drops the old rows, since the file is the only copy of an app without S3.
   `marcel app events` prints the events as JSON. See `docs/adr/0012-binary-events-in-sqlite.md`.
 - **Standby:** while another process holds the lease, a machine brings its database file, or a new

@@ -1,4 +1,4 @@
-package marcel.runtime.store
+package marcel.runtime.db
 
 import io.circe.{Json, JsonNumber, JsonObject}
 
@@ -8,12 +8,17 @@ import java.nio.charset.StandardCharsets.UTF_8
 
 /** The names that stored events give by number: those of kinds, entities, fields and commands. */
 private[marcel] trait EventNames:
-  /** None when `name` must be written out. */
+  /** The number of a name that only code chooses. A new name gets one, which it keeps for good.
+    * None when it must be written out.
+    */
   def numberOf(name: String): Option[Int]
+
+  /** The number of a name that a client can choose, None when it has none. */
+  def existingNumberOf(name: String): Option[Int]
   def nameOf(number: Int): String
 
-/** The JSON of an event as CBOR (RFC 8949), from which the same JSON text comes back. A UUID takes
-  * its 16 bytes, and a name of `names` its number.
+/** The JSON of an event as CBOR (RFC 8949), from which the same JSON text comes back. Like all text
+  * in UTF-8, it holds `?` for half of a surrogate pair.
   */
 private[marcel] final class EventCbor(names: EventNames):
   import EventCbor.*
@@ -21,22 +26,30 @@ private[marcel] final class EventCbor(names: EventNames):
   def write(event: Json, out: ByteArrayOutputStream): Unit =
     event.asObject match
       case Some(fields) =>
-        writeNamedFields(fields, out) { (name, value) =>
-          val namedObject = value.asObject.filter(_ => ObjectsOfNamedFields(name))
-          val named = value.asString.filter(_ => FieldsWithNames(name)).flatMap(names.numberOf)
-          (namedObject, named) match
-            case (Some(nested), _) => writeNamedFields(nested, out)((_, field) => write(out, field))
-            case (_, Some(number)) => writeTagged(out, NameTag)(writeHead(out, Unsigned, number))
-            case _ => write(out, value)
+        writeFields(out, fields, names.numberOf) { (name, value) =>
+          (name, value.asObject) match
+            case ("data", Some(data)) =>
+              writeFields(out, data, names.numberOf)((_, field) => write(out, field))
+            case ("args", Some(args)) =>
+              writeFields(out, args, names.existingNumberOf)((_, arg) => write(out, arg))
+            case _ =>
+              value.asString
+                .filter(_ => FieldsWithNames(name))
+                .flatMap(names.numberOf)
+                .fold(write(out, value))(number =>
+                  writeTagged(out, NameTag)(writeHead(out, Unsigned, number))
+                )
         }
       case None => write(out, event)
 
-  private def writeNamedFields(fields: JsonObject, out: ByteArrayOutputStream)(
-      writeValue: (String, Json) => Unit
-  ): Unit =
+  private def writeFields(
+      out: ByteArrayOutputStream,
+      fields: JsonObject,
+      numberOf: String => Option[Int]
+  )(writeValue: (String, Json) => Unit): Unit =
     writeHead(out, Fields, fields.size)
     fields.toIterable.foreach { (name, value) =>
-      names.numberOf(name).fold(writeText(out, name))(writeHead(out, Unsigned, _))
+      numberOf(name).fold(writeText(out, name))(writeHead(out, Unsigned, _))
       writeValue(name, value)
     }
 
@@ -53,12 +66,7 @@ private[marcel] final class EventCbor(names: EventNames):
         writeHead(out, Values, values.size)
         values.foreach(write(out, _))
       ,
-      fields =>
-        writeHead(out, Fields, fields.size)
-        fields.toIterable.foreach { (name, value) =>
-          writeText(out, name)
-          write(out, value)
-        }
+      fields => writeFields(out, fields, _ => None)((_, value) => write(out, value))
     )
 
   def read(stored: ByteBuffer): Json =
@@ -92,12 +100,10 @@ private[marcel] final class EventCbor(names: EventNames):
       case _ => throw unreadable(head)
 
 private[marcel] object EventCbor:
-  // Only names from code: each new one stays in the file for good.
+  // A client must choose none of them: each new name stays in the file.
   private val FieldsWithNames =
     Set("kind", "entity", "name", "transition", "eventType", "effectType", "jobType")
-  private val ObjectsOfNamedFields = Set("data", "args")
 
-  // The major types of CBOR.
   private final val Unsigned = 0
   private final val Negative = 1
   private final val Bytes = 2
@@ -191,6 +197,9 @@ private[marcel] object EventCbor:
 
   private def isDash(index: Int): Boolean =
     index == 8 || index == 13 || index == 18 || index == 23
+
+  /** What `text` reads as once it is stored. */
+  def storedText(text: String): String = String(text.getBytes(UTF_8), UTF_8)
 
   /** The bytes of a UUID in its usual spelling, in lower case, and None for any other text. */
   def uuidBytes(text: String): Option[Array[Byte]] =

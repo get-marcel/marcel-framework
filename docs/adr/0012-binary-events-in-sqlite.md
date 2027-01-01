@@ -6,9 +6,9 @@ status: accepted
 
 An app's SQLite file had one row per event, with the event as JSON text, and six
 indexes over JSON paths to find the events of a record, command, job or
-transaction. Now a row holds the events of one commit as deflated CBOR, and two
-small tables find the row. Events stay JSON everywhere else: in memory, in the
-S3 log and in each API.
+transaction. Now a row holds up to 32 consecutive events that were added
+together, as deflated CBOR, and two small tables find the row. Events stay JSON
+everywhere else: in memory, in the S3 log and in each API.
 
 Recorded for FEL-785.
 
@@ -18,7 +18,7 @@ Recorded for FEL-785.
 | --- | --- |
 | `event_blocks` | `last_seq`, the seq of the last event in the row, and `body`: at most 32 consecutive events that were added together |
 | `event_ids` | The seq of each event id |
-| `event_keys` | The rows that concern a transaction, client request, record, user or requested job |
+| `event_keys` | The rows that concern a transaction, client request, record, user or requested job, and the row with the migration record of a transaction |
 | `event_names` | The names that `body` gives by number |
 
 `body` is CBOR ([RFC 8949](https://www.rfc-editor.org/rfc/rfc8949)), deflated
@@ -45,7 +45,10 @@ copy pays: 7.5 to 9.1 µs per event against 9.7 to 10.6 for JSON rows, on a Fly
 the next number, in the commit that first uses it, and keeps it. So an old event
 reads the same after the app or the framework renames or removes something, and
 no release has to carry a list. Names inside app data stay in `body`, since an app
-can have any number of them.
+can have any number of them. A client can send arguments with any name, and the log
+keeps them, so an argument never adds a name, but uses the number of one that is
+there, such as that of a field. An event that the app writes takes 223 bytes, not
+205, when no argument has the name of a field.
 
 **No blocks larger than a commit while the app runs.** Blocks of 1,000 events took 181 bytes
 per event, but need a task that gathers them in the background. A conversion or a

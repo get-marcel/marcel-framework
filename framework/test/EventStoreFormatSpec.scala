@@ -6,6 +6,7 @@ import marcel.runtime.store.{EventStore, EventStoreFormat}
 
 import cats.effect.IO
 import cats.syntax.all.*
+import io.circe.Json
 import io.circe.parser.{decode, parse}
 import munit.CatsEffectSuite
 
@@ -33,7 +34,6 @@ class EventStoreFormatSpec extends CatsEffectSuite:
   private def connected[A](path: Path)(use: Connection => A): A =
     Using.resource(DriverManager.getConnection(s"jdbc:sqlite:$path"))(use)
 
-  // What release 0.0.1 creates.
   private val oldSchema = List(
     """CREATE TABLE events (
       |  seq     INTEGER PRIMARY KEY,
@@ -43,6 +43,14 @@ class EventStoreFormatSpec extends CatsEffectSuite:
     "CREATE INDEX idx_events_txn ON events(json_extract(payload, '$.txn'))",
     "CREATE INDEX idx_events_entity_ref " +
       "ON events(json_extract(payload, '$.entity'), json_extract(payload, '$.ref'))",
+    "CREATE INDEX idx_events_user_id ON events(json_extract(payload, '$.userId')) " +
+      "WHERE json_extract(payload, '$.userId') IS NOT NULL",
+    "CREATE INDEX idx_events_client_req_id ON events(json_extract(payload, '$.clientReqId')) " +
+      "WHERE json_extract(payload, '$.clientReqId') IS NOT NULL",
+    "CREATE INDEX idx_events_requested_job ON events(json_extract(payload, '$.trackedJobId')) " +
+      "WHERE json_extract(payload, '$.kind') = 'job.requested'",
+    "CREATE INDEX idx_events_migration_txn ON events(json_extract(payload, '$.txn')) " +
+      "WHERE json_extract(payload, '$.entity') = 'migrationRecord'",
     "CREATE TABLE published_position (stamp TEXT, cursor TEXT)",
     "INSERT INTO published_position VALUES (NULL, 'kept')",
     "PRAGMA user_version=1"
@@ -131,6 +139,44 @@ class EventStoreFormatSpec extends CatsEffectSuite:
       assertEquals(opened.left.map(_.getMessage), Left("event 1000 has no id"))
       assertEquals(storedLines(path), before)
       assertEquals(first(path, "PRAGMA user_version"), "1")
+
+  test("a disk that fills up stops the conversion with that error and changes nothing"):
+    val rows = List
+      .fill(50)(linesOf(logs.head))
+      .flatten
+      .zipWithIndex
+      .map((line, index) =>
+        (
+          index + 1L,
+          s"id-$index",
+          parse(line)
+            .fold(throw _, identity)
+            .deepMerge(
+              Json.obj("id" -> Json.fromString(s"id-$index"))
+            )
+            .noSpaces
+        )
+      )
+    for
+      path <- oldStore(rows)
+      before <- IO.blocking(storedLines(path))
+      prepared <- IO
+        .blocking(connected(path) { connection =>
+          Using.resource(connection.createStatement()) { statement =>
+            val pages = statement.executeQuery("PRAGMA page_count").getLong(1)
+            statement.execute(s"PRAGMA max_page_count=${pages + 5}")
+          }: Unit
+          EventStoreFormat.prepare(connection, path)
+        })
+        .attempt
+      after <- IO.blocking(storedLines(path))
+      version <- IO.blocking(first(path, "PRAGMA user_version"))
+      converted <- EventStore.readAllPayloads(path)
+    yield
+      assert(prepared.left.exists(_.getMessage.contains("SQLITE_FULL")), prepared)
+      assertEquals(after, before)
+      assertEquals(version, "1")
+      assertEquals(converted, before)
 
   test("an old store with no events is converted"):
     oldStore(Nil).flatMap(EventStore.readAll(_)).assertEquals(Nil)

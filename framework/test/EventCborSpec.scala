@@ -1,6 +1,6 @@
 package marcel.test
 
-import marcel.runtime.store.{EventCbor, EventNames}
+import marcel.runtime.db.{EventCbor, EventNames}
 
 import io.circe.Json
 import io.circe.parser.parse
@@ -14,13 +14,16 @@ import scala.collection.mutable
 
 class EventCborSpec extends ScalaCheckSuite:
 
-  private final class KnownNames(isFull: Boolean = false) extends EventNames:
-    val names: mutable.ArrayBuffer[String] = mutable.ArrayBuffer.empty
+  private final class KnownNames(isFull: Boolean = false, initial: List[String] = Nil)
+      extends EventNames:
+    val names: mutable.ArrayBuffer[String] = mutable.ArrayBuffer.from(initial)
     def numberOf(name: String): Option[Int] =
       if isFull then None
       else
         if !names.contains(name) then names += name
-        Some(names.indexOf(name))
+        existingNumberOf(name)
+    def existingNumberOf(name: String): Option[Int] =
+      Option(names.indexOf(name)).filter(_ >= 0)
     def nameOf(number: Int): String = names(number)
 
   private def json(text: String): Json = parse(text).fold(throw _, identity)
@@ -90,6 +93,21 @@ class EventCborSpec extends ScalaCheckSuite:
       names.names.toList,
       List("kind", "entity.created", "entity", "task", "data", "title", "byUser", "payload")
     )
+
+  test("an argument takes the number of a name that has one, and never a new one"):
+    val names = KnownNames(initial = List("args", "title"))
+    val event = json("""{"args":{"title":"a","other":{"title":"b"}}}""")
+    assertRoundTrip(event.noSpaces, names)
+    assertEquals(names.names.toList, List("args", "title"))
+    // One byte for "args" and the first "title", and six for the second "title".
+    assertEquals(stored(event, names).length, 21)
+
+  test("half of a surrogate pair reads back as it does from a JSON file"):
+    val event = Json.obj("args" -> Json.obj("a\ud800" -> Json.fromString("\udc00b")))
+    val names = KnownNames()
+    val read = EventCbor(names).read(ByteBuffer.wrap(stored(event, names)))
+    assertEquals(read.noSpaces, """{"args":{"a?":"?b"}}""")
+    assertEquals(EventCbor.storedText("a\ud800"), "a?")
 
   test("an event keeps its names when they get no number"):
     assertRoundTrip("""{"kind":"a","entity":"b","data":{"c":"d"},"name":1}""", KnownNames(true))

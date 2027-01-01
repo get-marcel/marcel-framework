@@ -1,6 +1,7 @@
 package marcel.test
 
 import java.nio.file.{Files, Path}
+import java.sql.DriverManager
 import java.time.Instant
 
 import cats.effect.{Deferred, IO}
@@ -29,6 +30,7 @@ import org.scalacheck.rng.Seed
 import scala.compiletime.constValueTuple
 import scala.concurrent.duration.*
 import scala.deriving.Mirror
+import scala.util.Using
 import marcel.i18n.TestMessages
 
 class RecordHistoryReadSpec extends CatsEffectSuite:
@@ -116,6 +118,51 @@ class RecordHistoryReadSpec extends CatsEffectSuite:
           )
       }
     )
+
+  private def migrated(rowCount: Int): List[Event] =
+    val marker = MarcelEntity.of[MigrationRecord].name
+    (1 to rowCount + 1).toList.map { index =>
+      val envelope =
+        EventEnvelope(EventId(s"e$index"), Instant.EPOCH, TxnId("migration"), causation = None)
+      val (entity, data) =
+        if index > rowCount then (marker, Map("name" -> "Add rows".asJson))
+        else (taskDef.name, Map("title" -> "a".asJson))
+      Event.EntityCreated(envelope, entity, Ref(s"r$index"), data, Version(1))
+    }
+
+  private def damageBlocks(path: Path, filter: String): IO[Unit] = IO.blocking(
+    Using.resource(DriverManager.getConnection(s"jdbc:sqlite:$path"))(connection =>
+      Using.resource(connection.createStatement())(
+        _.executeUpdate(s"UPDATE event_blocks SET body = x'FFFF' WHERE $filter"): Unit
+      )
+    )
+  )
+
+  test("the history of a record made by a large migration reads its block and the marker's"):
+    val events = migrated(rowCount = 320)
+    for
+      path <- stored(events)
+      _ <- damageBlocks(path, "last_seq NOT IN (32, 321)")
+      read <- EventStore
+        .open(path)
+        .use(_.readRecordHistory(taskDef, RefTo("r1"), events.last.envelope.id))
+    yield assertEquals(ids(read), List("e1", "e321"))
+
+  test("an operator read of one record stops at its limit"):
+    val record = Runtime.OperatorEventFilter.EntityInstance(taskDef.name.value, "r1")
+    val created = migrated(rowCount = 1).head
+    val events = created :: (1 to 3).toList.map { index =>
+      val envelope = created.envelope.copy(id = EventId(s"update-$index"))
+      Event.FieldUpdated(envelope, taskDef.name, Ref("r1"), Map.empty, Version(1))
+    }
+    for
+      path <- freshPath
+      read <- EventStore.open(path).use { store =>
+        events
+          .traverse_(event => store.append(List(event))) *> damageBlocks(path, "last_seq > 2") *>
+          store.readAdminPage(events.last.envelope.id, Runtime.OperatorEventLogQuery(2, record))
+      }
+    yield assertEquals(read, List(1L -> events.head, 2L -> events(1)))
 
   test("every event variant is read exactly when the history selection selects it"):
     stored(everyVariant).flatMap(path =>

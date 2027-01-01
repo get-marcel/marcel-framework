@@ -73,6 +73,16 @@ object Main:
   private[cli] def run(command: Command): Outcome = command match
     case Command.ContractValidate(workspace, _) =>
       Outcome.Report(ContractValidateCommand.run(workspace), ReportSubject.Contract)
+    case command: AppCommand => runApp(command)
+    case Command.Cloud(command) =>
+      runCloud(command).fold(Outcome.CloudRefusal(_), Outcome.Cloud(_))
+    case Command.I18n(workspace, _, mode, scope) =>
+      Outcome.Report(
+        I18nCommand.run(workspace, mode, scope),
+        ReportSubject.Translations
+      )
+
+  private def runApp(command: AppCommand): Outcome = command match
     case Command.AppScaffold(workspace, _) =>
       Outcome.Report(AppScaffoldCommand.run(workspace), ReportSubject.Scaffold)
     case Command.AppVerify(workspace, _) =>
@@ -92,14 +102,7 @@ object Main:
     case Command.AppDevStatus(workspace) =>
       inApp(workspace)(Outcome.Development(DevStatus.await(workspace)))
     case Command.AppEvents(database) =>
-      Outcome.EventLog(EventLogPrinter.print(database, System.out).left.toOption)
-    case Command.Cloud(command) =>
-      runCloud(command).fold(Outcome.CloudRefusal(_), Outcome.Cloud(_))
-    case Command.I18n(workspace, _, mode, scope) =>
-      Outcome.Report(
-        I18nCommand.run(workspace, mode, scope),
-        ReportSubject.Translations
-      )
+      Outcome.EventLog(EventLogPrinter.printToStandardOutput(database).left.toOption)
 
   private def runCloud(command: CloudCommand): Either[CloudFailure, CloudResult] =
     CloudSettings.fromEnvironment().flatMap { settings =>
@@ -117,18 +120,31 @@ object Main:
       DevServer(workspace, port, sdkRoot, httpClient).run()
     }
 
+  /** A command of the `marcel app` group. */
+  private[cli] sealed trait AppCommand
+
   private[cli] enum Command:
     def isJson: Boolean = false
 
     case ContractValidate(workspace: WorkspaceLayout, override val isJson: Boolean)
     case AppScaffold(workspace: WorkspaceLayout, override val isJson: Boolean)
+        extends Command,
+        AppCommand
     case AppVerify(workspace: WorkspaceLayout, override val isJson: Boolean)
+        extends Command,
+        AppCommand
     case AppDescribe(workspace: WorkspaceLayout, override val isJson: Boolean)
+        extends Command,
+        AppCommand
     case AppSnapshot(workspace: WorkspaceLayout, override val isJson: Boolean)
+        extends Command,
+        AppCommand
     case AppBundle(workspace: WorkspaceLayout, override val isJson: Boolean)
-    case AppDev(workspace: WorkspaceLayout, port: Int)
-    case AppDevStatus(workspace: WorkspaceLayout)
-    case AppEvents(database: Path)
+        extends Command,
+        AppCommand
+    case AppDev(workspace: WorkspaceLayout, port: Int) extends Command, AppCommand
+    case AppDevStatus(workspace: WorkspaceLayout) extends Command, AppCommand
+    case AppEvents(database: Path) extends Command, AppCommand
     case Cloud(command: CloudCommand)
     case I18n(
         workspace: WorkspaceLayout,
