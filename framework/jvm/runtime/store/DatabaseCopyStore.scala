@@ -105,7 +105,7 @@ private[marcel] final class DatabaseCopyStore(appPrefix: String, reads: S3Ops, w
           .toList
       yield DatabaseCopy(
         id,
-        EventStore.FormatVersion,
+        EventStoreFormat.Version,
         position.anchor,
         position.stamp,
         fileBytes,
@@ -199,7 +199,7 @@ private[marcel] object DatabaseCopyStore:
     decode[PointerFormat](json)
       .leftMap(DatabaseFile.Unusable.Unreadable(_))
       .flatMap {
-        case PointerFormat(EventStore.FormatVersion) =>
+        case PointerFormat(EventStoreFormat.Version) =>
           decode[DatabaseCopy](json).leftMap(DatabaseFile.Unusable.Unreadable(_))
         case PointerFormat(other) => Left(DatabaseFile.Unusable.OtherFormat(other))
       }

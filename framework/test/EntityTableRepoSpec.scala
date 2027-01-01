@@ -296,9 +296,7 @@ class EntityTableRepoSpec extends CatsEffectSuite:
         for
           _ <- fillTables(repo, start)
           _ <- appendAndRecord(store, start, createdRoom("e1", "r1"))
-          _ <- IO.blocking(
-            execute(path, "INSERT INTO events (id, payload) VALUES ('e2', '{\"kind\":\"none\"}')")
-          )
+          _ <- replaceLast(path, dropped = 0L, """{"id":"e2","kind":"none"}""")
           failed <- replay(store, tables).attempt
           position <- repo.position
         yield (failed, position)
@@ -776,27 +774,15 @@ class EntityTableRepoSpec extends CatsEffectSuite:
   test("a rebuild that stopped goes on from the last rows it saved"):
     val events =
       List.tabulate(ReplayedLog.RowsPerSave + 1)(index => createdRoom(f"e$index%04d", s"r$index"))
-    def setLastPayload(path: Path, payload: String): IO[Unit] =
-      IO.blocking(
-        Using.resource(DriverManager.getConnection(s"jdbc:sqlite:$path")) { connection =>
-          Using.resource(
-            connection.prepareStatement("UPDATE events SET payload = ? WHERE id = ?")
-          ) { update =>
-            update.setString(1, payload)
-            update.setString(2, events.last.envelope.id.value)
-            update.executeUpdate(): Unit
-          }
-        }
-      )
     for
       path <- freshPath
       _ <- EventStore.appendTo(path)(events)
       lastPayload <- EventStore.readAllPayloads(path).map(_.last)
-      _ <- setLastPayload(path, """{"kind":"none"}""")
+      _ <- replaceLast(path, dropped = 1L, """{"id":"none","kind":"none"}""")
       stopped <- Runtime.create(optionsOf(path, "a")).use_.attempt
       position <- IO.blocking(query(path, "SELECT cursor FROM published_position"))
       _ <- markTables(path)
-      _ <- setLastPayload(path, lastPayload)
+      _ <- replaceLast(path, dropped = 1L, lastPayload)
       roomCount <- Runtime.create(optionsOf(path, "a")).use(_.state.map(_(room).size))
       isMarked <- areMarked(path)
     yield
@@ -994,6 +980,16 @@ class EntityTableRepoSpec extends CatsEffectSuite:
         yield List(atTwo, atThree, atFour, withNewIndex)
       }
     yield assertEquals(rowCounts, List(2, 2, 4, 5).map(List[Any](_)))
+
+  private def replaceLast(path: Path, dropped: Long, payload: String): IO[Unit] =
+    IO.blocking(
+      Using.resource(DriverManager.getConnection(s"jdbc:sqlite:$path"))(connection =>
+        Using.resource(EventBlockRepo(connection)) { log =>
+          log.truncateAfter(log.lastSeq - dropped)
+          log.append(parse(payload).toList)
+        }
+      )
+    )
 
   private def execute(path: Path, sql: String): Unit =
     Using.resource(DriverManager.getConnection(s"jdbc:sqlite:$path")) { connection =>

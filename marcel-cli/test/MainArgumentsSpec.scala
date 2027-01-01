@@ -182,6 +182,27 @@ class MainArgumentsSpec extends FunSuite:
     assertEquals(parse("app", "dev", "--json").left.toOption, Some("Unknown option: --json"))
   }
 
+  test("app events reads the development database unless told another") {
+    val folder = Paths.get("/tmp/app")
+    assertEquals(
+      parse("app", "events", "--workspace", "/tmp/app"),
+      Right(Command.AppEvents(folder.resolve("data/dev/app.db")))
+    )
+    assertEquals(
+      parse("app", "events", "--db", "/tmp/other.db"),
+      Right(Command.AppEvents(Paths.get("/tmp/other.db")))
+    )
+    assertEquals(parse("app", "events", "--db").left.toOption, Some("--db needs a path."))
+    assertEquals(parse("app", "events", "--json").left.toOption, Some("Unknown option: --json"))
+  }
+
+  test("app events without a database says so and fails") {
+    val database = Files.createTempDirectory("marcel-no-database").resolve("app.db")
+    val outcome = Main.run(Command.AppEvents(database))
+    assertEquals(outcome.exitCode, 1)
+    assertEquals(outcome.render(isJson = false), s"There is no database at $database.")
+  }
+
   test("marcel dev and its status refuse a folder that is not an app") {
     val folder = WorkspaceLayout(Files.createTempDirectory("marcel-not-an-app"))
     List(Command.AppDev(folder, 8080), Command.AppDevStatus(folder)).foreach { command =>
