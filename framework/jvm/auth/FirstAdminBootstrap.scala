@@ -98,10 +98,10 @@ private[auth] final class FirstAdminBootstrap(
     }
 
   /** Any failure but a rejected command raises. */
-  def grant(email: Email, password: Option[String]): IO[Either[FirstAdminRefusal, Unit]] =
+  def grant(email: Email, password: Option[NewPassword]): IO[Either[FirstAdminRefusal, Unit]] =
     val command = BootstrapFirstAdminCommand(
       email = email,
-      hashedPassword = password.map(Password.hash),
+      hashedPassword = password.map(Password.hashed),
       scopes = grantedScopes,
       claimByScopes = isClaimMode
     )

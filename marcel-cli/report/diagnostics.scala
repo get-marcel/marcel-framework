@@ -153,7 +153,6 @@ final case class ContractReport(
 
 object ContractReport:
   private val ComparisonValueLimit = 300
-  private val CompilerOutputTailLines = 60
 
   private[cli] def issueLines(issue: Diagnostic): List[String] =
     val where = if issue.path.isEmpty then "" else s" ${issue.path}:"
@@ -177,10 +176,7 @@ object ContractReport:
   private def compilerOutputLines(output: String): List[String] =
     val outputLines = output.linesIterator.filter(_.trim.nonEmpty).toList
     if outputLines.isEmpty then Nil
-    else
-      "  compiler output:" :: outputLines
-        .takeRight(CompilerOutputTailLines)
-        .map(line => s"    $line")
+    else "  compiler output:" :: outputLines.map(line => s"    $line")
 
   /** The only derivation of a report's status from what a command found. */
   def from(
