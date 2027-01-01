@@ -531,7 +531,7 @@ class AppAccessEnforcementSpec extends CatsEffectSuite:
           .invokeAs(
             person,
             ChangePasswordCommand.name,
-            ChangePasswordCommand(SeededAccounts.passwordHash, SeededAccounts.passwordHash.value)
+            ChangePasswordCommand(SeededAccounts.passwordHash, SeededAccounts.passwordHash)
           )
           .attempt
           .map(_.isRight)

@@ -45,7 +45,10 @@ class AccountAdmissionSpec extends CatsEffectSuite:
 
   private def signUp(people: PeopleRuntime, email: Email): IO[List[Event]] =
     people.clockAt(signedUpAt) *>
-      people.invokeAnonymously(SignUpCommand.name, SignUpCommand(email, "bcrypt-hash"))
+      people.invokeAnonymously(
+        SignUpCommand.name,
+        SignUpCommand(email, PasswordHashes.labelled("signup"))
+      )
 
   private def standingOf(people: PeopleRuntime, email: Email) =
     people.person(email).map(person => (person.membershipStatus, person.userScopes))
@@ -118,7 +121,7 @@ class AccountAdmissionSpec extends CatsEffectSuite:
   test("the app's own approval-required options send a provider sign-in to the waiting list"):
     withApprovalApp { runtime =>
       val oauth = LinkOrCreateOAuthUserCommand(sam, "google", "google-sam")
-      val password = SignUpCommand(sam, "bcrypt-hash")
+      val password = SignUpCommand(sam, PasswordHashes.labelled("signup"))
       for
         refused <- refusalOf(
           runtime.invokeByName(

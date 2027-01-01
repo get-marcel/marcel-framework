@@ -118,11 +118,13 @@ object AuthRoutes:
         else if !cfg.allowPublicRegistration then forbidden(AuthForbiddenCode.RegistrationClosed)
         else
           InteractiveWriteRoute.answer(decodeBody[RegisterRequest](req) { body =>
-            if NewPassword.parse(body.password).isLeft then
-              UnprocessableContent(
-                passwordTooShort(messages, FrameworkCopy.passwordTooShort)
-              )
-            else handleRegister(runtime, messages, cfg, req, body.email, body.password)
+            NewPassword.parse(body.password) match
+              case Left(NewPasswordError.TooShort) =>
+                UnprocessableContent(
+                  passwordTooShort(messages, FrameworkCopy.passwordTooShort)
+                )
+              case Right(password) =>
+                handleRegister(runtime, messages, cfg, req, body.email, password)
           })
 
       case req @ POST -> Root / "__marcel" / "auth" / "login" =>
@@ -399,9 +401,9 @@ object AuthRoutes:
       cfg: AuthConfig,
       req: Request[IO],
       email: Email,
-      password: String
+      password: NewPassword
   ): IO[Response[IO]] =
-    val hashed = Password.hash(password)
+    val hashed = Password.hashed(password)
     runtime
       .invokeByName(
         SignUpCommand.name,
@@ -428,7 +430,7 @@ object AuthRoutes:
       firstAdmin: FirstAdminBootstrap,
       body: BootstrapRequest
   ): IO[BootstrapOutcome] =
-    def grant(password: Option[String]): IO[BootstrapOutcome] =
+    def grant(password: Option[NewPassword]): IO[BootstrapOutcome] =
       firstAdmin.grant(body.email, password).flatMap {
         case Left(refusal) => IO.pure(Left(bootstrapError(refusal, messages)))
         // A claim never proves the caller owns the email, so it signs no one in.
@@ -447,10 +449,10 @@ object AuthRoutes:
             firstAdmin.accountRefusal(body.email, isLinkOffered = false) match
               case Some(refusal) => IO.pure(Left(bootstrapError(refusal, messages)))
               case None if firstAdmin.isClaimMode && Users.findByEmail(body.email).isDefined =>
-                grant(body.password)
+                grant(password = None)
               case None =>
-                newAccountRefusal(messages, cfg, firstAdmin, body.password)
-                  .fold(grant(body.password))(refusal => IO.pure(Left(refusal)))
+                newAccountPassword(messages, cfg, firstAdmin, body.password)
+                  .fold(refusal => IO.pure(Left(refusal)), grant)
           }
 
   private def bootstrapError(
@@ -478,31 +480,31 @@ object AuthRoutes:
       )
     case FirstAdminRefusal.CommandRejected(errors) => OperationRejectedBody.of(errors, messages)
 
-  private def newAccountRefusal(
+  private def newAccountPassword(
       messages: Messages,
       cfg: AuthConfig,
       firstAdmin: FirstAdminBootstrap,
       password: Option[String]
-  ): Option[BootstrapErrorResponse] =
+  ): Either[BootstrapErrorResponse, Option[NewPassword]] =
     val socialAvailable = cfg.resolvedLoginMethods.exists(_ != LoginMethod.EmailPassword)
     password match
       case None if !firstAdmin.isClaimMode && !socialAvailable =>
-        Some(
+        Left(
           BootstrapCredentialsRejectedResponse(
             BootstrapCredentialsRejectedCode.PasswordRequired,
             messages(FrameworkCopy.firstAdminNeedsPassword)
           )
         )
       case Some(_) if !passwordMethodEnabled(cfg) =>
-        Some(BootstrapForbiddenResponse(BootstrapForbiddenCode.MethodNotEnabled))
-      case Some(password) if NewPassword.parse(password).isLeft =>
-        Some(
+        Left(BootstrapForbiddenResponse(BootstrapForbiddenCode.MethodNotEnabled))
+      case None => Right(None)
+      case Some(password) =>
+        NewPassword.parse(password).map(Some(_)).left.map { case NewPasswordError.TooShort =>
           BootstrapCredentialsRejectedResponse(
             BootstrapCredentialsRejectedCode.PasswordTooShort,
             passwordTooShort(messages, FrameworkCopy.passwordTooShort).message
           )
-        )
-      case _ => None
+        }
 
   private def claimedUser(runtime: Runtime[IO, ?, ?, ?], email: Email): IO[BootstrapOutcome] =
     userByEmail(runtime, email, s"claimed User with email '${email.value}' not visible in state")
@@ -669,32 +671,42 @@ object AuthRoutes:
         case None => IO.pure(unauthorized(AuthUnauthorizedCode.StaleToken))
         case Some(None) => IO.pure(unauthorized(AuthUnauthorizedCode.InvalidCredentials))
         case Some(Some(verifiedHash)) =>
-          if NewPassword.parse(body.newPassword).isLeft then
-            UnprocessableContent(
-              passwordTooShort(messages, FrameworkCopy.newPasswordTooShort)
-            )
-          else
-            val hashed = Password.hash(body.newPassword)
-            val args = ChangePasswordCommand(verifiedHash, newHashedPassword = hashed)
-            val argsJson = io.circe.Encoder[ChangePasswordCommand].apply(args)
-            runtime
-              .invokeByName(
-                CommandName("ChangePassword"),
-                argsJson,
-                actor = Some(actor),
-                causation = None,
-                clientReqId = ClientReqId.fresh()
+          NewPassword.parse(body.newPassword) match
+            case Left(NewPasswordError.TooShort) =>
+              UnprocessableContent(
+                passwordTooShort(messages, FrameworkCopy.newPasswordTooShort)
               )
-              .attempt
-              .flatMap {
-                case Right(_) => Ok(AuthOkResponse.Value)
-                case Left(err: CommandRejectedError)
-                    if err.errors.contains(ChangePasswordCommand.currentPasswordChanged) =>
-                  IO.pure(unauthorized(AuthUnauthorizedCode.InvalidCredentials))
-                case Left(err: CommandRejectedError) => rejected(err.errors, messages)
-                case Left(other) => internalError(runtime, messages, req, other)
-              }
+            case Right(newPassword) =>
+              changePassword(runtime, messages, req, actor, verifiedHash, newPassword)
     }
+
+  private def changePassword(
+      runtime: Runtime[IO, ?, ?, ?],
+      messages: Messages,
+      req: Request[IO],
+      actor: RefTo[User],
+      verifiedHash: PasswordHash,
+      newPassword: NewPassword
+  ): IO[Response[IO]] =
+    val args = ChangePasswordCommand(verifiedHash, Password.hashed(newPassword))
+    val argsJson = Encoder[ChangePasswordCommand].apply(args)
+    runtime
+      .invokeByName(
+        ChangePasswordCommand.name,
+        argsJson,
+        actor = Some(actor),
+        causation = None,
+        clientReqId = ClientReqId.fresh()
+      )
+      .attempt
+      .flatMap {
+        case Right(_) => Ok(AuthOkResponse.Value)
+        case Left(err: CommandRejectedError)
+            if err.errors.contains(ChangePasswordCommand.currentPasswordChanged) =>
+          IO.pure(unauthorized(AuthUnauthorizedCode.InvalidCredentials))
+        case Left(err: CommandRejectedError) => rejected(err.errors, messages)
+        case Left(other) => internalError(runtime, messages, req, other)
+      }
 
   private def verifiedPasswordHash(user: User, password: String)(using
       TypedDb[Any]
