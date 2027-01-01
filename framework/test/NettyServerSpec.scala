@@ -13,7 +13,7 @@ import org.http4s.server.websocket.WebSocketBuilder2
 import org.http4s.websocket.WebSocketFrame
 import org.http4s.{HttpApp, HttpRoutes, Response, Status}
 
-import java.io.InputStream
+import java.io.{ByteArrayOutputStream, InputStream, PrintStream}
 import java.net.Socket
 import java.nio.charset.StandardCharsets.ISO_8859_1
 import scala.concurrent.duration.*
@@ -34,10 +34,18 @@ class NettyServerSpec extends CatsEffectSuite:
       case GET -> Root / "failure" => IO.raiseError(RuntimeException("failed"))
       case GET -> Root / "broken" =>
         Ok(Stream("one").covary[IO] ++ Stream.raiseError[IO](RuntimeException("failed")))
+      case GET -> Root / "unfinished" =>
+        val body = Stream.emits("one".getBytes) ++ Stream.raiseError[IO](RuntimeException("cut"))
+        IO.pure(Response[IO]().putHeaders("Content-Length" -> "10").withBodyStream(body))
       case GET -> Root / "injected" => Ok("page", "X-Value" -> "a\r\nX-Other: b")
       case GET -> Root / "closing" => Ok("page", "Connection" -> "close")
+      case GET -> Root / "keeping" => Ok(Stream("page").covary[IO], "Connection" -> "keep-alive")
+      case GET -> Root / "slow" => IO.sleep(600.millis) *> Ok("slow")
       case POST -> Root / "ignored" => Ok("ignored")
       case request @ POST -> Root / "echo" => request.as[String].flatMap(Ok(_))
+      case request @ POST -> Root / "twice" =>
+        (request.as[String], request.as[String]).tupled
+          .flatMap((first, second) => Ok(s"$first,$second"))
       case request @ POST -> Root / "size" =>
         request.body.compile.count.flatMap(size => Ok(size.toString))
       case request @ POST -> Root / "stream" => Ok(request.body)
@@ -79,6 +87,8 @@ class NettyServerSpec extends CatsEffectSuite:
 
     def close: IO[Unit] = IO.blocking(socket.close())
 
+    def endInput: IO[Unit] = IO.blocking(socket.shutdownOutput())
+
   private def connect(server: Server): Resource[IO, Client] =
     Resource
       .fromAutoCloseable(IO.blocking(Socket("127.0.0.1", server.address.getPort)))
@@ -94,6 +104,9 @@ class NettyServerSpec extends CatsEffectSuite:
 
   private def post(path: String, body: String): String =
     s"POST $path HTTP/1.1\r\nHost: localhost\r\nContent-Length: ${body.length}\r\n\r\n$body"
+
+  private val chunkedPost =
+    "POST /echo HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: chunked\r\n\r\n"
 
   private def assertStatus(head: String, status: Int): Unit =
     assert(head.startsWith(s"HTTP/1.1 $status "), head)
@@ -119,6 +132,31 @@ class NettyServerSpec extends CatsEffectSuite:
         assert(answer.endsWith("\r\n\r\npage"), answer)
       }
     }
+
+  test("a client that asks for it is disconnected, whatever the app says"):
+    val requests = List(
+      get("/keeping", "Connection: close\r\n"),
+      "GET /keeping HTTP/1.0\r\n\r\n",
+      "GET /keeping HTTP/1.0\r\nConnection: keep-alive\r\n\r\n"
+    )
+    requests.traverse_ { request =>
+      talking()(client => client.send(request) *> client.readToEnd).map { answer =>
+        assert(answer.contains("Connection: close\r\n"), answer)
+        assert(!answer.contains("keep-alive"), answer)
+      }
+    }
+
+  test("a client that ends its side after a request still gets the answer"):
+    List(get("/slow") -> "slow", post("/echo", "body") + get("/slow") -> "slow").traverse_ {
+      (request, end) =>
+        talking()(client => client.send(request) *> client.endInput *> client.readToEnd)
+          .map(answer => assert(answer.endsWith(s"\r\n\r\n$end"), answer))
+    }
+
+  test("a request cut off inside its body gets no answer"):
+    val cut = post("/echo", "body").dropRight(1)
+    talking()(client => client.send(cut) *> client.endInput *> client.readToEnd)
+      .assertEquals("")
 
   test("HTTP/1.0 closes unless asked to keep the connection, and gets no chunks"):
     for
@@ -183,24 +221,44 @@ class NettyServerSpec extends CatsEffectSuite:
       for
         _ <- client.send(post("/size", "x" * 3000000))
         sized <- client.readAnswer
-        _ <- client.send(
-          "POST /echo HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: chunked\r\n\r\n" +
-            "3\r\none\r\n"
-        )
+        _ <- client.send(chunkedPost + "3\r\none\r\n")
         _ <- client.send("3\r\ntwo\r\n0\r\n\r\n")
         chunked <- client.readAnswer
+        _ <- client.send(s"${chunkedPost}3\r\none\r\n0\r\n\r\n${chunkedPost}3\r\ntwo\r\n0\r\n\r\n")
+        together <- client.readAnswer.replicateA(2)
+        _ <- client.send(chunkedPost.replace("/echo", "/twice") + "3\r\none\r\n0\r\n\r\n")
+        twice <- client.readAnswer
       yield
         assertEquals(sized._2, "3000000")
         assertEquals(chunked._2, "onetwo")
+        assertEquals(together.map(_._2), List("one", "two"))
+        assertEquals(twice._2, "one,")
     }
+
+  test("an app that stops waiting for a body misses nothing of it, and may still answer"):
+    for
+      hasStoppedWaiting <- Deferred[IO, Unit]
+      app = HttpApp[IO] { request =>
+        for
+          early <- request.as[String].timeoutTo(100.millis, IO.pure("nothing"))
+          _ <- hasStoppedWaiting.complete(())
+          // Longer than the idle timeout.
+          _ <- IO.sleep(600.millis)
+          body <- request.as[String]
+          response <- Ok(s"$early, then $body")
+        yield response
+      }
+      answer <- talking(immediate.copy(idleTimeout = 200.millis), app) { client =>
+        client.send(chunkedPost) *> hasStoppedWaiting.get *>
+          client.send("3\r\none\r\n") *> IO.sleep(50.millis) *>
+          client.send("3\r\ntwo\r\n0\r\n\r\n") *> client.readAnswer
+      }
+    yield assertEquals(answer._2, "nothing, then onetwo")
 
   test("the app answers while the client still sends"):
     talking() { client =>
       for
-        _ <- client.send(
-          "POST /stream HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: chunked\r\n\r\n" +
-            "3\r\none\r\n"
-        )
+        _ <- client.send(chunkedPost.replace("/echo", "/stream") + "3\r\none\r\n")
         _ <- client.readHead
         first <- client.read(8)
         _ <- client.send("3\r\ntwo\r\n0\r\n\r\n")
@@ -234,13 +292,47 @@ class NettyServerSpec extends CatsEffectSuite:
       for
         _ <- client.send(get("/failure"))
         failure <- client.readAnswer
+        _ <- client.send(get("/unfinished"))
+        unfinished <- client.readAnswer
         _ <- client.send(get("/broken"))
         broken <- client.readToEnd
       yield
-        assertStatus(failure._1, 500)
-        assertEquals(failure._2, "")
+        List(failure, unfinished).foreach { (head, body) =>
+          assertStatus(head, 500)
+          assertEquals(body, "")
+        }
         assert(broken.endsWith("3\r\none\r\n"), broken)
     }
+
+  private def printedDuring(action: IO[Unit]): IO[String] = IO.defer {
+    val terminal = System.out
+    val printed = ByteArrayOutputStream()
+    IO(System.setOut(PrintStream(printed, true)))
+      .bracket(_ => action)(_ => IO(System.setOut(terminal))) *> IO(printed.toString)
+  }
+
+  test("a failure of the app is logged, and a client that leaves is not"):
+    val answersLate = HttpApp[IO](_ => IO.sleep(200.millis) *> Ok(Array.fill[Byte](3000000)('x')))
+    val failing = (_: WebSocketBuilder2[IO]).build(
+      Stream.raiseError[IO](RuntimeException("socket failed")),
+      _.drain
+    )
+    for
+      failures <- printedDuring {
+        talking()(client => client.send(get("/failure")) *> client.readAnswer.void) *>
+          talking()(client => client.send(get("/broken")) *> client.readToEnd.void) *>
+          talking()(client => client.send(get("/unfinished")) *> client.readAnswer.void) *>
+          webSocket(failing)(_.readToEnd.void)
+      }
+      departures <- printedDuring {
+        serving(Limits(), answersLate).use { server =>
+          connect(server).use(_.send(get("/")))
+        } *> webSocket(echo)(_.close)
+      }
+    yield
+      List("RuntimeException: failed", "RuntimeException: cut", "RuntimeException: socket failed")
+        .foreach(failure => assert(failures.contains(failure), failures))
+      assertEquals(departures, "")
 
   test("a header value cannot add a header"):
     talking()(client => client.send(get("/injected")) *> client.readHead).map { head =>
@@ -268,7 +360,11 @@ class NettyServerSpec extends CatsEffectSuite:
           end <- client.readToEnd
         yield end
       }
-    yield assertEquals(List(silent, partial, later), List("", "", ""))
+      early <- talking(limits) { client =>
+        client.send(get("/slow") + "GET / HT") *> client.readAnswer *>
+          client.readToEnd
+      }
+    yield assertEquals(List(silent, partial, later, early), List("", "", "", ""))
 
   test("a connection closes when idle, but not while the app works"):
     val slow = HttpApp[IO](_ => IO.sleep(600.millis) *> Ok("slow"))
@@ -301,6 +397,23 @@ class NettyServerSpec extends CatsEffectSuite:
       }
     }
 
+  test("the limit holds when many clients connect at once"):
+    serving(immediate.copy(maxConnections = 1)).use { server =>
+      connect(server).replicateA(30).use { clients =>
+        for
+          hasAnswered <- Deferred[IO, Unit]
+          answered <- Ref.of[IO, Int](0)
+          ask = (client: Client) =>
+            client.send(get("/")) *> client.readAnswer *>
+              answered.update(_ + 1) *> hasAnswered.complete(()).void
+          asking <- clients.traverse(ask(_).attempt.start)
+          _ <- hasAnswered.get *> IO.sleep(300.millis)
+          count <- answered.get
+          _ <- clients.traverse_(_.close) *> asking.traverse_(_.join)
+        yield assertEquals(count, 1)
+      }
+    }
+
   test("the shutdown ends idle connections, and waits for the ones that work"):
     for
       started <- Deferred[IO, Unit]
@@ -327,18 +440,47 @@ class NettyServerSpec extends CatsEffectSuite:
       }
     yield ()
 
-  test("the shutdown cancels what outlasts its timeout"):
+  /** Ends `server` while its client stays connected; returns what the client still receives. */
+  private def shutDownDuring(app: WebSocketBuilder2[IO] => HttpApp[IO], request: String)(
+      isOpen: Client => IO[Unit]
+  ): IO[String] =
+    NettyServer
+      .serve(ipv4"127.0.0.1", port"0", Limits(shutdownTimeout = 100.millis))(app)
+      .allocated
+      .flatMap { (server, shutDown) =>
+        connect(server).use { client =>
+          client.send(request) *> isOpen(client) *>
+            shutDown.timeoutAndForget(3.seconds) *> client.readToEnd
+        }
+      }
+
+  test("the shutdown cancels a request that outlasts its timeout"):
     for
       started <- Deferred[IO, Unit]
       wasCanceled <- Ref.of[IO, Boolean](false)
       app = HttpApp[IO](_ =>
         started.complete(()) *> IO.never[Response[IO]].onCancel(wasCanceled.set(true))
       )
-      _ <- serving(Limits(shutdownTimeout = 100.millis), app).use { server =>
-        connect(server).use(client => client.send(get("/")) *> started.get)
-      }
+      received <- shutDownDuring(_ => app, get("/"))(_ => started.get)
       result <- wasCanceled.get
-    yield assert(result)
+    yield
+      assert(result)
+      assertEquals(received, "")
+
+  test("the shutdown closes a WebSocket that outlasts its timeout"):
+    for
+      wasClosed <- Ref.of[IO, Boolean](false)
+      received <- shutDownDuring(
+        builder =>
+          HttpApp[IO](_ =>
+            builder.withOnClose(wasClosed.set(true)).build(Stream.never[IO], _.drain)
+          ),
+        upgrade
+      )(_.readHead.map(assertStatus(_, 101)))
+      result <- wasClosed.get
+    yield
+      assert(result)
+      assertEquals(received, "")
 
   private val upgrade = get(
     "/",
@@ -357,13 +499,15 @@ class NettyServerSpec extends CatsEffectSuite:
       data <- client.read(head(1).toInt)
     yield (head(0) & 0x0f, data.toList)
 
-  private val closeFrame = (8, List[Byte](3, -24))
+  private def closeFrame(status: Short): (Int, List[Byte]) =
+    (8, List((status >> 8).toByte, status.toByte))
 
-  private def webSocket[A](app: WebSocketBuilder2[IO] => IO[Response[IO]])(
-      use: Client => IO[A]
-  ): IO[A] =
+  private def webSocket[A](
+      app: WebSocketBuilder2[IO] => IO[Response[IO]],
+      limits: Limits = immediate
+  )(use: Client => IO[A]): IO[A] =
     NettyServer
-      .serve(ipv4"127.0.0.1", port"0", immediate)(builder => HttpApp[IO](_ => app(builder)))
+      .serve(ipv4"127.0.0.1", port"0", limits)(builder => HttpApp[IO](_ => app(builder)))
       .flatMap(connect)
       .use { client =>
         client.send(upgrade) *> client.readHead.flatMap { head =>
@@ -401,7 +545,7 @@ class NettyServerSpec extends CatsEffectSuite:
         client.sendBytes(frame(8, "")) *> (readFrame(client), client.readToEnd).tupled
       }
       _ <- closed.get.timeout(5.seconds)
-    yield assertEquals(answer, (closeFrame, ""))
+    yield assertEquals(answer, (closeFrame(1000), ""))
 
   test("the server closes once the app has sent everything"):
     webSocket(_.build(Stream.emit(WebSocketFrame.Text("only")), _.drain)) { client =>
@@ -412,9 +556,31 @@ class NettyServerSpec extends CatsEffectSuite:
         end <- client.readToEnd
       yield
         assertEquals(message._2, "only".getBytes.toList)
-        assertEquals(close, closeFrame)
+        assertEquals(close, closeFrame(1000))
         assertEquals(end, "")
     }
+
+  test("a WebSocket whose client breaks the protocol closes with the reason"):
+    val unmasked = Array[Byte](0x81.toByte, 1, 'x')
+    val tooLarge = Array[Byte](0x82.toByte, 0xff.toByte, 0, 0, 0, 0, 0x7f, 0, 0, 0)
+    List(unmasked -> 1002, tooLarge -> 1009).traverse_ { (bytes, status) =>
+      webSocket(echo)(client => client.sendBytes(bytes) *> client.readToEnd).map { end =>
+        val received = end.getBytes(ISO_8859_1).toList
+        assertEquals(
+          received.take(1) -> received.slice(2, 4), {
+            val (opcode, code) = closeFrame(status.toShort)
+            List((0x80 | opcode).toByte) -> code
+          }
+        )
+      }
+    }
+
+  test("a frame may take longer than the idle timeout to arrive"):
+    webSocket(echo, immediate.copy(idleTimeout = 400.millis)) { client =>
+      frame(1, "hello").toList.traverse_(byte =>
+        client.sendBytes(Array(byte)) *> IO.sleep(100.millis)
+      ) *> readFrame(client)
+    }.assertEquals((1, "hello".getBytes.toList))
 
   test("a WebSocket ends when its client disappears"):
     for

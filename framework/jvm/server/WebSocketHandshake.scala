@@ -28,7 +28,6 @@ private[server] object WebSocketHandshake:
   private val WebSocketProtocol = Protocol(ci"websocket", None)
   private val SupportedVersion = 13L
 
-  /** The headers that accept the handshake. */
   def accept(request: Request[IO]): Either[Refusal, Headers] =
     val headers = request.headers
     val isUpgrade = headers.get[Connection].exists(_.hasUpgrade) &&

@@ -22,7 +22,7 @@ final case class AppWebSocket(
 )
 
 object AppWebSocket:
-  /** The WebSocket that a response built with `builder` opens, if it opens one. */
+  /** The WebSocket that a response built with `builder` opens, if any. */
   def of(builder: WebSocketBuilder2[IO], response: Response[IO]): Option[AppWebSocket] =
     response.attributes.lookup(builder.webSocketKey).map { context =>
       context.webSocket match

@@ -17,9 +17,7 @@ import org.http4s.marcelbridge.AppWebSocket
 import org.http4s.websocket.WebSocketFrame
 import scodec.bits.ByteVector
 
-/** One open WebSocket. It answers pings and the client's close, and closes with status 1000 once
-  * the app has nothing more to send.
-  */
+/** One open WebSocket, which ends once the app or the client ends it. */
 private[server] object WebSocketSession:
   private val NormalClose = WebSocketFrame.Close(ByteVector.fromShort(1000))
 

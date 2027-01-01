@@ -76,9 +76,10 @@ looser superset.
 
 Packages follow folders: every file under `shared/`, `jvm/` and `js/` sits
 in a subpackage named for its folder, with no root-package file, alias or
-forwarder. Apps import the app-facing packages they use
-(`import marcel.core.*`); `framework/API-CHEATSHEET.md` lists each area's
-imports.
+forwarder. The one exception is `jvm/server/AppWebSocket.scala`, in an
+`org.http4s` package: http4s shows the WebSocket of a response only to its own
+code. Apps import the app-facing packages they use (`import marcel.core.*`);
+`framework/API-CHEATSHEET.md` lists each area's imports.
 
 - **`framework/shared/`** (cross jvm+scala-js, pure): what backend and
   frontend reuse identically. App-facing: `core`, `entity`, `values`,

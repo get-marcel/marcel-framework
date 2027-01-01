@@ -20,11 +20,13 @@ import scala.concurrent.duration.*
 object FrameworkBuild:
   val circeVersion = "0.14.17"
   val catsEffectVersion = "3.7.1"
+  val fs2Version = "3.13.0"
   val http4sVersion = "0.23.38"
   val tapirVersion = "1.14.0"
   val apispecVersion = "0.12.0"
   val sttpAiVersion = "0.12.0"
   val awsSdkVersion = "2.45.1"
+  val nettyVersion = "4.1.133.Final"
   val munit = "org.scalameta" %% "munit" % "1.0.0"
 
   val strictOptions = Seq(
@@ -140,6 +142,20 @@ object FrameworkBuild:
     ExclusionRule("io.github.cquiroz", "locales-full-db_sjs1_3")
   )
 
+  // All that the AWS SDK brings too: Netty's modules must be of one version.
+  private val nettyModules = Seq(
+    "netty-buffer",
+    "netty-codec",
+    "netty-codec-http",
+    "netty-codec-http2",
+    "netty-common",
+    "netty-handler",
+    "netty-resolver",
+    "netty-transport",
+    "netty-transport-classes-epoll",
+    "netty-transport-native-unix-common"
+  )
+
   val frameworkJvmSettings = Def.settings(
     commonFrameworkSettings,
     flatLayout(main = Seq("framework/shared", "framework/jvm"), test = Nil),
@@ -148,11 +164,9 @@ object FrameworkBuild:
       sourcesIn("framework/jvm/resources", "framework/shared/resources").value,
     libraryDependencies ++= Seq(
       "org.typelevel" %% "cats-effect" % catsEffectVersion,
-      "co.fs2" %% "fs2-core" % "3.13.0",
-      "co.fs2" %% "fs2-io" % "3.13.0",
+      "co.fs2" %% "fs2-core" % fs2Version,
+      "co.fs2" %% "fs2-io" % fs2Version,
       "com.github.f4b6a3" % "uuid-creator" % "6.1.1",
-      // The version that the AWS SDK brings, so that all of Netty is one version.
-      "io.netty" % "netty-codec-http" % "4.1.133.Final",
       "org.http4s" %% "http4s-server" % http4sVersion,
       "org.http4s" %% "http4s-circe" % http4sVersion,
       "org.http4s" %% "http4s-dsl" % http4sVersion,
@@ -175,7 +189,8 @@ object FrameworkBuild:
       // Keep sttp-ai on the tapir and circe versions pinned above.
       "com.softwaremill.sttp.ai" %% "claude" % sttpAiVersion,
       "com.softwaremill.sttp.ai" %% "openai" % sttpAiVersion
-    )
+    ),
+    libraryDependencies ++= nettyModules.map("io.netty" % _ % nettyVersion)
   )
 
   val frameworkJsSettings = Def.settings(

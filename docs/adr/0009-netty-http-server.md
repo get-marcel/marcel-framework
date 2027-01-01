@@ -4,9 +4,9 @@ status: accepted
 
 # The HTTP server is our own adapter over Netty
 
-An app's HTTP server is `NettyServer`: about 800 lines that run http4s routes
-over Netty. It replaces http4s Ember. Routes, middleware and apps do not change:
-they still see http4s requests and responses.
+An app's HTTP server is `NettyServer`, which runs http4s routes over Netty. It
+replaces http4s Ember. Routes, middleware and apps do not change: they still see
+http4s requests and responses.
 
 Recorded for FEL-789.
 
@@ -32,7 +32,7 @@ server to use as it comes, but lost up to a quarter of the commands with two
 CPUs.
 
 **Netty was already in every app**, through the AWS SDK. The adapter uses the
-version that the SDK brings.
+version that the SDK brings, for all of Netty's modules.
 
 ## Consequences
 

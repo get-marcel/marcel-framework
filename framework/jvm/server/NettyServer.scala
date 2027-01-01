@@ -14,10 +14,9 @@ import io.netty.channel.{
   ChannelHandlerContext,
   ChannelInboundHandlerAdapter,
   ChannelInitializer,
-  ChannelOption
+  ChannelOption,
+  ServerChannelRecvByteBufAllocator
 }
-import io.netty.handler.codec.http.HttpServerCodec
-import io.netty.handler.flow.FlowControlHandler
 import io.netty.util.concurrent.{Future as NettyFuture, GlobalEventExecutor}
 import org.http4s.HttpApp
 import org.http4s.server.Server
@@ -32,12 +31,13 @@ import scala.concurrent.duration.*
 private[marcel] object NettyServer:
 
   /** @param headTimeout
-    *   how long a client may take to send the head of a request it began, or of its first one
+    *   how long the server waits for the first head of a connection, or for the rest of a later one
     * @param idleTimeout
     *   how long a connection may wait for its client to send or to receive. It may close up to a
     *   quarter of this later.
     * @param shutdownTimeout
-    *   how long the release waits for open exchanges and WebSockets
+    *   how long the release waits for open exchanges and WebSockets before it cancels them. It
+    *   still waits for code in them that cannot be canceled.
     */
   final case class Limits(
       headTimeout: FiniteDuration = 5.seconds,
@@ -45,9 +45,6 @@ private[marcel] object NettyServer:
       shutdownTimeout: FiniteDuration = 30.seconds,
       maxConnections: Int = 1024
   )
-
-  private val MaxHeadBytes = 40 * 1024
-  private val MaxReadBytes = 16 * 1024
 
   /** Answers requests on `host` and `port`; port 0 takes a free one. */
   def serve(host: Host, port: Port, limits: Limits = Limits())(
@@ -80,24 +77,22 @@ private[marcel] object NettyServer:
             .group(loops)
             .channel(classOf[NioServerSocketChannel])
             .handler(ConnectionLimit(limits.maxConnections))
-            // A connection reads only when its exchange asks for more.
+            // Otherwise several connections pass the limit at once.
+            .option(ChannelOption.RCVBUF_ALLOCATOR, ServerChannelRecvByteBufAllocator())
+            // `HttpConnection` asks for each read.
             .childOption(ChannelOption.AUTO_READ, java.lang.Boolean.FALSE)
+            // A client may end its side and still wait for the answer.
+            .childOption(ChannelOption.ALLOW_HALF_CLOSURE, java.lang.Boolean.TRUE)
             // Nagle's algorithm would hold a small write until a delayed client ACK.
             .childOption(ChannelOption.TCP_NODELAY, java.lang.Boolean.TRUE)
             .childOption(
               ChannelOption.RCVBUF_ALLOCATOR,
-              AdaptiveRecvByteBufAllocator(64, 2048, MaxReadBytes)
+              AdaptiveRecvByteBufAllocator(64, 2048, HttpConnection.MaxReadBytes)
             )
             .childHandler(
               new ChannelInitializer[SocketChannel]:
                 def initChannel(channel: SocketChannel): Unit =
-                  val connection = HttpConnection(channel, limits, () => isStopping.get)
-                  channel.pipeline
-                    .addLast(
-                      HttpConnection.HttpCodec,
-                      HttpServerCodec(MaxHeadBytes, MaxHeadBytes, MaxReadBytes)
-                    )
-                    .addLast(FlowControlHandler(), connection)
+                  val connection = HttpConnection.open(channel, limits, () => isStopping.get)
                   connections.add(channel)
                   onConnection(connection)
             )
@@ -116,26 +111,31 @@ private[marcel] object NettyServer:
       }
       .map((channel, _, _) => channel)
 
-  /** Starts what returns `future`, waits for it, and fails as it fails. */
+  /** Starts `future` and waits for it. Only the wait can be canceled. */
   private def completed(future: => NettyFuture[?]): IO[Unit] =
-    IO.async_ { callback =>
-      future.addListener((done: NettyFuture[Any]) => callback(Option(done.cause).toLeft(()))): Unit
+    IO.async { callback =>
+      IO {
+        future.addListener((done: NettyFuture[Any]) =>
+          callback(Option(done.cause).toLeft(()))
+        ): Unit
+        Some(IO.unit)
+      }
     }
 
-  /** Leaves new connections in the system's queue while `maximum` of them are open. */
+  /** Accepts no connection while `maximum` of them are open. */
   private final class ConnectionLimit(maximum: Int) extends ChannelInboundHandlerAdapter:
     // Only the event loop of the listening channel reads or writes it.
-    private var open = 0
+    private var openConnections = 0
 
     override def channelRead(context: ChannelHandlerContext, message: Any): Unit =
       message match
         case connection: Channel =>
-          open += 1
-          if open >= maximum then context.channel.config.setAutoRead(false): Unit
+          openConnections += 1
+          if openConnections >= maximum then context.channel.config.setAutoRead(false): Unit
           connection.closeFuture.addListener((_: NettyFuture[Any]) =>
             context.executor.execute { () =>
-              open -= 1
-              if open < maximum then context.channel.config.setAutoRead(true): Unit
+              openConnections -= 1
+              if openConnections < maximum then context.channel.config.setAutoRead(true): Unit
             }
           ): Unit
         case _ => ()
