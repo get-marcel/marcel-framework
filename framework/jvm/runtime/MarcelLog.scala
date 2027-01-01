@@ -13,8 +13,8 @@ import scala.concurrent.duration.*
 object MarcelLog:
   private val MaxFlush = 2.seconds
 
-  private lazy val output =
-    val started = LogOutput(capacity = 10_000)
+  private lazy val writer =
+    val started = LogWriter(capacity = 10_000)
     try JavaRuntime.getRuntime.addShutdownHook(Thread(() => started.flush(MaxFlush): Unit))
     catch case _: IllegalStateException => () // The JVM is already shutting down.
     started
@@ -27,15 +27,15 @@ object MarcelLog:
   /** Writes `text` as it is, with no tag added. */
   private[marcel] def untagged(text: String): IO[Unit] = IO.defer {
     val terminal = System.out
-    if output.tryAdd(terminal, text) then IO.unit else IO.blocking(output.add(terminal, text))
+    if writer.tryAdd(terminal, text) then IO.unit else IO.blocking(writer.add(terminal, text))
   }
 
-  private[marcel] def untaggedSync(text: String): Unit = output.add(System.out, text)
+  private[marcel] def untaggedSync(text: String): Unit = writer.add(System.out, text)
 
   /** Waits for the lines logged so far, but at most 2 seconds: the output may be stuck. */
   private[marcel] val flush: IO[Unit] = IO.blocking(flushSync())
 
-  private[marcel] def flushSync(): Unit = output.flush(MaxFlush): Unit
+  private[marcel] def flushSync(): Unit = writer.flush(MaxFlush): Unit
 
   private def tagged(name: Option[String], msg: String): String =
     val tag = name.fold("[marcel]")(n => s"[marcel:$n]")

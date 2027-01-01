@@ -13,20 +13,20 @@ import scala.util.control.NonFatal
   * It holds up to `capacity` lines. Past that, [[add]] waits for room instead of dropping a line.
   * Only lines whose output throws are dropped.
   */
-private[marcel] final class LogOutput(capacity: Int):
-  import LogOutput.*
+private[marcel] final class LogWriter(capacity: Int):
+  import LogWriter.*
 
   private val waitingEntries = ArrayBlockingQueue[Entry](capacity)
 
-  private val writer = Thread(() => while true do writeNext(), "marcel-log")
-  // Daemon, because the writer never ends.
-  writer.setDaemon(true)
-  // Without its writer, a live process would block once the queue is full.
-  writer.setUncaughtExceptionHandler { (_, failure) =>
+  private val thread = Thread(() => while true do writeNext(), "marcel-log")
+  // Daemon, because the thread never ends.
+  thread.setDaemon(true)
+  // Without this thread, a live process would block once the queue is full.
+  thread.setUncaughtExceptionHandler { (_, failure) =>
     try failure.printStackTrace()
     finally JavaRuntime.getRuntime.halt(1)
   }
-  writer.start()
+  thread.start()
 
   /** Adds a line without waiting; false when there is no room for it. */
   def tryAdd(output: PrintStream, text: String): Boolean =
@@ -68,7 +68,7 @@ private[marcel] final class LogOutput(capacity: Int):
       catch case NonFatal(_) => ()
       writeAll(rest)
 
-private[marcel] object LogOutput:
+private[marcel] object LogWriter:
   private val MaxBatch = 1_000
   private val GatherMillis = 5L
   private val LineEnd = System.lineSeparator

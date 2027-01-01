@@ -1,5 +1,6 @@
 package marcel.test
 
+import marcel.runtime.MarcelLog
 import marcel.test.LoggingProcess.{Ending, Lines, Ready}
 import munit.FunSuite
 
@@ -22,7 +23,7 @@ class MarcelLogSpec extends FunSuite:
       "marcel.test.LoggingProcess",
       ending.toString
     ).redirectError(ProcessBuilder.Redirect.INHERIT).start()
-    // Unlike the process, its handle leaves the output open when it ends the process.
+    // Ending the process through its handle leaves the output open to read.
     val handle = process.toHandle
     handle.onExit
       .orTimeout(40, TimeUnit.SECONDS)
@@ -35,12 +36,19 @@ class MarcelLogSpec extends FunSuite:
       .toList
     Ended(output, process.waitFor())
 
+  test("a line leaves its caller on the same thread while there is room"):
+    val steps = MarcelLog.line(None, "on the caller's thread").syncStep(Int.MaxValue)
+    assertEquals(steps.unsafeRunSync(), Right(()))
+
   test("a process that returns writes the lines that wait"):
     assertEquals(endOf(Ending.Return), Ended(Lines, exitCode = 0))
 
   List(1, 2).foreach: cpuCount =>
     test(s"a fatal error ends the process after the lines that wait, with cpuCount=$cpuCount"):
       assertEquals(endOf(Ending.FatalError, cpuCount), Ended(Lines, exitCode = 1))
+
+  test("a fatal error ends the process even when writing the lines that wait fails"):
+    assertEquals(endOf(Ending.FailedFlush, cpuCount = 1).exitCode, 1)
 
   test("a terminated server writes what its release logs, even as the first lines of all"):
     assertEquals(endOf(Ending.Termination), Ended(Ready :: Lines, exitCode = 143))

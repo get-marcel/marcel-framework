@@ -12,7 +12,7 @@ import java.io.PrintStream
 
 object LoggingProcess extends IOApp:
   enum Ending:
-    case Return, FatalError, FatalOutput, Termination
+    case Return, FatalError, FailedFlush, FatalOutput, Termination
 
   val Ready = "ready"
   val Lines: List[String] = (1 to 3_000).map(number => s"line $number").toList
@@ -28,6 +28,16 @@ object LoggingProcess extends IOApp:
     )
   }
 
+  // With one CPU, only the flush of the log waits on the thread that failed.
+  private val failDuringFlush: IO[Unit] = IO.blocking {
+    val failing = Thread.currentThread
+    Thread { () =>
+      while failing.getState != Thread.State.TIMED_WAITING do Thread.onSpinWait()
+      failing.interrupt()
+    }.start()
+    throw OutOfMemoryError("a full heap")
+  }
+
   private val serveUntilTerminated: IO[Unit] =
     Deferred[IO, Throwable].flatMap(
       AppRunner.useUntilFatal(Resource.make(IO.println(Ready))(_ => log), _)
@@ -37,6 +47,7 @@ object LoggingProcess extends IOApp:
     (Ending.valueOf(args.head) match
       case Ending.Return => log
       case Ending.FatalError => log *> IO.blocking(throw OutOfMemoryError("a full heap"))
+      case Ending.FailedFlush => failDuringFlush
       case Ending.FatalOutput => failOutput *> log *> IO.never
       case Ending.Termination => serveUntilTerminated
     ).as(ExitCode.Success)

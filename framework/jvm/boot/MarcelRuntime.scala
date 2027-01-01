@@ -33,4 +33,8 @@ object MarcelRuntime:
 
   // On a fatal error Cats Effect halts the JVM, which skips its shutdown hooks.
   private def flushingLog(builder: IORuntimeBuilder): IORuntimeBuilder =
-    builder.addShutdownHook(() => MarcelLog.flushSync())
+    builder.addShutdownHook(() =>
+      try MarcelLog.flushSync()
+      // An error here would keep Cats Effect from halting the JVM.
+      catch case _: Throwable => ()
+    )
