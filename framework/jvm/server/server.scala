@@ -43,7 +43,6 @@ import scala.concurrent.duration.*
 import com.comcast.ip4s.*
 import fs2.Stream
 import fs2.concurrent.Signal
-import fs2.io.net.SocketOption
 import io.circe.{Decoder, DecodingFailure, Encoder, Error as JsonError, Json}
 import io.circe.syntax.*
 import marcel.appaccess.{AppAccessOverview, DeclaredAccess, ManagedPeople, SignedInAccess}
@@ -67,7 +66,6 @@ import org.http4s.StaticFile
 import org.http4s.circe.CirceEntityCodec.circeEntityEncoder
 import org.http4s.dsl.io.*
 import org.http4s.headers.{Accept, `Content-Disposition`, `Content-Type`, ETag, `If-None-Match`}
-import org.http4s.ember.server.EmberServerBuilder
 import org.http4s.implicits.path
 import org.http4s.server.middleware.CORS
 import org.http4s.server.websocket.WebSocketBuilder2
@@ -3137,21 +3135,20 @@ object MarcelServer:
           WebSocketBuilder2[IO].flatMap(ws => check.requireServing(appFor(ws)))
         ) *> timedPhase(opts.name, "promotion")(Runtime.promoteOrRaise(runtime))
       })
-      emberT0 <- Resource.eval(IO.monotonic)
-      logged = HttpRequestLogging(
-        HttpRequestLogging.ServerName.App,
-        message => MarcelLog.line(None, message)
-      )
-      serverApp = (ws: WebSocketBuilder2[IO]) =>
-        onQueryThreads(handoff.fold(logged)(handoff => handoff(_, logged))(appFor(ws)))
-      server <- ServerBackend.fromProperty.fold(
-        httpServer(host, port).withHttpWebSocketApp(serverApp).build
-      )(_.serve(host, port, serverApp))
+      bindT0 <- Resource.eval(IO.monotonic)
+      server <- NettyServer.serve(host, port) { ws =>
+        val logged: HttpApp[IO] => HttpApp[IO] = HttpRequestLogging(
+          HttpRequestLogging.ServerName.App,
+          message => MarcelLog.line(None, message)
+        )
+        val served = handoff.fold(logged)(handoff => handoff(_, logged))(appFor(ws))
+        onQueryThreads(served)
+      }
       serverT1 <- Resource.eval(IO.monotonic)
       _ <- Resource.eval(
         MarcelLog.line(
           opts.name,
-          s"boot-timing: phase=ember-bind duration_ms=${(serverT1 - emberT0).toMillis} " +
+          s"boot-timing: phase=http-bind duration_ms=${(serverT1 - bindT0).toMillis} " +
             s"total_ms=${(serverT1 - bootT0).toMillis}"
         )
       )
@@ -3163,16 +3160,6 @@ object MarcelServer:
       QueryThreads.serve(app.run(request))
     else app.run(request)
   }
-
-  private[marcel] def httpServer(host: Host, port: Port): EmberServerBuilder[IO] =
-    EmberServerBuilder
-      .default[IO]
-      .withHost(host)
-      .withPort(port)
-      // Nagle's algorithm would hold a small write until a delayed client ACK.
-      .withAdditionalSocketOptions(List(SocketOption.noDelay(true)))
-      // Every open connection keeps one; the 256 KB default fills a small heap.
-      .withReceiveBufferSize(16 * 1024)
 
   /** Outermost HTTP layers: optional CORS, [[ResponseCompression]], [[ConnectionReuse]] and the
     * security headers every response carries. The policy itself (defaults and their env overrides)

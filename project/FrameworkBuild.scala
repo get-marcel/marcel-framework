@@ -149,8 +149,11 @@ object FrameworkBuild:
     libraryDependencies ++= Seq(
       "org.typelevel" %% "cats-effect" % catsEffectVersion,
       "co.fs2" %% "fs2-core" % "3.13.0",
+      "co.fs2" %% "fs2-io" % "3.13.0",
       "com.github.f4b6a3" % "uuid-creator" % "6.1.1",
-      "org.http4s" %% "http4s-ember-server" % http4sVersion,
+      // The version that the AWS SDK brings, so that all of Netty is one version.
+      "io.netty" % "netty-codec-http" % "4.1.133.Final",
+      "org.http4s" %% "http4s-server" % http4sVersion,
       "org.http4s" %% "http4s-circe" % http4sVersion,
       "org.http4s" %% "http4s-dsl" % http4sVersion,
       "org.mindrot" % "jbcrypt" % "0.4",

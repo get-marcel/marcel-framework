@@ -90,7 +90,8 @@ imports.
 - **`framework/test-shared/`**: specs that run on both the JVM and Scala.js.
 - **`framework/jvm/`** (JVM-only): `boot` (`MarcelApp`, startup), `handlers`,
   `runtime` (the `Runtime[IO]` and its log storage), `server` (http4s routes,
-  per-app entrypoint), `auth` (app-facing: credentials and user registration),
+  the Netty server that runs them, see `docs/adr/0009-netty-http-server.md`, and
+  the per-app entrypoint), `auth` (app-facing: credentials and user registration),
   `effects` (ports and their fakes), `simulator`
   (`MarcelSimulator` runs a `Scenario` in process, with a fake for every port
   and a loud refusal for any port that has none). Generated apps get a seeded

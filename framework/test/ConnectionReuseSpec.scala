@@ -2,7 +2,7 @@ package marcel.test
 
 import cats.effect.{IO, Resource}
 import com.comcast.ip4s.{host, port}
-import marcel.server.{HttpSecurityEnv, MarcelServer}
+import marcel.server.{HttpSecurityEnv, MarcelServer, NettyServer}
 import munit.CatsEffectSuite
 import org.http4s.*
 import org.http4s.dsl.io.*
@@ -36,11 +36,10 @@ class ConnectionReuseSpec extends CatsEffectSuite:
       case request @ POST -> Root / "read" => request.as[String].flatMap(_ => Ok("read"))
       case GET -> Root => Ok("page")
     }
-    MarcelServer
-      .httpServer(host"127.0.0.1", port"0")
-      .withHttpApp(MarcelServer.secureApp(routes, HttpSecurityEnv.parse(Map.empty)))
-      .withShutdownTimeout(Duration.Zero)
-      .build
+    NettyServer
+      .serve(host"127.0.0.1", port"0", NettyServer.Limits(shutdownTimeout = Duration.Zero))(_ =>
+        MarcelServer.secureApp(routes, HttpSecurityEnv.parse(Map.empty))
+      )
       .use { server =>
         val connect = connection(server.address.getPort)
         connect.use { socket =>
