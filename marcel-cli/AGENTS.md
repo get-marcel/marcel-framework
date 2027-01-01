@@ -452,7 +452,7 @@ stub left in the sources blocks verify. A clean scaffold is therefore never a pa
 human report says so. Each command body is one module under `commands/` that only orchestrates.
 
 `--workspace` defaults to `.`; without `--json` the report renders human-readable,
-including each diagnostic's `expected`/`actual` and the tail of the compiler output, under a
+including each diagnostic's `expected`/`actual` and the whole compiler output, under a
 heading that names the command's verdict (`ReportSubject`). The exit code comes from the report
 (`ContractReport.exitCode`): 0 clean or a non-blocking change, 2 an invalid contract, a conflict
 or a blocking change, 3 a compile error, 4 a tool or argument error. With `--json` anywhere in the

@@ -11,6 +11,7 @@ import marcel.evolution.*
 import marcel.policy.*
 import marcel.read.*
 import marcel.runtime.*
+import marcel.runtime.store.EventStore
 import marcel.server.*
 import marcel.values.*
 import marcel.auth.{
@@ -23,7 +24,9 @@ import marcel.auth.{
   PasswordHash,
   PasswordResetSettings,
   RegisterUserCommand,
-  RegisterUserHandler
+  RegisterUserHandler,
+  SignUpCommand,
+  SignUpHandler
 }
 import marcel.appaccess.{
   AccessPolicy,
@@ -64,13 +67,12 @@ class AuthHandlersSpec extends CatsEffectSuite:
       )
     }
 
-  private val oauthHandler = LinkOrCreateOAuthUserHandler(
-    AppAccessSettings(
-      AccessPolicy(EntryPolicy.OpenSignUp(AdmissionRoles.none), ApprovalAuthority.Undeclared, Nil),
-      ScopeRegistry.empty,
-      linkKey = None
-    )
+  private val openSignUp = AppAccessSettings(
+    AccessPolicy(EntryPolicy.OpenSignUp(AdmissionRoles.none), ApprovalAuthority.Undeclared, Nil),
+    ScopeRegistry.empty,
+    linkKey = None
   )
+  private val oauthHandler = LinkOrCreateOAuthUserHandler(openSignUp)
   private val userEntity = EntityName("user")
   private val credentialEntity = MarcelEntity.of[UserCredential].name
 
@@ -153,7 +155,10 @@ class AuthHandlersSpec extends CatsEffectSuite:
         .use { rt =>
           rt.invoke(
             ChangePasswordHandler,
-            ChangePasswordCommand(SeededAccounts.passwordHash, newHashedPassword = "new-hash"),
+            ChangePasswordCommand(
+              SeededAccounts.passwordHash,
+              newHashedPassword = PasswordHashes.labelled("new")
+            ),
             actor = None,
             clientReqId = ClientReqId("rid-1")
           ).attempt
@@ -182,7 +187,7 @@ class AuthHandlersSpec extends CatsEffectSuite:
       rt: Runtime[IO, Unit, Unit, Unit],
       actor: RefTo[User],
       verified: PasswordHash,
-      newHash: String
+      newHash: PasswordHash
   ) =
     rt.invoke(
       ChangePasswordHandler,
@@ -208,16 +213,51 @@ class AuthHandlersSpec extends CatsEffectSuite:
               ChangeFixtureUserEmail(bob, Email.unsafe("robert@x.com")),
               clientReqId = ClientReqId.fresh()
             )
-            events <- changePassword(rt, bob, verified, "new-hash")
+            events <- changePassword(rt, bob, verified, PasswordHashes.labelled("new"))
             stored <- storedHash(rt)
           yield (events, stored)
         }
     yield
-      assertEquals(stored, Some("new-hash"))
-      val loggedHash = events.collectFirst { case invoked: Event.CommandInvoked =>
-        invoked.args.get("verifiedPasswordHash").flatMap(_.asString)
-      }.flatten
-      assert(loggedHash.exists(_.startsWith("<redacted:")), s"args must be redacted: $loggedHash")
+      assertEquals(stored, Some(PasswordHashes.labelled("new").value))
+      val loggedArgs = events
+        .collectFirst { case invoked: Event.CommandInvoked => invoked.args }
+        .getOrElse(fail(s"no CommandInvoked in $events"))
+      List("verifiedPasswordHash", "newHashedPassword").foreach(assertRedacted(loggedArgs, _))
+
+  private def assertRedacted(loggedArgs: Map[String, Json], name: String): Unit =
+    val logged = loggedArgs.get(name).flatMap(_.asString)
+    assert(logged.exists(_.startsWith("<redacted:")), s"$name must be redacted: $logged")
+
+  test("sign-up and bootstrap log no password hash, whether accepted or refused"):
+    val signUpHandler = SignUpHandler(openSignUp)
+    val signUp =
+      SignUpCommand(Email.unsafe("alice@x.com"), PasswordHashes.labelled("alice"))
+    val bootstrap = BootstrapFirstAdminCommand(
+      Email.unsafe("owner@x.com"),
+      Some(PasswordHashes.labelled("owner")),
+      organizerScopes,
+      claimByScopes = true
+    )
+    for
+      opts <- freshOpts
+      _ <- Runtime.create(opts).use { rt =>
+        for
+          _ <- rt.invoke(signUpHandler, signUp, clientReqId = ClientReqId("rid-1"))
+          repeatedSignUp <- rt
+            .invoke(signUpHandler, signUp, clientReqId = ClientReqId("rid-2"))
+            .attempt
+          _ <- rt.invoke(bootstrapHandler, bootstrap, clientReqId = ClientReqId("rid-3"))
+          repeatedBootstrap <- rt
+            .invoke(bootstrapHandler, bootstrap, clientReqId = ClientReqId("rid-4"))
+            .attempt
+        yield assert(repeatedSignUp.isLeft && repeatedBootstrap.isLeft)
+      }
+      events <- EventStore.readAll(opts.dbPath)
+    yield
+      val accepted = events.collect { case invoked: Event.CommandInvoked => invoked.args }
+      val refused = events.collect { case rejected: Event.CommandRejected => rejected.args }
+      assertEquals((accepted.size, refused.size), (2, 2))
+      (accepted ++ refused).foreach(assertRedacted(_, "hashedPassword"))
 
   test("ChangePassword is refused when the account no longer holds the verified hash"):
     for
@@ -228,8 +268,8 @@ class AuthHandlersSpec extends CatsEffectSuite:
         .use { rt =>
           for
             bob <- registeredBob(rt, verified)
-            _ <- changePassword(rt, bob, verified, "first-hash")
-            refusal <- changePassword(rt, bob, verified, "second-hash").attempt
+            _ <- changePassword(rt, bob, verified, PasswordHashes.labelled("first"))
+            refusal <- changePassword(rt, bob, verified, PasswordHashes.labelled("second")).attempt
             stored <- storedHash(rt)
           yield (refusal, stored)
         }
@@ -240,7 +280,7 @@ class AuthHandlersSpec extends CatsEffectSuite:
         },
         Some(List("INVALID_CREDENTIALS"))
       )
-      assertEquals(stored, Some("first-hash"))
+      assertEquals(stored, Some(PasswordHashes.labelled("first").value))
 
   test("LinkOrCreateOAuthUser creates a password-less user with the external identity (new email)"):
     for
@@ -503,7 +543,7 @@ class AuthHandlersSpec extends CatsEffectSuite:
                 bootstrapHandler,
                 BootstrapFirstAdminCommand(
                   email = Email.unsafe("owner@x.com"),
-                  hashedPassword = Some("owner-hash"),
+                  hashedPassword = Some(PasswordHashes.labelled("owner")),
                   scopes = organizerScopes,
                   claimByScopes = false
                 ),
@@ -534,7 +574,7 @@ class AuthHandlersSpec extends CatsEffectSuite:
             bootstrapHandler,
             BootstrapFirstAdminCommand(
               email = Email.unsafe("owner@x.com"),
-              hashedPassword = Some("owner-hash"),
+              hashedPassword = Some(PasswordHashes.labelled("owner")),
               scopes = organizerScopes,
               claimByScopes = true
             ),
@@ -557,7 +597,12 @@ class AuthHandlersSpec extends CatsEffectSuite:
 
   test("BootstrapFirstAdmin claim mode refuses a password-only account, even with its own hash"):
     val email = Email.unsafe("owner@x.com")
-    def claim(runtime: Runtime[IO, Unit, Unit, Unit], hashedPassword: Option[String], id: String) =
+    val strangerHash = PasswordHashes.labelled("stranger")
+    def claim(
+        runtime: Runtime[IO, Unit, Unit, Unit],
+        hashedPassword: Option[PasswordHash],
+        id: String
+    ) =
       runtime
         .invoke(
           bootstrapHandler,
@@ -573,11 +618,11 @@ class AuthHandlersSpec extends CatsEffectSuite:
           for
             _ <- rt.invoke(
               RegisterUserHandler,
-              RegisterUserCommand(email, hashedPassword = "stranger-hash"),
+              RegisterUserCommand(email, hashedPassword = strangerHash.value),
               clientReqId = ClientReqId("rid-1")
             )
             withoutHash <- claim(rt, None, "rid-2")
-            withOwnHash <- claim(rt, Some("stranger-hash"), "rid-3")
+            withOwnHash <- claim(rt, Some(strangerHash), "rid-3")
             db <- rt.state.map(rowsInMemory)
           yield (List(withoutHash, withOwnHash), db)
         }
@@ -615,7 +660,7 @@ class AuthHandlersSpec extends CatsEffectSuite:
             bootstrapHandler,
             BootstrapFirstAdminCommand(
               email,
-              Some("ignored-hash"),
+              Some(PasswordHashes.labelled("ignored")),
               organizerScopes,
               claimByScopes = true
             ),
@@ -641,7 +686,7 @@ class AuthHandlersSpec extends CatsEffectSuite:
               bootstrapHandler,
               BootstrapFirstAdminCommand(
                 email = Email.unsafe("owner@x.com"),
-                hashedPassword = Some("owner-hash"),
+                hashedPassword = Some(PasswordHashes.labelled("owner")),
                 scopes = organizerScopes,
                 claimByScopes = true
               ),
@@ -654,7 +699,7 @@ class AuthHandlersSpec extends CatsEffectSuite:
                 bootstrapHandler,
                 BootstrapFirstAdminCommand(
                   email = Email.unsafe("other@x.com"),
-                  hashedPassword = Some("other-hash"),
+                  hashedPassword = Some(PasswordHashes.labelled("other")),
                   scopes = organizerScopes,
                   claimByScopes = true
                 ),
@@ -712,7 +757,7 @@ class AuthHandlersSpec extends CatsEffectSuite:
                 bootstrapHandler,
                 BootstrapFirstAdminCommand(
                   email = Email.unsafe("disabled@x.com"),
-                  hashedPassword = Some("owner-hash"),
+                  hashedPassword = Some(PasswordHashes.labelled("owner")),
                   scopes = organizerScopes,
                   claimByScopes = true
                 ),
@@ -725,7 +770,7 @@ class AuthHandlersSpec extends CatsEffectSuite:
               bootstrapHandler,
               BootstrapFirstAdminCommand(
                 email = Email.unsafe("owner@x.com"),
-                hashedPassword = Some("owner-hash"),
+                hashedPassword = Some(PasswordHashes.labelled("owner")),
                 scopes = organizerScopes,
                 claimByScopes = true
               ),

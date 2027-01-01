@@ -371,7 +371,7 @@ class MigrationAdmissionSpec extends CatsEffectSuite:
     }
     val claim = BootstrapFirstAdminCommand(
       email,
-      Some("ignored-replacement"),
+      Some(PasswordHashes.labelled("replacement")),
       PermissionScopes(Set(PermissionScope.MarcelAdmin, AppAccessFixtures.owner)),
       claimByScopes = true
     )

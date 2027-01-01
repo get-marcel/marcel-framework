@@ -83,27 +83,24 @@ class ContractReportRenderingSpec extends FunSuite:
     assert(comparison.length < 400, comparison)
   }
 
-  test("a compile error renders the tail of the compiler output") {
-    val compilerOutput =
-      ((1 to 100).map(index => s"line-$index") :+ "" :+ "Compilation failed").mkString("\n")
+  test("a compile error renders every line of a long compiler output") {
+    val errorLines = (1 to 300).map(index => s"[error] line-$index")
+    val compilerOutput = (errorLines :+ "" :+ "Compilation failed").mkString("\n")
     val report = ContractReport(
       status = ReportStatus.CompileError,
       issues =
         List(Diagnostic(InspectionCode.ContractCompileFailed, "jvm", "jvm compilation failed")),
       compilerOutput = Some(compilerOutput)
     )
-    val rendered = report.renderHuman(ReportSubject.PublishGate)
-    assert(
-      rendered.startsWith(
-        "Publish gate: Scala compilation failed before inspection.\n" +
-          "  [error] CONTRACT_COMPILE_FAILED jvm: jvm compilation failed\n" +
-          "  compiler output:\n"
-      ),
-      rendered
+    val headline = List(
+      "Publish gate: Scala compilation failed before inspection.",
+      "  [error] CONTRACT_COMPILE_FAILED jvm: jvm compilation failed",
+      "  compiler output:"
     )
-    assert(rendered.endsWith("    line-100\n    Compilation failed"), rendered)
-    assert(rendered.contains("    line-42\n"), rendered)
-    assert(!rendered.contains("    line-41\n"), rendered)
+    assertEquals(
+      report.renderHuman(ReportSubject.PublishGate).linesIterator.toList,
+      headline ++ (errorLines :+ "Compilation failed").map(line => s"    $line")
+    )
   }
 
   test("an empty compiler output adds nothing") {

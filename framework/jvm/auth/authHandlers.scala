@@ -50,7 +50,7 @@ object RegisterUserHandler
       Right(NewAccounts.drafts(admission, Some(args.hashedPassword)))
 
 /** Public password sign-up, admitted as the entry policy decides. */
-case class SignUpCommand(email: Email, hashedPassword: String) derives MarcelCodec
+case class SignUpCommand(email: Email, hashedPassword: PasswordHash) derives MarcelCodec
 
 object SignUpCommand extends CommandSpec[Any, Any, SignUpCommand, Unit]:
   override val name = CommandName("MarcelSignUp")
@@ -66,7 +66,7 @@ final class SignUpHandler(settings: AppAccessSettings) extends ClockedSystemHand
     else
       SignUpAdmission
         .admitted(AppPeople.access(args.email), EntryRequest.UnprovenSignUp, settings, now)
-        .map(NewAccounts.drafts(_, Some(args.hashedPassword)))
+        .map(NewAccounts.drafts(_, Some(args.hashedPassword.value)))
 
 object SignUpAdmission:
   val registrationClosed: OperationError =
@@ -120,8 +120,10 @@ private[auth] final case class NewAccountDrafts(userId: RefTo[User], drafts: Lis
 /** Changes the actor's own password. `verifiedPasswordHash` is the hash the caller checked the
   * current password against; the command is refused once the account holds another one.
   */
-case class ChangePasswordCommand(verifiedPasswordHash: PasswordHash, newHashedPassword: String)
-    derives MarcelCodec
+case class ChangePasswordCommand(
+    verifiedPasswordHash: PasswordHash,
+    newHashedPassword: PasswordHash
+) derives MarcelCodec
 
 object ChangePasswordCommand extends CommandSpec[Any, Any, ChangePasswordCommand, User]:
   override val name = CommandName("ChangePassword")
@@ -146,7 +148,7 @@ object ChangePasswordHandler
       UserCredentials.passwordHashOf(actor.id).contains(args.verifiedPasswordHash.value),
       List(
         UserCredentials.upsertDraft(actor.id)(
-          _.copy(hashedPassword = Some(args.newHashedPassword))
+          _.copy(hashedPassword = Some(args.newHashedPassword.value))
         )
       ),
       ChangePasswordCommand.currentPasswordChanged
@@ -186,7 +188,7 @@ object ChangePasswordHandler
   */
 case class BootstrapFirstAdminCommand(
     email: Email,
-    hashedPassword: Option[String],
+    hashedPassword: Option[PasswordHash],
     scopes: PermissionScopes,
     claimByScopes: Boolean
 ) derives MarcelCodec
@@ -268,7 +270,11 @@ final class BootstrapFirstAdminHandler(
         )
       case None =>
         val admission = Admission.admitByFramework(person, appRoles)
-        NewAccounts.draftSet(admission, args.hashedPassword, reservedScopes = reservedScopes)
+        NewAccounts.draftSet(
+          admission,
+          args.hashedPassword.map(_.value),
+          reservedScopes = reservedScopes
+        )
     val hasPassword = existing.fold(args.hashedPassword.isDefined)(user =>
       UserCredentials.passwordHashOf(user.id).isDefined
     )

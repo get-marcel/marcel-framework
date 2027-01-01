@@ -55,6 +55,15 @@ object AuthTestSupport:
     val link = mail.text.split("\\s+").find(_.contains("#token=")).get
     EmailProofToken(URI.create(link).getRawFragment.stripPrefix("token="))
 
+object PasswordHashes:
+  private val SaltAndDigestLength = 53
+
+  /** A hash no password verifies against, distinct for each `label` of letters and digits. */
+  def labelled(label: String): PasswordHash =
+    PasswordHash
+      .parse("$2a$12$" + label.padTo(SaltAndDigestLength, '.'))
+      .getOrElse(sys.error(s"not a bcrypt label: $label"))
+
 object SeededAccounts extends Migration[Any]:
   val date: LocalDate = LocalDate.of(2026, 10, 13)
   val slug = "seed_reset_accounts"
