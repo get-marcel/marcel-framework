@@ -5,7 +5,6 @@ import marcel.cli.inspection.*
 import marcel.cli.inspection.inventory.*
 import munit.FunSuite
 
-/** Checks the handler and command facts that drift and completeness read. */
 class PureHandlerSurfaceSpec extends FunSuite:
 
   private val handlerStub =

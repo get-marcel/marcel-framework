@@ -25,12 +25,15 @@ final class Contract private (references: ContractReferences) extends ShapeRefer
     usedQueries
   }
 
-  /** Each patch, and each argument named like a field that `command` updates. */
+  /** Each patch, and each argument named like a field that `command` updates in a durable entity,
+    * since the log does not say who changed an ephemeral one.
+    */
   def argumentsUpdatingRows(command: UseCase.Command): List[Argument] =
     val updated = command.effects.toList
-      .collect { case effect: Effect.Update =>
-        val fields = entity(effect).fields.map(_.name)
-        if effect.fields.isEmpty then fields else fields.filter(effect.fields.contains)
+      .collect {
+        case effect: Effect.Update if entity(effect).durability == Durability.Durable =>
+          val fields = entity(effect).fields.map(_.name)
+          if effect.fields.isEmpty then fields else fields.filter(effect.fields.contains)
       }
       .flatten
       .toSet

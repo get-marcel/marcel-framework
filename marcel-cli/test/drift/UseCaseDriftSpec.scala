@@ -103,7 +103,8 @@ final class UseCaseDriftSpec extends FunSuite:
     def codes(
         effects: NonEmptyList[Effect],
         argument: Argument = limit,
-        isUndecided: Boolean = true
+        isUndecided: Boolean = true,
+        durability: Durability = Durability.Durable
     ): List[DiagnosticCode] =
       val command = UseCase.Command(
         "set-budget",
@@ -113,7 +114,7 @@ final class UseCaseDriftSpec extends FunSuite:
         args = List(argument)
       )
       val contract = ContractFixtures.initializedDocument.copy(
-        model = ContractModel(entities = List(budget)),
+        model = ContractModel(entities = List(budget.copy(durability = durability))),
         domains = List(Domain("main", None, None, List(command), Nil, Nil))
       )
       val operation = ActualOperation(
@@ -139,6 +140,7 @@ final class UseCaseDriftSpec extends FunSuite:
     val missing = List(DriftCode.MissingConflictDecision)
     assertEquals(codes(createOrUpdate), missing)
     assertEquals(codes(createOrUpdate, isUndecided = false), Nil)
+    assertEquals(codes(createOrUpdate, durability = Durability.Ephemeral), Nil)
     assertEquals(codes(NonEmptyList.one(Effect.Create("budget"))), Nil)
     assertEquals(codes(createOrUpdate, limit.copy(name = "amount")), Nil)
     assertEquals(codes(NonEmptyList.one(Effect.Update("budget", List("limit")))), missing)
