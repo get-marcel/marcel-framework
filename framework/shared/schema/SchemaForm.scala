@@ -127,8 +127,9 @@ final case class SchemaFormField(
 
   private[marcel] def defaultDrafts(locale: Locale): Map[String, String] =
     interval match
-      case Some(entered) =>
-        entered.defaultDraft
+      case Some(kind) =>
+        defaultValue
+          .flatMap(kind.draftOfStored)
           .fold(Map.empty)(_.entries(name).map((key, raw) => key.toString -> raw))
       case None =>
         fieldDef match
@@ -141,8 +142,8 @@ final case class SchemaFormField(
     val draft =
       if value.isNull then FieldDraft.empty(fieldDef)
       else
-        IntervalFormKind
-          .draftOf(fieldDef, value)
+        interval
+          .flatMap(_.draftOfStored(value))
           .getOrElse(FieldDraft.Text(FormField.encodedDraft(fieldDef, value, locale)))
     draft.entries(name).map((key, raw) => key.toString -> raw)
 
@@ -151,26 +152,24 @@ final case class SchemaFormField(
     if value.isNull then value
     else coerceNonEmpty(FormField.encodedDraft(fieldDef, value, locale), locale).getOrElse(value)
 
-  private val interval: Option[IntervalFormKind.OfField] = IntervalFormKind.of(fieldDef)
+  private val interval: Option[IntervalFormKind[?, ?, ?]] = IntervalFormKind.of(fieldDef)
 
   private[marcel] def draftKeys: List[DraftKey] =
-    interval.fold(List(DraftKey.Whole(name)))(_.kind.draftKeys(name))
+    interval.fold(List(DraftKey.Whole(name)))(_.draftKeys(name))
 
   private[marcel] def endpointKey(endpoint: IntervalEndpoint): Option[DraftKey] =
-    interval.map(_.kind.endpointKey(name, endpoint))
+    interval.map(_.endpointKey(name, endpoint))
 
   private[marcel] def intervalDraft(values: Map[String, String]): Option[FieldDraft.Interval] =
-    interval.flatMap(_.kind.draftIn(name, values))
+    interval.flatMap(_.draftIn(name, values))
 
   private[marcel] def unreadableEndpoint(
       values: Map[String, String],
       hasBadInput: DraftKey => Boolean
   ): Option[ValidationError.Field] =
-    interval.flatMap { entered =>
+    interval.flatMap { kind =>
       draftKeys.iterator
-        .flatMap(key =>
-          entered.kind.pointError(name, values.getOrElse(key.toString, ""), hasBadInput(key))
-        )
+        .flatMap(key => kind.pointError(name, values.getOrElse(key.toString, ""), hasBadInput(key)))
         .nextOption()
     }
 
@@ -207,10 +206,10 @@ final case class SchemaFormField(
   ): Option[Either[List[ValidationError], Json]] =
     interval match
       case None => values.get(name).map(coerce(_, locale))
-      case Some(entered) =>
-        entered.kind
+      case Some(kind) =>
+        kind
           .draftIn(name, values)
-          .map(draft => checked(entered.kind.coerce(name, draft).left.map(List(_))))
+          .map(draft => checked(kind.coerce(name, draft).left.map(List(_))))
 
   private def checked(
       parsed: Either[List[ValidationError], Option[Json]]
