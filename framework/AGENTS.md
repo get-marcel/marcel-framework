@@ -235,7 +235,7 @@ Application state has one canonical logical source: the append-only event histor
   PUTs one segment with those events and its own, then CASes a HEAD that covers it. The CAS is the
   only commit point: readers and compaction ignore whatever a segment holds past HEAD's
   `segmentsEnd`, and nothing else may rewrite or delete HEAD, whose recent events S3 has nowhere
-  else. See `docs/adr/0009-recent-events-in-head.md`. A writer repeats the same ship
+  else. See `docs/adr/0010-recent-events-in-head.md`. A writer repeats the same ship
   for up to five minutes while S3 does not answer, then stops; it stops at once when HEAD belongs
   to another writer or S3 refuses the request.
   While the app runs, the writer merges small segments into larger ones (`CompactionSchedule`): a
