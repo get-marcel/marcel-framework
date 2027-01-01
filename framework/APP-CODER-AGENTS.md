@@ -100,6 +100,8 @@ its body.
 > not in `jvm/`.
 > Signatures come from these files, never from
 > decompiling framework artifacts (`javap`, jar contents, `.class`/`.tasty`).
+> For a Tyrian, Scala, Scala.js or Scala CLI API, read
+> `.agents/skills/frontend-tyrian/references/library-docs.md`.
 
 | User request                                                              | Skill              |
 |---------------------------------------------------------------------------|--------------------|
@@ -116,12 +118,12 @@ its body.
 | Value computed from app data the reader does not fully hold (a `live-query` use case) | `live-query` |
 | Read through an external service, a secret or a port (an `external-query` use case) | `server-query` |
 | Any handler that touches the outside world (SDK, HTTP, file, clock, random) — start here | `external-effect`  |
-| Where "when X happens, do Y" runs: command, event or effect handler, or the page | `reactive-logic` |
+| Whether a reaction runs in the command handler, after its commit or on the page; what makes a command run again | `reactive-logic` |
 | "Fetch X from URL", "POST/PUT/PATCH/DELETE to API X"                      | `http-request`     |
 | Calling an LLM (chatbot, AI, text generation, embeddings), or showing its Markdown/LaTeX reply | `llms` |
 | "Send email", signup confirmation, receipt, notification email            | `email-sender`     |
-| Login, sign-up, login codes / OTP sign-in, forgot/reset password, roles   | `users-and-auth`   |
-| Who may see a row, run a command or change a row; roles and scopes | `permissions-read-policy` |
+| Login, sign-up, login codes / OTP sign-in, forgot/reset password, granting a role | `users-and-auth`   |
+| Who may see a row, run a command or change a row, by role, scope or ownership | `permissions-read-policy` |
 | Domain event workflow: command/cron/delayed/event should trigger follow-up work, including async provider reads and idempotent writes (status checks, upserts) | `app-events` |
 | Deadline / reminder / SLA / escalation DERIVED from a row field or valid only while a status holds — "24h before dueAt", "warn/breach/escalate around slaDeadline", "nag while still open", "expire unless confirmed", a timer that must move when the field moves, a due handler that re-checks status | `temporal-rules` |
 | Scheduling/cron/delayed emission — "at instant X, do Y", "N minutes/hours/days later", recurring sweep (no mutable anchor, no status condition) | `scheduling` |

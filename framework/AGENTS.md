@@ -177,7 +177,7 @@ code. Apps import the app-facing packages they use (`import marcel.core.*`);
   `<!-- compile-check -->` and compiles against
   `framework/scripts/.skill-snippets/preambleAppCoder.scala`, the parts of
   its running app the guide never shows; an anti-example goes in a `text`
-  fence, since the check refuses skip markers in this guide. A new or edited
+  fence, since the check refuses skip markers in these documents. A new or edited
   ```` ```scala ```` block in any `*.md` under a skill directory (the
   generated `ui-kit/references/` aside) takes `<!-- compile-check -->`,
   `<!-- compile-check-js -->` or `<!-- compile-check-skip: reason -->` and

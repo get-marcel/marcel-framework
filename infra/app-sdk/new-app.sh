@@ -13,7 +13,6 @@ APP="$(cd "$1" && pwd)"
 source "$ROOT/framework/scripts/use-framework-repository.sh"
 VERSION_KIND="$(framework_version_kind)"
 cp -R "$ROOT/framework/.skeleton/." "$ROOT/infra/app-sdk/new-app/." "$APP/"
-# Agents load AGENTS.md by themselves; a guide they must open gets cut.
 { echo; cat "$ROOT/framework/APP-CODER-AGENTS.md"; } >> "$APP/AGENTS.md"
 bash "$ROOT/framework/scripts/framework-version.sh" render "$VERSION_KIND" "$APP"
 

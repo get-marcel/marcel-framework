@@ -10,9 +10,9 @@ Use this skill whenever a feature depends on **who the current user is** or on
 authorization must be declared in shared code so the JVM server and Scala.js UI
 use the same rules.
 
-`references/access-rules.md`, beside this file, holds the full rules: choosing
-each read, write and command rule, `@ownedBy`, scopes, who may join, and how the
-contract's access maps to code. Read it before adding an entity or a command.
+`references/access-rules.md`, beside this file, has how to choose each read, write
+and command rule, `@ownedBy`, scopes, who may join, and how the contract's access
+maps to code.
 
 ## Mental model
 

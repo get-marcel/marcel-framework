@@ -10,6 +10,7 @@ GUIDE="framework/APP-CODER-AGENTS.md"
 GUIDE_PREAMBLE="$HERE/preambleAppCoder.scala"
 # Skill documents that share the guide's running app instead of the skills' own.
 GUIDE_SKILL_DOCUMENTS="$HERE/guide-skill-documents.txt"
+GUIDE_SOURCES="$GUIDE and the documents of $GUIDE_SKILL_DOCUMENTS"
 SKILLS_DIR="framework/.skeleton/.agents/skills"
 SKELETON_TEST_PROJECT="framework/.skeleton/test/project.scala"
 SKELETON_RUNTIME_USERS="framework/.skeleton/test/RuntimeUsers.scala"
@@ -62,17 +63,17 @@ MANIFEST="$BLOCKS/blocks.tsv"
 
 GUIDE_BLOCKS="$WORK/guide-blocks"
 : > "$WORK/no-unmarked-blocks.txt"
-log "every scala block in $GUIDE and the documents of $GUIDE_SKILL_DOCUMENTS compiles (its fixture: $GUIDE_PREAMBLE)"
+log "every scala block in $GUIDE_SOURCES compiles (its fixture: $GUIDE_PREAMBLE)"
 if ! bash "$SPLITTER" check "$GUIDE_DOCS" "$WORK/no-unmarked-blocks.txt" ||
     grep -rq '<!-- compile-check-skip' "$GUIDE_DOCS"; then
-  echo "ERROR: mark every scala block of $GUIDE and the documents of $GUIDE_SKILL_DOCUMENTS '<!-- compile-check -->' and give" >&2
+  echo "ERROR: mark every scala block of $GUIDE_SOURCES '<!-- compile-check -->' and give" >&2
   echo "       it what it needs in $GUIDE_PREAMBLE. An anti-example goes in a" >&2
-  echo "       'text' fence; the guide takes no compile-check-skip markers." >&2
+  echo "       'text' fence; these documents take no compile-check-skip markers." >&2
   exit 1
 fi
 bash "$SPLITTER" split "$GUIDE_DOCS" "$GUIDE_BLOCKS"
 if awk -F'\t' '$2 != "jvm" { found = 1 } END { exit !found }' "$GUIDE_BLOCKS/blocks.tsv"; then
-  echo "ERROR: $GUIDE takes '<!-- compile-check -->' blocks only; its fixture is JVM." >&2
+  echo "ERROR: $GUIDE_SOURCES take '<!-- compile-check -->' blocks only; their fixture is JVM." >&2
   exit 1
 fi
 
@@ -152,11 +153,11 @@ mkdir -p "$GUIDE_WORK"/{fixture,fragments,files} "$WORK/guide-js-unused"
 bash "$COMPOSER" "$GUIDE_BLOCKS" "$GUIDE_WORK" "$WORK/guide-js-unused"
 cp "$GUIDE_PREAMBLE" "$GUIDE_WORK/fixture/"
 guide_blocks="$(awk 'END { print NR }' "$GUIDE_BLOCKS/blocks.tsv")"
-log "compiling $guide_blocks marked block(s) of $GUIDE +fixture against the framework"
+log "compiling $guide_blocks marked block(s) of $GUIDE_SOURCES +fixture against the framework"
 if compile_jvm "$GUIDE_WORK"; then
-  echo "✓ all $guide_blocks compile-checked block(s) of $GUIDE compile against the current framework"
+  echo "✓ all $guide_blocks compile-checked block(s) of $GUIDE_SOURCES compile against the current framework"
 else
-  echo "ERROR: a compile-checked block of $GUIDE no longer compiles against the framework." >&2
-  echo "       Fix the guide to match the code, or $GUIDE_PREAMBLE when the running example needs it." >&2
+  echo "ERROR: a compile-checked block of $GUIDE_SOURCES no longer compiles against the framework." >&2
+  echo "       Fix the document to match the code, or $GUIDE_PREAMBLE when the running example needs it." >&2
   exit 1
 fi

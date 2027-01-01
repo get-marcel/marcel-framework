@@ -11,7 +11,7 @@ import marcel.read.*
 import marcel.rules.*
 import marcel.values.*
 import marcel.appaccess.DeclaredAccess
-import marcel.effects.{Clock, PortFailure, PortFakes, SystemClock}
+import marcel.effects.{Clock, PortFailure, SystemClock}
 import marcel.i18n.*
 
 import java.nio.file.{Path, Paths}
@@ -111,7 +111,6 @@ case class Tag(id: RefTo[Tag], createdAt: Instant, updatedAt: Instant, name: Str
 
 object RuleErrors:
   inline val EmptyName = "EMPTY_NAME"
-  inline val SlotTaken = "SLOT_TAKEN"
 
 abstract class PureHandler[A](s: CommandSpec[Schema, AuthContext, A, Any])(using MarcelValidator[A])
     extends marcel.handlers.PureHandler[Schema, AuthContext, A](s)
@@ -139,17 +138,8 @@ object AppMain extends MarcelApp[Schema, AuthContext, CommandPorts, Ports, AppHa
   override val writePolicy: WriteRules[Schema, AuthContext] = AppWritePolicy
   override val invariants: InvariantSet = AppInvariants
 
-object AppPorts:
-  val fakes = PortFakes.forApp(AppMain.ports)
-
 object Copy:
-  val bookARoom = copy("Book a room")
-  val helloName = copy("Hello, {name}!")
-  val bookingCount = plural(one = "{n} booking", other = "{n} bookings")
-  val slotTaken = copy("The {time} slot is already taken.")
   val moreHighChairsThanGuests = copy("A booking cannot need more high chairs than guests.")
-  val projectHasMaximumOpenTasks = copy("{project} takes up to {limit} open tasks. This would make {count}.")
-  val dueAfterProjectStart = copy("The due date must be after the project starts.")
   val emptyName = copy("Name cannot be empty.")
   val taskChanged = copy("Someone else changed this task. Check the current value and save again.")
   val assistantCouldNotAnswer = copy("The assistant could not answer right now. Please try again.")
@@ -160,35 +150,15 @@ object Copy:
   given bookingStatus: EnumCopy[BookingStatus] = enumCopy[BookingStatus]
   given appScope: EnumCopy[AppAccess.AppScope] = enumCopy[AppAccess.AppScope]
 
-  // Always the final declaration in this object.
   val definitions = CopyCatalog.complete[Schema](
-    bookARoom, helloName, bookingCount, slotTaken, moreHighChairsThanGuests,
-    projectHasMaximumOpenTasks, dueAfterProjectStart, emptyName, taskChanged,
-    assistantCouldNotAnswer, assistantNotConnected, assistantRefusedRequest, projectNotFound,
-    bookingStatus, appScope
+    moreHighChairsThanGuests, emptyName, taskChanged, assistantCouldNotAnswer,
+    assistantNotConnected, assistantRefusedRequest, projectNotFound, bookingStatus, appScope
   )
 
 val AppInvariants: InvariantSet =
   Invariants.exhaustive[Schema](
-    Invariant.count[Task](_.projectId)
-      .where(task => !task.done)
-      .atMost((project, _) => project.openTaskLimit)
-      .message(violation =>
-        Message(
-          Copy.projectHasMaximumOpenTasks,
-          "project" -> violation.group.name,
-          "limit" -> violation.limit,
-          "count" -> violation.measured
-        )
-      ),
-    Invariant.row[Task](Copy.dueAfterProjectStart)((task, db) =>
-      task.dueAt.forall(due =>
-        db.view[Project].find(task.projectId).forall(project => due.isAfter(project.startAt))
-      )
-    ).dependsOn(_.projectId),
-    Invariant.noOverlap[Booking](_.room)
-      .where(_.status != BookingStatus.Cancelled)
-      .range(_.period),
+    Invariant.none[Task],
+    Invariant.none[Booking],
     Invariant.none[Project],
     Invariant.none[Comment],
     Invariant.none[Membership],

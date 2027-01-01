@@ -314,7 +314,7 @@ inside `marcel.shell.MarcelTyrianApp` and you don't touch them. Dispatch through
 
 Read a record's history through a Repository function over
 `db.<entity>.history(ref)`, like `TaskRepository.dueDateChanges` in the
-guide's "Entity history" section. Fold it like any slice: a skeleton
+`entity-history` skill. Fold it like any slice: a skeleton
 while `Pending`, the rows when `Found`, the empty state when `Absent`.
 `User` rows never reach the browser, so name who changed it from the
 app's `UserProfile` (`users-and-auth` skill):

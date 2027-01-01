@@ -156,6 +156,7 @@ Everywhere else the framework asks for a sentence, the same rule holds:
 | Lookups | `db.bookings.findOrReject(id, "BOOKING_NOT_FOUND", Copy.bookingNotFound)` |
 | Validation codes | `ValidationCode.custom("TOO_MANY_GUESTS", Copy.tooManyGuests)` |
 | Write constraints | `WriteConstraint.reject(Copy.professionalDoesNotPerform)` |
+| Dates, money and numbers in a view | `fmt.*`, never a hand-rolled `dd/MM/yyyy` or `R$` |
 | Toasts and page errors | `ToastIntent.*(t(Copy.x))`, `PageEffect.Error(t(Copy.x))`, which take a `String` |
 | An amount in a server sentence | a placeholder filled with `Arg.Money(cents, currency)`, in the amount's own currency code; the build checks none of this |
 | Emails | `ctx.i18n.default(Copy.bookingConfirmed, "when" -> req.startAt)` |

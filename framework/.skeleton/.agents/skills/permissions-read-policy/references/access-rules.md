@@ -8,9 +8,8 @@ lives in `shared/Access.scala`: `AppReadPolicy` (row visibility),
 `ownerOrAdmin`, …). Helpers return `AccessRule` first; adapt
 them with `ReadRule.fromAccess(...)` / `WriteRule.of(...)` and return the
 same helper from command `access` (custom contract access, see "Command
-access") so the three never drift. Full
-patterns, predicate combinators, enforcement semantics, and tests: the
-`permissions-read-policy` skill.
+access") so the three never drift. `../SKILL.md` has the "Implementation
+order", the "Writer enforcement semantics" and the "Tests".
 
 `AuthContext` is precomputed access facts for the current viewer (NOT
 OAuth scopes), built once from `(actor, db)`. The runtime builds the SAME
@@ -175,13 +174,6 @@ it does not build. `WriteRule.perVerb(create = ..., update = ..., delete
 remain welcome for richer error messages; they are no longer the only
 line of defense.
 
-**Event/job handler writes are NOT row-gated** (framework authority, no
-actor — same trust as migrations; scope grants still rejected there). If
-an event handler's write depends on who triggered the chain, check it in
-the handler body explicitly. Enforcement fine print (pre-state
-authorization, cascade root-actor, scheduled-draft rules): the
-`permissions-read-policy` skill.
-
 **Deliberate cross-user admin commands** opt out per command with
 `overridesWritePolicy`: row write rules and owner immutability stop applying,
 so `access` is the only gate:
@@ -232,7 +224,8 @@ AND optimistic client — "my items" views show creates instantly);
 unrepresentable; the field is immutable through updates. Pair with
 `WriteRule.ownedBy[Task]`. Handlers never mention the owner:
 `Task.create(NewTask(title, projectId, dueAt = None, done = false))`. Caveats (preview placeholder owner,
-anonymous actors, migrations/system paths): `permissions-read-policy`.
+anonymous actors, migrations/system paths): `../SKILL.md`, "Writer
+enforcement semantics".
 
 The decision test when modeling: **if the session determines the user value,
 it's ownership → `@ownedBy`. If the user picks the value (assignee, approver,

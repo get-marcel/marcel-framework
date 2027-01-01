@@ -118,8 +118,8 @@ It deterministically emits every safe, net-new declaration described by
 
 The scaffold adds no import to a file that already exists: a framework name it writes there that
 the file does not import fails the compile until the file imports that name's subpackage (each
-area of the framework's `API-CHEATSHEET.md` states its import; `AGENTS.md`, "Skill
-router", says where to find it).
+area of the framework's `API-CHEATSHEET.md` states its import; the framework reference's "Skill
+router" says where to find it).
 
 Read the scaffold's report and the generated files already present in the
 workspace; do not recreate their boilerplate. Owner/custom/scoped access, rule-bearing
