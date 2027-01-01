@@ -220,9 +220,9 @@ outcome. In the handler, return that failure as is.
 One port per vendor: mixed methods on one trait are fine, each declaring
 its own capability.
 
-Pure code (spec `validate`/`optimisticHint`, projections, shared
-helpers) holds NO capability: calling any port there — even directly via
-the Live singleton — is a compile error. Unsafe effects happen only in
+A spec holds `ReadEffect` so that `validate` can read its `clock`. Other pure
+code (projections, shared helpers) holds NO capability: calling any port there,
+even directly via the Live singleton, is a compile error. Unsafe effects happen only in
 tracked effect handlers.
 
 In tests under `test/`, import the grants:
@@ -333,7 +333,8 @@ re-checks the unsettled ones.
 
 ## serializationKey: things that must not interleave share a key
 
-Command handlers run concurrently and may re-run on conflict. When
+Command handlers run concurrently and may re-run on conflict, port calls
+included (`reactive-logic` skill, "Command handlers may run more than once"). When
 commands contend on one hot aggregate and queueing beats re-running,
 declare a `serializationKey` on the spec:
 

@@ -95,6 +95,9 @@ object Expense extends MarcelEntityCompanion[Expense]:
    validation, and access) emits the move with
    `Expense.approve.draft(expense.id)` instead — do NOT also register a
    transition handler for that edge (one door per edge).
+   `marcel app scaffold` scaffolds an explicit spec and handler for eligible
+   orphan transitions (no owning use case); orphan edges with custom or
+   anon-reachable access fail contract validation instead.
 2. **Writer enforcement on every write path.** Even a generic update
    command that patches `status`, a migration, or a delayed emission is
    rejected if the move is not a declared edge (`ILLEGAL_TRANSITION`).
@@ -298,3 +301,17 @@ command and need a framework-owned reauthorization path before raw async complet
 - Deleting rows that other rows point at — `@onDelete` policy.
 - Status-like fields with NO movement rules (any value to any value):
   just use a plain enum field, no `Transitions`.
+
+## Abandonment and recovery
+
+Before finalizing a lifecycle specification,
+record for every nonterminal state whether remaining there indefinitely is
+valid and what happens if the expected next action never occurs. Account for
+the responsible user leaving or changing their mind, and the effect on anyone
+else waiting. Define the applicable cancellation, recovery, reassignment, or
+expiration behavior.
+
+Choose behavior appropriate to the app: a saved draft may remain indefinitely
+and be resumed later; an approval request may allow withdrawal or reassignment;
+a temporary reservation may expire and release capacity. These are possible
+policies, not requirements for every lifecycle.

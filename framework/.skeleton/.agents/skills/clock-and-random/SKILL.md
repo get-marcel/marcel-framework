@@ -93,8 +93,8 @@ non-deterministic and substitutable.
 
 `CommandSpec.validate` receives the command's `clock` as its third
 parameter; read "now" there once with `clock.now_!()` and pass the `Instant`
-to shared helpers (which rules belong here: `APP-CODER-AGENTS.md`, command
-`validate`):
+to shared helpers (which rules belong here: the `domain-validation`
+skill):
 
 <!-- compile-check -->
 ```scala

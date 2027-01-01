@@ -22,6 +22,10 @@ per-page Model/Msg/init/update/view, `MarcelTyrianApp` shell trait.
 commented and current. This skill covers what is NOT in the skeleton:
 the inviolable rules, lift idiom, and the pitfalls.
 
+Beside this file, `references/page-access.md` has the page model, the auth tier of
+each page and the logout rule, and `references/library-docs.md` says where to check
+a Tyrian, Scala or Scala.js API.
+
 A page file imports `marcel.page.*` (handles, `Link`, `PageEffect`),
 `marcel.ui.*`, `tyrian.*` and `tyrian.Html.*`, plus each framework subpackage it
 names: `marcel.core.*`, `marcel.entity.*`, `marcel.values.*`, `marcel.forms.*`
@@ -168,7 +172,7 @@ a no-op (no duplicate commits).
 ## Edit forms: bind to the row
 
 A form that edits an existing row submits a command whose argument is a
-`Patch` (`APP-CODER-AGENTS.md`, "Edits send per-field patches"). Name the row
+`Patch` (`edit-patches` skill). Name the row
 with `editing` when the form is created, and read the form through
 `bind(db)` in `view` and at the top of `update`: the bound form shows each
 field the person has not edited as the row is now, so a change saved
@@ -310,7 +314,7 @@ inside `marcel.shell.MarcelTyrianApp` and you don't touch them. Dispatch through
 
 Read a record's history through a Repository function over
 `db.<entity>.history(ref)`, like `TaskRepository.dueDateChanges` in the
-guide's "Entity history" section. Fold it like any slice: a skeleton
+`entity-history` skill. Fold it like any slice: a skeleton
 while `Pending`, the rows when `Found`, the empty state when `Absent`.
 `User` rows never reach the browser, so name who changed it from the
 app's `UserProfile` (`users-and-auth` skill):

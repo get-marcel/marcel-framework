@@ -61,8 +61,8 @@ Decide the shape once, before writing code:
 NOT carry that meaning, and contaminates the whole app downstream (views,
 validations, comparisons).
 
-**A span of time is ONE interval field** (APP-CODER-AGENTS.md "A span of
-time"). When the span is optional as a whole, its `addField` default is
+**A span of time is ONE interval field** (`time-and-intervals`
+skill). When the span is optional as a whole, its `addField` default is
 `Option.empty` of the field's type (`Option.empty[DateInterval.Inclusive]`).
 A required interval has no constant default, because its constructors
 return `Either`: build each old row's span from that row's own fields in a

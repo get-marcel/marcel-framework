@@ -11,8 +11,8 @@ import marcel.read.*
 import marcel.rules.*
 import marcel.values.*
 import marcel.appaccess.DeclaredAccess
-import marcel.effects.{Clock, PortFailure, PortFakes, SystemClock}
-import marcel.i18n.CopyCatalog
+import marcel.effects.{Clock, PortFailure, SystemClock}
+import marcel.i18n.*
 
 import java.nio.file.{Path, Paths}
 import java.time.Instant
@@ -111,7 +111,6 @@ case class Tag(id: RefTo[Tag], createdAt: Instant, updatedAt: Instant, name: Str
 
 object RuleErrors:
   inline val EmptyName = "EMPTY_NAME"
-  inline val SlotTaken = "SLOT_TAKEN"
 
 abstract class PureHandler[A](s: CommandSpec[Schema, AuthContext, A, Any])(using MarcelValidator[A])
     extends marcel.handlers.PureHandler[Schema, AuthContext, A](s)
@@ -139,5 +138,43 @@ object AppMain extends MarcelApp[Schema, AuthContext, CommandPorts, Ports, AppHa
   override val writePolicy: WriteRules[Schema, AuthContext] = AppWritePolicy
   override val invariants: InvariantSet = AppInvariants
 
-object AppPorts:
-  val fakes = PortFakes.forApp(AppMain.ports)
+object Copy:
+  val moreHighChairsThanGuests = copy("A booking cannot need more high chairs than guests.")
+  val emptyName = copy("Name cannot be empty.")
+  val taskChanged = copy("Someone else changed this task. Check the current value and save again.")
+  val assistantCouldNotAnswer = copy("The assistant could not answer right now. Please try again.")
+  val assistantNotConnected = copy(
+    "The assistant isn't connected yet. Ask an admin to check its API key."
+  )
+  val assistantRefusedRequest = copy(
+    "The assistant refused this request (code {code}). Contact support with this code."
+  )
+  val projectNotFound = copy("Project not found.")
+
+  given bookingStatus: EnumCopy[BookingStatus] = enumCopy[BookingStatus]
+  given appScope: EnumCopy[AppAccess.AppScope] = enumCopy[AppAccess.AppScope]
+
+  val definitions = CopyCatalog.complete[Schema](
+    moreHighChairsThanGuests,
+    emptyName,
+    taskChanged,
+    assistantCouldNotAnswer,
+    assistantNotConnected,
+    assistantRefusedRequest,
+    projectNotFound,
+    bookingStatus,
+    appScope
+  )
+
+val AppInvariants: InvariantSet =
+  Invariants.exhaustive[Schema](
+    Invariant.none[Task],
+    Invariant.none[Booking],
+    Invariant.none[Project],
+    Invariant.none[Comment],
+    Invariant.none[Membership],
+    Invariant.none[Approval],
+    Invariant.none[Document],
+    Invariant.none[FeedbackEntry],
+    Invariant.none[ImportCheckpoint]
+  )

@@ -104,7 +104,7 @@ without a payment date.
   only when the app already has one. They skip data migrations, and the warning does
   not block ([source](../marcel-cli/inspection/rules/DomainWriteRule.scala)).
 - **Gap:** nothing checks repositories. The full rule is only guidance, in
-  [`APP-CODER-AGENTS.md`](APP-CODER-AGENTS.md).
+  the [`db-aggregates`](.skeleton/.agents/skills/db-aggregates/SKILL.md) skill.
 
 ## Frontend and backend
 
@@ -184,7 +184,7 @@ without anyone having decided that it may.
   or a JSON value it says only that it changed; the page names the new one.
 - **Gap:** a command that writes a row from plain arguments, without a `Patch`,
   compiles and overwrites. Using a patch is only guidance, in
-  [`APP-CODER-AGENTS.md`](APP-CODER-AGENTS.md).
+  the [`edit-patches`](.skeleton/.agents/skills/edit-patches/SKILL.md) skill.
 
 ## Effects and jobs
 
