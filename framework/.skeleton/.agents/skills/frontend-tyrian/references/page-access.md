@@ -14,14 +14,13 @@ update or confirmation does not compile.
 
 Page addresses live in `shared/AppPaths.scala`. Pages meant for people outside the app also get a
 title, description and image in `shared/AppPublicPages.scala`, which feeds search engines, link
-previews and the browser tab (`frontend-tyrian`, "Public pages"). A page that is the same for
+previews and the browser tab (`navigation.md`, "Public pages"). A page that is the same for
 everyone, such as a landing page, is a `StaticPage` there, with its view in
-`js/AppStaticViews.scala` and no route (`frontend-tyrian`, "Static pages").
+`js/AppStaticViews.scala` and no route (`navigation.md`, "Static pages").
 
 Links and navigation come from `AppRoutes.table.urlFor[Page.X](...)` (`js/AppRoutes.scala`): pages
 link with `Link(...)`, menus in `viewApp` mark the page shown with `NavLink(..., currentUrl)`, and
-`update` opens a page with `PageEffect.Navigate(...)`. Full rules: `frontend-tyrian`, "Navigation
-links".
+`update` opens a page with `PageEffect.Navigate(...)`. Full rules: `navigation.md`.
 
 Page updates return their model with one `PageEffect`; `initPage` returns the effect alone, while
 confirmation and presence-rejection hooks optionally return a model-effect pair. Use
