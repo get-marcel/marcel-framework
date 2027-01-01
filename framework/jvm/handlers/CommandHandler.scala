@@ -190,7 +190,7 @@ abstract class CommandHandler[-S, -AuthContext, -Ports, A, P](
         case refusal => Left(refusal)
 
     evaluated(args).flatMap { run =>
-      // Run again with the newer values, so that what the handler derives agrees with them.
+      // Run again so that what the handler derives uses the newer values.
       argumentsWith(args, run.arguments.untouched) match
         case Some(updated) =>
           evaluated(updated).flatMap(rerun =>
@@ -199,7 +199,7 @@ abstract class CommandHandler[-S, -AuthContext, -Ports, A, P](
         case None => decided(run.settlingUntouched, Nil)
     }
 
-  // None when nothing was left untouched, or an argument cannot hold the newer value.
+  // None when nothing was untouched or an argument cannot hold the value.
   private def argumentsWith(args: A, newer: List[ConflictFacts.Untouched]): Option[A] =
     Option
       .when(newer.nonEmpty)(

@@ -463,7 +463,7 @@ final case class CommandFormHandle[S, AuthContext, A](
 
     next.synchronizeFileInput(field)
 
-  // The person chose this draft, so the field still rests on what it showed before.
+  // The person chose this draft, so the field keeps its earlier position.
   private def chooseDraft(field: String, raw: String): CommandFormHandle[S, AuthContext, A] =
     val chosen = setDraft(field, raw)
     chosen.copy(handle = chosen.handle.copy(seen = handle.seen))
