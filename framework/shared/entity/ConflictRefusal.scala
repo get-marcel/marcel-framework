@@ -22,8 +22,14 @@ private[marcel] object ConflictRefusal:
     ofHiddenRow(spec, patches) match
       case Some(refusal) => List(refusal)
       case None =>
-        val compared = ComparedArguments(at, Nil, Map.empty)
-        of(spec, patches, ConflictFacts(Conflict.Kind.Changed, patches.changes, compared))
+        val facts = Option.when(patches.changes.nonEmpty)(
+          ConflictFacts(
+            Conflict.Kind.Changed,
+            patches.changes,
+            ComparedArguments(at, Nil, Map.empty)
+          )
+        )
+        of(spec, patches, facts)
 
   def ofHiddenRow(
       spec: CommandSpec[?, ?, ?, ?],
@@ -37,10 +43,9 @@ private[marcel] object ConflictRefusal:
   def of[A](
       spec: CommandSpec[?, ?, A, ?],
       patches: PatchConflicts,
-      facts: ConflictFacts
+      facts: Option[ConflictFacts]
   ): List[OperationError] =
-    if facts.changes.isEmpty && facts.kind != Conflict.Kind.Removed then Nil
-    else
+    facts.fold(Nil) { facts =>
       spec.whenDataChangedSinceSeen(Conflict[A](facts)) match
         case ConflictDecision.Overwrite => Nil
         case ConflictDecision.Reject(message) =>
@@ -55,8 +60,9 @@ private[marcel] object ConflictRefusal:
                 "Conflict[Args]) = Reject(Copy.x)`, or answer `Overwrite`, in its spec"
             )
           )
+    }
 
-  /** Asks the command with a conflict it cannot read, so only a fixed answer counts. */
+  /** Whether the command answers `Overwrite` without reading the conflict. */
   def alwaysOverwrites[A](spec: CommandSpec[?, ?, A, ?]): Boolean =
     AppCodeFailure
       .caught(spec.whenDataChangedSinceSeen(Conflict[A](throw UnreadableConflict)))

@@ -10,15 +10,15 @@ import cats.data.NonEmptyList
 import cats.syntax.all.*
 import io.circe.Json
 
-/** Compares what the form showed for each argument with the rows a command writes. */
+/** Compares what the form showed with the rows that a command writes. */
 private[marcel] final case class ArgumentComparison(
-    shown: Map[String, SeenArgument],
+    seen: Map[String, SeenArgument],
     entityDefs: Map[EntityName, EntityDef[?]],
     past: PastRows
 ):
   import ArgumentComparison.*
 
-  /** Compares only a value that an argument of the same name holds. */
+  /** Compares only a field that an argument of the same name fills. */
   def conflictsIn(
       args: Json,
       drafts: List[EventDraft],
@@ -30,7 +30,7 @@ private[marcel] final case class ArgumentComparison(
     val sent = args.asObject.fold(Map.empty[String, SentArgument])(
       _.toMap
         .removedAll(sensitive)
-        .flatMap((name, value) => shown.get(name).map(name -> SentArgument(name, value, _)))
+        .flatMap((name, value) => seen.get(name).map(name -> SentArgument(name, value, _)))
     )
     val writes =
       if sent.isEmpty then Nil
@@ -48,9 +48,9 @@ private[marcel] final case class ArgumentComparison(
             definitionOf(entity).map { entityDef =>
               // The writer stamps the owner only after the handler.
               val owner = entityDef.ownership.zip(actor.map(user => Json.fromString(user.id.value)))
-              val stored =
+              val kept =
                 sent.values.filter(argument => data.get(argument.name).contains(argument.value))
-              Creation(entityDef, data ++ owner, stored.toList)
+              Creation(entityDef, data ++ owner, kept.toList)
             }
           case _ => None
         }
@@ -58,8 +58,8 @@ private[marcel] final case class ArgumentComparison(
     ArgumentConflicts(
       changes = perArgument.flatMap(_.left.getOrElse(Nil)),
       outdated = perArgument.flatMap(_.toOption),
-      compared = (writes.map(_.argument.name) ++ creations.flatMap(_.stored.map(_.name))).toSet,
-      stored = writes.filterNot(_.wasStored).map(_.argument.name).toSet,
+      compared = (writes.map(_.argument.name) ++ creations.flatMap(_.kept.map(_.name))).toSet,
+      replaced = writes.filterNot(_.wasStored).map(_.argument.name).toSet,
       wasRowRemoved = creations.exists(replacesRemovedRow(_, reader))
     )
 
@@ -73,7 +73,7 @@ private[marcel] final case class ArgumentComparison(
     val differing = writes.filterNot(_.wasStored)
     val newer = differing.headOption.collect {
       case Write(argument, Some(row))
-          if argument.shown.wasLeftAlone && differing.forall(write =>
+          if argument.seen.wasLeftAlone && differing.forall(write =>
             write.row.exists(other => other.hasShown(argument.value) && other.holds(row.current))
           ) =>
         ArgumentConflicts.Outdated(argument.name, argument.value, row.current)
@@ -96,10 +96,10 @@ private[marcel] final case class ArgumentComparison(
       reader: RowReader
   ): List[Write] =
     db.findOne(entityDef, ref).toOption.toList.flatMap { row =>
-      val stored = encodeAsMap(row)(using entityDef.encoder)
-      def currentOf(field: String): Json = stored.getOrElse(field, Json.Null)
+      val current = encodeAsMap(row)(using entityDef.encoder)
+      def currentOf(field: String): Json = current.getOrElse(field, Json.Null)
       val written = sent.values.toList.filter(argument =>
-        entityDef.fields.contains(argument.name) && isSameIn(entityDef, stored, argument.name)(
+        entityDef.fields.contains(argument.name) && isSameIn(entityDef, current, argument.name)(
           data.getOrElse(argument.name, currentOf(argument.name)),
           argument.value
         )
@@ -109,12 +109,12 @@ private[marcel] final case class ArgumentComparison(
         written.filter(argument => data.contains(argument.name)).map(Write(_, None))
       else
         for
-          (position, arguments) <- written.groupBy(_.shown.at).toList
-          rows <- shownRows(entityDef, ref, position, Some(stored), reader).toList
+          (position, arguments) <- written.groupBy(_.seen.at).toList
+          rows <- shownRows(entityDef, ref, position, Some(current), reader).toList
           argument <- arguments
         yield
           val shown = rows.map(_.map(_.getOrElse(argument.name, Json.Null)))
-          val isSame = isSameIn(entityDef, stored, argument.name)
+          val isSame = isSameIn(entityDef, current, argument.name)
           Write(argument, Some(ComparedRow(currentOf(argument.name), shown, isSame)))
     }
 
@@ -134,12 +134,12 @@ private[marcel] final case class ArgumentComparison(
       )
 
   private def replacesRemovedRow(creation: Creation, reader: RowReader): Boolean =
-    val Creation(entityDef, created, stored) = creation
+    val Creation(entityDef, created, kept) = creation
     entityDef.uniqueness.nonEmpty &&
-    stored.map(_.shown.at).distinct.exists { position =>
+    kept.map(_.seen.at).distinct.exists { position =>
       past.deletedLike(entityDef, created, position).exists { ref =>
         shownRows(entityDef, ref, position, None, reader).exists { shown =>
-          shown.last.isDefined && shown.head.exists(row =>
+          shown.last.exists(row =>
             entityDef.uniqueness.exists(Uniqueness.holdSameKey(entityDef, _, row, created))
           )
         }
@@ -147,11 +147,11 @@ private[marcel] final case class ArgumentComparison(
     }
 
 private[marcel] object ArgumentComparison:
-  private final case class SentArgument(name: String, value: Json, shown: SeenArgument)
+  private final case class SentArgument(name: String, value: Json, seen: SeenArgument)
 
   /** `row` is `None` when the sender may not read it. */
   private final case class Write(argument: SentArgument, row: Option[ComparedRow]):
-    def wasStored: Boolean = row.exists(_.holds(argument.value))
+    def wasStored: Boolean = row.exists(_.isSent(argument.value))
 
   /** `shown` holds each value that the sender's tab showed, oldest first. */
   private final case class ComparedRow(
@@ -160,13 +160,21 @@ private[marcel] object ArgumentComparison:
       isSame: (Json, Json) => Boolean
   ):
     def holds(value: Json): Boolean = isSame(current, value)
-    def hasShown(value: Json): Boolean = shown.exists(_.exists(isSame(_, value)))
+    def isSent(value: Json): Boolean = isSentFor(current, value)
+    def hasShown(value: Json): Boolean = shown.exists(_.exists(isSentFor(_, value)))
     def lastShown: Option[Json] = shown.last
+
+    // A form strips each text, and sends null for an empty one.
+    private def isSentFor(stored: Json, value: Json): Boolean =
+      isSame(stored, value) || stored.asString
+        .map(_.strip)
+        .exists(text => value == (if text.isEmpty then Json.Null else Json.fromString(text)))
 
   private final case class Creation(
       entityDef: EntityDef[?],
       data: EntityInstance,
-      stored: List[SentArgument]
+      // The arguments that the new row stores as they came.
+      kept: List[SentArgument]
   )
 
   private def isSameIn(entityDef: EntityDef[?], row: EntityInstance, field: String)(

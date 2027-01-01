@@ -3646,8 +3646,6 @@ object Runtime:
           mode: CommandRunMode
       ): IO[HandlerResult] =
         mode.tailRecM { mode =>
-          def failed(error: OperationError): Either[CommandRunMode, CommandRun] =
-            mode.ifRefused.toLeft(CommandRun(Left(List(error))))
           IO(invocation.startEvaluation()).flatMap { (evaluation, ports) =>
             blockingAppCode {
               val (ran, stagedPresence) = marcel.effects.PresenceStaging.scope(
@@ -3655,12 +3653,13 @@ object Runtime:
                   .evaluate(callHandle(db, ports, invocation.clock, mode))(
                     _.toOption.flatMap(_.outcome.toOption).getOrElse(Nil)
                   )
-                  .fold(refusal => failed(refusal.toOperationError), identity)
+                  .fold(refusal => mode.refused(List(refusal.toOperationError)), identity)
               )
               ran.map(HandlerResult(_, stagedPresence, evaluation))
             }.handleErrorWith { thrown =>
               reportHandlerThrow(name, thrown, heldIncidents.hold).flatMap { error =>
-                if convertThrows then IO.pure(failed(error).map(HandlerResult(_, Nil, evaluation)))
+                if convertThrows then
+                  IO.pure(mode.refused(List(error)).map(HandlerResult(_, Nil, evaluation)))
                 else IO.raiseError(thrown)
               }
             }
@@ -3775,10 +3774,7 @@ object Runtime:
             }
         }
 
-      /** `Left` wrote nothing: the command has to run again that way.
-        *
-        * Requires the writer lock; the caller awaits publication after release.
-        */
+      // Under the writer lock. `Left` wrote nothing and says how to run again.
       private def commitTail(
           name: CommandName,
           argsMap: Map[String, Json],
@@ -3957,7 +3953,8 @@ object Runtime:
               }
           (events, finalErr, presenceToApply) = finalOutcome
           // Mask through dedup registration so resends find the handoff.
-          shipped <- finalErr.flatMap(_ => run.ifRefused).toLeft(()).traverse { _ =>
+          refusedByCommit = finalErr.filter(_ => run.outcome.isRight)
+          shipped <- refusedByCommit.fold(Right(run))(run.mode.refused).traverse { _ =>
             commitAndShip(events, committed, handed, onCommit)
               .onError { case refused: CommandRejectedError =>
                 heldIncidents.hold(recordDefects(name.value, refused.errors))
