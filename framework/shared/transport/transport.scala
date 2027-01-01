@@ -9,10 +9,12 @@ import marcel.policy.*
 import marcel.read.*
 import marcel.codec.Codecs.given
 
+/** A page sends the `signature` its command was built with, unless it is older than signatures. */
 private[marcel] final case class CommandRequest(
     args: Json,
     causation: Option[String] = None,
-    clientReqId: String
+    clientReqId: String,
+    signature: Option[ArgsSignature] = None
 ) derives MarcelCodec
 
 private[marcel] final case class QueryRequest(args: Json = Json.obj()) derives MarcelCodec

@@ -3,7 +3,7 @@ package marcel.jobs
 import marcel.async.{JobDataMode, PreparedCodec, PreparedPayloadMigration}
 import marcel.effects.EffectRequestedMeta
 import marcel.macros.ContextRefMacro
-import marcel.schema.PreparedSchemaFingerprint
+import marcel.schema.SchemaFingerprint
 
 import scala.quoted.*
 
@@ -36,7 +36,7 @@ object JobRequestedMacro:
             s"io.circe.Decoder[${Type.show[P]}]. Add `derives MarcelCodec` to the prepared type."
         )
       )
-    val schemaFingerprint = Expr(PreparedSchemaFingerprint.of[P])
+    val schemaFingerprint = Expr(SchemaFingerprint.ofPrepared[P])
     val codec = '{
       Some(
         EffectRequestedMeta

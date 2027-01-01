@@ -282,3 +282,11 @@ object PageFocusFixture
       if field.isEmpty then OperationError.Form("REFUSED", message)
       else OperationError.Field(field, "REFUSED", message)
     OperationRejectedResponse(List(error)).asJson.noSpaces
+
+  @JSExport
+  def outdatedPageJson(): String =
+    OperationRejectedResponse(
+      List(
+        OperationError.Form(FrameworkErrors.OutdatedPage, Message(FrameworkCopy.pageOutdated))
+      )
+    ).asJson.noSpaces

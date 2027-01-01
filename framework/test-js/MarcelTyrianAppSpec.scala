@@ -490,7 +490,8 @@ class MarcelTyrianAppSpec extends FunSuite:
         .transition(
           current,
           CommandOutbox.Event.Dispatched(
-            CommandOutbox.OutgoingCommand(id, command, io.circe.Json.obj())
+            CommandOutbox
+              .OutgoingCommand(id, command, io.circe.Json.obj(), ArgsSignature("fixture"))
           ),
           enqueuedAt
         )
@@ -792,7 +793,8 @@ class MarcelTyrianAppSpec extends FunSuite:
           .transition(
             current.outbox,
             CommandOutbox.Event.Dispatched(
-              CommandOutbox.OutgoingCommand(requestId, command, io.circe.Json.obj())
+              CommandOutbox
+                .OutgoingCommand(requestId, command, io.circe.Json.obj(), ArgsSignature("fixture"))
             ),
             Instant.ofEpochMilli(js.Date.now().toLong)
           )
@@ -809,7 +811,7 @@ class MarcelTyrianAppSpec extends FunSuite:
         .transition(
           CommandOutbox.empty,
           CommandOutbox.Event.Dispatched(
-            CommandOutbox.OutgoingCommand(id, AddNoteCommand.name, args)
+            CommandOutbox.OutgoingCommand(id, AddNoteCommand.name, args, ArgsSignature("fixture"))
           ),
           Instant.ofEpochMilli(js.Date.now().toLong).minusSeconds(61)
         )
@@ -1686,6 +1688,7 @@ class MarcelTyrianAppSpec extends FunSuite:
       Set(
         "browser-connectivity",
         "busy-buttons",
+        "field-refusals",
         "live-query-reads",
         "page-focus",
         "page-wake",
@@ -1707,6 +1710,7 @@ class MarcelTyrianAppSpec extends FunSuite:
       Set(
         "browser-connectivity",
         "busy-buttons",
+        "field-refusals",
         "live-query-reads",
         "page-focus",
         "page-wake",
@@ -1732,6 +1736,7 @@ class MarcelTyrianAppSpec extends FunSuite:
       Set(
         "browser-connectivity",
         "busy-buttons",
+        "field-refusals",
         "live-query-reads",
         "page-focus",
         "page-wake",
@@ -1752,6 +1757,7 @@ class MarcelTyrianAppSpec extends FunSuite:
       Set(
         "browser-connectivity",
         "busy-buttons",
+        "field-refusals",
         "live-query-reads",
         "page-focus",
         "page-wake",
@@ -1768,6 +1774,7 @@ class MarcelTyrianAppSpec extends FunSuite:
       Set(
         "browser-connectivity",
         "busy-buttons",
+        "field-refusals",
         "live-query-reads",
         "page-focus",
         "page-wake",
@@ -2574,6 +2581,87 @@ class MarcelTyrianAppSpec extends FunSuite:
     )
     assertNotEquals(effect, Cmd.None)
     assertEquals(unrelated.toasts, conflicted.toasts)
+
+  private val outdatedPage =
+    OperationError.Form(FrameworkErrors.OutdatedPage, Message(FrameworkCopy.pageOutdated))
+  private val askToReload = "This page was updated. Reload to continue."
+  private val couldNotSave = "This could not be saved. Try again later."
+
+  test("a form sent by an outdated page asks to reload and keeps what the person typed"):
+    val app = new TestApp()
+    val (form, reqId) = submittedForm
+    val before = model(page = Page.Home(HomeModel("hello", form)))
+    val (refused, _) = app.update(withPending(before, reqId.value))(
+      commandRejected(reqId.value, List(outdatedPage))
+    )
+    assertEquals(refused.toasts.map(_.title), List(askToReload))
+    assertEquals(formOf(refused.page).valueOf("body"), "buy milk")
+    val (sending, _) =
+      app.update(refused)(Msg.Page(refused.pageEpoch, PageMsg.SubmitNote("again")))
+    assertEquals(sending.toasts, Nil)
+
+  List(
+    outdatedPage -> askToReload,
+    OperationError.Defect(DefectCode.InvalidArgs, None) -> couldNotSave
+  ).foreach { (error, notice) =>
+    test(s"a button whose command is refused with ${OperationError.code(error)} says so"):
+      val app = new TestApp()
+      val rowAction: ActionHandle[Any, Unit, AddNote] = AddNoteCommand.action
+      val (action, _) = rowAction.run(AddNote("mine"), None, TypedDb.detached(Map.empty), ())
+      val reqId = action.lastReqId.get
+      val before =
+        model(page = Page.Home(HomeModel("hello", AddNoteCommand.form, rowAction = action)))
+      val (refused, _) = app.update(withPending(before, reqId.value))(
+        commandRejected(reqId.value, List(error))
+      )
+      assertEquals(refused.toasts.map(_.title), List(notice))
+  }
+
+  private def unshownFieldsAfter(
+      app: TestApp,
+      refused: ShellModel
+  ): List[FieldRefusals.Unshown] =
+    var reported = List.empty[FieldRefusals.Unshown]
+    val deliver: List[FieldRefusals.Unshown] => Unit = unshown => reported ++= unshown
+    FieldRefusals.listen(deliver)
+    try
+      val _ = app.view(refused)
+      val _ = app.view(refused)
+    finally FieldRefusals.unlisten(deliver)
+    reported
+
+  test("a refusal for a field the page does not show says that it could not save, once"):
+    val app = new TestApp()
+    val (form, reqId) = submittedForm
+    val hidden = OperationError.Field("personId", "INVALID", TestMessages.text("Invalid value"))
+    val before = model(page = Page.Home(HomeModel("hello", form)))
+    val (refused, _) =
+      app.update(withPending(before, reqId.value))(commandRejected(reqId.value, List(hidden)))
+    assertEquals((refused.toasts, refused.error), (Nil, None))
+    val unshown = unshownFieldsAfter(app, refused)
+    assertEquals(
+      unshown,
+      List(FieldRefusals.Unshown(AddNoteCommand.name, Set("personId"), isUnexplained = true))
+    )
+    val (noticed, _) = app.update(refused)(Msg.FieldErrorsUnshown(unshown))
+    assertEquals(noticed.toasts.map(_.title), List(couldNotSave))
+
+  test("a refusal for a field the page shows needs no other notice"):
+    val app = new TestApp():
+      override def viewPublic[M](
+          page: Page[M] & PublicPage,
+          appState: Int,
+          db: TypedDb[Any],
+          viewer: Viewer,
+          authContext: Unit
+      ): Html[PageMsg] =
+        Html.div()(Html.text(formOf(page).errorsOf("body").mkString))
+    val (form, reqId) = submittedForm
+    val shown = OperationError.Field("body", "TOO_LONG", TestMessages.text("Note is too long"))
+    val before = model(page = Page.Home(HomeModel("hello", form)))
+    val (refused, _) =
+      app.update(withPending(before, reqId.value))(commandRejected(reqId.value, List(shown)))
+    assertEquals(unshownFieldsAfter(app, refused), Nil)
 
   test("an action refused as an edit conflict keeps its notice until it runs again"):
     val app = new TestApp()

@@ -55,7 +55,8 @@ final case class CommandFormHandle[S, AuthContext, A](
     private[marcel] val colorInputOwner: Option[ColorInput.Owner],
     private[marcel] val colorEditors: Map[String, ColorInput.Editor] = Map.empty,
     private[marcel] val submission: Option[CommandFormHandle.Submission[A]] = None,
-    private[marcel] val editConflict: Option[EditConflict] = None
+    private[marcel] val editConflict: Option[EditConflict] = None,
+    private[marcel] val fieldRefusal: Option[FieldRefusal] = None
 ):
   /** Makes the `Patch` argument `field` edit the row `ref`. Naming another row than before resets
     * the form. Read the form through [[bind]].
@@ -294,11 +295,18 @@ final case class CommandFormHandle[S, AuthContext, A](
     handle.edits
 
   def errors: Map[String, List[ValidationError]] =
+    fieldRefusal.foreach(refusal => FieldRefusals.show(refusal, refusal.fields))
+    visibleErrors
+
+  private def visibleErrors: Map[String, List[ValidationError]] =
     val registeredFields =
       sliderRegistrations.keySet ++ fileInputs.keySet ++ colorEditors.keySet ++
         handle.editConflicts.keySet
     handle.errors.filterNot((field, _) => registeredFields.contains(field)) ++
-      registeredFields.iterator.map(field => field -> errorsOf(field)).filter(_._2.nonEmpty).toMap
+      registeredFields.iterator
+        .map(field => field -> visibleErrorsOf(field))
+        .filter(_._2.nonEmpty)
+        .toMap
 
   def formErrors: List[ValidationError] =
     val feedback = submission
@@ -328,6 +336,10 @@ final case class CommandFormHandle[S, AuthContext, A](
     handle.valueOf(selector)
 
   def errorsOf(field: String): List[ValidationError] =
+    fieldRefusal.foreach(FieldRefusals.show(_, Set(field)))
+    visibleErrorsOf(field)
+
+  private def visibleErrorsOf(field: String): List[ValidationError] =
     val files = fileInputs
       .get(field)
       .toList
@@ -1172,7 +1184,12 @@ final case class CommandFormHandle[S, AuthContext, A](
     }
 
   private def failedSubmit(using FormSchema[A]): CommandFormHandle[S, AuthContext, A] =
-    validate.notSubmitting.copy(lastReqId = None, confirmed = false)
+    validate.notSubmitting.copy(lastReqId = None, confirmed = false).refusedForFields
+
+  // An edit conflict has its own notice.
+  private def refusedForFields: CommandFormHandle[S, AuthContext, A] =
+    val fields = visibleErrors.keySet -- handle.editConflicts.keySet
+    copy(fieldRefusal = Option.when(fields.nonEmpty)(FieldRefusal(spec.name, fields)))
 
   private def resubmit(
       original: CommandFormHandle.Submission[A]
@@ -1248,6 +1265,7 @@ final case class CommandFormHandle[S, AuthContext, A](
         .withErrors(others)
         .notSubmitting
         .copy(lastReqId = None, submission = None, pendingEdits = None, confirmed = false)
+        .refusedForFields
 
   def fail(
       clientReqId: ClientReqId,

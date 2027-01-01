@@ -1,6 +1,7 @@
 declare const PageFocusFixture: {
   launch(root: Element): void;
   rejectionJson(field: string): string;
+  outdatedPageJson(): string;
 };
 
 const passed: string[] = [];
@@ -57,6 +58,20 @@ const accepted = (clientReqId: string): Response =>
   );
 const refused = (field: string): Response =>
   new Response(PageFocusFixture.rejectionJson(field), { status: 422 });
+const outdated = (): Response =>
+  new Response(PageFocusFixture.outdatedPageJson(), { status: 422 });
+const notices = {
+  outdated: "This page was updated. Reload to continue.",
+  notSaved: "This could not be saved. Try again later.",
+};
+const shownNotices = (): string[] =>
+  Object.entries(notices)
+    .filter(([, text]) =>
+      [...document.querySelectorAll("body *")].some(
+        ({ children, textContent }) => children.length === 0 && textContent === text,
+      ),
+    )
+    .map(([name]) => name);
 
 const waiting: { clientReqId: string; answer: (response: Response) => void }[] = [];
 let commandCount = 0;
@@ -170,6 +185,22 @@ const run = async (): Promise<void> => {
   await save();
   await answer(() => refused(""));
   check("a refusal of the whole form leaves the focus on the button", focused(), "save");
+
+  await save();
+  await answer(() => refused("unknown"));
+  check(
+    "a refusal of a field the page does not show says so and keeps what was typed",
+    [shownNotices(), input("note").value, input("amount").value],
+    [["notSaved"], "Lunch", "2"],
+  );
+  await save();
+  check("which goes away on the next attempt", shownNotices(), []);
+  await answer(outdated);
+  check(
+    "an outdated page asks to reload and keeps what was typed",
+    [shownNotices(), input("note").value, input("amount").value],
+    [["outdated"], "Lunch", "2"],
+  );
 
   await save();
   element("search").focus();
@@ -369,6 +400,11 @@ const run = async (): Promise<void> => {
   check("a redrawn button that cannot take it passes it on", focused(), "beside");
   section.remove();
   await settled();
+
+  await press("undo-power");
+  await sent();
+  await answer(outdated);
+  check("a button of an outdated page asks to reload too", shownNotices(), ["outdated"]);
 
   await press("undo-power");
   await sent();

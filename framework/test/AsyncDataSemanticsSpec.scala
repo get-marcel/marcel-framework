@@ -105,13 +105,13 @@ class AsyncDataSemanticsSpec extends FunSuite:
     assertEquals(stored, Json.obj("recipient" -> Json.fromString("a@example.com")))
 
   test("prepared schema shape recursively includes sealed child payloads"):
-    val shape = PreparedSchemaFingerprint.compileTimeShapeOf[PreparedChannel]
+    val shape = SchemaFingerprint.compileTimeShapeOf[PreparedChannel]
     assert(shape.contains("address:type:java.lang.String"), shape)
     assert(shape.contains("number:type:java.lang.String"), shape)
     assert(shape.contains("PreparedChannel$.Disabled"), shape)
 
   test("prepared schema shape canonicalizes product fields by wire key"):
-    val shape = PreparedSchemaFingerprint.compileTimeShapeOf[DeclarationOrderPrepared]
+    val shape = SchemaFingerprint.compileTimeShapeOf[DeclarationOrderPrepared]
     assert(shape.indexOf("alpha:") < shape.indexOf("zeta:"), shape)
 
   test("raw async drafts are not constructible from app packages"):

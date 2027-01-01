@@ -259,7 +259,8 @@ trait Runtime[F[_], AuthContext, CPorts, EPorts]:
       argsJson: Json,
       actor: Option[RefTo[User]] = None,
       causation: Option[CausationId] = None,
-      clientReqId: ClientReqId
+      clientReqId: ClientReqId,
+      sender: ArgsSender = ArgsSender.Program
   ): F[Commit]
 
   /** Invoke a read-only query by wire name. Resolves the [[ServerQueryHandler]], reads a consistent
@@ -2997,23 +2998,26 @@ object Runtime:
           causation: Option[CausationId] = None,
           clientReqId: ClientReqId
       ): IO[List[Event]] =
-        invokeNamed(name, argsJson, actor, causation, clientReqId).map(_.events)
+        invokeNamed(name, argsJson, actor, causation, clientReqId, ArgsSender.Program)
+          .map(_.events)
 
       def invokeByNameCommit(
           name: CommandName,
           argsJson: Json,
           actor: Option[RefTo[User]] = None,
           causation: Option[CausationId] = None,
-          clientReqId: ClientReqId
+          clientReqId: ClientReqId,
+          sender: ArgsSender = ArgsSender.Program
       ): IO[Commit] =
-        invokeNamed(name, argsJson, actor, causation, clientReqId).flatMap(wholeCommit)
+        invokeNamed(name, argsJson, actor, causation, clientReqId, sender).flatMap(wholeCommit)
 
       private def invokeNamed(
           name: CommandName,
           argsJson: Json,
           actor: Option[RefTo[User]],
           causation: Option[CausationId],
-          clientReqId: ClientReqId
+          clientReqId: ClientReqId,
+          sender: ArgsSender
       ): IO[InvokedCommand] =
         log(
           s"invokeByName name=${name.value} actor=${actor.map(_.value).getOrElse("-")} clientReqId=${clientReqId.value}"
@@ -3038,7 +3042,8 @@ object Runtime:
               ).flatMap(argsMap =>
                 admittedOrRefused(
                   name,
-                  redactSensitiveArgs(name, argsMap, handler.sensitiveArgFields, redactionKey)
+                  redactSensitiveArgs(name, argsMap, handler.sensitiveArgFields, redactionKey).left
+                    .map(sender.explained(_, handler))
                 )
               ).flatMap { argsMap =>
                 def commandActor(db: TypedDb[Any]): (Option[User], AuthContext) =
@@ -3056,7 +3061,8 @@ object Runtime:
                       ports,
                       commandClock,
                       authContext,
-                      opts.readPolicy.rowReader(actorUser, db, authContext)
+                      opts.readPolicy.rowReader(actorUser, db, authContext),
+                      sender
                     )
                   ,
                   actor = actor,
@@ -3068,7 +3074,7 @@ object Runtime:
                   asyncPrincipal = handler.asyncPrincipal(actor),
                   kind = InvocationKind.Command(db =>
                     val (actorUser, authContext) = commandActor(db)
-                    handler.proveFromJson(argsJson, actorUser, db, authContext).void
+                    handler.proveFromJson(argsJson, actorUser, db, authContext, sender).void
                   )
                 )
               }

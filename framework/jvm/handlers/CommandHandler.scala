@@ -6,7 +6,6 @@ import marcel.entity.*
 import marcel.forms.*
 import marcel.policy.*
 import marcel.read.*
-import marcel.server.*
 
 import io.circe.Json
 import marcel.appaccess.FrameworkAsyncWork
@@ -182,20 +181,27 @@ abstract class CommandHandler[-S, -AuthContext, -Ports, A, P](
       ports: Ports,
       clock: Clock,
       authContext: AuthContext,
-      reader: RowReader
+      reader: RowReader,
+      sender: ArgsSender = ArgsSender.Program
   ): Either[List[OperationError], List[EventDraft]] =
-    decodeArgs(argsJson).flatMap(handleOn(db, _, actor, ports, clock, authContext, reader))
+    sender
+      .read(argsJson, spec)
+      .left
+      .map(List(_))
+      .flatMap(handleOn(db, _, actor, ports, clock, authContext, reader))
 
   private[marcel] final def proveFromJson(
       argsJson: Json,
       actor: Option[User],
       db: TypedDb[Any],
-      authContext: AuthContext
+      authContext: AuthContext,
+      sender: ArgsSender
   ): Either[List[OperationError], P] =
-    decodeArgs(argsJson).flatMap(prove(_, actor, db.as[S], authContext))
-
-  private def decodeArgs(argsJson: Json): Either[List[OperationError], A] =
-    argsDecoder.decodeJson(argsJson).left.map(err => List(OperationErrors.fromDecodingFailure(err)))
+    sender
+      .reread(argsJson, spec)
+      .left
+      .map(List(_))
+      .flatMap(prove(_, actor, db.as[S], authContext))
 
 /** Lift a `CommandSpec[S, A, Any]` into a schema-bound handler whose `handle` just replays
   * `optimisticHint` server-side. Used for commands where the optimistic events ARE the canonical

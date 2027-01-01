@@ -1,6 +1,7 @@
 package marcel.http
 
 import io.circe.Json
+import marcel.codec.ArgsSignature
 import marcel.core.{ClientReqId, CommandName}
 import marcel.write.InteractiveWrite
 
@@ -17,7 +18,12 @@ private[marcel] object CommandOutbox:
 
   val empty: CommandOutbox = CommandOutbox(Vector.empty)
 
-  final case class OutgoingCommand(id: ClientReqId, name: CommandName, args: Json)
+  final case class OutgoingCommand(
+      id: ClientReqId,
+      name: CommandName,
+      args: Json,
+      signature: ArgsSignature
+  )
 
   enum AppliedOnServer:
     /** No attempt reached the write: the command was not applied. */

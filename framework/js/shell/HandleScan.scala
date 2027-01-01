@@ -50,6 +50,7 @@ trait HandleScan[T]:
   def bindQuery(t: T, reqId: ClientReqId): Option[BoundQuery[T]]
   private[marcel] def commandOwnership(t: T, reqId: ClientReqId): Option[CommandOwnership] = None
   private[marcel] def openEditConflicts(t: T): List[ClientReqId] = Nil
+  private[marcel] def fieldRefusals(t: T): List[FieldRefusal] = Nil
 
 private[marcel] trait BoundQuery[Page]:
   type Result
@@ -72,6 +73,9 @@ object HandleScan:
 
       override private[marcel] def openEditConflicts(page: Page): List[ClientReqId] =
         caseScans(m.ordinal(page)).asInstanceOf[HandleScan[Page]].openEditConflicts(page)
+
+      override private[marcel] def fieldRefusals(page: Page): List[FieldRefusal] =
+        caseScans(m.ordinal(page)).asInstanceOf[HandleScan[Page]].fieldRefusals(page)
 
       def transform(page: Page, e: HandleEvent): Page =
         caseScans(m.ordinal(page)).asInstanceOf[HandleScan[Page]].transform(page, e)
@@ -111,6 +115,16 @@ object HandleScan:
             fieldScans(index)
               .asInstanceOf[HandleScan[Any]]
               .openEditConflicts(product.productElement(index))
+          )
+          .toList
+
+      override private[marcel] def fieldRefusals(t: T): List[FieldRefusal] =
+        val product = t.asInstanceOf[Product]
+        fieldScans.indices.iterator
+          .flatMap(index =>
+            fieldScans(index)
+              .asInstanceOf[HandleScan[Any]]
+              .fieldRefusals(product.productElement(index))
           )
           .toList
 
@@ -169,6 +183,10 @@ object HandleScan:
     override private[marcel] def openEditConflicts(
         h: CommandFormHandle[Any, Any, Any]
     ): List[ClientReqId] = h.openEditConflict.toList
+
+    override private[marcel] def fieldRefusals(
+        h: CommandFormHandle[Any, Any, Any]
+    ): List[FieldRefusal] = h.fieldRefusal.toList
 
     def transform(
         h: CommandFormHandle[Any, Any, Any],

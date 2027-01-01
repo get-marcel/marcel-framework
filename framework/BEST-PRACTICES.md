@@ -113,6 +113,11 @@ without a payment date.
 - **Enforced:** a command or query compiles only when its types have a codec, and
   both sides use the same types. The server decodes and validates the arguments it
   receives.
+- **Enforced:** a page left open across a deploy never loses what it sends. A command
+  that its new version cannot read whole is refused, and the person is asked to
+  reload ([source](jvm/handlers/ArgsSender.scala)). A refusal that the page shows
+  nowhere gets a notice ([source](js/page/FieldRefusals.scala)).
+- **Gap:** a field that keeps its name and type but changes meaning is still read.
 
 ### Pure logic reused
 

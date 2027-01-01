@@ -50,7 +50,11 @@ private[marcel] final class StartupCacheClient private (port: Int, client: HttpC
     for
       id <- UUIDGen.randomString[IO]
       request = SyncCommandRequest(
-        CommandRequest(spec.argsEncoder(args), clientReqId = id),
+        CommandRequest(
+          spec.argsEncoder(args),
+          clientReqId = id,
+          signature = Some(spec.sensitiveArgFields.signature)
+        ),
         SyncCoverRequest(covers = Set.empty)
       )
       response <- post[SyncCommandRequest, SyncCommandResponse[Unit]](

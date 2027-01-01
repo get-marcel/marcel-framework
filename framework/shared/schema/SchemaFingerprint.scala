@@ -1,27 +1,39 @@
 package marcel.schema
 
+import marcel.core.RefTo
+
 import scala.quoted.*
 import scala.util.hashing.MurmurHash3
 
-/** Compile-time structural fingerprint for persisted prepared payloads.
+/** Compile-time structural fingerprints of persisted prepared payloads and of command arguments.
   *
   * The canonical form uses stable symbol names plus product field names/shapes and sealed children;
   * it does not depend on `Type.show`, whose rendering can change across compiler releases.
   */
-private[marcel] object PreparedSchemaFingerprint:
+private[marcel] object SchemaFingerprint:
 
-  def of[A: Type](using quotes: Quotes): String =
-    val canonical = shape[A]
+  def ofPrepared[A: Type](using Quotes): String =
+    fingerprint("prepared-v1", shape[A](shouldEnterRefs = true))
+
+  /** A `RefTo` counts by the name of its entity, so a change to the entity changes nothing here. */
+  def ofCommandArgs[A: Type](using Quotes): String =
+    fingerprint("args-v1", shape[A](shouldEnterRefs = false))
+
+  private def fingerprint(version: String, canonical: String): String =
     val high = MurmurHash3.stringHash(canonical, 0x6d2b79f5)
     val low = MurmurHash3.stringHash(canonical, 0x1b873593)
-    f"prepared-v1:${high.toLong & 0xffffffffL}%08x${low.toLong & 0xffffffffL}%08x"
+    f"$version:${high.toLong & 0xffffffffL}%08x${low.toLong & 0xffffffffL}%08x"
 
   private[marcel] inline def compileTimeShapeOf[A]: String = ${ shapeExpr[A] }
 
-  private def shapeExpr[A: Type](using Quotes): Expr[String] = Expr(shape[A])
+  private def shapeExpr[A: Type](using Quotes): Expr[String] = Expr(
+    shape[A](shouldEnterRefs = true)
+  )
 
-  private def shape[A: Type](using quotes: Quotes): String =
+  private def shape[A: Type](shouldEnterRefs: Boolean)(using quotes: Quotes): String =
     import quotes.reflect.*
+
+    val refTo = TypeRepr.of[RefTo].typeSymbol
 
     def symbolName(symbol: Symbol): String =
       if symbol == Symbol.noSymbol then "<anonymous>" else symbol.fullName
@@ -33,6 +45,9 @@ private[marcel] object PreparedSchemaFingerprint:
       if symbol != Symbol.noSymbol && visiting(symbol) then s"ref:${symbol.fullName}"
       else
         current match
+          case AppliedType(constructor, List(entity))
+              if !shouldEnterRefs && constructor.typeSymbol == refTo =>
+            s"applied:${symbolName(refTo)}[${symbolName(entity.typeSymbol)}]"
           case AppliedType(constructor, arguments) if !symbol.flags.is(Flags.Case) =>
             val args = arguments.map(canonical(_, visiting)).mkString(",")
             s"applied:${symbolName(constructor.typeSymbol)}[$args]"

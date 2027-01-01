@@ -8,6 +8,7 @@ import marcel.core.*
 import marcel.effects.*
 import marcel.entity.*
 import marcel.evolution.*
+import marcel.handlers.ArgsSender
 import marcel.jobs.*
 import marcel.native.*
 import marcel.policy.*
@@ -1265,6 +1266,10 @@ object MarcelServer:
   ): IO[Response[IO]] =
     import dependencies.*
     val actor = AuthMiddleware.session(req).actor
+    // Every page asks for a positioned sync; a script does not.
+    val sender =
+      if syncRequest.isDefined || body.signature.isDefined then ArgsSender.Page(body.signature)
+      else ArgsSender.Program
     // Subscribe before invoking so no terminal commit is missed.
     runtime.subscribePublished(maxQueued = 256).use { commits =>
       Queue.unbounded[IO, Option[PublishedCommit]].flatMap { buffer =>
@@ -1281,7 +1286,8 @@ object MarcelServer:
                 body.args,
                 actor,
                 body.causation.map(CausationId(_)),
-                ClientReqId(body.clientReqId)
+                ClientReqId(body.clientReqId),
+                sender
               )
               .attempt
               .flatMap { result =>

@@ -479,6 +479,26 @@ abstract class MarcelTyrianApp[Page[+_], PageMsg, AppState, AppMsg, S, AuthConte
         )
       }
 
+  private val notSavedNoticeId = ToastId("marcel-command-not-saved")
+
+  /** A page may have nowhere to show a refusal that no input explains, so the shell shows it. */
+  private def withNotSavedNotice(
+      model: Model[AppPage, AppState, AuthContext],
+      errors: List[OperationError]
+  ): Model[AppPage, AppState, AuthContext] =
+    if errors.exists(OperationError.code(_) == FrameworkErrors.OutdatedPage) then
+      withNotSavedNotice(model, Message(FrameworkCopy.pageOutdated))
+    else if errors.exists(_.isDefect) then
+      withNotSavedNotice(model, Message(FrameworkCopy.saveFailed))
+    else model
+
+  private def withNotSavedNotice(
+      model: Model[AppPage, AppState, AuthContext],
+      message: Message
+  ): Model[AppPage, AppState, AuthContext] =
+    val notice = ToastItem(notSavedNoticeId, t(message), None, ToastVariant.Error)
+    model.copy(toasts = notice :: model.toasts.filterNot(_.id == notSavedNoticeId))
+
   private def dismissSettledEditConflicts(
       model: Model[AppPage, AppState, AuthContext]
   ): Model[AppPage, AppState, AuthContext] =
@@ -857,7 +877,10 @@ abstract class MarcelTyrianApp[Page[+_], PageMsg, AppState, AppMsg, S, AuthConte
     val rejected =
       handleLifecycle.transform(model.page, HandleEvent.Reject(clientReqId, errors))
     if rejected.asInstanceOf[AnyRef] ne model.page.asInstanceOf[AnyRef] then
-      withEditConflictNotice(model.copy(page = rejected, error = None), clientReqId, errors)
+      withNotSavedNotice(
+        withEditConflictNotice(model.copy(page = rejected, error = None), clientReqId, errors),
+        errors
+      )
     else
       val reason = errors.headOption
         .map(error => t(OperationError.message(error)))
@@ -1291,6 +1314,20 @@ abstract class MarcelTyrianApp[Page[+_], PageMsg, AppState, AppMsg, S, AuthConte
 
     case Msg.ClearError() => (model.copy(error = None), Cmd.None)
 
+    case Msg.FieldErrorsUnshown(refusals) =>
+      refusals.foreach(refusal =>
+        reportClientError(
+          s"command ${refusal.command.value} was refused for fields the page does not show: " +
+            refusal.fields.toList.sorted.mkString(", "),
+          ""
+        )
+      )
+      val next =
+        if refusals.exists(_.isUnexplained) then
+          withNotSavedNotice(model, Message(FrameworkCopy.saveFailed))
+        else model
+      (next, Cmd.None)
+
     case Msg.DismissToast(id) =>
       (model.copy(toasts = model.toasts.filterNot(_.id == id)), Cmd.None)
 
@@ -1574,13 +1611,21 @@ abstract class MarcelTyrianApp[Page[+_], PageMsg, AppState, AppMsg, S, AuthConte
                   )
                 case Right((_, pending)) =>
                   val (dispatched, recovery) = applySync(
-                    model.copy(error = None),
+                    model.copy(
+                      error = None,
+                      toasts = model.toasts.filterNot(_.id == notSavedNoticeId)
+                    ),
                     ClientSync.Event.Dispatched(pending, ClientSync.PageEpoch(model.pageEpoch))
                   )
                   val (enqueued, send) = outboxUpdate(
                     dispatched,
                     CommandOutbox.Event.Dispatched(
-                      CommandOutbox.OutgoingCommand(reqId, c.spec.name, pending.argsJson)
+                      CommandOutbox.OutgoingCommand(
+                        reqId,
+                        c.spec.name,
+                        pending.argsJson,
+                        c.spec.sensitiveArgFields.signature
+                      )
                     )
                   )
                   AppliedEffect(
@@ -1649,6 +1694,9 @@ abstract class MarcelTyrianApp[Page[+_], PageMsg, AppState, AppMsg, S, AuthConte
         reportClientError(s"view threw: ${describeThrowable(t)}", stackOf(t))
         crashView
 
+  private def drawingPage[T](page: AppPage)(pageView: => T): T =
+    FieldRefusals.pass(handleLifecycle.fieldRefusals(page))(LiveQueryRuntime.pass(pageView))
+
   private def drawnPage(
       model: Model[AppPage, AppState, AuthContext]
   ): Html[Msg[PageMsg, AppMsg, AuthContext, AppPage]] =
@@ -1680,7 +1728,7 @@ abstract class MarcelTyrianApp[Page[+_], PageMsg, AppState, AppMsg, S, AuthConte
           case None if pageTiers.isAuthed(model.page) =>
             model.actor match
               case Some(user) =>
-                LiveQueryRuntime.pass(
+                drawingPage(model.page)(
                   appView(
                     viewAuthed(
                       model.page.asInstanceOf[AppPage & AuthedPage],
@@ -1693,7 +1741,7 @@ abstract class MarcelTyrianApp[Page[+_], PageMsg, AppState, AppMsg, S, AuthConte
                 )
               case None => appView(loadingView)
           case None =>
-            LiveQueryRuntime.pass(
+            drawingPage(model.page)(
               appView(
                 viewPublic(
                   model.page.asInstanceOf[AppPage & PublicPage],
@@ -2098,10 +2146,23 @@ abstract class MarcelTyrianApp[Page[+_], PageMsg, AppState, AppMsg, S, AuthConte
         .map(report =>
           Msg.Session(report.session, Msg.LiveQueryReads(report.readKeys, report.unavailableKeys))
         )
+    val fieldRefusalSub: Sub[IO, Msg[PageMsg, AppMsg, AuthContext, AppPage]] =
+      Sub
+        .make[IO, List[FieldRefusals.Unshown], List[FieldRefusals.Unshown] => Unit](
+          "field-refusals"
+        )(emit =>
+          IO {
+            val deliver: List[FieldRefusals.Unshown] => Unit = unshown => emit(Right(unshown))
+            FieldRefusals.listen(deliver)
+            deliver
+          }
+        )(deliver => IO(FieldRefusals.unlisten(deliver)))
+        .map(Msg.FieldErrorsUnshown(_))
     if model.sessionLifecycle == SessionLifecycle.Exiting then Sub.None
     else
       Sub.Batch(
         identitySub,
+        fieldRefusalSub,
         busyButtonsSub,
         pageFocusSub,
         liveQuerySub,
@@ -2357,7 +2418,11 @@ abstract class MarcelTyrianApp[Page[+_], PageMsg, AppState, AppMsg, S, AuthConte
       abortAt: Instant
   ): Cmd[IO, Msg[PageMsg, AppMsg, AuthContext, AppPage]] =
     val body = SyncCommandRequest(
-      CommandRequest(command.args, clientReqId = command.id.value),
+      CommandRequest(
+        command.args,
+        clientReqId = command.id.value,
+        signature = Some(command.signature)
+      ),
       coverRequest(model, model.sync.desired)
     ).asJson.noSpaces
     def answered(
@@ -2596,6 +2661,8 @@ object MarcelTyrianApp:
     ) extends Msg[Nothing, Nothing, Nothing, P]
     case ServerPageOverdue[P]() extends Msg[Nothing, Nothing, Nothing, P]
     case ClearError[P]() extends Msg[Nothing, Nothing, Nothing, P]
+    private[marcel] case FieldErrorsUnshown[P](refusals: List[FieldRefusals.Unshown])
+        extends Msg[Nothing, Nothing, Nothing, P]
     case DismissToast[P](id: ToastId) extends Msg[Nothing, Nothing, Nothing, P]
     case Link[P](event: ServerLink.Event[WebSocket[IO]]) extends Msg[Nothing, Nothing, Nothing, P]
     case WsMessage[AC, P](attempt: SocketAttempt, frame: SyncServerFrame[AC])
