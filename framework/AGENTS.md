@@ -411,7 +411,7 @@ only when the app is rebuilt.
   copies them into its destination, so each consumer of a publication resolves them with no
   repository of its own. Published POMs carry the exclusions that file declares; `app-project/js`
   repeats the one of Tyrian's own snabbdom, and `check-app-project-resolution.sh` fails unless an
-  app links both.
+  app links the patched cats-effect on the JVM and the fork alone on Scala.js.
 - **Build scripts resolve the framework from one place.** `infra/build-app.sh`,
   `test-skeleton.sh` and `check-skill-snippets.sh` source `scripts/use-framework-repository.sh`:
   a `--dev` build uses ivy-local; otherwise (a `--release` build, or `MARCEL_FRAMEWORK_REPOSITORY`

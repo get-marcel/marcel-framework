@@ -22,8 +22,8 @@ package probe
 @main def linkedFrameworkVersion(): Unit =
   val frameworkLoader = marcel.server.FrameworkVersion.getClass.getClassLoader
   val linked = marcel.server.FrameworkVersion.readEmbedded(frameworkLoader)
-  val catsEffect = classOf[cats.effect.unsafe.IORuntime].getPackage.getImplementationVersion
-  println(s"${linked.map(_.text).getOrElse("none")} $catsEffect")
+  println(linked.map(_.text).getOrElse("none"))
+  println(classOf[cats.effect.unsafe.IORuntime].getPackage.getImplementationVersion)
 SCALA
 cat > "$workspace/js/Page.scala" <<'SCALA'
 package probe
@@ -36,10 +36,12 @@ SCALA
 
 cd "$workspace"
 heap="--bloop-java-opt=-Xmx${MARCEL_BLOOP_HEAP:-3g}"
-linked="$(scala-cli --power run project.scala shared jvm --platform jvm "$heap" \
+jvm_versions="$(scala-cli --power run project.scala shared jvm --platform jvm "$heap" \
   --main-class probe.linkedFrameworkVersion)"
-expected="$version 3.7.1.1-marcel"
-[ "$linked" = "$expected" ] || { echo "jvm linked '$linked', expected '$expected'" >&2; exit 1; }
+{ read -r linked; read -r cats_effect; } <<< "$jvm_versions"
+[ "$linked" = "$version" ] || { echo "jvm linked '$linked', expected '$version'" >&2; exit 1; }
+[[ "$cats_effect" == *-marcel ]] \
+  || { echo "jvm must link the vendored cats-effect, got: $cats_effect" >&2; exit 1; }
 js_classpath="$(scala-cli --power compile project.scala shared js --platform scala-js "$heap" \
   --print-class-path)"
 snabbdom="$(tr ':' '\n' <<< "$js_classpath" | grep 'scala-js-snabbdom' || true)"

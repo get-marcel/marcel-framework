@@ -1,10 +1,10 @@
 # Vendored artifacts
 
 Dependencies the framework needs that no public repository serves.
-`maven/` is a Maven repository; `ivy/` holds the `ivy.xml` each module's
-publisher wrote, for ivy-local. `project/FrameworkBuild.scala` resolves `maven/`
-directly, and `scripts/framework-version.sh publish` copies both into every
-repository it publishes the framework to.
+`maven/` is a Maven repository; `ivy/` holds the `ivy.xml` of each module, for
+ivy-local. `project/FrameworkBuild.scala` resolves `maven/` directly, and
+`scripts/framework-version.sh publish` copies both into every repository it
+publishes the framework to.
 
 ## io.github.felipehummel::scala-js-snabbdom::0.4.1-marcel.2
 

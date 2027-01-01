@@ -11,37 +11,43 @@ import cats.effect.unsafe.{
   SleepSystem
 }
 
-import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.{AtomicBoolean, AtomicInteger}
 import java.util.concurrent.{CountDownLatch, TimeUnit}
 
 class ComputeThreadWakeSpec extends munit.FunSuite:
-  /** Parks idle threads. After `holdWakers`, whoever wakes one goes on only once `hasRun` opens. */
-  private final class HoldingWakers(hasRun: CountDownLatch) extends PollingSystem:
+  private final class WakerHoldingSystem(fiberRan: CountDownLatch) extends PollingSystem:
     type Api = AnyRef
     type Poller = AnyRef
 
-    private val holdsWakers = AtomicBoolean()
-    private val heldWaker = CountDownLatch(1)
-    @volatile private var didRunMeanwhile = false
+    private val runningThreads = AtomicInteger()
+    private val shouldHoldNextWaker = AtomicBoolean()
+    @volatile var didRunWhileWakerWasHeld = false
 
-    def holdWakers(): Unit = holdsWakers.set(true)
+    def awaitEveryThreadParked(): Unit =
+      val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20)
+      while runningThreads.get() > 0 do
+        assert(System.nanoTime() < deadline, "a compute thread never parked")
+        Thread.sleep(1)
 
-    def ranWhileWakerWasHeld(): Boolean =
-      assert(heldWaker.await(20, TimeUnit.SECONDS), "nobody woke a compute thread")
-      didRunMeanwhile
+    def holdNextWaker(): Unit = shouldHoldNextWaker.set(true)
 
     def interrupt(targetThread: Thread, targetPoller: AnyRef): Unit =
       SleepSystem.interrupt(targetThread, targetPoller)
-      if holdsWakers.compareAndSet(true, false) then
-        didRunMeanwhile = hasRun.await(5, TimeUnit.SECONDS)
-        heldWaker.countDown()
+      if shouldHoldNextWaker.compareAndSet(true, false) then
+        didRunWhileWakerWasHeld = fiberRan.await(5, TimeUnit.SECONDS)
 
     // The runtime calls `interrupt` only for threads that poll.
     def needsPoll(poller: AnyRef): Boolean = true
-    def poll(poller: AnyRef, nanos: Long): PollResult = SleepSystem.poll(poller, nanos)
+    def poll(poller: AnyRef, nanos: Long): PollResult =
+      val isParking = nanos != 0
+      if isParking then runningThreads.decrementAndGet(): Unit
+      try SleepSystem.poll(poller, nanos)
+      finally if isParking then runningThreads.incrementAndGet(): Unit
     def processReadyEvents(poller: AnyRef): Boolean = SleepSystem.processReadyEvents(poller)
     def makeApi(context: PollingContext[AnyRef]): AnyRef = SleepSystem.makeApi(context)
-    def makePoller(): AnyRef = SleepSystem.makePoller()
+    def makePoller(): AnyRef =
+      runningThreads.incrementAndGet()
+      SleepSystem.makePoller()
     def closePoller(poller: AnyRef): Unit = SleepSystem.closePoller(poller)
     def metrics(poller: AnyRef): PollerMetrics = SleepSystem.metrics(poller)
     def close(): Unit = SleepSystem.close()
@@ -52,11 +58,11 @@ class ComputeThreadWakeSpec extends munit.FunSuite:
     finally runtime.shutdown()
 
   test("a woken compute thread runs its fiber without waiting for the thread that woke it"):
-    val hasRun = CountDownLatch(1)
-    val pollingSystem = HoldingWakers(hasRun)
+    val fiberRan = CountDownLatch(1)
+    val pollingSystem = WakerHoldingSystem(fiberRan)
     withRuntime(pollingSystem): runtime =>
-      // Every thread parks first, or one that is still up takes the fiber.
-      Thread.sleep(500)
-      pollingSystem.holdWakers()
-      IO(hasRun.countDown()).unsafeRunAndForget()(using runtime)
-      assert(pollingSystem.ranWhileWakerWasHeld())
+      // A thread that is still up would take the fiber without a wake.
+      pollingSystem.awaitEveryThreadParked()
+      pollingSystem.holdNextWaker()
+      IO(fiberRan.countDown()).unsafeRunAndForget()(using runtime)
+      assert(pollingSystem.didRunWhileWakerWasHeld)

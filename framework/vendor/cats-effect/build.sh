@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Rebuilds the patched cats-effect jar in ../maven and its descriptor in ../ivy.
+# Rebuilds the jars and pom in ../maven. Edit the ivy.xml in ../ivy by hand.
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 VENDOR="$(dirname "$HERE")"
@@ -10,6 +10,8 @@ SCALA=3.3.4
 MODULE=cats-effect_3
 SOURCE=cats/effect/unsafe/WorkStealingThreadPool
 CONSTANTS=cats/effect/unsafe/WorkStealingThreadPoolConstants.java
+
+[[ "$(java --version)" =~ ^[a-z]+\ 25[.\ ] ]] || { echo "build.sh needs JDK 25" >&2; exit 1; }
 
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
@@ -52,8 +54,7 @@ mkdir classes sources
 unzip -q "upstream/$MODULE-$UPSTREAM.jar" -d classes
 unzip -q "upstream/$MODULE-$UPSTREAM-sources.jar" -d sources
 
-# The same compiler must rebuild the published bytecode, or it is the wrong one.
-# Only the id of the TASTy file, which holds source paths, may differ.
+# A wrong compiler fails here: it must rebuild the published bytecode.
 compile sources unpatched
 bytecode() { (cd "$1" && javap -p -c -constants "$SOURCE"*.class | grep -v '^Compiled from'); }
 bytecode unpatched > unpatched.txt
@@ -69,11 +70,12 @@ compile sources patched
 cp -R patched/. classes/
 
 jar_directory() {
-  # A fixed time and order keep the jar the same in every build.
-  sed -i.bak "s/^\(Implementation\|Specification\)-Version: .*/\1-Version: $VERSION/" "$1/META-INF/MANIFEST.MF"
-  rm "$1/META-INF/MANIFEST.MF.bak"
+  # Every build must give the same bytes: fix the creator, time and order.
+  { echo "Created-By: marcel-framework"
+    sed "s/^\(Implementation\|Specification\)-Version: .*/\1-Version: $VERSION/" "$1/META-INF/MANIFEST.MF"
+  } > "$WORK/manifest"
   (cd "$1" && find . -type f ! -path ./META-INF/MANIFEST.MF | sed 's|^\./||' | LC_ALL=C sort > "$WORK/entries"
-    jar --create --file "$2" --date=2010-01-01T00:00:00Z --manifest META-INF/MANIFEST.MF "@$WORK/entries")
+    jar --create --file "$2" --date=2010-01-01T00:00:00Z --manifest "$WORK/manifest" "@$WORK/entries")
 }
 
 MAVEN="$VENDOR/maven/org/typelevel/$MODULE/$VERSION"
