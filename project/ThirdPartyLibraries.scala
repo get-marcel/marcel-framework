@@ -62,7 +62,8 @@ object ThirdPartyLibraries:
       "cats-effect",
       "https://github.com/typelevel/cats-effect/tree/v3.7.1",
       "org.typelevel:cats-effect*:3.6.1",
-      "org.typelevel:cats-effect*:3.7.1"
+      "org.typelevel:cats-effect*:3.7.1",
+      "org.typelevel:cats-effect:3.7.1.1-marcel"
     ),
     CopiedTexts(
       "cats-mtl",

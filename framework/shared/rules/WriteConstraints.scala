@@ -77,9 +77,10 @@ final class WriteConstraint private[marcel] (
 
 object WriteConstraint:
 
-  /** Declare a rule for one entity. Return [[reject]] / [[rejectWhen]] / [[rejectUnless]] to reject
-    * the whole candidate batch, or [[accept]] to let it through. The sentence is a definition from
-    * the app's copy manifest; the framework supplies the stable error code from `metadata`.
+  /** Declare a rule for one entity. Return [[reject]] / [[rejectFirst]] / [[rejectWhen]] /
+    * [[rejectUnless]] to reject the whole candidate batch, or [[accept]] to let it through. The
+    * sentence is a definition from the app's copy manifest; the framework supplies the stable error
+    * code from `metadata`.
     */
   def on[E](
       ruleId: String,
@@ -105,6 +106,14 @@ object WriteConstraint:
   def reject(message: CopyText[EmptyTuple]): Option[Message] = Some(Message(message))
 
   def reject(message: Message): Option[Message] = Some(message)
+
+  /** Reject the batch when there is any violation, with a sentence filled from the first one in the
+    * order given. Accept it when there is none. A violation is whatever the sentence needs, such as
+    * a limit and the amount over it. Whoever is refused reads the sentence, so take from the
+    * violation only what they may see.
+    */
+  def rejectFirst[V](violations: IterableOnce[V])(message: V => Message): Option[Message] =
+    violations.iterator.nextOption().map(message)
 
   /** Reject the batch when `condition` holds, accept it otherwise. */
   def rejectWhen(condition: Boolean)(message: => Message): Option[Message] =

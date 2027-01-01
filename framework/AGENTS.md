@@ -411,12 +411,13 @@ only when the app is rebuilt.
   JVM, Scala.js and views artifacts to ivy-local (`MARCEL_IVY2_HOME` moves its root), and
   `publish --release|--dev <dir>` to a Maven directory; both skip a publication that already has
   all three and end with the published version on the last line.
-- **Vendored dependencies.** `vendor/` holds the dependencies no public repository serves, such
-  as the snabbdom fork Tyrian renders through (`vendor/README.md`). `project/FrameworkBuild.scala`
-  resolves them from `vendor/maven`, and every `publish` first copies them into its destination,
-  so each consumer of a publication resolves them with no repository of its own. Published POMs
-  carry the exclusions that file declares; `app-project/js` repeats the one of Tyrian's own
-  snabbdom, and `check-app-project-resolution.sh` fails unless an app links the fork alone.
+- **Vendored dependencies.** `vendor/` holds the dependencies no public repository serves: the
+  snabbdom fork Tyrian renders through and a patched cats-effect (`vendor/README.md`).
+  `project/FrameworkBuild.scala` resolves them from `vendor/maven`, and every `publish` first
+  copies them into its destination, so each consumer of a publication resolves them with no
+  repository of its own. Published POMs carry the exclusions that file declares; `app-project/js`
+  repeats the one of Tyrian's own snabbdom, and `check-app-project-resolution.sh` fails unless an
+  app links the patched cats-effect on the JVM and the fork alone on Scala.js.
 - **Build scripts resolve the framework from one place.** `infra/build-app.sh`,
   `test-skeleton.sh` and `check-skill-snippets.sh` source `scripts/use-framework-repository.sh`:
   a `--dev` build uses ivy-local; otherwise (a `--release` build, or `MARCEL_FRAMEWORK_REPOSITORY`

@@ -143,6 +143,7 @@ object WriteConstraint:
   val accept: Option[Message]
   def reject(message: CopyText[EmptyTuple]): Option[Message]
   def reject(message: Message): Option[Message]
+  def rejectFirst[V](violations: IterableOnce[V])(message: V => Message): Option[Message]
   def rejectWhen(condition: Boolean)(message: => Message): Option[Message]
   def rejectUnless(condition: Boolean)(message: => Message): Option[Message]
 final class WriteConstraintSet private[marcel] (...):

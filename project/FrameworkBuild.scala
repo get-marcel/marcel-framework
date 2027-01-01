@@ -20,6 +20,8 @@ import scala.concurrent.duration.*
 object FrameworkBuild:
   val circeVersion = "0.14.17"
   val catsEffectVersion = "3.7.1"
+  // `framework/vendor/README.md` says what the patch does and when to drop it.
+  val patchedCatsEffectVersion = "3.7.1.1-marcel"
   val fs2Version = "3.13.0"
   val http4sVersion = "0.23.38"
   val tapirVersion = "1.14.0"
@@ -163,7 +165,7 @@ object FrameworkBuild:
     Compile / unmanagedResourceDirectories :=
       sourcesIn("framework/jvm/resources", "framework/shared/resources").value,
     libraryDependencies ++= Seq(
-      "org.typelevel" %% "cats-effect" % catsEffectVersion,
+      "org.typelevel" %% "cats-effect" % patchedCatsEffectVersion,
       "co.fs2" %% "fs2-core" % fs2Version,
       "co.fs2" %% "fs2-io" % fs2Version,
       "com.github.f4b6a3" % "uuid-creator" % "6.1.1",

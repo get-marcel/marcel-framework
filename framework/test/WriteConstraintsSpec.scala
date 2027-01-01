@@ -12,7 +12,7 @@ import marcel.write.*
 import munit.FunSuite
 
 import java.time.Instant
-import marcel.i18n.TestMessages
+import marcel.i18n.{Message, Messages, TestMessages}
 
 class WriteConstraintsSpec extends FunSuite:
 
@@ -109,6 +109,64 @@ class WriteConstraintsSpec extends FunSuite:
       "A write constraint failed to run.",
       "Uma restrição de escrita falhou ao executar."
     )
+
+  private case class Overdraft(account: Account, limit: Long)
+
+  private val overdraftLimit = WriteConstraint.on[Account](
+    ruleId = "overdraft-limit",
+    code = "OVERDRAWN"
+  ) { context =>
+    val overdrafts = context
+      .touchedAfter[Account]()
+      .map(account => Overdraft(account, limit = 10L))
+      .filter(overdraft => overdraft.account.balance < -overdraft.limit)
+      .sortBy(_.account.balance)
+    WriteConstraint.rejectFirst(overdrafts)(overdraft =>
+      Message(
+        app.Copy.tableHoldsUpTo,
+        "table" -> overdraft.account.id.value,
+        "limit" -> overdraft.limit,
+        "count" -> -overdraft.account.balance
+      )
+    )
+  }
+
+  private def refusals(balances: Long*): List[(String, String)] =
+    WriteConstraints
+      .validate(
+        WriteConstraintSet(overdraftLimit),
+        defs,
+        TypedDb.detached(Map.empty),
+        balances.toList.map(create(_))
+      )
+      .left
+      .toOption
+      .toList
+      .flatten
+      .map(error => (OperationError.code(error), Messages.source(OperationError.message(error))))
+
+  test("rejectFirst fills the sentence from the violation"):
+    assertEquals(
+      refusals(-12L),
+      List("OVERDRAWN" -> "account--12 seats 10, and this would make 12")
+    )
+
+  test("rejectFirst answers several violations with the first in the order given"):
+    assertEquals(
+      refusals(-12L, -30L, 5L, -20L),
+      List("OVERDRAWN" -> "account--30 seats 10, and this would make 30")
+    )
+
+  test("rejectFirst accepts the batch when nothing is violated"):
+    assertEquals(refusals(-10L, 5L), Nil)
+
+  test("rejectFirst takes an Option as the one possible violation"):
+    def refusal(limit: Option[Int]): Option[String] =
+      WriteConstraint
+        .rejectFirst(limit)(max => Message(app.Copy.atMost, "max" -> max))
+        .map(message => Messages.source(message))
+    assertEquals(refusal(Some(3)), Some("At most 3"))
+    assertEquals(refusal(None), None)
 
   test("duplicate rule ids fail registration"):
     val seen = collection.mutable.ListBuffer.empty[Instant]
