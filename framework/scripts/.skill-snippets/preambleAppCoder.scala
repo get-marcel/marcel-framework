@@ -143,16 +143,27 @@ object Copy:
   val emptyName = copy("Name cannot be empty.")
   val taskChanged = copy("Someone else changed this task. Check the current value and save again.")
   val assistantCouldNotAnswer = copy("The assistant could not answer right now. Please try again.")
-  val assistantNotConnected = copy("The assistant isn't connected yet. Ask an admin to check its API key.")
-  val assistantRefusedRequest = copy("The assistant refused this request (code {code}). Contact support with this code.")
+  val assistantNotConnected = copy(
+    "The assistant isn't connected yet. Ask an admin to check its API key."
+  )
+  val assistantRefusedRequest = copy(
+    "The assistant refused this request (code {code}). Contact support with this code."
+  )
   val projectNotFound = copy("Project not found.")
 
   given bookingStatus: EnumCopy[BookingStatus] = enumCopy[BookingStatus]
   given appScope: EnumCopy[AppAccess.AppScope] = enumCopy[AppAccess.AppScope]
 
   val definitions = CopyCatalog.complete[Schema](
-    moreHighChairsThanGuests, emptyName, taskChanged, assistantCouldNotAnswer,
-    assistantNotConnected, assistantRefusedRequest, projectNotFound, bookingStatus, appScope
+    moreHighChairsThanGuests,
+    emptyName,
+    taskChanged,
+    assistantCouldNotAnswer,
+    assistantNotConnected,
+    assistantRefusedRequest,
+    projectNotFound,
+    bookingStatus,
+    appScope
   )
 
 val AppInvariants: InvariantSet =
