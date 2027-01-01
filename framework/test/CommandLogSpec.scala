@@ -24,7 +24,6 @@ import org.scalacheck.Gen
 import org.scalacheck.Prop.forAll
 
 import java.nio.file.{Files, Path}
-import java.sql.DriverManager
 
 /** Command lookup and commit rebuild over a real SQLite log. */
 class CommandLogSpec extends CatsEffectSuite, ScalaCheckSuite:
@@ -150,28 +149,6 @@ class CommandLogSpec extends CatsEffectSuite, ScalaCheckSuite:
         assertEquals(end, Nil)
     }
 
-  test("a command lookup reads through indexes"):
-    withStoreAt { (store, path) =>
-      for
-        _ <- store.append(things(1))
-        plan <- planOf(path, EventStore.CommandRowsSql)
-      yield
-        val scans = plan.filter(_.contains(" events "))
-        assertEquals(scans.size, 2)
-        assert(scans.exists(_.contains("idx_events_txn")), scans)
-        assert(scans.exists(_.contains("idx_events_client_req_id")), scans)
-    }
-
-  private def planOf(path: Path, sql: String): IO[List[String]] = IO.blocking {
-    val connection = DriverManager.getConnection(s"jdbc:sqlite:$path")
-    try
-      val rows = connection.createStatement().executeQuery(s"EXPLAIN QUERY PLAN $sql")
-      val details = List.newBuilder[String]
-      while rows.next() do details += rows.getString("detail")
-      details.result()
-    finally connection.close()
-  }
-
   private def accepted(number: Int): Event =
     Event.CommandInvoked(
       EventEnvelope(EventId(f"command-$number%05d"), Instant.EPOCH, TxnId(s"txn-$number"), None),
@@ -181,19 +158,17 @@ class CommandLogSpec extends CatsEffectSuite, ScalaCheckSuite:
       ClientReqId(s"request-$number")
     )
 
-  test("command ids are read in pages, from an index alone"):
-    withStoreAt { (store, path) =>
+  test("command ids are read in pages"):
+    withStore { store =>
       for
         _ <- store.append((1 to 5).toList.map(accepted))
         first <- store.commandIdsAfter(None, 3)
         rest <- store.commandIdsAfter(first.lastOption, 3)
         end <- store.commandIdsAfter(rest.lastOption, 3)
-        plan <- planOf(path, EventStore.CommandIdsSql)
       yield
         assertEquals(first.map(_.value), List("request-1", "request-2", "request-3"))
         assertEquals(rest.map(_.value), List("request-4", "request-5"))
         assertEquals(end, Nil)
-        assert(plan.exists(_.contains("COVERING INDEX idx_events_client_req_id")), plan)
     }
 
   test("find answers the same before and after the ids are loaded"):

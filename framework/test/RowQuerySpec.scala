@@ -5,7 +5,7 @@ import marcel.core.*
 import marcel.entity.*
 import marcel.read.{CommittedState, RowFilter, StoredScalar, TypedDb}
 import marcel.rules.InvariantSet
-import marcel.runtime.db.{EntityTable, EntityTableRepo, EntityTables, RowQuery}
+import marcel.runtime.db.{EntityTable, EntityTableRepo, EntityTables, EventBlockRepo, RowQuery}
 import marcel.values.{Email, MoneyCents, PositiveDuration, PositiveInt, YearWeek}
 
 import cats.effect.IO
@@ -91,9 +91,7 @@ class RowQuerySpec extends FunSuite:
     setup = _ =>
       val connection = DriverManager.getConnection("jdbc:sqlite::memory:")
       connection.setAutoCommit(false)
-      Using.resource(connection.createStatement())(
-        _.execute("CREATE TABLE events (seq INTEGER PRIMARY KEY)"): Unit
-      )
+      EventBlockRepo.createTables(connection)
       val stored = storedRows.map { row =>
         Ref(row.hcursor.get[String]("id").fold(throw _, identity)) -> row.asObject.get.toMap
       }.toMap

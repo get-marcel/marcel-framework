@@ -125,6 +125,7 @@ object FrameworkBuild:
     Compile / packageSrc / publishArtifact := false
   )
 
+  private val sqliteJdbc = "org.xerial" % "sqlite-jdbc" % "3.53.2.0"
   private val brotli4jVersion = "1.24.0"
   private val kyoVersion = "1.0.0-RC7"
 
@@ -176,7 +177,7 @@ object FrameworkBuild:
       "com.auth0" % "java-jwt" % "4.5.2",
       "software.amazon.awssdk" % "s3" % awsSdkVersion,
       "software.amazon.awssdk" % "url-connection-client" % awsSdkVersion,
-      "org.xerial" % "sqlite-jdbc" % "3.53.2.0",
+      sqliteJdbc,
       ("io.getkyo" %% "kyo-sql-sqlite-driver" % kyoVersion).excludeAll(kyoExclusions*),
       // Email bodies only: keeps ScalaTags out of the browser bundle.
       "com.lihaoyi" %% "scalatags" % "0.13.1",
@@ -313,6 +314,7 @@ object FrameworkBuild:
       "org.scalameta" %% "scalameta" % "4.17.3",
       "org.scala-js" % "scalajs-linker_2.13" % scalaJSVersion,
       "com.aayushatharva.brotli4j" % "brotli4j" % brotli4jVersion,
+      sqliteJdbc,
       munit % Test
     ) ++ sdkPlatforms.map(platform =>
       "com.aayushatharva.brotli4j" % s"native-$platform" % brotli4jVersion

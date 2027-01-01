@@ -3306,7 +3306,8 @@ object Runtime:
                                   handlerResult.stagedPresence,
                                   asyncPrincipal,
                                   commit =>
-                                    IO(invocation.recordCommit(handlerResult.evaluation, commit))
+                                    IO(invocation.recordCommit(handlerResult.evaluation, commit)),
+                                  heldIncidents
                                 ).map { case (c, rejection, done) =>
                                   EvaluationOutcome.Ended(
                                     InvocationEnd.Committed(c, rejection, done)
@@ -3705,7 +3706,8 @@ object Runtime:
                     handed,
                     evaluated.stagedPresence,
                     asyncPrincipal,
-                    commit => IO(invocation.recordCommit(evaluated.evaluation, commit))
+                    commit => IO(invocation.recordCommit(evaluated.evaluation, commit)),
+                    heldIncidents
                   ).map(tail =>
                     LockedRound.Done(InvocationEnd.Committed(tail._1, tail._2, tail._3))
                   )
@@ -3726,7 +3728,8 @@ object Runtime:
           handed: CatsRef[IO, Boolean],
           stagedPresence: List[(String, String)],
           asyncPrincipal: JobPrincipal,
-          onCommit: Commit => IO[Unit]
+          onCommit: Commit => IO[Unit],
+          heldIncidents: HeldIncidents
       ): IO[
         (
             Commit,
@@ -3896,16 +3899,21 @@ object Runtime:
           (events, finalErr, presenceToApply) = finalOutcome
           _ <- commandLog.expect(clientReqId)
           // Mask through dedup registration so resends find the handoff.
-          shipped <- commitAndShip(events, committed, handed, onCommit).flatTap { (_, done) =>
-            // Register presence before a duplicate can return.
-            IO.whenA(presenceToApply.nonEmpty)(
-              IO(presenceToApply.foreach { (secret, subject) =>
-                marcel.effects.PresenceRegistry.register(secret, subject, now)
-              })
-            ) *> recentCommands.update(
-              _.register(clientReqId, AcceptedCommand.Pending(done, actor))
-            )
-          }.uncancelable
+          shipped <- commitAndShip(events, committed, handed, onCommit)
+            .onError { case refused: CommandRejectedError =>
+              heldIncidents.hold(recordDefects(name.value, refused.errors))
+            }
+            .flatTap { (_, done) =>
+              // Register presence before a duplicate can return.
+              IO.whenA(presenceToApply.nonEmpty)(
+                IO(presenceToApply.foreach { (secret, subject) =>
+                  marcel.effects.PresenceRegistry.register(secret, subject, now)
+                })
+              ) *> recentCommands.update(
+                _.register(clientReqId, AcceptedCommand.Pending(done, actor))
+              )
+            }
+            .uncancelable
           (commit, done) = shipped
           _ <- finalErr match
             case Some(errors) =>
@@ -4037,7 +4045,7 @@ object Runtime:
         // This check is under the writer lock and fences BOTH durable and ephemeral-only commits.
         // An already-admitted heartbeat may lose the lock race to a background ship poison; it
         // must not advance in-memory state or publish after that linearization point.
-        writePoison.check *> (durable match
+        writePoison.check *> refuseTooDeep(durable) *> (durable match
           case None =>
             val next = committed.advance(after, Nil)
             val commit = Commit.between(events, committed, next)
@@ -4078,6 +4086,24 @@ object Runtime:
               // writer lock; using the background callback here would re-enter the same lock.
               .handleErrorWith(error => writePoison.trip(error) *> IO.raiseError(error))
               .uncancelable)
+
+      // A failed append would stop the writer.
+      private def refuseTooDeep(events: Option[NonEmptyList[Event]]): IO[Unit] =
+        events
+          .flatMap(_.find(event => !EventStore.canHold(event)))
+          .traverse_(event =>
+            IO.raiseError(
+              new CommandRejectedError(
+                List(
+                  OperationError.defect(
+                    DefectCode.EventNestedTooDeep,
+                    s"a ${event.productPrefix} event holds JSON nested deeper than " +
+                      s"${EventStore.MaxLevels} levels"
+                  )
+                )
+              )
+            )
+          )
 
       // A rejection stays whole, for the audit.
       private def durableSlice(events: List[Event]): List[Event] =

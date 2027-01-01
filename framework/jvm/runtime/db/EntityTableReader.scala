@@ -227,6 +227,3 @@ private[marcel] object EntityTableReader:
 
   // Above it, one pass over all groups is cheaper than a lookup of each.
   private val MaxLookups = 200
-
-  private def execute(connection: Connection, sql: String): Unit =
-    Using.resource(connection.createStatement())(_.execute(sql): Unit)
