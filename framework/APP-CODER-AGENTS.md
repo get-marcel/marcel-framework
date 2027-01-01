@@ -875,7 +875,8 @@ object Copy:
   `Translated` (`import marcel.i18n.Translated`), so the compiler keeps it
   out of placeholders;
 - a write constraint rejects with `WriteConstraint.reject` /
-  `rejectWhen` / `rejectUnless`, never a bare `Some(...)` / `Option.when(...)`.
+  `rejectFirst` / `rejectWhen` / `rejectUnless`, never a bare `Some(...)` /
+  `Option.when(...)`.
 
 **The COMPILER enforces all of it, and it touches no files.** A raw English
 literal where the framework takes a definition (there is no such overload), a `copy(...)`

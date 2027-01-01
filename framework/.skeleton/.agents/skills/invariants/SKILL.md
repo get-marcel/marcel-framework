@@ -163,7 +163,19 @@ Wire-up (the skeleton already has both):
   Declare a `WriteConstraint` in `jvm/` and compare with `ctx.instant`,
   the transaction's own time. It runs on the server only, for each new
   write that `verbs` names, a migration's included. Boot never runs it
-  on the rows already saved:
+  on the rows already saved.
+
+Its sentence is a definition too:
+
+<!-- compile-check-skip: copy(...) compiles only inside app.Copy -->
+```scala
+// shared/Copy.scala
+val tooManyVouchers = copy(
+  "Too many unexpired vouchers. The limit is {limit} per person, and this would make {count}."
+)
+```
+
+The constraint fills it with the limit and the count:
 
 <!-- compile-check -->
 ```scala
@@ -179,20 +191,27 @@ case class Voucher(
   def holder(using db: Db): Option[User] = holderId.resolve
 
 object VoucherWriteConstraints:
+  private val maxUnexpiredVouchers = 3
+
   val all: WriteConstraintSet = WriteConstraintSet(
     WriteConstraint.on[Voucher](
       ruleId = "three-unexpired-vouchers-per-person",
       code = RuleErrors.TooManyVouchers,
       verbs = Set(MutationVerb.Create, MutationVerb.Update)
     ) { ctx =>
-      val isOverLimit = ctx.touchedAfter[Voucher]().exists { voucher =>
-        ctx.after
-          .view[Voucher]
-          .count(row =>
-            (row.holderId == voucher.holderId) && row.expiresAt.isAfter(ctx.instant)
-          ) > 3
-      }
-      WriteConstraint.rejectWhen(isOverLimit)(Message(Copy.tooManyVouchers))
+      val countsOverLimit = ctx
+        .touchedAfter[Voucher]()
+        .map { voucher =>
+          ctx.after
+            .view[Voucher]
+            .count(row =>
+              (row.holderId == voucher.holderId) && row.expiresAt.isAfter(ctx.instant)
+            )
+        }
+        .filter(_ > maxUnexpiredVouchers)
+      WriteConstraint.rejectFirst(countsOverLimit)(count =>
+        Message(Copy.tooManyVouchers, "limit" -> maxUnexpiredVouchers, "count" -> count)
+      )
     }
   )
 ```

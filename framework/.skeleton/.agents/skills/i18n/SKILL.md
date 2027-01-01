@@ -159,6 +159,7 @@ Everywhere else the framework asks for a sentence, the same rule holds:
 | Emails | `ctx.i18n.default(Copy.bookingConfirmed, "when" -> req.startAt)` |
 
 A write constraint's check returns `WriteConstraint.reject(Copy.x)`,
+`WriteConstraint.rejectFirst(violations)(violation => Message(Copy.x, "limit" -> violation.limit, …))`,
 `WriteConstraint.rejectWhen(condition)(Message(Copy.x))`,
 `WriteConstraint.rejectUnless(condition)(Message(Copy.x))` or
 `WriteConstraint.accept` — never a bare `Some(...)`.
