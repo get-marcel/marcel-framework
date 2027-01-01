@@ -197,13 +197,15 @@ object EventStore:
           .surround {
             IO.blocking(reader.after(0L)(_.map(eventOf).toList))
           }
-          .flatTap(events => IO.println(s"[storage] readAll path=$path events=${events.size}"))
+          .flatTap(events =>
+            MarcelLog.untagged(s"[storage] readAll path=$path events=${events.size}")
+          )
 
       def append(events: List[Event]): IO[Option[(Long, Long)]] =
         if events.isEmpty then IO.pure(Option.empty[(Long, Long)])
         else
           writeMutex.lock.surround {
-            IO.println(s"[storage] append path=$path events=${events.size}") *>
+            MarcelLog.untagged(s"[storage] append path=$path events=${events.size}") *>
               IO.blocking {
                 try
                   logWriter.append(events.map(_.asJson))
@@ -239,7 +241,7 @@ object EventStore:
               case Outcome.Errored(_) | Outcome.Canceled() => IO.blocking(logWriter.rollback())
             }
             .flatMap(count =>
-              IO.println(s"[storage] replaceAfter path=$path seq=$seq events=$count")
+              MarcelLog.untagged(s"[storage] replaceAfter path=$path seq=$seq events=$count")
             )
         }
 

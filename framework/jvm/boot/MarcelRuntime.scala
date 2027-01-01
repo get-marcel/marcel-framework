@@ -1,5 +1,7 @@
 package marcel.boot
 
+import marcel.runtime.MarcelLog
+
 import cats.effect.unsafe.{IORuntime, IORuntimeBuilder, Scheduler}
 
 import java.util.concurrent.ScheduledThreadPoolExecutor
@@ -12,7 +14,7 @@ object MarcelRuntime:
   lazy val global: IORuntime = forCpus(Runtime.getRuntime.availableProcessors)
 
   private[marcel] def forCpus(cpuCount: Int): IORuntime =
-    if cpuCount > 1 then IORuntimeBuilder().build()
+    if cpuCount > 1 then flushingLog(IORuntimeBuilder()).build()
     else forSingleCpu()
 
   private def forSingleCpu(): IORuntime =
@@ -23,7 +25,16 @@ object MarcelRuntime:
     )
     // The default scheduler holds a cancelled timer until its time comes.
     timers.setRemoveOnCancelPolicy(true)
-    IORuntimeBuilder()
-      .setCompute(ExecutionContext.fromExecutor(compute), () => compute.shutdown())
-      .setScheduler(Scheduler.fromScheduledExecutor(timers), () => timers.shutdown())
-      .build()
+    flushingLog(
+      IORuntimeBuilder()
+        .setCompute(ExecutionContext.fromExecutor(compute), () => compute.shutdown())
+        .setScheduler(Scheduler.fromScheduledExecutor(timers), () => timers.shutdown())
+    ).build()
+
+  // On a fatal error Cats Effect halts the JVM, which skips its shutdown hooks.
+  private def flushingLog(builder: IORuntimeBuilder): IORuntimeBuilder =
+    builder.addShutdownHook(() =>
+      try MarcelLog.flushSync()
+      // An error here would keep Cats Effect from halting the JVM.
+      catch case _: Throwable => ()
+    )

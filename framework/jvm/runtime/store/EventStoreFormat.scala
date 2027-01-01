@@ -1,5 +1,6 @@
 package marcel.runtime.store
 
+import marcel.runtime.MarcelLog
 import marcel.runtime.db.{EventBlockRepo, StoredEvent, execute, select}
 
 import io.circe.parser.parse
@@ -52,7 +53,7 @@ private[marcel] object EventStoreFormat:
 
   // The file can be the only copy, so nothing goes before all is compared.
   private def convertJsonRows(connection: Connection, path: Path): Unit =
-    println(s"[storage] converting the event log to format $Version path=$path")
+    MarcelLog.untaggedSync(s"[storage] converting the event log to format $Version path=$path")
     connection.setAutoCommit(false)
     EventBlockRepo.createTables(connection)
     Using.resource(EventBlockRepo(connection))(log =>
@@ -65,10 +66,12 @@ private[marcel] object EventStoreFormat:
     execute(connection, s"PRAGMA user_version=$Version")
     connection.commit()
     connection.setAutoCommit(true)
-    println(s"[storage] converted the event log path=$path events=$count")
+    MarcelLog.untaggedSync(s"[storage] converted the event log path=$path events=$count")
     // Without the free space it needs, the file only stays larger.
     try execute(connection, "VACUUM")
-    catch case error: Exception => println(s"[storage] could not shrink path=$path: $error")
+    catch
+      case error: Exception =>
+        MarcelLog.untaggedSync(s"[storage] could not shrink path=$path: $error")
 
   private def comparedCount(connection: Connection): Long =
     Using.resource(EventBlockRepo(connection))(log =>

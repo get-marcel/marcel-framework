@@ -7,7 +7,7 @@ import marcel.effects.CommandPortRegistry
 import marcel.handlers.ServerQueryHandler
 import marcel.policy.{AccessRule, ReadPolicy}
 import marcel.read.{QuerySpec, TypedDb}
-import marcel.runtime.{MarcelLog, Promotion, QueryThreads, blockingAppCode}
+import marcel.runtime.{Promotion, QueryThreads, blockingAppCode}
 import marcel.runtime.publication.IndexRequirement
 import marcel.server.{AppPublicUrl, MarcelServer}
 
@@ -22,13 +22,11 @@ import org.http4s.*
 import org.http4s.dsl.io.*
 import org.http4s.implicits.*
 
-import java.io.PrintStream
 import java.net.URI
 import java.net.http.{HttpClient, HttpRequest, HttpResponse}
 import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.{ConcurrentLinkedQueue, CountDownLatch, TimeUnit}
+import java.util.concurrent.{CountDownLatch, TimeUnit}
 import scala.concurrent.duration.*
-import scala.jdk.CollectionConverters.*
 import scala.util.Using
 
 class QueryThreadsSpec extends CatsEffectSuite:
@@ -127,19 +125,6 @@ class QueryThreadsSpec extends CatsEffectSuite:
       _ <- isWaiting.get
       _ <- query.cancel.timeout(20.seconds)
     yield ()
-
-  test("a log line is written on the thread of its query"):
-    val terminal = System.out
-    val writers = ConcurrentLinkedQueue[String]()
-    val recording = new PrintStream(terminal, true):
-      override def println(line: String): Unit =
-        if line == "[marcel:notes] opened" then writers.add(Thread.currentThread.getName): Unit
-        super.println(line)
-    IO(System.setOut(recording))
-      .bracket(_ => QueryThreads.serve(threadName <* MarcelLog.line(Some("notes"), "opened")))(_ =>
-        IO(System.setOut(terminal))
-      )
-      .map(query => assertEquals(writers.asScala.toList, List(query)))
 
   test("only a query is moved"):
     val app = MarcelServer.onQueryThreads(HttpApp(_ => threadName.flatMap(Ok(_))))

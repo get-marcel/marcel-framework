@@ -22,11 +22,8 @@ import org.http4s.circe.CirceEntityCodec.{circeEntityDecoder, circeEntityEncoder
 import org.http4s.implicits.*
 import org.http4s.server.websocket.WebSocketBuilder2
 
-import java.io.PrintStream
 import java.nio.file.Files
-import java.util.concurrent.ConcurrentLinkedQueue
 import scala.concurrent.duration.*
-import scala.jdk.CollectionConverters.*
 
 class OutdatedPageCommandSpec extends CatsEffectSuite:
   override val munitIOTimeout: Duration = 30.seconds
@@ -243,24 +240,14 @@ class OutdatedPageCommandSpec extends CatsEffectSuite:
     assertEquals(ArgsSender.Page(None).read(labeled(args), LabeledSave), Right(args))
 
   test("the log says why a command with a secret was refused"):
-    val terminal = System.out
-    val lines = ConcurrentLinkedQueue[String]()
-    val recording = new PrintStream(terminal, true):
-      override def println(line: String): Unit =
-        lines.add(line): Unit
-        super.println(line)
     val args = Json.obj("key" -> "k".asJson, "pin" -> "1234".asJson)
-    IO(System.setOut(recording))
-      .bracket(_ => withApp(_.send(Sender.OldPage, args, RotateSpec)))(_ =>
-        IO(System.setOut(terminal))
-      )
-      .map { _ =>
-        val refusals = lines.asScala.toList.filter(_.contains("cmd.refused name=rotate"))
-        assertEquals(refusals.size, 1)
-        assert(refusals.head.contains("OUTDATED_PAGE"), refusals)
-        assert(refusals.head.contains("pin"), refusals)
-        assert(!refusals.head.contains("1234"), refusals)
-      }
+    printedDuring(withApp(_.send(Sender.OldPage, args, RotateSpec))).map { printed =>
+      val refusals = printed.linesIterator.filter(_.contains("cmd.refused name=rotate")).toList
+      assertEquals(refusals.size, 1)
+      assert(refusals.head.contains("OUTDATED_PAGE"), refusals)
+      assert(refusals.head.contains("pin"), refusals)
+      assert(!refusals.head.contains("1234"), refusals)
+    }
 
   test(
     "a current page whose arguments cannot be read has a defect, and the answer hides the field"

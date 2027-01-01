@@ -1,0 +1,62 @@
+package marcel.test
+
+import marcel.runtime.LogWriter
+import munit.FunSuite
+
+import java.io.{ByteArrayOutputStream, OutputStream, PrintStream}
+import java.util.concurrent.{CountDownLatch, TimeUnit}
+import scala.concurrent.duration.*
+
+class LogWriterSpec extends FunSuite:
+
+  private def linesOf(written: ByteArrayOutputStream): List[String] =
+    written.toString.linesIterator.toList
+
+  private final class StuckOutput(released: CountDownLatch) extends OutputStream:
+    val hasWriter = CountDownLatch(1)
+    val written = ByteArrayOutputStream()
+    override def write(byte: Int): Unit =
+      hasWriter.countDown()
+      released.await()
+      written.write(byte)
+
+  test("lines reach their output in the order they were added"):
+    val (first, second) = (ByteArrayOutputStream(), ByteArrayOutputStream())
+    val (toFirst, toSecond) = (PrintStream(first), PrintStream(second))
+    val writer = LogWriter(capacity = 10)
+    val numbers = (1 to 5_000).toList
+    numbers.foreach { number =>
+      writer.add(if number % 3 == 0 then toSecond else toFirst, number.toString)
+    }
+    assert(writer.flush(20.seconds))
+    val (thirds, others) = numbers.partition(_ % 3 == 0)
+    assertEquals(linesOf(first), others.map(_.toString))
+    assertEquals(linesOf(second), thirds.map(_.toString))
+
+  test("a stuck output holds no caller back until the lines fill, and loses none"):
+    val released = CountDownLatch(1)
+    val stuck = StuckOutput(released)
+    val terminal = PrintStream(stuck)
+    val writer = LogWriter(capacity = 2)
+    writer.add(terminal, "writing")
+    assert(stuck.hasWriter.await(20, TimeUnit.SECONDS))
+    assert(writer.tryAdd(terminal, "held 1"))
+    assert(writer.tryAdd(terminal, "held 2"))
+    assert(!writer.tryAdd(terminal, "refused"))
+    assert(!writer.flush(50.millis))
+    val lastCaller = Thread(() => writer.add(terminal, "waited"))
+    lastCaller.start()
+    released.countDown()
+    lastCaller.join(20_000)
+    assert(writer.flush(20.seconds))
+    assertEquals(linesOf(stuck.written), List("writing", "held 1", "held 2", "waited"))
+
+  test("an output that throws does not stop the lines after it"):
+    val written = ByteArrayOutputStream()
+    val failing = new PrintStream(ByteArrayOutputStream()):
+      override def print(text: String): Unit = throw IllegalStateException("closed")
+    val writer = LogWriter(capacity = 10)
+    writer.add(failing, "lost")
+    writer.add(PrintStream(written), "kept")
+    assert(writer.flush(20.seconds))
+    assertEquals(linesOf(written), List("kept"))
