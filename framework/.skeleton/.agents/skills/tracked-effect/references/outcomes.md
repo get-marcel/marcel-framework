@@ -325,7 +325,7 @@ three things:
   says what is left: contact support, with the provider's code when there
   is one. The domain row does not hold that code; the page reads it from
   the tracked effect row's `knownError`, as the onboarding label in
-  "Reading status from a query / UI" does.
+  "Reading status from a query / UI" (`SKILL.md`) does.
 
 Offer a retry only when it can change the answer. The worker never retries
 a `Known` error, and a "Try again" that repeats the same charge with the

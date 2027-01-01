@@ -10,19 +10,18 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
 CATALOG_PATH = REPO / "framework/guidance/capabilities.json"
+SKILLS_DIR = REPO / "framework/.skeleton/.agents/skills"
 SURFACES = [
     REPO / "framework/APP-CODER-AGENTS.md",
     REPO / "framework/API-CHEATSHEET.md",
 ]
 SURFACES.extend(sorted((REPO / "framework/api-cheatsheet").glob("*.md")))
-SURFACES.extend(sorted((REPO / "framework/.skeleton/.agents/skills").glob("*/SKILL.md")))
-SURFACES.extend(
-    sorted((REPO / "framework/.skeleton/.agents/skills").glob("*/references/*.md"))
-)
+SURFACES.extend(sorted(SKILLS_DIR.glob("*/SKILL.md")))
+SURFACES.extend(sorted(SKILLS_DIR.glob("*/references/*.md")))
 # Codex loads 32 KiB of AGENTS.md and cuts tool output over 40,000 bytes.
 APP_AGENTS_PARTS = [REPO / "infra/app-sdk/new-app/AGENTS.md", REPO / "framework/APP-CODER-AGENTS.md"]
 APP_AGENTS_MAX_BYTES = 30_000
-SKILL_DOCUMENTS = sorted((REPO / "framework/.skeleton/.agents/skills").rglob("*.md"))
+SKILL_DOCUMENTS = sorted(SKILLS_DIR.rglob("*.md"))
 SKILL_DOCUMENT_MAX_BYTES = 39_000
 EDIT_WORDS = (
     r"\b(?:edit|modify|write(?:\s+to)?|customi[sz]e|override|change|update|configure|alter|"
@@ -87,7 +86,7 @@ def catalog_errors(catalog):
 def size_error(label, size, limit):
     if size <= limit:
         return []
-    return [f"{label}: {size} bytes, over the {limit} an agent reads whole; move a subject to its own skill"]
+    return [f"{label}: {size} bytes, over the {limit} an agent reads whole; move a subject to a skill or its references/"]
 
 
 def size_errors():
@@ -97,7 +96,7 @@ def size_errors():
         APP_AGENTS_MAX_BYTES,
     )
     for document in SKILL_DOCUMENTS:
-        name = str(document.relative_to(REPO / "framework/.skeleton/.agents/skills"))
+        name = str(document.relative_to(SKILLS_DIR))
         errors.extend(size_error(name, document.stat().st_size, SKILL_DOCUMENT_MAX_BYTES))
     return errors
 

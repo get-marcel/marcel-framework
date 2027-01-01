@@ -54,6 +54,11 @@ After a framework upgrade, if a button with `busy` still compiles but no longer 
 clicks, or a `disabled:` style no longer applies while a form submits, follow
 `UPGRADING-BUSY-BUTTONS.md` beside this skill.
 
+After a framework upgrade, if a form control, its styling or a money, number, date or
+duration value breaks, find the symptom in `references/form-controls.md`. If a route, a
+link, a `PageEffect` or a URL breaks, or `marcel app verify` reports
+`FRONTEND_STRING_URL`, find it in `references/navigation.md`.
+
 ## Auth tiers and the loading gate (framework-owned)
 
 Every `Page` case binds its model type and extends exactly one tier

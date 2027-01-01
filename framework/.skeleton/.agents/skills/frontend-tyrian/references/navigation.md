@@ -404,8 +404,8 @@ link URL as a string, follow `UPGRADING-TYPED-LINKS.md` beside `SKILL.md`.
 After a framework upgrade, if `marcel app verify` reports
 `FRONTEND_STRING_URL` at `Nav.pushUrl` or `Nav.loadUrl`, or at a public member
 of a hatch data type, or a test fails to compile on a match of
-`PageEffect.Navigate(...)`, follow `UPGRADING-TYPED-NAVIGATION.md` beside this
-skill.
+`PageEffect.Navigate(...)`, follow `UPGRADING-TYPED-NAVIGATION.md` beside
+`SKILL.md`.
 
 After a framework upgrade, if the route table fails to compile because a route
 starts with a path the app server owns, follow

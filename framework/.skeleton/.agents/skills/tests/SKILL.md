@@ -527,7 +527,7 @@ the rules for each layer:
 | Layer | File | What it tests |
 |---|---|---|
 | 1. Spec validation | `test/CommandsSpec.scala` | `validate` and `optimisticHint` of each command |
-| 2. Runtime integration | `test/<Feature>RuntimeSpec.scala` | one command against the real pipeline, for what a scenario does not reach |
+| 2. Runtime integration | `test/<Feature>RuntimeSpec.scala` | one command against the real pipeline, for what a scenario does not reach; "Effect substitution" wires its fakes |
 | 3. Page update | `test-js/XxxPageSpec.scala` | each form Msg and each submit of a page |
 | 4. Port Live helpers | `test/effects/<Foo>LiveSpec.scala` | each port method not ending in `_!` |
 | 5. Authorization | a scenario, or the unit test of the rule | the deny side of every access, read and write rule |

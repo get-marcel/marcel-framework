@@ -448,11 +448,11 @@ worker runs. Four rules make this a non-event:
    `retryPolicy` an effect whose provider keeps refusing (`NotSent`) keeps
    the row in its in-flight state through about 31 to 61.5 minutes of
    scheduled waits, plus attempt time and wake-up delay, before it ends
-   `Failed`; an unknown outcome follows "Delivery contract". When
-   the user is waiting for the answer and the product would rather give up
-   early, declare a shorter `retryPolicy` on the handler
-   (`RetryPolicy.exponential(maxAttempts = 3)` schedules at most a minute
-   and a half of waits).
+   `Failed`; an unknown outcome follows "Delivery contract"
+   (`references/outcomes.md`). When the user is waiting for the answer and
+   the product would rather give up early, declare a shorter `retryPolicy`
+   on the handler (`RetryPolicy.exponential(maxAttempts = 3)` schedules at
+   most a minute and a half of waits).
 
 Leave fire-and-forget effects (a welcome email, a webhook delivery)
 unmarked: awaiting them only slows the response down.
