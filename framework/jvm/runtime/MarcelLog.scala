@@ -8,30 +8,34 @@ import scala.concurrent.duration.*
 /** Writes log lines to the process output, tagged with the app `name` when there is one.
   *
   * A line is written soon after the call, in call order, to the `System.out` of the call. A caller
-  * waits only when the output is far behind.
+  * waits only while 10,000 earlier lines still wait for the output.
   */
 object MarcelLog:
   private val MaxFlush = 2.seconds
 
   private lazy val output =
     val started = LogOutput(capacity = 10_000)
-    JavaRuntime.getRuntime.addShutdownHook(Thread(() => started.flush(MaxFlush): Unit))
+    try JavaRuntime.getRuntime.addShutdownHook(Thread(() => started.flush(MaxFlush): Unit))
+    catch case _: IllegalStateException => () // The JVM is already shutting down.
     started
 
   def line(name: Option[String], msg: String): IO[Unit] = untagged(tagged(name, msg))
 
   /** Synchronous variant for code that runs on the handler's thread, such as `EffectJournal`. */
-  def lineSync(name: Option[String], msg: String): Unit =
-    output.add(System.out, tagged(name, msg))
+  def lineSync(name: Option[String], msg: String): Unit = untaggedSync(tagged(name, msg))
 
-  /** A line that carries its own tag. */
+  /** Writes `text` as it is, with no tag added. */
   private[marcel] def untagged(text: String): IO[Unit] = IO.defer {
     val terminal = System.out
     if output.tryAdd(terminal, text) then IO.unit else IO.blocking(output.add(terminal, text))
   }
 
-  /** Waits for the lines logged so far, but not for long: the output may be stuck. */
-  private[marcel] val flush: IO[Unit] = IO.blocking(output.flush(MaxFlush)).void
+  private[marcel] def untaggedSync(text: String): Unit = output.add(System.out, text)
+
+  /** Waits for the lines logged so far, but at most 2 seconds: the output may be stuck. */
+  private[marcel] val flush: IO[Unit] = IO.blocking(flushSync())
+
+  private[marcel] def flushSync(): Unit = output.flush(MaxFlush): Unit
 
   private def tagged(name: Option[String], msg: String): String =
     val tag = name.fold("[marcel]")(n => s"[marcel:$n]")

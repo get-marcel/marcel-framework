@@ -12,7 +12,6 @@ class LogOutputSpec extends FunSuite:
   private def linesOf(written: ByteArrayOutputStream): List[String] =
     written.toString.linesIterator.toList
 
-  /** An output that takes nothing until `released`. */
   private final class StuckOutput(released: CountDownLatch) extends OutputStream:
     val hasWriter = CountDownLatch(1)
     val written = ByteArrayOutputStream()
@@ -45,10 +44,10 @@ class LogOutputSpec extends FunSuite:
     assert(output.tryAdd(terminal, "held 2"))
     assert(!output.tryAdd(terminal, "refused"))
     assert(!output.flush(50.millis))
-    val waiting = Thread(() => output.add(terminal, "waited"))
-    waiting.start()
+    val lastCaller = Thread(() => output.add(terminal, "waited"))
+    lastCaller.start()
     released.countDown()
-    waiting.join(20_000)
+    lastCaller.join(20_000)
     assert(output.flush(20.seconds))
     assertEquals(linesOf(stuck.written), List("writing", "held 1", "held 2", "waited"))
 

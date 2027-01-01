@@ -252,7 +252,7 @@ final class JobWorker[Ports](
       initialized: Deferred[IO, Unit],
       cause: Throwable
   ): IO[Unit] =
-    IO.println(s"[marcel] job worker commit stream restarting: ${formatThrown(cause)}") *>
+    MarcelLog.line(None, s"job worker commit stream restarting: ${formatThrown(cause)}") *>
       IO.sleep(100.millis) *>
       watchSubscription(wake, initialized).handleErrorWith(
         recoverCommitStream(wake, initialized, _)
@@ -275,8 +275,9 @@ final class JobWorker[Ports](
                     dispatch(job, now).attempt
                       .flatMap {
                         case Left(err) =>
-                          IO.println(
-                            s"[marcel] job worker dispatch failed: ${formatThrown(err)}"
+                          MarcelLog.line(
+                            None,
+                            s"job worker dispatch failed: ${formatThrown(err)}"
                           )
                         case Right(_) => IO.unit
                       }
@@ -297,7 +298,7 @@ final class JobWorker[Ports](
   private def consumeLoop(wake: Queue[IO, Unit], supervisor: Supervisor[IO]): IO[Unit] =
     fillAvailable(wake, supervisor).attempt.flatMap {
       case Left(err) =>
-        IO.println(s"[marcel] job worker coordinator failed: ${formatThrown(err)}") *>
+        MarcelLog.line(None, s"job worker coordinator failed: ${formatThrown(err)}") *>
           IO.sleep(100.millis)
       case Right(_) =>
         workerState.get.flatMap { current =>
@@ -323,8 +324,9 @@ final class JobWorker[Ports](
     refreshIndex(commit).attempt.flatMap {
       case Right(_) => IO.unit
       case Left(error) =>
-        IO.println(
-          s"[marcel] job ready-index refresh failed after durable append; resyncing: " +
+        MarcelLog.line(
+          None,
+          s"job ready-index refresh failed after durable append; resyncing: " +
             formatThrown(error)
         ) *> workerState.update(_.replaceIndex(None))
     }
@@ -461,8 +463,9 @@ final class JobWorker[Ports](
         case Right(true) => IO.defer(heartbeatLoop)
         case Right(false) => IO.unit
         case Left(error) =>
-          IO.println(
-            s"[marcel] job lease renewal failed; poisoning writes until restart: " +
+          MarcelLog.line(
+            None,
+            s"job lease renewal failed; poisoning writes until restart: " +
               s"job=${job.id.value} attempt=$attemptNumber ${formatThrown(error)}"
           ) *> IO.raiseError(error)
       }
@@ -1235,8 +1238,9 @@ final class JobWorker[Ports](
         // An effect that settles after the claim closes this carrier with it.
         if row.status.isTerminal then IO.unit
         else if isLeftToRecovery then
-          IO.println(
-            s"[marcel] job lease ended before its handler ran; recovery runs it again: " +
+          MarcelLog.line(
+            None,
+            s"job lease ended before its handler ran; recovery runs it again: " +
               s"job=${job.id.value} attempt=$attemptNumber"
           )
         else

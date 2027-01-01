@@ -20,6 +20,8 @@ import marcel.runtime.MarcelLog
 import marcel.runtime.files.StoredFileSweep
 import marcel.runtime.store.S3EventLog
 
+import scala.concurrent.duration.DurationInt
+
 object AppRunner extends IOApp:
 
   override protected def runtime: IORuntime = MarcelRuntime.global
@@ -27,18 +29,17 @@ object AppRunner extends IOApp:
   def run(args: List[String]): IO[ExitCode] =
     for
       runT0 <- IO.monotonic
-      _ <- IO.println(
+      _ <- MarcelLog.untagged(
         s"[app-runner] boot-phase phase=run-entered epoch_ms=${System.currentTimeMillis()}"
       )
       environment <- IO.delay(AppEnv.processEnv)
       appEnv <- EnvParsing.loadOrCrash(AppEnv.parse(environment))
       parsedT1 <- IO.monotonic
-      _ <- IO.println(
+      _ <- MarcelLog.untagged(
         s"[app-runner] boot-phase phase=environment-parsed " +
           s"duration_ms=${(parsedT1 - runT0).toMillis}"
       )
-      // Shutdown logs too, and the process ends right after it.
-      _ <- serve(appEnv).guarantee(MarcelLog.flush)
+      _ <- serve(appEnv)
     yield ExitCode.Success
 
   // $COVERAGE-OFF$
@@ -49,7 +50,7 @@ object AppRunner extends IOApp:
   ): IO[Unit] =
     for
       serveT0 <- IO.monotonic
-      _ <- IO.println(
+      _ <- MarcelLog.untagged(
         s"[app-runner] boot-phase phase=serve-entered epoch_ms=${System.currentTimeMillis()}"
       )
       fileStorage = FileStorageBackend.from(appEnv.fileStorage)
@@ -58,13 +59,13 @@ object AppRunner extends IOApp:
       // AppMain reads AppSecrets during initialization.
       _ <- IO.delay(Secrets.init(appEnv.secrets))
       reflectT0 <- IO.monotonic
-      _ <- IO.println(
+      _ <- MarcelLog.untagged(
         s"[app-runner] boot-phase phase=serve-configuration " +
           s"duration_ms=${(reflectT0 - serveT0).toMillis}"
       )
       appOptions <- loadOptions
       reflectT1 <- IO.monotonic
-      _ <- IO.println(
+      _ <- MarcelLog.untagged(
         s"[app-runner] boot-phase phase=reflect-app " +
           s"duration_ms=${(reflectT1 - reflectT0).toMillis}"
       )
@@ -75,7 +76,7 @@ object AppRunner extends IOApp:
         Some(appEnv.appName)
       )
       authT1 <- IO.monotonic
-      _ <- IO.println(
+      _ <- MarcelLog.untagged(
         s"[app-runner] boot-phase phase=load-auth-config " +
           s"duration_ms=${(authT1 - authT0).toMillis}"
       )
@@ -118,7 +119,7 @@ object AppRunner extends IOApp:
         fatalWriteSignal = Some(fatalWrite)
       )
       serverT0 <- IO.monotonic
-      _ <- IO.println(
+      _ <- MarcelLog.untagged(
         s"[app-runner] boot-phase phase=server-acquire-start " +
           s"elapsed_ms=${(serverT0 - serveT0).toMillis} port=${appEnv.port}"
       )
@@ -133,12 +134,15 @@ object AppRunner extends IOApp:
             appEnv.indexRequirement,
             appEnv.promotion,
             appEnv.viewsJar,
-            haltProcess = IO.println("[app-runner] the process did not end in time; halting it") *>
-              MarcelLog.flush *> IO(Runtime.getRuntime.halt(1))
+            haltProcess =
+              // A full queue holds this line back, and must not keep the process alive.
+              (MarcelLog.untagged("[app-runner] the process did not end in time; halting it") *>
+                MarcelLog.flush).timeoutAndForget(5.seconds).attempt *>
+                IO(Runtime.getRuntime.halt(1))
           )
           .evalTap(_ =>
             IO.monotonic.flatMap(serverReady =>
-              IO.println(
+              MarcelLog.untagged(
                 s"[app-runner] boot-phase phase=server-listening " +
                   s"duration_ms=${(serverReady - serverT0).toMillis} " +
                   s"total_ms=${(serverReady - serveT0).toMillis} port=${appEnv.port}"
@@ -165,7 +169,7 @@ object AppRunner extends IOApp:
   private def warnOnNoHandoff(handoff: HandoffSetup): IO[Unit] =
     handoff match
       case HandoffSetup.Unreachable(host) =>
-        IO.println(
+        MarcelLog.untagged(
           s"[app-runner] WARNING: ${AppEnv.EnvHost}=$host cannot be reached over IPv6, so this " +
             "machine and the next one cannot hand the app over"
         )
@@ -176,7 +180,8 @@ object AppRunner extends IOApp:
       server: cats.effect.Resource[IO, A],
       fatal: Deferred[IO, Throwable]
   ): IO[Unit] =
-    server.use(_ => fatal.get.flatMap(IO.raiseError))
+    // On SIGTERM the process ends right after this, and the server's release logs.
+    server.use(_ => fatal.get.flatMap(IO.raiseError)).guarantee(MarcelLog.flush)
 
   private def resolveEnabledLoginMethods(
       configuredLoginMethods: NonEmptySet[LoginMethod],
