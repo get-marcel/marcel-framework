@@ -43,6 +43,7 @@ import marcel.runtime.files.{StoredFileSweep, StoredFileUploads}
 import marcel.runtime.store.{
   AcquireOutcome,
   AwsS3Ops,
+  BucketLocation,
   CandidateEventStore,
   CommitOutcome,
   DatabaseFile,
@@ -755,6 +756,25 @@ object Runtime:
         CanonicalLog(s3log, _, opts.s3LeaseConfig.getOrElse(S3EventLogConfig()), opts.machine)
       )
     )
+
+  /** Raises when machines in two regions can see the bucket's writes in different orders. */
+  private def requireOneOrder(appName: Option[String], s3log: S3EventLog): IO[Unit] =
+    def refuse(location: String): IO[Unit] =
+      IO.raiseError(
+        new IllegalStateException(
+          s"MARCEL_S3_EVENT_LOG_BUCKET names a bucket with the location $location, where a " +
+            "machine in another region can read an old log and lose confirmed events. Give the " +
+            "bucket a single region: npx @tigrisdata/cli buckets set-locations BUCKET " +
+            "--locations REGION"
+        )
+      )
+    s3log.bucketLocation.flatMap {
+      case Right(BucketLocation.StronglyConsistent) => IO.unit
+      case Right(BucketLocation.Global) => refuse("Global")
+      case Right(BucketLocation.DualRegion(regions)) => refuse(regions)
+      case Left(failure) =>
+        MarcelLog.line(appName, s"boot: the location of the S3 bucket is unknown ($failure)")
+    }
 
   private def acquireS3Lease(
       appName: Option[String],
@@ -1683,6 +1703,7 @@ object Runtime:
           StoredEntities(tables, store.tableReads)
         )
       canonicalLog <- Resource.eval(canonicalLogOf(opts))
+      _ <- Resource.eval(canonicalLog.traverse_(log => requireOneOrder(opts.name, log.s3log)))
       // Without its own file, the store cannot be copied or replaced whole.
       copiedLog = canonicalLog.filter(_ => opts.eventStoreOverride.isEmpty)
       leaseRequest = opts.machine.map(LeaseRequest(opts.name, _, opts.authConfig.secret))

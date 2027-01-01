@@ -110,6 +110,13 @@ final class AwsS3Ops private (
       }
     }
 
+  def location: IO[Either[S3Failure, BucketLocation]] =
+    send(isConditional = false, bodyBytes = 0L) { limits =>
+      val request = GetBucketLocationRequest.builder().bucket(bucket).overrideConfiguration(limits)
+      val constraint = client.getBucketLocation(request.build()).locationConstraintAsString()
+      BucketLocation.parse(Option(constraint).getOrElse(""))
+    }
+
 object AwsS3Ops:
   private[marcel] val BaseAttemptTimeout: FiniteDuration = 5.seconds
 

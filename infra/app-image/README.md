@@ -215,7 +215,9 @@ If Fly's remote builder refuses the build with `ensure depot builder failed
 Set the location before the first deploy, because it applies only to new
 objects. Tigris buckets start as Global, where reads and conditional writes are
 strongly consistent only within one region. A single-region bucket keeps them
-strong wherever the Machine runs, so two writers can never both win the lease.
+strong wherever the Machine runs, so two writers can never both win the lease. An app
+refuses to start on a Global or dual-region bucket. To move one that already runs on a
+Global bucket, set the location with the app stopped, and start it again.
 
 The first deploy that uses this framework over an older one needs the default `rolling`
 strategy. From then on, `fly deploy --ha=false --strategy bluegreen --wait-timeout 15m`

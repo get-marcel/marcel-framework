@@ -74,6 +74,7 @@ extension (log: S3EventLog)
       case claimed => IO.pure(claimed)
     }
 
+  /** Stores a segment HEAD does not cover, after a HEAD like the one its writer had. */
   private[test] def seedSegment(
       uuid: String,
       epoch: Long,
@@ -83,7 +84,12 @@ extension (log: S3EventLog)
   ): IO[Either[S3Failure, Unit]] =
     val segment = SegmentBody.of(logged(firstSeq, events))
     require(segment.lastSeq == lastSeq, s"${events.size} events do not end at seq $lastSeq")
-    shipPath.flatMap(_.shipSegment(uuid, epoch, segment))
+    shipPath.flatMap(calls =>
+      calls.readHead(uuid).flatMap {
+        case Right(None) => log.claimHead(uuid, epoch = 0L).void
+        case _ => IO.unit
+      } *> calls.shipSegment(uuid, epoch, segment)
+    )
 
   private[test] def advanceHead(
       uuid: String,

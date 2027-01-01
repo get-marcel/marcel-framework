@@ -502,11 +502,10 @@ class S3EventLogSpec extends CatsEffectSuite:
     for
       (log, ops) <- freshLog
       _ <- log.seedSegment(uuid, epoch = 1, firstSeq = 1, lastSeq = 2, events.toList)
-      keys <- ops.list("")
-      stored <- keys.traverse(ops.stored)
+      stored <- ops.stored(s"$uuid/1/seg-1-2.ndjson")
     yield assertEquals(
-      stored.flatten.map((body, _) => body.length + 1L),
-      List(S3EventLog.segmentBytes(events))
+      stored.map((body, _) => body.length + 1L),
+      Some(S3EventLog.segmentBytes(events))
     )
 
   test("readContiguousTail round-trips events across an epoch boundary, in order"):
@@ -733,7 +732,7 @@ class S3EventLogSpec extends CatsEffectSuite:
       _ <- ops.put(
         s"$uuid/HEAD",
         """{"epoch":1,"lastSeq":4}""".getBytes("UTF-8"),
-        Precondition.IfAbsent
+        Precondition.Always
       )
       before <- log.readContiguousTail(uuid)
       shipper <- shipperOf(log, epoch = 2, HeadCapacity.Default)
@@ -761,15 +760,55 @@ class S3EventLogSpec extends CatsEffectSuite:
       )
       assertEquals(stored.map((bytes, _) => String(bytes, "UTF-8")), Some(later))
 
+  private def logWithoutHead: IO[(S3EventLog, InMemoryS3Ops)] =
+    for
+      (log, ops) <- freshLog
+      _ <- log.seedSegment(uuid, 1, 1, 1, List(evt("019ecc8f-c1cd-7fc2-ace1-f9f023163801")))
+      _ <- ops.deleteAll(List(s"$uuid/HEAD"))
+    yield (log, ops)
+
   test("a log with segments but no HEAD refuses to be read"):
     for
-      (log, _) <- freshLog
-      _ <- log.seedSegment(uuid, 1, 1, 1, List(evt("019ecc8f-c1cd-7fc2-ace1-f9f023163801")))
+      (log, _) <- logWithoutHead
       read <- log.readContiguousTail(uuid).attempt
     yield assertEquals(
       read.left.map(_.getMessage),
       Left(s"[s3-event-log] $uuid has segments but no HEAD")
     )
+
+  test("a log with segments but no HEAD refuses a claim, and stays as it is"):
+    for
+      (log, ops) <- logWithoutHead
+      claim <- log.claimHead(uuid, epoch = 2)
+      keys <- ops.list(uuid)
+    yield
+      assertEquals(claim, Left(S3Failure.SegmentsWithoutHead(s"$uuid/1/seg-1-1.ndjson")))
+      assertEquals(keys, List(s"$uuid/1/seg-1-1.ndjson"))
+
+  test("a claim that finds no HEAD goes on from the one a writer creates before the listing"):
+    for
+      (log, ops) <- freshLog
+      isRaced <- Ref.of[IO, Boolean](false)
+      racing = new S3Ops:
+        def put(k: String, b: Array[Byte], p: Precondition) = ops.put(k, b, p)
+        def get(k: String) = ops.get(k)
+        def deleteAll(k: List[String]) = ops.deleteAll(k)
+        def until(deadline: RetryDeadline) = this
+        def list(prefix: String) =
+          isRaced.getAndSet(true).flatMap { wasRaced =>
+            IO.unlessA(wasRaced)(
+              log.seedSegment(uuid, 1, 1, 1, eventsOf(1 to 1)) *> coverWithHead(log, 1)
+            ) *> ops.list(prefix)
+          }
+      claim <- InMemoryS3Ops.logOver(racing).claimHead(uuid, epoch = 2)
+    yield assertEquals(claim.map(head => (head.epoch, head.lastSeq)), Right((2L, 1L)))
+
+  test("fencedWipePrefix wipes a log with segments but no HEAD"):
+    for
+      (log, ops) <- logWithoutHead
+      _ <- log.fencedWipePrefix(uuid, "supervisor", ttlMs = 100).timeout(5.seconds)
+      after <- ops.list(uuid)
+    yield assertEquals(after, Nil)
 
   test("readContiguousTail preserves seq order even when GETs complete out of order"):
     // Wrap the fake so an EARLIER segment's GET sleeps LONGER — completion order is the reverse of seq
