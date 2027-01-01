@@ -1,6 +1,7 @@
 package marcel.server
 
-import cats.effect.IO
+import cats.effect.std.Queue
+import cats.effect.{IO, Resource}
 import cats.syntax.traverse.*
 import fs2.Stream
 import marcel.core.*
@@ -248,10 +249,9 @@ private[marcel] object CommandReceipts:
         projection.recoveredReceipt(baseline, actor, causal, id, effects)
     }
 
-  /** Requires a publication subscription opened before invoking the command. */
+  /** Waits for `awaited`, requested by the published `command`, until each settles or times out. */
   def awaitTrackedEffects(
       runtime: Runtime[IO, ?, ?, ?],
-      commits: Stream[IO, PublishedCommit],
       command: Commit,
       awaited: List[AwaitedEffect],
       messages: Messages
@@ -266,35 +266,48 @@ private[marcel] object CommandReceipts:
           Stream.sleep_[IO](effect.timeout - sinceRequest) ++ Stream.emit(Left(effect.timeout))
         }
         .foldLeft(Stream.empty.covaryAll[IO, Either[FiniteDuration, List[Event]]])(_ merge _)
+    MarcelLog.line(
+      runtime.name,
+      s"cmd.awaitEffects pending=${awaited.size} " +
+        s"timeouts=${awaited.map(_.timeout.toMillis).mkString(",")}ms"
+    ) *>
+      laterPublications(runtime).use { commits =>
+        for
+          // Read after subscribing, so that no publication falls between the two.
+          cutoff <- runtime.publishedState
+          published <- publishedTransactions(runtime, command.cursor, cutoff)
+          replayed = replayPublished(awaited, published)
+          now <- runtime.currentTransactionTime
+          progress <-
+            if replayed.remaining.isEmpty then IO.pure(replayed)
+            else
+              commits
+                .dropWhile(publication =>
+                  PublishedPosition.compare(publication.position, cutoff.position).exists(_ <= 0)
+                )
+                .map(_.commit.events)
+                .filter(touchesAwaited(_, awaitedIds))
+                .map(Right(_))
+                .merge(expiries(now))
+                .scan(replayed) {
+                  case (current, Right(transaction)) => current.absorb(transaction)
+                  case (current, Left(elapsed)) => current.expire(elapsed)
+                }
+                .takeThrough(_.remaining.nonEmpty)
+                .compile
+                .lastOrError
+        yield effectReceipt(runtime, command, awaited, messages, progress)
+      }
+
+  // Buffered so that a slow reader never holds up publishing.
+  private def laterPublications(
+      runtime: Runtime[IO, ?, ?, ?]
+  ): Resource[IO, Stream[IO, PublishedCommit]] =
     for
-      _ <- MarcelLog.line(
-        runtime.name,
-        s"cmd.awaitEffects pending=${awaited.size} " +
-          s"timeouts=${awaited.map(_.timeout.toMillis).mkString(",")}ms"
-      )
-      cutoff <- runtime.publishedState
-      published <- publishedTransactions(runtime, command.cursor, cutoff)
-      replayed = replayPublished(awaited, published)
-      now <- runtime.currentTransactionTime
-      progress <-
-        if replayed.remaining.isEmpty then IO.pure(replayed)
-        else
-          commits
-            .dropWhile(publication =>
-              PublishedPosition.compare(publication.position, cutoff.position).exists(_ <= 0)
-            )
-            .map(_.commit.events)
-            .filter(touchesAwaited(_, awaitedIds))
-            .map(Right(_))
-            .merge(expiries(now))
-            .scan(replayed) {
-              case (current, Right(transaction)) => current.absorb(transaction)
-              case (current, Left(elapsed)) => current.expire(elapsed)
-            }
-            .takeThrough(_.remaining.nonEmpty)
-            .compile
-            .lastOrError
-    yield effectReceipt(runtime, command, awaited, messages, progress)
+      publications <- runtime.subscribePublished(maxQueued = 256)
+      buffer <- Resource.eval(Queue.unbounded[IO, Option[PublishedCommit]])
+      _ <- publications.enqueueNoneTerminated(buffer).compile.drain.background
+    yield Stream.fromQueueNoneTerminated(buffer)
 
   private def effectReceipt(
       runtime: Runtime[IO, ?, ?, ?],

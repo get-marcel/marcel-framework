@@ -147,6 +147,16 @@ private[marcel] final class EventBlockRepo(connection: Connection) extends AutoC
       read(rows.flatMap(packed).filter(_.seq > seq).filter(carries(key)).map(_.event))
     )
 
+  /** At most `limit` distinct client requests, as the file orders them: those after `previous`, or
+    * the first ones for None.
+    */
+  def clientRequestsAfter(previous: Option[ClientReqId], limit: Int): List[ClientReqId] =
+    // SQLite orders a number before any text.
+    val start = previous.fold[SqlValue](0L)(id => storedKey(id.value))
+    select(connection, ClientRequestsSql, ClientRequestKind, start, limit.toLong)(
+      _.map(row => ClientReqId(keyText(row.getObject(1)))).toList
+    )
+
   /** Hands `read` the events that have one of `ids` or `keys`, in log order, decoded as it asks for
     * them.
     */
@@ -264,7 +274,13 @@ private[marcel] object EventBlockRepo:
     """SELECT seq, (SELECT min(last_seq) FROM event_blocks WHERE last_seq >= seq)
       |FROM event_ids WHERE id = ?""".stripMargin
 
-  private[marcel] val LookupSqls = List(BlocksOfKeySql, SeqsOfKeySql, PlaceOfIdSql)
+  private val ClientRequestKind = EventKey.ClientRequest(ClientReqId("")).kind
+
+  private val ClientRequestsSql =
+    "SELECT DISTINCT key FROM event_keys WHERE kind = ? AND key > ? ORDER BY key LIMIT ?"
+
+  private[marcel] val LookupSqls =
+    List(BlocksOfKeySql, SeqsOfKeySql, PlaceOfIdSql, ClientRequestsSql)
 
   // The first block can also hold events after the seq.
   private val BackFromSql =
@@ -349,6 +365,10 @@ private[marcel] object EventBlockRepo:
     ).flatten
 
   private def storedKey(key: String): String | Array[Byte] = EventCbor.uuidBytes(key).getOrElse(key)
+
+  private def keyText(stored: Object): String = stored match
+    case uuid: Array[Byte] => EventCbor.uuidText(uuid)
+    case text: String => text
 
   // Blocks give names by number, so a stored name never goes.
   private final class StoredNames(connection: Connection) extends EventNames:

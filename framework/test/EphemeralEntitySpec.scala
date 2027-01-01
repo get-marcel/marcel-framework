@@ -402,6 +402,25 @@ class EphemeralEntitySpec extends CatsEffectSuite:
         List(Json.fromInt(4))
       )
 
+  test("a live-only command sent at once from many places under one id applies once"):
+    for
+      path <- freshPath
+      (answers, cursors) <- Runtime.create(opts(path)).use { runtime =>
+        (1 to 50).toList
+          .parTraverse(_ =>
+            runtime.invokeByNameCommit(
+              CommandName("move_cursor"),
+              Json.obj("x" -> Json.fromInt(4)),
+              clientReqId = ClientReqId("live-raced")
+            )
+          )
+          .map(_.map(commit => (commit.events, commit.publication)))
+          .product(runtime.state.map(rows(_, cursorEntity).size))
+      }
+    yield
+      assertEquals(answers.distinct.size, 1)
+      assertEquals(cursors, 1)
+
   test("pending durable and live-only retries return the original positioned publication"):
     for
       path <- freshPath

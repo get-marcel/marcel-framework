@@ -8,23 +8,45 @@ import marcel.runtime.store.EventStore
 import marcel.write.Projection
 
 import cats.data.NonEmptyList
-import cats.effect.IO
 import cats.effect.std.Mutex
+import cats.effect.{IO, Ref}
 import cats.syntax.all.*
 
-/** Finds accepted commands in the event log and rebuilds their commits. */
+/** Appends to the event log, finds accepted commands in it and rebuilds their commits. */
 private[marcel] final class CommandLog private (
     store: EventStore,
     defs: Map[EntityName, EntityDef[?]],
     migrations: MigrationRegistry,
-    rebuildMutex: Mutex[IO]
+    rebuildMutex: Mutex[IO],
+    maybeLoggedIds: CommandIdFilter,
+    areLoggedIdsLoaded: Ref[IO, Boolean]
 ):
   import CommandLog.*
 
   private val ephemeral: Set[EntityName] = defs.values.filter(_.ephemeral).map(_.name).toSet
 
+  /** Appends as [[EventStore.append]] does. Once this log exists, append only through it, or
+    * [[find]] may miss a command.
+    */
+  def append(events: NonEmptyList[Event]): IO[Option[(Long, Long)]] =
+    // First the ids: a resend of a logged id not held here would run again.
+    IO(events.toList.flatMap(commandIdOf).foreach(maybeLoggedIds.add)) *>
+      store.append(events.toList)
+
   /** The events of the transaction that accepted `id`, in log order, even if not yet published. */
-  def find(id: ClientReqId): IO[Option[List[Event]]] = store.readCommand(id)
+  def find(id: ClientReqId): IO[Option[List[Event]]] =
+    areLoggedIdsLoaded.get.flatMap { areLoaded =>
+      if areLoaded && !maybeLoggedIds.mayHold(id) then IO.none else store.readCommand(id)
+    }
+
+  /** Reads the ids in the log. Once it succeeds, [[find]] answers for most new ids from memory. */
+  def loadIds: IO[Unit] =
+    def loadAfter(previous: Option[ClientReqId]): IO[Unit] =
+      store.commandIdsAfter(previous, IdPageSize).flatMap { ids =>
+        IO(ids.foreach(maybeLoggedIds.add)) *>
+          ids.lastOption.traverse_(last => loadAfter(Some(last)))
+      }
+    loadAfter(None) *> areLoggedIdsLoaded.set(true)
 
   /** Each command's commit, with the whole state before and after it, in no particular order.
     * `current` is a published state that includes them all.
@@ -110,6 +132,14 @@ private[marcel] final class CommandLog private (
     state.advance(Projection.projectFrom(state.rows, events, defs, migrations), events)
 
 private[marcel] object CommandLog:
+  private val IdPageSize = 1_000
+
+  /** The id of the request that `event` accepted or rejected. */
+  def commandIdOf(event: Event): Option[ClientReqId] = event match
+    case invoked: Event.CommandInvoked => Some(invoked.clientReqId)
+    case rejected: Event.CommandRejected => Some(rejected.clientReqId)
+    case _ => None
+
   /** `missing` commands by the id of their first event. */
   private final case class Replay(
       state: CommittedState,
@@ -125,4 +155,6 @@ private[marcel] object CommandLog:
       defs: Map[EntityName, EntityDef[?]],
       migrations: MigrationRegistry
   ): IO[CommandLog] =
-    Mutex[IO].map(new CommandLog(store, defs, migrations, _))
+    (Mutex[IO], Ref.of[IO, Boolean](false)).mapN(
+      new CommandLog(store, defs, migrations, _, CommandIdFilter(), _)
+    )

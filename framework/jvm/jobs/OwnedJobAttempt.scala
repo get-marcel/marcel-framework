@@ -81,8 +81,9 @@ private[marcel] final class OwnedJobAttempt(
             .flatTap {
               case true => lease.set(nextLeaseUntil.get())
               case false =>
-                IO.println(
-                  s"[marcel] job lease renewal fence lost: job=${job.id.value} " +
+                MarcelLog.line(
+                  None,
+                  s"job lease renewal fence lost: job=${job.id.value} " +
                     s"attempt=$attemptNumber worker=$workerId leaseUntil=$previousLeaseUntil"
                 ) *> resyncIndex
             }
@@ -247,7 +248,8 @@ private[marcel] final class OwnedJobAttempt(
     ).contains(true)
 
   private def logDropped(reason: String, leaseUntil: Option[Instant]): IO[Unit] =
-    IO.println(
-      s"[marcel] $reason: job=${job.id.value} attempt=$attemptNumber worker=$workerId" +
+    MarcelLog.line(
+      None,
+      s"$reason: job=${job.id.value} attempt=$attemptNumber worker=$workerId" +
         leaseUntil.fold("")(until => s" leaseUntil=$until")
     ) *> resyncIndex

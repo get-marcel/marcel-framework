@@ -616,7 +616,8 @@ object AuthRoutes:
       case Some(brokerCfg) =>
         BrokerAssertion.verify(brokerCfg, body.assertion) match
           case Left(err) =>
-            IO.println(s"[auth] broker assertion rejected: $err")
+            MarcelLog
+              .untagged(s"[auth] broker assertion rejected: $err")
               .as(unauthorized(AuthUnauthorizedCode.InvalidAssertion))
           case Right(identity) =>
             val method = LoginMethod.fromWire(identity.provider)

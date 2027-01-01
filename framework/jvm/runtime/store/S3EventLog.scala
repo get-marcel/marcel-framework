@@ -449,7 +449,7 @@ object S3EventLog:
         val credentialsResolutionStartMs = System.currentTimeMillis()
         val credentialsProvider = DefaultCredentialsProvider.builder().build()
         credentialsProvider.resolveCredentials()
-        System.out.println(
+        MarcelLog.untaggedSync(
           "[s3-event-log] boot-timing: credentials resolution " +
             s"${System.currentTimeMillis() - credentialsResolutionStartMs}ms"
         )

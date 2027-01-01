@@ -1,5 +1,6 @@
 package marcel.runtime.store
 
+import marcel.runtime.MarcelLog
 import marcel.runtime.db.TablesStamp
 
 import cats.effect.{IO, Outcome, Resource}
@@ -171,7 +172,7 @@ private[marcel] final class DatabaseCopyStore(appPrefix: String, reads: S3Ops, w
       .map(_.filter(isUnneeded))
       .flatMap(keys => IO.whenA(keys.nonEmpty)(writes.deleteAll(keys)))
       .handleErrorWith(error =>
-        IO.println(s"[database-copy] deleting unneeded parts failed: $error")
+        MarcelLog.untagged(s"[database-copy] deleting unneeded parts failed: $error")
       )
 
   private def uploadPart(channel: FileChannel, key: String, index: Int): IO[String] =

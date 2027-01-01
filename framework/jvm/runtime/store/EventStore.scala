@@ -99,6 +99,14 @@ trait EventStore:
     */
   private[marcel] def readCommand(id: ClientReqId): IO[Option[List[Event]]]
 
+  /** At most `limit` distinct ids of logged commands, in an order of the store's own: those after
+    * `previous`, or the first ones for None. Reads no event.
+    */
+  private[marcel] def commandIdsAfter(
+      previous: Option[ClientReqId],
+      limit: Int
+  ): IO[List[ClientReqId]]
+
   /** The seq of the event `cursor`, 0 for the start of the log, or None for one it does not hold.
     */
   private[marcel] def positionOf(cursor: EventId): IO[Option[Long]]
@@ -252,13 +260,15 @@ object EventStore:
           .surround {
             IO.blocking(reader.after(0L)(_.map(eventOf).toList))
           }
-          .flatTap(events => IO.println(s"[storage] readAll path=$path events=${events.size}"))
+          .flatTap(events =>
+            MarcelLog.untagged(s"[storage] readAll path=$path events=${events.size}")
+          )
 
       def append(events: List[Event]): IO[Option[(Long, Long)]] =
         if events.isEmpty then IO.pure(Option.empty[(Long, Long)])
         else
           writeMutex.lock.surround {
-            IO.println(s"[storage] append path=$path events=${events.size}") *>
+            MarcelLog.untagged(s"[storage] append path=$path events=${events.size}") *>
               IO.blocking {
                 try
                   logWriter.append(events.map(_.asJson))
@@ -294,7 +304,7 @@ object EventStore:
               case Outcome.Errored(_) | Outcome.Canceled() => IO.blocking(logWriter.rollback())
             }
             .flatMap(count =>
-              IO.println(s"[storage] replaceAfter path=$path seq=$seq events=$count")
+              MarcelLog.untagged(s"[storage] replaceAfter path=$path seq=$seq events=$count")
             )
         }
 
@@ -351,6 +361,14 @@ object EventStore:
                   .having(EventKey.Transaction(accepted.envelope.txn))(_.map(eventOf).toList)
               )
           }
+        }
+
+      private[marcel] def commandIdsAfter(
+          previous: Option[ClientReqId],
+          limit: Int
+      ): IO[List[ClientReqId]] =
+        commandMutex.lock.surround {
+          IO.blocking(commandReader.clientRequestsAfter(previous, limit))
         }
 
       private[marcel] def readPage(afterSeq: Long, limit: Int): IO[List[(Long, Event)]] =

@@ -2,7 +2,8 @@ package marcel.test
 
 import java.time.Instant
 
-import cats.effect.IO
+import cats.data.NonEmptyList
+import cats.effect.{Deferred, IO}
 import cats.syntax.all.*
 import io.circe.syntax.*
 import io.circe.Json
@@ -147,6 +148,142 @@ class CommandLogSpec extends CatsEffectSuite, ScalaCheckSuite:
         assertEquals(first.map(_._2), events.take(3))
         assertEquals(rest.map(_._2), events.drop(3))
         assertEquals(end, Nil)
+    }
+
+  private def accepted(number: Int): Event = acceptedAs(s"request-$number", number)
+
+  private def acceptedAs(id: String, number: Int): Event =
+    Event.CommandInvoked(
+      EventEnvelope(EventId(f"command-$number%05d"), Instant.EPOCH, TxnId(s"txn-$number"), None),
+      CommandName("create_thing"),
+      Map.empty,
+      None,
+      ClientReqId(id)
+    )
+
+  test("command ids are read in pages"):
+    withStore { store =>
+      for
+        _ <- store.append((1 to 5).toList.map(accepted))
+        first <- store.commandIdsAfter(None, 3)
+        rest <- store.commandIdsAfter(first.lastOption, 3)
+        end <- store.commandIdsAfter(rest.lastOption, 3)
+      yield
+        assertEquals(first.map(_.value), List("request-1", "request-2", "request-3"))
+        assertEquals(rest.map(_.value), List("request-4", "request-5"))
+        assertEquals(end, Nil)
+    }
+
+  test("find answers the same before and after the ids are loaded"):
+    withStore { store =>
+      val logged = (1 to 2_500).toList.map(accepted)
+      for
+        _ <- store.append(logged)
+        log <- CommandLog.create(store, Map.empty, MigrationRegistry.empty)
+        before <- log.find(ClientReqId("request-7"))
+        _ <- log.loadIds
+        after <- logged.indices.toList.traverse(index =>
+          log.find(ClientReqId(s"request-${index + 1}"))
+        )
+        unknown <- log.find(ClientReqId("request-9000"))
+        _ <- log.append(NonEmptyList.one(accepted(9_000)))
+        appended <- log.find(ClientReqId("request-9000"))
+      yield
+        assertEquals(before, Some(List(accepted(7))))
+        assertEquals(after, logged.map(event => Some(List(event))))
+        assertEquals(unknown, None)
+        assertEquals(appended, Some(List(accepted(9_000))))
+    }
+
+  test("any text that a client sent as an id is found once the ids are loaded"):
+    withStore { store =>
+      val ids = List("", "a\ud800", "a\u0000b", "0198a0a0-0000-7000-8000-0000000000ff", "\u00e9")
+      val numbers = ids.indices.toList
+      for
+        _ <- store.append(ids.zip(numbers).map(acceptedAs))
+        log <- CommandLog.create(store, Map.empty, MigrationRegistry.empty)
+        _ <- log.loadIds
+        found <- ids.traverse(id => log.find(ClientReqId(id)))
+      yield assertEquals(
+        found.map(_.map(_.map(_.envelope.id))),
+        numbers.map(number => Some(List(EventId(f"command-$number%05d"))))
+      )
+    }
+
+  // Of 2,500 ids, `request-999` sorts last, so it is not on the first page.
+  private def assertFindsAll(log: CommandLog, added: Event): IO[Unit] =
+    for
+      unread <- log.find(ClientReqId("request-999"))
+      _ <- log.append(NonEmptyList.one(added))
+      appended <- CommandLog.commandIdOf(added).traverse(log.find)
+      unknown <- log.find(ClientReqId("never-sent"))
+    yield
+      assertEquals(unread, Some(List(accepted(999))))
+      assertEquals(appended, Some(Some(List(added))))
+      assertEquals(unknown, None)
+
+  test("while a page of ids is missing, every logged command is found"):
+    withStore { store =>
+      for
+        reached <- Deferred[IO, Unit]
+        release <- Deferred[IO, Unit]
+        paused = new DelegatingEventStore(store):
+          override private[marcel] def commandIdsAfter(previous: Option[ClientReqId], limit: Int) =
+            (reached.complete(()) *> release.get).whenA(previous.nonEmpty) *>
+              super.commandIdsAfter(previous, limit)
+        _ <- store.append((1 to 2_500).toList.map(accepted))
+        log <- CommandLog.create(paused, Map.empty, MigrationRegistry.empty)
+        _ <- log.loadIds.background.use { loaded =>
+          for
+            _ <- reached.get
+            _ <- assertFindsAll(log, accepted(3_000))
+            _ <- release.complete(())
+            _ <- loaded.flatMap(_.embedNever)
+            _ <- assertFindsAll(log, accepted(3_001))
+            during <- log.find(ClientReqId("request-3000"))
+          yield assertEquals(during, Some(List(accepted(3_000))))
+        }
+      yield ()
+    }
+
+  test("after a page of ids failed, every logged command is found"):
+    withStore { store =>
+      val failing = new DelegatingEventStore(store):
+        override private[marcel] def commandIdsAfter(previous: Option[ClientReqId], limit: Int) =
+          IO.raiseWhen(previous.nonEmpty)(new RuntimeException("no second page")) *>
+            super.commandIdsAfter(previous, limit)
+      for
+        _ <- store.append((1 to 2_500).toList.map(accepted))
+        log <- CommandLog.create(failing, Map.empty, MigrationRegistry.empty)
+        load <- log.loadIds.attempt
+        _ <- assertFindsAll(log, accepted(3_000))
+      yield assertEquals(load.left.map(_.getMessage), Left("no second page"))
+    }
+
+  test("only an accepted or rejected command has a command id"):
+    val List(invoked, created) = things(1): @unchecked
+    val rejected = Event.CommandRejected(
+      invoked.envelope,
+      CommandName("create"),
+      Map.empty,
+      None,
+      Nil,
+      ClientReqId("refused")
+    )
+    assertEquals(
+      List(invoked, rejected, created).map(CommandLog.commandIdOf),
+      List(Some(ClientReqId("req-1")), Some(ClientReqId("refused")), None)
+    )
+
+  test("once the ids are loaded, a new command does not read the log"):
+    withStore { store =>
+      for
+        log <- CommandLog.create(store, Map.empty, MigrationRegistry.empty)
+        _ <- log.loadIds
+        // Only a read of the store finds what did not go through the log.
+        _ <- store.append(List(accepted(1)))
+        found <- log.find(ClientReqId("request-1"))
+      yield assertEquals(found, None)
     }
 
   test("rebuild replays across pages and restores the state around each command"):
