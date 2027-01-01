@@ -102,7 +102,7 @@ final class UseCaseDriftSpec extends FunSuite:
     )
     def codes(
         effects: NonEmptyList[Effect],
-        argument: Field = limit,
+        argument: Argument = limit,
         isUndecided: Boolean = true
     ): List[DiagnosticCode] =
       val command = UseCase.Command(
@@ -143,6 +143,13 @@ final class UseCaseDriftSpec extends FunSuite:
     assertEquals(codes(createOrUpdate, limit.copy(name = "amount")), Nil)
     assertEquals(codes(NonEmptyList.one(Effect.Update("budget", List("limit")))), missing)
     assertEquals(codes(NonEmptyList.one(Effect.Update("budget", List("spent")))), Nil)
+    val patch = PatchArgument(
+      "edit",
+      "Edit",
+      PatchOf("budget", "BudgetLimit", NonEmptyList.one("limit"))
+    )
+    assertEquals(codes(NonEmptyList.one(Effect.Update("budget")), patch), missing)
+    assertEquals(codes(NonEmptyList.one(Effect.Update("budget")), patch, isUndecided = false), Nil)
   }
 
   test("a coder's own DTO name for an object result raises no diagnostic") {

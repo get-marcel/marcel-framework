@@ -100,6 +100,21 @@ private[cli] object OperationReader:
           call.isOneOf(FrameworkTypes.ListEmptyForms)
       }
 
+    def decidesConflict(spec: Symbol): Boolean =
+      spec.methodMember("whenDataChangedSinceSeen").exists { decision =>
+        decision.owner.fullName != FrameworkMarker.CommandSpec.fullName &&
+        !tasty.classes
+          .find(_.definition.symbol == decision.owner)
+          .flatMap(owner => member(owner.definition, decision.name))
+          .exists {
+            case MemberBody.Defined(rhs) => isNotImplemented(rhs)
+            case MemberBody.Abstract => true
+          }
+      }
+
+    def isNotImplemented(term: Term): Boolean =
+      FrameworkCall.of(term).exists(_.isOneOf(FrameworkTypes.NotImplementedForms))
+
     def specsOf(specClass: AppDefinition[ClassDef]): List[Spec] =
       val symbol = specClass.definition.symbol
       if isHandler(symbol) then Nil
@@ -127,10 +142,8 @@ private[cli] object OperationReader:
                     case MemberBody.Defined(rhs) => isLiteralEmptyDrafts(rhs)
                     case MemberBody.Abstract => false
                   },
-                isConflictUndecided = shape.kind == OperationKind.Command &&
-                  symbol
-                    .methodMember("whenDataChangedSinceSeen")
-                    .forall(_.owner.fullName == FrameworkMarker.CommandSpec.fullName)
+                isConflictUndecided =
+                  shape.kind == OperationKind.Command && !decidesConflict(symbol)
               )
           }
         )

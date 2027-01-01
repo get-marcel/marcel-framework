@@ -502,7 +502,7 @@ ${fields.mkString(",\n")}
           accessExpression,
           validation = "???",
           optimisticHint = "???",
-          canOverwriteNewerData = scaffoldContext.contract.canOverwriteNewerData(command),
+          canOverwriteNewerData = scaffoldContext.contract.argumentsUpdatingRows(command).nonEmpty,
           scaffoldContext
         )
       case query: UseCase.Query =>

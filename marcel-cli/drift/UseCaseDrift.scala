@@ -44,7 +44,6 @@ private[cli] object UseCaseDrift:
       case query: UseCase.Query => queryResult(query)
       case _: UseCase.Command => None
 
-    // The compiler already demands the decision of a command with a Patch.
     private def missingConflictDecision: Option[Diagnostic] = expected match
       case command: UseCase.Command if found.isConflictUndecided =>
         NonEmptyList.fromList(contract.argumentsUpdatingRows(command)).map { arguments =>

@@ -25,10 +25,8 @@ final class Contract private (references: ContractReferences) extends ShapeRefer
     usedQueries
   }
 
-  /** The plain arguments of `command` that it writes to a row that already exists, read off the
-    * names it shares with the fields of an entity it updates.
-    */
-  def argumentsUpdatingRows(command: UseCase.Command): List[Field] =
+  /** Each patch, and each argument named like a field that `command` updates. */
+  def argumentsUpdatingRows(command: UseCase.Command): List[Argument] =
     val updated = command.effects.toList
       .collect { case effect: Effect.Update =>
         val fields = entity(effect).fields.map(_.name)
@@ -36,11 +34,10 @@ final class Contract private (references: ContractReferences) extends ShapeRefer
       }
       .flatten
       .toSet
-    command.args.collect { case argument: Field if updated(argument.name) => argument }
-
-  /** Whether `command` can replace a value someone else changed after the person saw it. */
-  def canOverwriteNewerData(command: UseCase.Command): Boolean =
-    command.patchArguments.nonEmpty || argumentsUpdatingRows(command).nonEmpty
+    command.args.filter {
+      case _: PatchArgument => true
+      case field: Field => updated(field.name)
+    }
 
 object Contract:
   private[cli] def apply(references: ContractReferences): Contract = new Contract(references)

@@ -55,6 +55,16 @@ abstract class Overwriting[A] extends CommandSpec[Any, Any, A, Any]:
 case class SetNoteCommand(note: String)
 object SetNoteCommand extends Overwriting[SetNoteCommand]
 
+case class SetOwnerCommand(owner: String)
+object SetOwnerCommand extends CommandSpec[Any, Any, SetOwnerCommand, Any]:
+  override def whenDataChangedSinceSeen(conflict: Any): Any = ???
+
+abstract class Unfinished[A] extends CommandSpec[Any, Any, A, Any]:
+  override def whenDataChangedSinceSeen(conflict: Any): Any = ???
+
+case class SetTitleCommand(title: String)
+object SetTitleCommand extends Unfinished[SetTitleCommand]
+
 // An app-level alias, exactly like the skeleton's jvm/Handlers.scala — `pure` must be decided on
 // the BASE CLASSES, not on the parent's spelling.
 abstract class AppPureHandler[A](spec: CommandSpec[Any, Any, A, Any])
@@ -94,6 +104,8 @@ object AppMain:
     assert(operation("SendMailCommand").isConflictUndecided)
     assert(!operation("SetLimitCommand").isConflictUndecided)
     assert(!operation("SetNoteCommand").isConflictUndecided)
+    assert(operation("SetOwnerCommand").isConflictUndecided)
+    assert(operation("SetTitleCommand").isConflictUndecided)
   }
 
   test("a handler extending PureHandler through an app alias is pure") {
