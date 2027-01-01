@@ -56,12 +56,14 @@ object EventLogPrinter:
             statement.execute("PRAGMA busy_timeout=5000"): Unit
             statement.execute("PRAGMA query_only=ON"): Unit
           }
-          EventStoreFormat.eventLines(connection)(_.foreach { line =>
-            lines.write(line)
-            lines.write('\n')
-          })
+          // A damaged block must not hide the events before it.
+          try
+            EventStoreFormat.eventLines(connection)(_.foreach { line =>
+              lines.write(line)
+              lines.write('\n')
+            })
+          finally lines.flush()
         }
-        lines.flush()
         Right(())
       catch
         case error: IOException => Left(Failure.OutputStopped(error))

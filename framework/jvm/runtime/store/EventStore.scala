@@ -20,14 +20,12 @@ import marcel.core.*
 import marcel.evolution.*
 import marcel.read.*
 import marcel.codec.Codecs.given
-import marcel.codec.RequestJson
+import marcel.codec.JsonNesting
 
 import java.nio.file.{Files as JFiles, Path}
 import java.sql.{Connection, DriverManager}
 
 /** Per-app event store backed by a single SQLite file (`data/app.db`).
-  *
-  * [[EventBlockRepo]] keeps the log in it, in the format that `EventStoreFormat` owns.
   *
   * Durability: WAL + `synchronous=FULL` fsyncs the WAL on every commit — same fsync-per-transaction
   * guarantee the old JSONL writer enforced by hand, but torn-write recovery is now SQLite's
@@ -150,9 +148,11 @@ object EventStore:
 
   private[marcel] val MaxLevels = EventCbor.MaxLevels
 
-  /** Whether `event` nests arrays and objects at most `MaxLevels` deep. */
+  /** Whether [[EventStore.append]] can store `event`. It raises on one nested deeper than
+    * `MaxLevels`.
+    */
   private[marcel] def canHold(event: Event): Boolean =
-    RequestJson.isNestedWithin(event.asJson, MaxLevels)
+    JsonNesting.isWithin(event.asJson, MaxLevels)
 
   def open(path: Path): Resource[IO, EventStore] =
     for

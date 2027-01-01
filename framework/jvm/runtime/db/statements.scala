@@ -18,6 +18,9 @@ private[runtime] def select[A](connection: Connection, sql: String, parameters: 
     )
   }
 
+private[runtime] def execute(connection: Connection, sql: String): Unit =
+  Using.resource(connection.createStatement())(_.execute(sql): Unit)
+
 private[runtime] def execute(statement: PreparedStatement, parameters: SqlValue*): Unit =
   bind(statement, parameters)
   statement.executeUpdate(): Unit

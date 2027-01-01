@@ -65,20 +65,19 @@ private[marcel] final class EventBlockRepo(connection: Connection) extends AutoC
   /** Adds events that come after all others, each at its seq. */
   def store(events: Iterator[StoredEvent]): Unit =
     Using.Manager { use =>
-      val block = use(connection.prepareStatement("INSERT INTO event_blocks VALUES (?, ?)"))
-      val id = use(connection.prepareStatement("INSERT INTO event_ids VALUES (?, ?)"))
+      val insertBlock = use(connection.prepareStatement("INSERT INTO event_blocks VALUES (?, ?)"))
+      val insertId = use(connection.prepareStatement("INSERT INTO event_ids VALUES (?, ?)"))
       // Two keys can become the same UTF-8.
-      val key =
+      val insertKey =
         use(connection.prepareStatement("INSERT OR IGNORE INTO event_keys VALUES (?, ?, ?)"))
       blocksOf(events).foreach { stored =>
         val last = stored.last.seq
-        execute(block, last, encoded(stored))
-        stored.foreach(event => execute(id, bound(idOf(event)), event.seq))
-        keysOf(stored).foreach(each => execute(key, each.kind, bound(each.text), last))
+        execute(insertBlock, last, encoded(stored))
+        stored.foreach(event => execute(insertId, storedKey(idOf(event)), event.seq))
+        keysOf(stored).foreach(each => execute(insertKey, each.kind, storedKey(each.text), last))
       }
     }.get
 
-  /** Removes the events after `seq`. */
   def truncateAfter(seq: Long): Unit =
     if seq <= 0L then
       // Without WHERE, SQLite drops the rows at once instead of one by one.
@@ -94,18 +93,19 @@ private[marcel] final class EventBlockRepo(connection: Connection) extends AutoC
           _.map(_.getLong(1)).toVector
         )
       Using.Manager { use =>
-        val block = use(connection.prepareStatement("DELETE FROM event_blocks WHERE last_seq = ?"))
-        val id = use(connection.prepareStatement("DELETE FROM event_ids WHERE id = ?"))
-        val key = use(
+        val deleteBlock =
+          use(connection.prepareStatement("DELETE FROM event_blocks WHERE last_seq = ?"))
+        val deleteId = use(connection.prepareStatement("DELETE FROM event_ids WHERE id = ?"))
+        val deleteKey = use(
           connection.prepareStatement(
             "DELETE FROM event_keys WHERE kind = ? AND key = ? AND last_seq = ?"
           )
         )
         blocks.foreach { last =>
           val stored = blockOf(last).map(_.event)
-          execute(block, last)
-          stored.foreach(event => execute(id, bound(idOf(event))))
-          keysOf(stored).foreach(each => execute(key, each.kind, bound(each.text), last))
+          execute(deleteBlock, last)
+          stored.foreach(event => execute(deleteId, storedKey(idOf(event))))
+          keysOf(stored).foreach(each => execute(deleteKey, each.kind, storedKey(each.text), last))
           store(stored.iterator.takeWhile(_.seq <= seq))
         }
       }.get
@@ -132,7 +132,7 @@ private[marcel] final class EventBlockRepo(connection: Connection) extends AutoC
 
   /** Hands `read` the events with `key`, in log order, decoded as it asks for them. */
   def having[A](key: EventKey)(read: Iterator[StoredEvent] => A): A =
-    select(connection, BlocksOfKeySql, key.kind, bound(key.text))(rows =>
+    select(connection, BlocksOfKeySql, key.kind, storedKey(key.text))(rows =>
       read(rows.flatMap(packed).filter(carries(key)).map(_.event))
     )
 
@@ -143,13 +143,13 @@ private[marcel] final class EventBlockRepo(connection: Connection) extends AutoC
       read: Iterator[StoredEvent] => A
   ): A =
     val wantedById = ids.flatMap(id =>
-      select(connection, PlaceOfIdSql, bound(id.value))(_.map { row =>
+      select(connection, PlaceOfIdSql, storedKey(id.value))(_.map { row =>
         val seq = row.getLong(1)
         row.getLong(2) -> ((event: PackedEvent) => event.seq == seq)
       }.toList)
     )
     val wantedByKey = keys.flatMap(key =>
-      select(connection, SeqsOfKeySql, key.kind, bound(key.text))(
+      select(connection, SeqsOfKeySql, key.kind, storedKey(key.text))(
         _.map(_.getLong(1) -> carries(key)).toList
       )
     )
@@ -163,7 +163,7 @@ private[marcel] final class EventBlockRepo(connection: Connection) extends AutoC
     )
 
   private def carries(key: EventKey): PackedEvent => Boolean =
-    val stored = bound(key.text) match
+    val stored = storedKey(key.text) match
       case text: String => text.getBytes(UTF_8)
       case uuid: Array[Byte] => uuid
     val text = EventCbor.storedText(key.text)
@@ -287,7 +287,7 @@ private[marcel] object EventBlockRepo:
     )
 
   def seqOf(connection: Connection, id: EventId): Option[Long] =
-    select(connection, "SELECT seq FROM event_ids WHERE id = ?", bound(id.value))(
+    select(connection, "SELECT seq FROM event_ids WHERE id = ?", storedKey(id.value))(
       _.map(_.getLong(1)).nextOption()
     )
 
@@ -326,8 +326,7 @@ private[marcel] object EventBlockRepo:
       txn.filter(_ => isMigration).map(EventKey.Migration(_))
     ).flatten
 
-  // A UUID takes 16 bytes as a key too.
-  private def bound(key: String): String | Array[Byte] = EventCbor.uuidBytes(key).getOrElse(key)
+  private def storedKey(key: String): String | Array[Byte] = EventCbor.uuidBytes(key).getOrElse(key)
 
   // Blocks give names by number, so a stored name never goes.
   private final class StoredNames(connection: Connection) extends EventNames:

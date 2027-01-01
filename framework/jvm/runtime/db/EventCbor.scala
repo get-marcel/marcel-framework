@@ -1,6 +1,6 @@
 package marcel.runtime.db
 
-import marcel.codec.RequestJson
+import marcel.codec.JsonNesting
 
 import io.circe.parser.parse
 import io.circe.{Json, JsonNumber, JsonObject}
@@ -134,7 +134,7 @@ private[marcel] object EventCbor:
   private final val Null = 0xf6
   private final val Float64 = 0xfb
 
-  // Tags of the IANA registry: stringref, UUID and embedded JSON.
+  // IANA tags, but 25 numbers a row of `event_names`, not earlier text.
   private final val NameTag = 25L
   private final val UuidTag = 37L
   private final val JsonTag = 262L
@@ -173,7 +173,7 @@ private[marcel] object EventCbor:
     out.write(bytes, 0, bytes.length)
 
   private def writeJson(out: ByteArrayOutputStream, json: Json, level: Int): Unit =
-    if !RequestJson.isNestedWithin(json, MaxLevels - level + 1) then
+    if !JsonNesting.isWithin(json, MaxLevels - level + 1) then
       throw IllegalArgumentException(s"an event nests deeper than $MaxLevels levels")
     writeTagged(out, JsonTag)(writeBytes(out, json.noSpaces.getBytes(UTF_8)))
 

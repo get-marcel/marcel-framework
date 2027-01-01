@@ -1240,6 +1240,9 @@ object Codecs:
       )
   }
 
+  /** The version of a stored event that states none. */
+  private[marcel] val UnstatedVersion: Version = Version(1)
+
   given Decoder[Event] = Decoder.instance { c =>
     for
       kind <- c.get[String]("kind")
@@ -1254,21 +1257,21 @@ object Codecs:
             entity <- c.get[EntityName]("entity")
             ref <- c.get[Ref]("ref")
             data <- c.get[Map[String, Json]]("data")
-            version <- c.get[Option[Version]]("version").map(_.getOrElse(Version(1)))
+            version <- c.get[Option[Version]]("version").map(_.getOrElse(UnstatedVersion))
           yield Event.EntityCreated(eventEnvelope, entity, ref, data, version)
         case "field.updated" =>
           for
             entity <- c.get[EntityName]("entity")
             ref <- c.get[Ref]("ref")
             data <- c.get[Map[String, Json]]("data")
-            version <- c.get[Option[Version]]("version").map(_.getOrElse(Version(1)))
+            version <- c.get[Option[Version]]("version").map(_.getOrElse(UnstatedVersion))
             transition <- c.get[Option[String]]("transition")
           yield Event.FieldUpdated(eventEnvelope, entity, ref, data, version, transition)
         case "entity.deleted" =>
           for
             entity <- c.get[EntityName]("entity")
             ref <- c.get[Ref]("ref")
-            version <- c.get[Option[Version]]("version").map(_.getOrElse(Version(1)))
+            version <- c.get[Option[Version]]("version").map(_.getOrElse(UnstatedVersion))
           yield Event.EntityDeleted(eventEnvelope, entity, ref, version)
         case "command.invoked" =>
           for

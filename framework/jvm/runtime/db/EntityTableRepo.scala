@@ -1,5 +1,6 @@
 package marcel.runtime.db
 
+import marcel.codec.Codecs
 import marcel.core.*
 import marcel.policy.RowKey
 import marcel.read.{CommittedState, StoredScalar}
@@ -195,7 +196,7 @@ private[marcel] object EntityTableRepo:
         .handleError(error => Left(Unusable.Unreadable(error)))
 
     private def startAdoption(update: TablesUpdate): List[(TablesUpdate.Change, RowSource)] =
-      execute(s"DELETE FROM $PositionTable")
+      execute(connection, s"DELETE FROM $PositionTable")
       update.removedEntities.foreach(entity => dropTable(EntityTable.nameOf(entity)))
       update.addedTables.foreach(createTables)
       val (extensible, replaced) = update.changes.partition(change => isExtensible(change.table))
@@ -203,9 +204,10 @@ private[marcel] object EntityTableRepo:
       replaced.map(_.table).foreach { table =>
         val (name, replacedTable) = (table.name, replacedName(table))
         execute(
+          connection,
           s"ALTER TABLE ${EntityTable.quoted(name)} RENAME TO ${EntityTable.quoted(replacedTable)}"
         )
-        execute(table.createTable)
+        execute(connection, table.createTable)
       }
       extensible.map(change => change -> RowSource.InPlace(change.table)) ++
         replaced.map(change => change -> RowSource.Replaced(change))
@@ -221,7 +223,9 @@ private[marcel] object EntityTableRepo:
       dropOtherIndexes(table)
       table.columns
         .filterNot(stored.contains)
-        .foreach(column => execute(table.addColumn(column, change.expectedValue(column))))
+        .foreach(column =>
+          execute(connection, table.addColumn(column, change.expectedValue(column)))
+        )
 
     private def storedColumnTypes(table: EntityTable): Map[String, String] =
       select(connection, "SELECT name, type FROM pragma_table_info(?)", table.name)(
@@ -237,7 +241,7 @@ private[marcel] object EntityTableRepo:
         table.name
       )(_.map(row => row.getString(1) -> row.getString(2)).toList)
         .collect { case (name, sql) if !declared(sql) => name }
-        .foreach(name => execute(s"DROP INDEX ${EntityTable.quoted(name)}"))
+        .foreach(name => execute(connection, s"DROP INDEX ${EntityTable.quoted(name)}"))
 
     private def obstacleInRows(update: TablesUpdate): Option[TablesUpdate.Obstacle] =
       val stored = update.removedEntities.filter(entity => hasRows(EntityTable.nameOf(entity))) ++
@@ -264,7 +268,7 @@ private[marcel] object EntityTableRepo:
     ): Option[TablesUpdate.Obstacle] =
       val addedFields = update.addedFields.groupMap(_._1)(_._2)
       def obstacleIn(event: RowEvent): Option[TablesUpdate.Obstacle] =
-        val version = event.version.getOrElse(Version(1))
+        val version = event.version.getOrElse(Codecs.UnstatedVersion)
         if update.newestVersions.get(event.entity).exists(version.value > _.value) then
           Some(TablesUpdate.Obstacle.LaterEvents(event.entity))
         else
@@ -287,10 +291,10 @@ private[marcel] object EntityTableRepo:
       select(connection, s"SELECT 1 FROM ${EntityTable.quoted(table)} LIMIT 1")(_.hasNext)
 
     private def dropTable(name: String): Unit =
-      execute(s"DROP TABLE IF EXISTS ${EntityTable.quoted(name)}")
+      execute(connection, s"DROP TABLE IF EXISTS ${EntityTable.quoted(name)}")
 
     private def createTables(table: EntityTable): Unit =
-      (table.createTable :: table.keys.map(_.createTable).toList).foreach(execute)
+      (table.createTable :: table.keys.map(_.createTable).toList).foreach(execute(connection, _))
 
     private def writePosition(cursor: EventId): Unit =
       Using.resource(connection.prepareStatement(s"INSERT INTO $PositionTable VALUES (?, ?)")) {
@@ -385,7 +389,7 @@ private[marcel] object EntityTableRepo:
 
     def clear: IO[Unit] =
       transaction {
-        execute(s"DROP TABLE IF EXISTS $PositionTable")
+        execute(connection, s"DROP TABLE IF EXISTS $PositionTable")
         WholeRecords.all.foreach(records => dropTable(records.name))
         tableNames()
           .filter(name =>
@@ -394,8 +398,8 @@ private[marcel] object EntityTableRepo:
           )
           .foreach(dropTable)
         tables.tables.foreach(createTables)
-        WholeRecords.all.foreach(records => execute(records.createTable))
-        execute(s"CREATE TABLE $PositionTable (stamp TEXT, cursor TEXT NOT NULL)")
+        WholeRecords.all.foreach(records => execute(connection, records.createTable))
+        execute(connection, s"CREATE TABLE $PositionTable (stamp TEXT, cursor TEXT NOT NULL)")
         writePosition(EventId.logStart)
       }
 
@@ -410,7 +414,8 @@ private[marcel] object EntityTableRepo:
     def addIndexes: IO[Unit] =
       transaction {
         val indexNamesBefore = indexNames()
-        (tables.tables.flatMap(_.createIndexes) ++ keyTables.map(_.createIndex)).foreach(execute)
+        (tables.tables.flatMap(_.createIndexes) ++ keyTables.map(_.createIndex))
+          .foreach(execute(connection, _))
         val eventCount = EventBlockRepo.lastSeq(connection)
         if indexNames() != indexNamesBefore || !eventCountAtAnalysis().exists(eventCount < _ * 2)
         then analyze(eventCount)
@@ -418,10 +423,13 @@ private[marcel] object EntityTableRepo:
 
     // PRAGMA optimize would also change the query plans of the event log.
     private def analyze(eventCount: Long): Unit =
-      execute("PRAGMA analysis_limit=1000")
-      (tables.tables.map(_.analyze) ++ keyTables.map(_.analyze)).foreach(execute)
-      execute(s"DROP TABLE IF EXISTS $EventCountAtAnalysisTable")
-      execute(s"CREATE TABLE $EventCountAtAnalysisTable AS SELECT $eventCount AS event_count")
+      execute(connection, "PRAGMA analysis_limit=1000")
+      (tables.tables.map(_.analyze) ++ keyTables.map(_.analyze)).foreach(execute(connection, _))
+      execute(connection, s"DROP TABLE IF EXISTS $EventCountAtAnalysisTable")
+      execute(
+        connection,
+        s"CREATE TABLE $EventCountAtAnalysisTable AS SELECT $eventCount AS event_count"
+      )
 
     private def eventCountAtAnalysis(): Option[Long] =
       if tableNames().contains(EventCountAtAnalysisTable) then
@@ -477,9 +485,6 @@ private[marcel] object EntityTableRepo:
           case Outcome.Errored(_) | Outcome.Canceled() => IO.blocking(connection.rollback())
         }
       )
-
-    private def execute(sql: String): Unit =
-      Using.resource(connection.createStatement())(_.execute(sql): Unit)
 
     private def writeRows(base: EventId, state: CommittedState, keys: Set[RowKey]): Unit =
       moveCursor(base, state.cursor)

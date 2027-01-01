@@ -1,6 +1,6 @@
 package marcel.runtime.store
 
-import marcel.runtime.db.{EventBlockRepo, StoredEvent, select}
+import marcel.runtime.db.{EventBlockRepo, StoredEvent, execute, select}
 
 import io.circe.parser.parse
 
@@ -37,10 +37,12 @@ private[marcel] object EventStoreFormat:
           s"$Version — upgrade the framework (the log is never auto-downgraded)"
       )
 
-  /** Hands `read` the JSON of each event in the file, in log order, in any format up to this. */
+  /** Hands `read` the JSON of each event in the file, in log order, in any format up to this.
+    * Raises when the file holds no log.
+    */
   def eventLines[A](connection: Connection)(read: Iterator[String] => A): A =
     of(connection) match
-      case 0 => read(Iterator.empty)
+      case 0 => throw IllegalStateException("it holds no event log")
       case JsonRows => jsonRows(connection)(rows => read(rows.map((_, payload) => payload)))
       case Version =>
         Using.resource(EventBlockRepo(connection))(
@@ -96,6 +98,3 @@ private[marcel] object EventStoreFormat:
     select(connection, "SELECT seq, payload FROM events ORDER BY seq")(rows =>
       read(rows.map(row => row.getLong(1) -> row.getString(2)))
     )
-
-  private def execute(connection: Connection, sql: String): Unit =
-    Using.resource(connection.createStatement())(_.execute(sql): Unit)

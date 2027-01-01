@@ -13,7 +13,9 @@ import munit.CatsEffectSuite
 import java.io.{ByteArrayOutputStream, IOException, OutputStream}
 import java.nio.charset.StandardCharsets.UTF_8
 import java.nio.file.{Files, Path}
+import java.sql.DriverManager
 import java.util.concurrent.TimeUnit
+import scala.util.Using
 
 class EventLogPrinterSpec extends CatsEffectSuite:
 
@@ -48,6 +50,32 @@ class EventLogPrinterSpec extends CatsEffectSuite:
   test("a file that is no database is a failure"):
     val path = Files.writeString(Files.createTempFile("event-log-printer-", ".db"), "text " * 1_000)
     assert(printed(path)._1.left.exists(_.toString.contains(path.toString)))
+
+  test("a database without an event log is a failure that says so"):
+    val path = Files.createTempFile("event-log-printer-", ".db")
+    execute(path, "CREATE TABLE other (id TEXT)")
+    val (result, lines) = printed(path)
+    assertEquals(
+      result.left.map(_.toString),
+      Left(s"Could not read the events in $path: it holds no event log")
+    )
+    assertEquals(lines, Nil)
+
+  test("the events before a damaged block come out, and then the failure"):
+    val (intact, damaged) = events.splitAt(2)
+    for
+      path <- IO(Files.createTempFile("event-log-printer-", ".db"))
+      _ <- EventStore.open(path).use(store => store.append(intact) *> store.append(damaged))
+      _ <- IO.blocking(execute(path, "UPDATE event_blocks SET body = x'00' WHERE last_seq > 2"))
+      (result, lines) <- IO.blocking(printed(path))
+    yield
+      assert(result.left.exists(_.toString.contains("is damaged")), result)
+      assertEquals(lines.map(decode[Event](_)), intact.map(Right(_)))
+
+  private def execute(path: Path, sql: String): Unit =
+    Using.resource(DriverManager.getConnection(s"jdbc:sqlite:$path"))(connection =>
+      Using.resource(connection.createStatement())(_.execute(sql): Unit)
+    )
 
   test("a failed write is a failure that gives its reason"):
     val full = new OutputStream:
