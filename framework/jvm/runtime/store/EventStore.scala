@@ -187,13 +187,15 @@ object EventStore:
                 .map(_.event)
             }
           }
-          .flatTap(events => IO.println(s"[storage] readAll path=$path events=${events.size}"))
+          .flatTap(events =>
+            MarcelLog.untagged(s"[storage] readAll path=$path events=${events.size}")
+          )
 
       def append(events: List[Event]): IO[Option[(Long, Long)]] =
         if events.isEmpty then IO.pure(Option.empty[(Long, Long)])
         else
           writeMutex.lock.surround {
-            IO.println(s"[storage] append path=$path events=${events.size}") *>
+            MarcelLog.untagged(s"[storage] append path=$path events=${events.size}") *>
               IO.blocking {
                 // INSERT ... RETURNING seq per row: read each assigned rowid back from the insert
                 // rather than deriving it from last_insert_rowid(), which is connection-scoped and
@@ -253,7 +255,7 @@ object EventStore:
               case Outcome.Errored(_) | Outcome.Canceled() => IO.blocking(writer.rollback())
             }
             .flatMap(count =>
-              IO.println(s"[storage] replaceAfter path=$path seq=$seq events=$count")
+              MarcelLog.untagged(s"[storage] replaceAfter path=$path seq=$seq events=$count")
             )
         }
 

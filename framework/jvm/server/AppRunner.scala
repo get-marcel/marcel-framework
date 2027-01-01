@@ -16,6 +16,7 @@ import marcel.effects.{
   ResendApiClient,
   S3FileStorage
 }
+import marcel.runtime.MarcelLog
 import marcel.runtime.files.StoredFileSweep
 import marcel.runtime.store.S3EventLog
 
@@ -36,7 +37,8 @@ object AppRunner extends IOApp:
         s"[app-runner] boot-phase phase=environment-parsed " +
           s"duration_ms=${(parsedT1 - runT0).toMillis}"
       )
-      _ <- serve(appEnv)
+      // Shutdown logs too, and the process ends right after it.
+      _ <- serve(appEnv).guarantee(MarcelLog.flush)
     yield ExitCode.Success
 
   // $COVERAGE-OFF$
@@ -132,7 +134,7 @@ object AppRunner extends IOApp:
             appEnv.promotion,
             appEnv.viewsJar,
             haltProcess = IO.println("[app-runner] the process did not end in time; halting it") *>
-              IO(Runtime.getRuntime.halt(1))
+              MarcelLog.flush *> IO(Runtime.getRuntime.halt(1))
           )
           .evalTap(_ =>
             IO.monotonic.flatMap(serverReady =>
