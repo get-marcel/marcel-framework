@@ -20,7 +20,7 @@ import scala.concurrent.duration.DurationInt
   */
 object StartupCacheTrainer extends IOApp:
   private val LoadDuration = 20.seconds
-  private val Connections = 8
+  private val ConcurrentOrders = 8
 
   // $COVERAGE-OFF$
   // It runs in a JVM of its own, which records no coverage.
@@ -42,8 +42,9 @@ object StartupCacheTrainer extends IOApp:
   private def train(client: StartupCacheClient): IO[Unit] =
     for
       _ <- firstResponse(client)
-      orders <- client.createOrders(Connections)
-      // Only the server's log names the cause of an unexpected failure.
+      _ <- client.createOrders(ConcurrentOrders)
+      orders <- client.listOrders.map(_.map(_.id))
+      // Keep output on here: only the log names a failure's cause.
       _ <- orders.traverse_(client.useOrder(_, quantity = 2))
       _ <- withoutOutput(sendRequests(client, orders))
     yield ()

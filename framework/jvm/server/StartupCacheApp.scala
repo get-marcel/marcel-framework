@@ -9,13 +9,13 @@ import marcel.forms.MarcelValidator
 import marcel.handlers.{PureHandler, ServerQueryHandler}
 import marcel.policy.*
 import marcel.read.{QuerySpec, TypedDb}
+import marcel.values.MoneyCents
 
 import io.circe.Encoder
 
 import java.nio.file.Path
 import java.time.Instant
 
-/** The app that [[StartupCacheTrainer]] serves. */
 private[marcel] object StartupCacheApp:
   // A clean build cannot expand `MarcelApp` or `db.trainingOrders` in here.
 
@@ -64,9 +64,11 @@ private[marcel] object StartupCacheApp:
       extends QuerySpec[Schema, Unit, FindTrainingOrder, Unit, FoundTrainingOrder]:
     def access = AccessRule.public
 
-  final case class QuoteItem(product: String, quantity: Int, unitCents: Long) derives MarcelCodec
+  final case class QuoteItem(product: String, quantity: Int, unitPrice: MoneyCents["USD"])
+      derives MarcelCodec
   final case class QuoteTrainingOrder(items: List[QuoteItem]) derives MarcelCodec
-  final case class TrainingQuote(lineCents: List[Long], totalCents: Long) derives MarcelCodec
+  final case class TrainingQuote(lines: List[MoneyCents["USD"]], total: MoneyCents["USD"])
+      derives MarcelCodec
   object QuoteTrainingOrder
       extends QuerySpec[Schema, Unit, QuoteTrainingOrder, Unit, TrainingQuote]:
     def access = AccessRule.public
@@ -88,8 +90,9 @@ private[marcel] object StartupCacheApp:
       Right(FoundTrainingOrder(db.view[TrainingOrder].find(args.id)))
   private object QuoteHandler extends QueryHandler(QuoteTrainingOrder):
     def run(args: QuoteTrainingOrder, proof: Unit, ports: Unit)(using db: Db) =
-      val lineCents = args.items.map(item => item.quantity * item.unitCents)
-      Right(TrainingQuote(lineCents, lineCents.sum))
+      val lines =
+        args.items.map(item => MoneyCents.unsafe["USD"](item.quantity * item.unitPrice.value))
+      Right(TrainingQuote(lines, MoneyCents.unsafe(lines.map(_.value).sum)))
 
   private object OrderReadPolicy extends ReadPolicy[Schema]:
     type AuthContext = Unit

@@ -20,9 +20,16 @@ loads, and how the framework's code runs while a small built-in app answers
 requests for 20 seconds. An app's own classes are not in this cache and load as
 before. The image keeps it compressed in `/opt/marcel/startup.aot.gz`, about 34 MB,
 because small hosts read their disk slowly. Each start expands it to about 135 MB in
-`/tmp`. With two or more CPUs, the recorded load lets an app answer more requests in
-its first seconds. With one CPU it makes nothing faster, and still takes about 20 MB
-of that space and some memory.
+`/tmp`.
+
+The cache shortens the start. On December 27, 2026, a blank app on a Fly
+`shared-cpu-1x` Machine with 1 GB started in about 11 s with a cache made without
+that load and 14 s with no cache, with both of Java's compilers.
+
+With two or more CPUs, the recorded load lets an app answer more requests in its
+first seconds. With one CPU the load does not help: compared with a cache made
+without it, the start takes up to 0.1 s longer in a local container, and the app uses
+about 20 MB more memory and 20 MB more of `/tmp`.
 
 With one CPU, Java runs with its quick compiler only
 (`-XX:TieredStopAtLevel=1`), because the slow one takes the CPU that the start

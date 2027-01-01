@@ -4,6 +4,7 @@ import marcel.runtime.Promotion
 import marcel.runtime.publication.IndexRequirement
 import marcel.server.{MarcelServer, StartupCacheApp, StartupCacheClient}
 import marcel.sync.AuthorizedUpdate
+import marcel.values.MoneyCents
 
 import cats.effect.IO
 import com.comcast.ip4s.{host, port}
@@ -29,7 +30,8 @@ class StartupCacheAppSpec extends CatsEffectSuite:
         .use { client =>
           for
             _ <- client.schema
-            orders <- client.createOrders(2)
+            _ <- client.createOrders(2)
+            orders <- client.listOrders.map(_.map(_.id))
             answers <- client.useOrder(orders.head, quantity = 5)
           yield
             val changed = answers.change match
@@ -49,7 +51,10 @@ class StartupCacheAppSpec extends CatsEffectSuite:
             )
             assertEquals(
               answers.quote,
-              StartupCacheApp.TrainingQuote(List.range(1, 11).map(_ * 250L), totalCents = 13750)
+              StartupCacheApp.TrainingQuote(
+                lines = List.range(1, 11).map(quantity => MoneyCents.unsafe(quantity * 250L)),
+                total = MoneyCents.unsafe(13750)
+              )
             )
         }
     }

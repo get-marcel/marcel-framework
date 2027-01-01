@@ -5,6 +5,7 @@ import marcel.read.QuerySpec
 import marcel.server.StartupCacheApp.*
 import marcel.sync.{AuthorizedUpdate, SyncCommandRequest, SyncCommandResponse, SyncCoverRequest}
 import marcel.transport.{CommandRequest, QueryRequest, QueryResponse}
+import marcel.values.MoneyCents
 
 import cats.effect.{IO, Resource}
 import cats.effect.std.UUIDGen
@@ -17,28 +18,30 @@ import java.net.URI
 import java.net.http.{HttpClient, HttpRequest, HttpResponse}
 import java.time.Duration
 
-/** Sends a served [[StartupCacheApp]] the requests that an app's browser client sends. An answer
-  * other than 200 is a failure.
-  */
+/** Sends requests to a served [[StartupCacheApp]]. An answer other than 200 is a failure. */
 private[marcel] final class StartupCacheClient private (port: Int, client: HttpClient):
 
   def schema: IO[Unit] = send("schema", _.GET()).void
 
-  def createOrders(count: Int): IO[List[RefTo[TrainingOrder]]] =
+  def createOrders(count: Int): IO[Unit] =
     List
       .range(0, count)
       .traverse_(number =>
         command(CreateTrainingOrderCommand, CreateTrainingOrderCommand(s"Customer $number"))
-      ) *> query(ListTrainingOrders, ListTrainingOrders()).map(_.orders.map(_.id))
+      )
+
+  def listOrders: IO[List[TrainingOrder]] =
+    query(ListTrainingOrders, ListTrainingOrders()).map(_.orders)
 
   def useOrder(order: RefTo[TrainingOrder], quantity: Int): IO[StartupCacheClient.OrderAnswers] =
-    val items = List.range(1, 11).map(number => QuoteItem(s"Product $number", number, 250))
+    val items =
+      List.range(1, 11).map(number => QuoteItem(s"Product $number", number, MoneyCents.unsafe(250)))
     for
       change <- command(SetTrainingQuantityCommand, SetTrainingQuantityCommand(order, quantity))
       found <- query(FindTrainingOrder, FindTrainingOrder(order))
-      listed <- query(ListTrainingOrders, ListTrainingOrders())
+      listed <- listOrders
       quote <- query(QuoteTrainingOrder, QuoteTrainingOrder(items))
-    yield StartupCacheClient.OrderAnswers(change, found.order, listed.orders, quote)
+    yield StartupCacheClient.OrderAnswers(change, found.order, listed, quote)
 
   private def command[A](
       spec: CommandSpec[Schema, Unit, A, Unit],
