@@ -6,7 +6,6 @@ import marcel.entity.*
 import marcel.forms.*
 import marcel.policy.*
 import marcel.read.*
-import marcel.server.*
 
 import io.circe.{Json, JsonObject}
 import marcel.appaccess.FrameworkAsyncWork
@@ -183,9 +182,14 @@ abstract class CommandHandler[-S, -AuthContext, -Ports, A, P](
       ports: Ports,
       clock: Clock,
       authContext: AuthContext,
-      reader: RowReader
+      reader: RowReader,
+      sender: ArgsSender = ArgsSender.Program
   ): Either[List[OperationError], List[EventDraft]] =
-    decodeArgs(argsJson).flatMap(handleOn(db, _, actor, ports, clock, authContext, reader))
+    sender
+      .read(argsJson, spec)
+      .left
+      .map(List(_))
+      .flatMap(handleOn(db, _, actor, ports, clock, authContext, reader))
 
   /** Runs a command that a form sent, and asks it once about every conflict of the run. `Left` says
     * how to run it again, and nothing of this run counts.
@@ -198,13 +202,14 @@ abstract class CommandHandler[-S, -AuthContext, -Ports, A, P](
       clock: Clock,
       authContext: AuthContext,
       reader: RowReader,
+      sender: ArgsSender,
       comparison: ArgumentComparison,
       mode: CommandRunMode
   ): Either[CommandRunMode, CommandRun] =
     given schemaDb: TypedDb[S] = db.as[S]
     val sent = argsJson.mapObject(args => JsonObject.fromMap(args.toMap ++ mode.newerValues))
     val admitted = for
-      args <- decodeArgs(sent)
+      args <- sender.read(sent, spec).left.map(List(_))
       invalid = argsValidator.validate(args).map(_.toOperationError)
       proof <- prove(args, actor, schemaDb, authContext).left
         .map(errors => if invalid.isEmpty then errors else invalid)
@@ -233,18 +238,20 @@ abstract class CommandHandler[-S, -AuthContext, -Ports, A, P](
             if outcome.isLeft || values.keySet.exists(met.stored) =>
           Left(CommandRunMode.AskingAboutNewer)
         case _ => Right(settled)
-    admitted.fold(errors => Right(CommandRun(Left(errors))), identity)
+    admitted.fold(errors => mode.ifRefused.toLeft(CommandRun(Left(errors))), identity)
 
   private[marcel] final def proveFromJson(
       argsJson: Json,
       actor: Option[User],
       db: TypedDb[Any],
-      authContext: AuthContext
+      authContext: AuthContext,
+      sender: ArgsSender
   ): Either[List[OperationError], P] =
-    decodeArgs(argsJson).flatMap(prove(_, actor, db.as[S], authContext))
-
-  private def decodeArgs(argsJson: Json): Either[List[OperationError], A] =
-    argsDecoder.decodeJson(argsJson).left.map(err => List(OperationErrors.fromDecodingFailure(err)))
+    sender
+      .readSaved(argsJson, spec)
+      .left
+      .map(List(_))
+      .flatMap(prove(_, actor, db.as[S], authContext))
 
 /** Lift a `CommandSpec[S, A, Any]` into a schema-bound handler whose `handle` just replays
   * `optimisticHint` server-side. Used for commands where the optimistic events ARE the canonical

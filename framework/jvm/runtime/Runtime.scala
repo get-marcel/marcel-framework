@@ -262,6 +262,7 @@ trait Runtime[F[_], AuthContext, CPorts, EPorts]:
       actor: Option[RefTo[User]] = None,
       causation: Option[CausationId] = None,
       clientReqId: ClientReqId,
+      sender: ArgsSender = ArgsSender.Program,
       seen: SeenForm = SeenForm.none
   ): F[Commit]
 
@@ -307,6 +308,8 @@ trait Runtime[F[_], AuthContext, CPorts, EPorts]:
   private[marcel] def migrations: MigrationRegistry
 
   def isSystemCommand(name: CommandName): Boolean
+
+  private[marcel] def commandByName(name: CommandName): Option[CommandSpec[?, ?, ?, ?]]
 
   /** The registered inbound webhook under `name`, if any. The `POST /webhooks/<name>` route uses
     * this for the 404 check and the effects-free members (`verify`, `dedupeKey`,
@@ -3007,7 +3010,8 @@ object Runtime:
           causation: Option[CausationId] = None,
           clientReqId: ClientReqId
       ): IO[List[Event]] =
-        invokeNamed(name, argsJson, actor, causation, clientReqId).map(_.events)
+        invokeNamed(name, argsJson, actor, causation, clientReqId, ArgsSender.Program)
+          .map(_.events)
 
       def invokeByNameCommit(
           name: CommandName,
@@ -3015,9 +3019,11 @@ object Runtime:
           actor: Option[RefTo[User]] = None,
           causation: Option[CausationId] = None,
           clientReqId: ClientReqId,
+          sender: ArgsSender = ArgsSender.Program,
           seen: SeenForm = SeenForm.none
       ): IO[Commit] =
-        invokeNamed(name, argsJson, actor, causation, clientReqId, seen).flatMap(wholeCommit)
+        invokeNamed(name, argsJson, actor, causation, clientReqId, sender, seen)
+          .flatMap(wholeCommit)
 
       private def invokeNamed(
           name: CommandName,
@@ -3025,6 +3031,7 @@ object Runtime:
           actor: Option[RefTo[User]],
           causation: Option[CausationId],
           clientReqId: ClientReqId,
+          sender: ArgsSender,
           seen: SeenForm = SeenForm.none
       ): IO[InvokedCommand] =
         log(
@@ -3050,7 +3057,8 @@ object Runtime:
               ).flatMap(argsMap =>
                 admittedOrRefused(
                   name,
-                  redactSensitiveArgs(name, argsMap, handler.sensitiveArgFields, redactionKey)
+                  redactSensitiveArgs(name, argsMap, handler.sensitiveArgFields, redactionKey).left
+                    .map(sender.refusalOfRawArgs(_, handler))
                 )
               ).flatMap { argsMap =>
                 def commandActor(db: TypedDb[Any]): (Option[User], AuthContext) =
@@ -3076,7 +3084,8 @@ object Runtime:
                               ports,
                               commandClock,
                               authContext,
-                              reader
+                              reader,
+                              sender
                             )
                           )
                         )
@@ -3089,6 +3098,7 @@ object Runtime:
                           commandClock,
                           authContext,
                           reader,
+                          sender,
                           comparison,
                           mode
                         )
@@ -3102,7 +3112,7 @@ object Runtime:
                   asyncPrincipal = handler.asyncPrincipal(actor),
                   kind = InvocationKind.Command(db =>
                     val (actorUser, authContext) = commandActor(db)
-                    handler.proveFromJson(argsJson, actorUser, db, authContext).void
+                    handler.proveFromJson(argsJson, actorUser, db, authContext, sender).void
                   )
                 )
               }
@@ -3157,7 +3167,8 @@ object Runtime:
       ): IO[A] = admission match
         case Right(admitted) => IO.pure(admitted)
         case Left(refusal) =>
-          recordDefects(name.value, List(refusal)) *>
+          log(s"cmd.refused name=${name.value} error='${refusal.diagnosticLine}'") *>
+            recordDefects(name.value, List(refusal)) *>
             IO.raiseError(new CommandRejectedError(List(refusal)))
 
       private[marcel] def recordQueryThrow(name: QueryName, error: Throwable): IO[Unit] =
@@ -3330,7 +3341,8 @@ object Runtime:
                                   handlerResult.stagedPresence,
                                   asyncPrincipal,
                                   commit =>
-                                    IO(invocation.recordCommit(handlerResult.evaluation, commit))
+                                    IO(invocation.recordCommit(handlerResult.evaluation, commit)),
+                                  heldIncidents
                                 ).map(
                                   _.fold(EvaluationOutcome.Repeat(_), EvaluationOutcome.Ended(_))
                                 )
@@ -3737,7 +3749,8 @@ object Runtime:
                     handed,
                     evaluated.stagedPresence,
                     asyncPrincipal,
-                    commit => IO(invocation.recordCommit(evaluated.evaluation, commit))
+                    commit => IO(invocation.recordCommit(evaluated.evaluation, commit)),
+                    heldIncidents
                   ).flatMap {
                     case Right(end) => IO.pure(LockedRound.Done(end))
                     case Left(mode) =>
@@ -3779,7 +3792,8 @@ object Runtime:
           handed: CatsRef[IO, Boolean],
           stagedPresence: List[(String, String)],
           asyncPrincipal: JobPrincipal,
-          onCommit: Commit => IO[Unit]
+          onCommit: Commit => IO[Unit],
+          heldIncidents: HeldIncidents
       ): IO[Either[CommandRunMode, InvocationEnd]] =
         for
           now <- transactionNow(opts.commandPorts.transactionClock)
@@ -3944,16 +3958,21 @@ object Runtime:
           (events, finalErr, presenceToApply) = finalOutcome
           // Mask through dedup registration so resends find the handoff.
           shipped <- finalErr.flatMap(_ => run.ifRefused).toLeft(()).traverse { _ =>
-            commitAndShip(events, committed, handed, onCommit).flatTap { (_, done) =>
-              // Register presence before a duplicate can return.
-              IO.whenA(presenceToApply.nonEmpty)(
-                IO(presenceToApply.foreach { (secret, subject) =>
-                  marcel.effects.PresenceRegistry.register(secret, subject, now)
-                })
-              ) *> recentCommands.update(
-                _.register(clientReqId, AcceptedCommand.Pending(done, actor))
-              )
-            }.uncancelable
+            commitAndShip(events, committed, handed, onCommit)
+              .onError { case refused: CommandRejectedError =>
+                heldIncidents.hold(recordDefects(name.value, refused.errors))
+              }
+              .flatTap { (_, done) =>
+                // Register presence before a duplicate can return.
+                IO.whenA(presenceToApply.nonEmpty)(
+                  IO(presenceToApply.foreach { (secret, subject) =>
+                    marcel.effects.PresenceRegistry.register(secret, subject, now)
+                  })
+                ) *> recentCommands.update(
+                  _.register(clientReqId, AcceptedCommand.Pending(done, actor))
+                )
+              }
+              .uncancelable
           }
           _ <- shipped.traverse_(_ => logEnd(name, actor, finalErr, events))
         yield shipped.map((commit, done) => InvocationEnd.Committed(commit, finalErr, done))
@@ -4094,7 +4113,7 @@ object Runtime:
         // This check is under the writer lock and fences BOTH durable and ephemeral-only commits.
         // An already-admitted heartbeat may lose the lock race to a background ship poison; it
         // must not advance in-memory state or publish after that linearization point.
-        writePoison.check *> (durable match
+        writePoison.check *> refuseTooDeep(durable) *> (durable match
           case None =>
             val next = committed.advance(after, Nil)
             val commit = Commit.between(events, committed, next)
@@ -4136,6 +4155,24 @@ object Runtime:
               .handleErrorWith(error => writePoison.trip(error) *> IO.raiseError(error))
               .uncancelable)
 
+      // A failed append would stop the writer.
+      private def refuseTooDeep(events: Option[NonEmptyList[Event]]): IO[Unit] =
+        events
+          .flatMap(_.find(event => !EventStore.canHold(event)))
+          .traverse_(event =>
+            IO.raiseError(
+              new CommandRejectedError(
+                List(
+                  OperationError.defect(
+                    DefectCode.EventNestedTooDeep,
+                    s"a ${event.productPrefix} event holds JSON nested deeper than " +
+                      s"${EventStore.MaxLevels} levels"
+                  )
+                )
+              )
+            )
+          )
+
       // A rejection stays whole, for the audit.
       private def durableSlice(events: List[Event]): List[Event] =
         if events.exists {
@@ -4150,6 +4187,9 @@ object Runtime:
 
       def isSystemCommand(name: CommandName): Boolean =
         handlersMap.get(name).exists(_.system)
+
+      private[marcel] def commandByName(name: CommandName): Option[CommandSpec[?, ?, ?, ?]] =
+        handlersMap.get(name)
 
       def webhookByName(name: WebhookName): Option[WebhookHandler[?, ?]] =
         webhooksMap.get(name)

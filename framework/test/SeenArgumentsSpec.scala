@@ -76,6 +76,7 @@ class SeenArgumentsSpec extends CatsEffectSuite:
           pureHandler(SetPicky),
           pureHandler(SetWatched),
           pureHandler(SetModeOfOne),
+          pureHandler(SetKnownMode),
           pureHandler(EditBudget),
           pureHandler(RemoveBudget)
         ),
@@ -407,6 +408,21 @@ class SeenArgumentsSpec extends CatsEffectSuite:
           List(ConflictFacts.Change("limit", Some(500.asJson), 600.asJson))
         )
         assertEquals(stored.map(row => (row._1, row._2)), List((600, "warn")))
+    }
+
+  test("a newer value the command cannot read becomes a change it decides on"):
+    runtime().use { rt =>
+      for
+        start <- now(rt)
+        _ <- save(rt, start, 500)
+        opened <- now(rt)
+        _ <- save(rt, opened, 500, "block")
+        args = KnownModeArgs(KnownMode.warn)
+        refused <- send(rt, SetKnownMode, args, opened.showing("mode"))
+      yield assertEquals(
+        factsOf(refused).changes,
+        List(ConflictFacts.Change("mode", Some("warn".asJson), "block".asJson))
+      )
     }
 
   test("an accepted save says which newer values it kept, also to a retry after a restart"):
@@ -825,6 +841,18 @@ object SeenArgumentsSpec:
         if row.category == "a" then row.update(_.copy(mode = args.mode)).draft
         else row.update(_.copy(saves = row.saves + 1)).draft
       )
+
+  enum KnownMode derives EnumCodec:
+    case warn
+
+  final case class KnownModeArgs(mode: KnownMode) derives MarcelCodec
+
+  object SetKnownMode extends CommandSpec[Schema, Unit, KnownModeArgs, Unit]:
+    def access = AccessRule.public[Schema, KnownModeArgs]
+    override def whenDataChangedSinceSeen(conflict: Conflict[KnownModeArgs]) = Reject(limitGone)
+    def validate(args: KnownModeArgs, db: TypedDb[Schema], clock: Clock) = Nil
+    def optimisticHint(args: KnownModeArgs, db: TypedDb[Schema]) =
+      db.budgets.all.map(_.update(_.copy(mode = args.mode.toString)).draft)
 
   final case class BudgetLimit(limit: Int) extends PatchShape[Budget] derives PatchSchema
 

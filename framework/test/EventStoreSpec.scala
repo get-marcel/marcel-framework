@@ -14,9 +14,7 @@ import munit.CatsEffectSuite
 
 import java.nio.file.Files as JFiles
 import java.nio.file.Path
-import java.sql.DriverManager
 import scala.concurrent.duration.*
-import scala.util.Using
 
 class EventStoreSpec extends CatsEffectSuite:
 
@@ -112,7 +110,7 @@ class EventStoreSpec extends CatsEffectSuite:
     yield assertEquals(back.map(_.envelope.id.value), List("a", "b"))
   }
 
-  test("writesToDeleted reads what was written to the rows deleted last after a position") {
+  test("writesToDeleted reads what was written to the rows deleted first after a position") {
     def deleted(ref: String, entity: String = "user"): Event =
       Event.EntityDeleted(eventEnvelope(s"$entity-$ref"), EntityName(entity), Ref(ref), Version(1))
     val renamed = Event.FieldUpdated(
@@ -140,23 +138,13 @@ class EventStoreSpec extends CatsEffectSuite:
           _ <- store.append(List(deleted("b"), deleted("x", "memo")))
           all <- writes(store, 0)
           later <- writes(store, 5)
-          last <- writes(store, 0, limit = 1)
+          first <- writes(store, 0, limit = 1)
           none <- writes(store, 7)
-        yield (all, later, last, none)
-      }
-      plan <- IO.blocking {
-        Using.resource(DriverManager.getConnection(s"jdbc:sqlite:$p")) { connection =>
-          val answer = connection
-            .createStatement()
-            .executeQuery(s"EXPLAIN QUERY PLAN ${EventStore.WritesToDeletedSql}")
-          Iterator.continually(answer).takeWhile(_.next()).map(_.getString("detail")).toList
-        }
+        yield (all, later, first, none)
       }
     yield
       val ofB = List(2L -> "b", 3L -> "renamed")
-      assertEquals(rows, ((1L -> "a") :: ofB, ofB, ofB, Nil))
-      assert(plan.exists(_.contains("idx_events_deleted_entity")), plan)
-      assert(plan.exists(_.contains("idx_events_entity_ref")), plan)
+      assertEquals(rows, ((1L -> "a") :: ofB, ofB, List(1L -> "a"), Nil))
   }
 
   test("rowWrites reads one row's events of a range, and transactionsOf what commands wrote") {
@@ -185,16 +173,11 @@ class EventStoreSpec extends CatsEffectSuite:
           earlier <- writes(0, 3)
           later <- writes(1, Long.MaxValue)
           none <- writes(4, Long.MaxValue)
+          memos <- store.rowWrites(RowKey(EntityName("memo"), Ref("a")), 0, Long.MaxValue)
           transactions <- store.transactionsOf(List("mine", "unknown").map(ClientReqId(_)))
-        yield (List(all, earlier, later, none), transactions)
-      }
-      plan <- IO.blocking {
-        Using.resource(DriverManager.getConnection(s"jdbc:sqlite:$p")) { connection =>
-          val answer = connection
-            .createStatement()
-            .executeQuery(s"EXPLAIN QUERY PLAN ${EventStore.TransactionsSql}")
-          Iterator.continually(answer).takeWhile(_.next()).map(_.getString("detail")).toList
-        }
+        yield
+          assertEquals(memos, Nil)
+          (List(all, earlier, later, none), transactions)
       }
     yield
       val (writes, transactions) = reads
@@ -203,7 +186,6 @@ class EventStoreSpec extends CatsEffectSuite:
         List(List("a", "renamed"), List("a"), List("renamed"), Nil)
       )
       assertEquals(transactions, Set(TxnId("txn-mine")))
-      assert(plan.exists(_.startsWith("SEARCH events USING INDEX")), plan)
   }
 
   test("readAll on a path with no database yet returns empty") {

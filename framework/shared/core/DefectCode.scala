@@ -25,6 +25,7 @@ enum DefectCode(val wire: String):
   case UnverifiableEdit extends DefectCode("UNVERIFIABLE_EDIT")
   case UndeclaredConflictDecision extends DefectCode("UNDECLARED_ON_CONFLICT")
   case CaptureSourceFieldMissing extends DefectCode("CAPTURE_SOURCE_FIELD_MISSING")
+  case EventNestedTooDeep extends DefectCode("EVENT_NESTED_TOO_DEEP")
 
 object DefectCode:
   private[marcel] def fromWire(wire: String): Option[DefectCode] = values.find(_.wire == wire)

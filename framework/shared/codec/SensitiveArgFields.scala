@@ -16,7 +16,11 @@ import marcel.macros.SensitiveArgFieldsMacro
   *
   * Derive it where `A` is concrete: derived at an abstract `A`, it finds no field.
   */
-final class SensitiveArgFields[A](val names: Set[String], val declared: Set[String])
+final class SensitiveArgFields[A](
+    val names: Set[String],
+    val declared: Set[String],
+    private[marcel] val signature: Option[ArgsSignature]
+)
 
 object SensitiveArgFields:
   /** Compile-time derivation: scan `A`'s case-class fields, keep the names whose field type has a

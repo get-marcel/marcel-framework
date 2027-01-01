@@ -56,6 +56,19 @@ class OperationRejectedBodySpec extends FunSuite:
       Right(List(OperationError.Form("NEWER_DEFECT", Message(FrameworkCopy.serverError))))
     )
 
+  test("a refusal tells an outdated page only when it is one"):
+    val refusal = List(OperationError.Form("CLOSED", Message(FrameworkCopy.actionRejected)))
+    val body = OperationRejectedBody.of(refusal, FrameworkCatalog.ptBr)
+    assertEquals(body.asJson.hcursor.keys.map(_.toList), Some(List("errors")))
+    assertEquals(
+      body.asJson.as[OperationRejectedResponse],
+      Right(OperationRejectedResponse(refusal, isOutdatedPage = false))
+    )
+    assertEquals(
+      OutdatedPageRejectedBody(body.errors).asJson.as[OperationRejectedResponse],
+      Right(OperationRejectedResponse(refusal, isOutdatedPage = true))
+    )
+
   test("an app's deliberate rejection keeps its own sentence"):
     val appError = OperationError.Field(
       "phone",

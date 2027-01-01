@@ -26,7 +26,8 @@ final case class CommandFormHandle[S, AuthContext, A](
     private[marcel] val colorInputOwner: Option[ColorInput.Owner],
     private[marcel] val colorEditors: Map[String, ColorInput.Editor] = Map.empty,
     private[marcel] val submission: Option[CommandFormHandle.Submission[A]] = None,
-    private[marcel] val editConflict: Option[EditConflict] = None
+    private[marcel] val editConflict: Option[EditConflict] = None,
+    private[marcel] val fieldRefusal: Option[FieldRefusal] = None
 ):
   inline def editing[Shape](
       inline field: A => Patch[Shape],

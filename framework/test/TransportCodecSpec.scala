@@ -5,6 +5,7 @@ import java.time.Instant
 import io.circe.parser.decode
 import io.circe.Json
 import io.circe.syntax.*
+import marcel.codec.ArgsSignature
 import marcel.core.{EntityName, EventId, RefTo}
 import marcel.entity.User
 import marcel.policy.{DbPatch, PermissionScopes}
@@ -159,10 +160,20 @@ class TransportCodecSpec extends FunSuite:
 
   test("positioned command request keeps covers in a typed body"):
     val request = SyncCommandRequest(
-      CommandRequest(Json.obj("title" -> "created".asJson), clientReqId = "create"),
+      CommandRequest(
+        Json.obj("title" -> "created".asJson),
+        clientReqId = "create",
+        signature = Some(ArgsSignature("args-v1:1"))
+      ),
       SyncCoverRequest(Set(latestTasks))
     )
     val literal =
-      """{"command":{"args":{"title":"created"},"causation":null,"clientReqId":"create","seen":null},"bootstrap":{"covers":[{"Latest":{"entity":"task","n":5}}],"cache":null}}"""
+      """{"command":{"args":{"title":"created"},"causation":null,"clientReqId":"create","signature":"args-v1:1","seen":null},"bootstrap":{"covers":[{"Latest":{"entity":"task","n":5}}],"cache":null}}"""
     assertEquals(request.asJson.noSpaces, literal)
     assertEquals(decode[SyncCommandRequest](literal), Right(request))
+
+  test("a command request from a page older than signatures still reads"):
+    assertEquals(
+      decode[CommandRequest]("""{"args":{},"causation":null,"clientReqId":"create"}"""),
+      Right(CommandRequest(Json.obj(), clientReqId = "create"))
+    )

@@ -96,5 +96,5 @@ private[marcel] final class LoggedPastRows(
   private def seqOf(id: EventId): Option[Long] = dispatcher.unsafeRunSync(store.positionOf(id))
 
 private[marcel] object LoggedPastRows:
-  /** An older deletion is not noticed, which bounds what one save reads. */
+  /** A later deletion is not noticed, which bounds what one save reads. */
   val MaxDeletions = 1000

@@ -276,9 +276,17 @@ object PageFocusFixture
 
   /** A refusal of `field`, or of the whole form when it is empty. */
   @JSExport
-  def rejectionJson(field: String): String =
+  def rejectionJson(field: String, isOutdatedPage: Boolean): String =
     val message = Message(FrameworkCopy.actionRejected)
     val error =
       if field.isEmpty then OperationError.Form("REFUSED", message)
       else OperationError.Field(field, "REFUSED", message)
-    OperationRejectedResponse(List(error)).asJson.noSpaces
+    OperationRejectedResponse(List(error), isOutdatedPage).asJson.noSpaces
+
+  @JSExport
+  def outdatedPageJson(): String =
+    OperationRejectedResponse(
+      List(
+        OperationError.Form(FrameworkErrors.OutdatedPage, Message(FrameworkCopy.pageOutdated))
+      )
+    ).asJson.noSpaces

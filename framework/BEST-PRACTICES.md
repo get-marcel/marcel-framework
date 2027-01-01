@@ -113,6 +113,14 @@ without a payment date.
 - **Enforced:** a command or query compiles only when its types have a codec, and
   both sides use the same types. The server decodes and validates the arguments it
   receives.
+- **Enforced:** a page left open across a deploy never loses what it sends. A command
+  that its new version cannot read whole is refused, and the person is asked to
+  reload ([source](jvm/handlers/ArgsSender.scala)).
+- **Enforced:** when a form or an action is refused for fields and the page shows
+  none of them, the person sees a notice ([source](js/page/FieldRefusals.scala)).
+- **Gap:** nothing notices a page that leaves out a form's other errors, or an
+  action's.
+- **Gap:** a field that keeps its name and type but changes meaning is still read.
 
 ### Pure logic reused
 
@@ -187,7 +195,7 @@ without anyone having decided that it may.
   changed; the page names the new one.
 - **Gap:** for plain arguments the comparison needs the argument and the entity field
   to have the same name, and a deleted row is noticed only through its unique keys,
-  among the last 1,000 deletions. A page that applies a person's pick with `setValue`
+  among the first 1,000 deletions after the form showed the row. A page that applies a person's pick with `setValue`
   instead of `chooseValue` hides an earlier change, and a command sent without a form,
   such as a button or a job, overwrites.
 
@@ -223,7 +231,7 @@ Time, size and rate limits apply without the app's author having to remember the
 - **Enforced:** a command answers within 30 seconds, even if only to say that its
   outcome is unknown. Effects and jobs have a maximum number of attempts. Sign-in and
   password-reset requests have rate limits, and webhook bodies have a size limit.
-  JSON that a client sends can nest at most 256 levels deep.
+  JSON that a client sends can nest at most 256 levels deep, and a stored event 1,000.
 - **Gap:** time and rate limits do not yet cover all app code. In an HTTP port that
   an app writes, the timeout is only guidance.
 - **Limit:** the runtime can stop waiting for code that hangs, but it cannot kill it.

@@ -1,6 +1,7 @@
 package marcel.transport
 
-import io.circe.{Decoder, DecodingFailure, Encoder, HCursor, Json}
+import io.circe.derivation.{Configuration, ConfiguredCodec}
+import io.circe.{Codec, Decoder, DecodingFailure, Encoder, HCursor, Json}
 import io.circe.syntax.*
 import marcel.codec.*
 import marcel.core.*
@@ -9,10 +10,12 @@ import marcel.policy.*
 import marcel.read.*
 import marcel.codec.Codecs.given
 
+// No `signature`: an older page, a script, or a command that has none.
 private[marcel] final case class CommandRequest(
     args: Json,
     causation: Option[String] = None,
     clientReqId: String,
+    signature: Option[ArgsSignature] = None,
     // None when the command came from no form.
     seen: Option[SeenForm] = None
 ) derives MarcelCodec
@@ -25,8 +28,13 @@ private[marcel] object QueryResponse:
   given [A: Encoder]: Encoder.AsObject[QueryResponse[A]] =
     Encoder.AsObject.derived
 private[marcel] final case class CommandPatchResponse(patch: DbPatch) derives MarcelCodec
-private[marcel] final case class OperationRejectedResponse(errors: List[OperationError])
-    derives MarcelCodec
+private[marcel] final case class OperationRejectedResponse(
+    errors: List[OperationError],
+    isOutdatedPage: Boolean = false
+)
+private[marcel] object OperationRejectedResponse:
+  private given Configuration = Configuration.default.withDefaults
+  given Codec.AsObject[OperationRejectedResponse] = ConfiguredCodec.derived
 private[marcel] final case class AuthMeResponse[A](user: User, authContext: A)
 private[marcel] object AuthMeResponse:
   given [A: Decoder]: Decoder[AuthMeResponse[A]] =

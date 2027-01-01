@@ -437,6 +437,7 @@ marcel app verify        [--json] [--workspace PATH]   # the publish gate, read-
 marcel app describe      [--json] [--workspace PATH]   # the API card (jvm)
 marcel app snapshot      [--json] [--workspace PATH]   # the combined AppContractSnapshot
 marcel app bundle        [--json] [--workspace PATH]   # the page of a build, after its CSS
+marcel app events        [--db PATH] [--workspace PATH] # the stored events, as lines of JSON
 marcel i18n check        [--jar PATH | --contract-only] [--json] [--workspace PATH]
 marcel i18n sync         [--jar PATH | --contract-only] [--json] [--workspace PATH]
 ```

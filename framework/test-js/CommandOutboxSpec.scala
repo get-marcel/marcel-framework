@@ -1,6 +1,7 @@
 package marcel.test
 
 import io.circe.Json
+import marcel.codec.ArgsSignature
 import marcel.core.{ClientReqId, CommandName}
 import marcel.http.CommandOutbox
 import marcel.http.CommandOutbox.{
@@ -23,13 +24,15 @@ class CommandOutboxSpec extends FunSuite:
     OutgoingCommand(
       ClientReqId("save"),
       CommandName("saveTask"),
-      Json.obj("title" -> Json.fromString("Bread"))
+      Json.obj("title" -> Json.fromString("Bread")),
+      Some(ArgsSignature("save-v1"))
     )
   private val markDone =
     OutgoingCommand(
       ClientReqId("done"),
       CommandName("markDone"),
-      Json.obj("task" -> Json.fromString("t1"))
+      Json.obj("task" -> Json.fromString("t1")),
+      Some(ArgsSignature("done-v1"))
     )
 
   private val refused = Answer.Refused

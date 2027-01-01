@@ -1,6 +1,7 @@
 package marcel.http
 
 import io.circe.Json
+import marcel.codec.ArgsSignature
 import marcel.core.{ClientReqId, CommandName}
 import marcel.transport.SeenForm
 import marcel.write.InteractiveWrite
@@ -22,6 +23,7 @@ private[marcel] object CommandOutbox:
       id: ClientReqId,
       name: CommandName,
       args: Json,
+      signature: Option[ArgsSignature],
       seen: SeenForm = SeenForm.none
   )
 

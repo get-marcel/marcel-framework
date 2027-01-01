@@ -80,3 +80,9 @@ private[marcel] object OperationRejectedBody:
 
   def of(errors: List[OperationError], messages: Messages): OperationRejectedBody =
     OperationRejectedBody(errors.map(RenderedOperationError.of(_, messages)))
+
+/** An [[OperationRejectedBody]] for a page built with other arguments than the command has now. */
+private[marcel] final case class OutdatedPageRejectedBody(
+    errors: List[RenderedOperationError],
+    isOutdatedPage: true = true
+) derives Codec.AsObject

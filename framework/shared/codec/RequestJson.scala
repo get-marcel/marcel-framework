@@ -14,15 +14,8 @@ private[marcel] object RequestJson:
   def decode[T: Decoder](text: String): Either[JsonError, T] =
     parse(text).flatMap(_.as[T])
 
-  def isWithinLimit(json: Json): Boolean = isNestedWithin(json, MaxLevels)
+  def isWithinLimit(json: Json): Boolean = JsonNesting.isWithin(json, MaxLevels)
 
   private def nestedTooDeep: ParsingFailure =
     val message = s"JSON nested deeper than $MaxLevels levels"
     ParsingFailure(message, IllegalArgumentException(message))
-
-  private def isNestedWithin(json: Json, levels: Int): Boolean =
-    json.arrayOrObject(
-      true,
-      items => levels > 0 && items.forall(isNestedWithin(_, levels - 1)),
-      fields => levels > 0 && fields.values.forall(isNestedWithin(_, levels - 1))
-    )

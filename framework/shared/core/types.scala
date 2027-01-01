@@ -1,7 +1,7 @@
 package marcel.core
 
 import marcel.async.{JobPrincipal, PersistedAsyncDataMode}
-import marcel.codec.SensitiveArgFields
+import marcel.codec.{ArgsSignature, SensitiveArgFields}
 import marcel.effects.{
   AutoReconciliationStart,
   EffectDeliveryMode,
@@ -1820,6 +1820,10 @@ object OperationError:
       case Conflict(_, _, _, d) => d
       case _: Defect => None
     def isDefect: Boolean = e.isInstanceOf[Defect]
+    private[marcel] def fieldName: Option[String] = e match
+      case Field(field, _, _, _) => Some(field)
+      case Conflict(field, _, _, _) => field
+      case _ => None
 
     /** The English rendering, for a log line or an exception message — never for a response body,
       * which must render with the reader's own `Messages`.
@@ -1856,15 +1860,13 @@ trait CommandSpec[-S, -AuthContext, A, +P](using
     val argsEncoder: io.circe.Encoder[A],
     val argsDecoder: io.circe.Decoder[A]
 )(using sensitiveArgFieldsEv: SensitiveArgFields[A]):
-  /** The compile-derived set of secret-typed arg field names. Kept as a `def` reading a NON-`val`
-    * using param (rather than a `val` param) on purpose: the canonical command shape is
-    * `case class FooCommand(...) derives MarcelCodec` + `object FooCommand extends CommandSpec[…,
-    * FooCommand, …]`, where the args type IS the spec object's companion. A `val` trait param whose
-    * inline-derived argument gets memoized into that same (still-initializing) companion reads back
-    * `null` during super-init — a self-reference trap that silently disables redaction for exactly
-    * the app-idiomatic pattern. The non-`val` + `def` form dodges the memoized forward-reference.
-    */
-  def sensitiveArgFields: SensitiveArgFields[A] = sensitiveArgFieldsEv
+  /** What the compiler derived from the argument fields, see [[SensitiveArgFields]]. */
+  def sensitiveArgFields: SensitiveArgFields[A] =
+    // A `val` parameter reads null when the args' companion is the spec.
+    sensitiveArgFieldsEv
+
+  // `None` where a generic base class hides the arguments.
+  private[marcel] final def argsSignature: Option[ArgsSignature] = sensitiveArgFields.signature
 
   /** Field names of `A` whose type has [[SensitiveValue]] evidence (e.g. `PresenceSecret`). The
     * runtime redacts these keys from the persisted command `argsMap`. Empty for the vast majority
