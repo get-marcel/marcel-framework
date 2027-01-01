@@ -75,7 +75,7 @@ private[marcel] final class ServerPages private (
     )
 
   private def logOnce(path: String, error: Throwable): IO[Unit] =
-    val failure = (error.toString :: error.getStackTrace.take(10).toList).mkString("\n  ")
+    val failure = MarcelLog.describe(error)
     loggedFailures
       .modify(logged =>
         if logged.failures(failure) || logged.failures.size >= MaxLogged then logged -> false

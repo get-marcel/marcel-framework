@@ -32,7 +32,6 @@ import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
 import org.jsoup.parser.Parser
 
-import java.io.{ByteArrayOutputStream, PrintStream}
 import java.nio.file.Files as JFiles
 import java.time.Instant
 import java.util.concurrent.CountDownLatch
@@ -456,18 +455,6 @@ class PublicSiteRoutesSpec extends CatsEffectSuite:
     ): Option[String] =
       if isBroken then sys.error("a view that breaks twice")
       else RecipeViews.html(path, rows, resultOf, messages)
-
-  private def printedDuring[A](action: IO[A]): IO[String] =
-    IO(System.out).flatMap { terminal =>
-      val printed = ByteArrayOutputStream()
-      IO(System.setOut(PrintStream(printed, true)))
-        .bracket(_ => action)(_ =>
-          IO {
-            System.setOut(terminal)
-            terminal.print(printed)
-          }
-        ) *> IO(printed.toString)
-    }
 
   test("a page's failure is logged once for each version of the views"):
     for

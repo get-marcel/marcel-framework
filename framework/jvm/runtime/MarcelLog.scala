@@ -11,3 +11,7 @@ object MarcelLog:
   def lineSync(name: Option[String], msg: String): Unit =
     val tag = name.fold("[marcel]")(n => s"[marcel:$n]")
     System.out.println(s"$tag $msg")
+
+  /** A failure as the log shows it, with the start of its stack trace. */
+  private[marcel] def describe(failure: Throwable): String =
+    (failure.toString :: failure.getStackTrace.take(10).toList).mkString("\n  ")

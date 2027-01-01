@@ -47,7 +47,6 @@ A notice can name code or license files that these libraries do not contain.
 - com.softwaremill.sttp.tapir:tapir-http4s-server 1.14.0: Apache-2.0
 - com.softwaremill.sttp.tapir:tapir-json-circe 1.14.0: Apache-2.0
 - com.softwaremill.sttp.tapir:tapir-server 1.14.0: Apache-2.0
-- com.twitter:hpack 1.0.2: The Apache Software License, Version 2.0
 - commons-codec:commons-codec 1.17.1: Apache-2.0
 - commons-logging:commons-logging 1.2: The Apache Software License, Version 2.0
 - io.circe:circe-core 0.14.17: Apache-2.0
@@ -93,8 +92,6 @@ A notice can name code or license files that these libraries do not contain.
 - org.http4s:http4s-core 0.23.38: Apache-2.0
 - org.http4s:http4s-crypto 0.2.5: Apache-2.0
 - org.http4s:http4s-dsl 0.23.38: Apache-2.0
-- org.http4s:http4s-ember-core 0.23.38: Apache-2.0
-- org.http4s:http4s-ember-server 0.23.38: Apache-2.0
 - org.http4s:http4s-jawn 0.23.38: Apache-2.0
 - org.http4s:http4s-server 0.23.38: Apache-2.0
 - org.jsoup:jsoup 1.22.2: The MIT License
@@ -2904,7 +2901,7 @@ This product includes software developed at
 The Apache Software Foundation (http://www.apache.org/).
 
 ================================================================================
-org.http4s:http4s-circe, org.http4s:http4s-core, org.http4s:http4s-dsl, org.http4s:http4s-ember-core, org.http4s:http4s-ember-server, org.http4s:http4s-jawn, org.http4s:http4s-server
+org.http4s:http4s-circe, org.http4s:http4s-core, org.http4s:http4s-dsl, org.http4s:http4s-jawn, org.http4s:http4s-server
 ================================================================================
 
 --- NOTICE ---

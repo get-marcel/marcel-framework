@@ -335,10 +335,6 @@ object ThirdPartyLibraries:
       "com.softwaremill.sttp.tapir:*:1.14.0"
     ),
     ApacheWithoutNotice(
-      "https://github.com/twitter/hpack/tree/hpack-parent-1.0.2",
-      "com.twitter:hpack:1.0.2"
-    ),
-    ApacheWithoutNotice(
       "https://github.com/typelevel/jawn-fs2/tree/v2.6.0",
       "org.typelevel:jawn-fs2:2.6.0"
     ),

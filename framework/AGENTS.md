@@ -76,9 +76,10 @@ looser superset.
 
 Packages follow folders: every file under `shared/`, `jvm/` and `js/` sits
 in a subpackage named for its folder, with no root-package file, alias or
-forwarder. Apps import the app-facing packages they use
-(`import marcel.core.*`); `framework/API-CHEATSHEET.md` lists each area's
-imports.
+forwarder. The one exception is `jvm/server/AppWebSocket.scala`, in an
+`org.http4s` package: http4s shows the WebSocket of a response only to its own
+code. Apps import the app-facing packages they use (`import marcel.core.*`);
+`framework/API-CHEATSHEET.md` lists each area's imports.
 
 - **`framework/shared/`** (cross jvm+scala-js, pure): what backend and
   frontend reuse identically. App-facing: `core`, `entity`, `values`,
@@ -90,7 +91,8 @@ imports.
 - **`framework/test-shared/`**: specs that run on both the JVM and Scala.js.
 - **`framework/jvm/`** (JVM-only): `boot` (`MarcelApp`, startup), `handlers`,
   `runtime` (the `Runtime[IO]` and its log storage), `server` (http4s routes,
-  per-app entrypoint), `auth` (app-facing: credentials and user registration),
+  the Netty server that runs them, see `docs/adr/0009-netty-http-server.md`, and
+  the per-app entrypoint), `auth` (app-facing: credentials and user registration),
   `effects` (ports and their fakes), `simulator`
   (`MarcelSimulator` runs a `Scenario` in process, with a fake for every port
   and a loud refusal for any port that has none). Generated apps get a seeded

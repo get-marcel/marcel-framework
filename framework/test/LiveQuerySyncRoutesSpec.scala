@@ -33,7 +33,6 @@ import marcel.transport.CommandRequest
 import munit.CatsEffectSuite
 import org.http4s.*
 import org.http4s.circe.CirceEntityCodec.{circeEntityDecoder, circeEntityEncoder}
-import org.http4s.ember.server.EmberServerBuilder
 import org.http4s.implicits.*
 import org.http4s.server.websocket.WebSocketBuilder2
 
@@ -376,12 +375,7 @@ class LiveQuerySyncRoutesSpec extends CatsEffectSuite:
           )
         ).orNotFound
       sockets <- Resource.eval(WebSocketBuilder2[IO])
-      server <- EmberServerBuilder
-        .default[IO]
-        .withHost(ipv4"127.0.0.1")
-        .withPort(port"0")
-        .withHttpWebSocketApp(routes)
-        .build
+      server <- NettyServer.serve(ipv4"127.0.0.1", port"0")(routes)
     yield Stand(runtime, routes(sockets), server.baseUri, titleRuns, titleThreads)
 
   private def frame(socket: SyncTestSocket): IO[SyncServerFrame[Boolean]] =

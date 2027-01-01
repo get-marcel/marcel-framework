@@ -5,7 +5,7 @@ import cats.syntax.all.*
 import com.comcast.ip4s.{host, port}
 import fs2.Stream
 import fs2.io.file.{Files, Path}
-import marcel.server.{HttpSecurityEnv, MarcelServer}
+import marcel.server.{HttpSecurityEnv, MarcelServer, NettyServer}
 import munit.CatsEffectSuite
 import org.http4s.*
 import org.http4s.dsl.io.*
@@ -158,11 +158,10 @@ class ResponseCompressionSpec extends CatsEffectSuite:
   }
 
   test("a compressed response over a reused connection ends without waiting for the client"):
-    val server = MarcelServer
-      .httpServer(host"127.0.0.1", port"0")
-      .withHttpApp(appAnswering(taggedResponse(MediaType.text.html)))
-      .withShutdownTimeout(Duration.Zero)
-      .build
+    val server = NettyServer
+      .serve(host"127.0.0.1", port"0", NettyServer.Limits(shutdownTimeout = Duration.Zero))(_ =>
+        appAnswering(taggedResponse(MediaType.text.html))
+      )
     val client = Resource.fromAutoCloseable(
       IO.blocking(HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1).build())
     )

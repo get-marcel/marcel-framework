@@ -2,7 +2,7 @@ package marcel.test
 
 import marcel.boot.MarcelRuntime
 import marcel.runtime.QueryThreads
-import marcel.server.MarcelServer
+import marcel.server.NettyServer
 
 import cats.effect.unsafe.IORuntime
 import cats.effect.{Deferred, IO}
@@ -106,12 +106,11 @@ class MarcelRuntimeSpec extends munit.FunSuite:
 
   test("with one CPU, the HTTP server answers connections opened at once"):
     withSingleCpu:
-      val server = MarcelServer
-        .httpServer(ipv4"127.0.0.1", port"0")
-        .withHttpApp(HttpApp.pure(Response[IO]().withEntity("answer")))
+      val server = NettyServer
         // The client keeps its connections open.
-        .withShutdownTimeout(Duration.Zero)
-        .build
+        .serve(ipv4"127.0.0.1", port"0", NettyServer.Limits(shutdownTimeout = Duration.Zero))(_ =>
+          HttpApp.pure(Response[IO]().withEntity("answer"))
+        )
       val bodies = server.use: running =>
         val request = HttpRequest.newBuilder(URI(running.baseUri.renderString)).build()
         IO.blocking(
