@@ -19,6 +19,18 @@ SURFACES.extend(sorted((REPO / "framework/.skeleton/.agents/skills").glob("*/SKI
 SURFACES.extend(
     sorted((REPO / "framework/.skeleton/.agents/skills").glob("*/references/*.md"))
 )
+# Codex loads 32 KiB of AGENTS.md by itself and cuts the middle of any tool
+# output over 10,000 tokens, which it counts as 4 bytes each.
+APP_AGENTS_PARTS = [REPO / "infra/app-sdk/new-app/AGENTS.md", REPO / "framework/APP-CODER-AGENTS.md"]
+APP_AGENTS_MAX_BYTES = 30_000
+SKILL_DOCUMENTS = sorted((REPO / "framework/.skeleton/.agents/skills").rglob("*.md"))
+SKILL_DOCUMENT_MAX_BYTES = 39_000
+# Documents still to split. Lower a number when its document shrinks; add none.
+OVERSIZED_SKILL_BYTES = {
+    "frontend-tyrian/SKILL.md": 87_500,
+    "tests/SKILL.md": 53_500,
+    "tracked-effect/SKILL.md": 62_000,
+}
 EDIT_WORDS = (
     r"\b(?:edit|modify|write(?:\s+to)?|customi[sz]e|override|change|update|configure|alter|"
     r"replace|tweak|adjust|set(?:\s+up)?)\b"
@@ -79,6 +91,25 @@ def catalog_errors(catalog):
     return errors
 
 
+def size_error(label, size, limit):
+    if size <= limit:
+        return []
+    return [f"{label}: {size} bytes, over the {limit} an agent reads whole; move a subject to its own skill"]
+
+
+def size_errors():
+    errors = size_error(
+        "AGENTS.md of a new app (" + " + ".join(str(part.relative_to(REPO)) for part in APP_AGENTS_PARTS) + ")",
+        sum(part.stat().st_size for part in APP_AGENTS_PARTS),
+        APP_AGENTS_MAX_BYTES,
+    )
+    for document in SKILL_DOCUMENTS:
+        name = "/".join(document.parts[document.parts.index("skills") + 1 :])
+        limit = OVERSIZED_SKILL_BYTES.get(name, SKILL_DOCUMENT_MAX_BYTES)
+        errors.extend(size_error(name, document.stat().st_size, limit))
+    return errors
+
+
 def self_test(catalog):
     cases = {
         "deprecated": "Return CommandError from the handler.",
@@ -108,6 +139,8 @@ def self_test(catalog):
     negated = "Do not update web/app.css; update app.css.src instead."
     if lint_text("fixture-negated", negated, catalog):
         failures.append("self-test negated managed-path mutation unexpectedly failed")
+    if size_error("fixture-size", 10, 10) or not size_error("fixture-size", 11, 10):
+        failures.append("self-test size limit is incorrect")
     return failures
 
 
@@ -122,7 +155,7 @@ def main():
         print(f"cannot load guidance catalog: {exc}", file=sys.stderr)
         return 1
 
-    errors = catalog_errors(catalog)
+    errors = [*catalog_errors(catalog), *size_errors()]
     if args.self_test:
         errors.extend(self_test(catalog))
     surfaces = [*SURFACES, *(Path(name).resolve() for name in args.surfaces)]

@@ -12,7 +12,7 @@ import marcel.rules.*
 import marcel.values.*
 import marcel.appaccess.DeclaredAccess
 import marcel.effects.{Clock, PortFailure, PortFakes, SystemClock}
-import marcel.i18n.CopyCatalog
+import marcel.i18n.*
 
 import java.nio.file.{Path, Paths}
 import java.time.Instant
@@ -141,3 +141,59 @@ object AppMain extends MarcelApp[Schema, AuthContext, CommandPorts, Ports, AppHa
 
 object AppPorts:
   val fakes = PortFakes.forApp(AppMain.ports)
+
+object Copy:
+  val bookARoom = copy("Book a room")
+  val helloName = copy("Hello, {name}!")
+  val bookingCount = plural(one = "{n} booking", other = "{n} bookings")
+  val slotTaken = copy("The {time} slot is already taken.")
+  val moreHighChairsThanGuests = copy("A booking cannot need more high chairs than guests.")
+  val projectHasMaximumOpenTasks = copy("{project} takes up to {limit} open tasks. This would make {count}.")
+  val dueAfterProjectStart = copy("The due date must be after the project starts.")
+  val emptyName = copy("Name cannot be empty.")
+  val taskChanged = copy("Someone else changed this task. Check the current value and save again.")
+  val assistantCouldNotAnswer = copy("The assistant could not answer right now. Please try again.")
+  val assistantNotConnected = copy("The assistant isn't connected yet. Ask an admin to check its API key.")
+  val assistantRefusedRequest = copy("The assistant refused this request (code {code}). Contact support with this code.")
+  val projectNotFound = copy("Project not found.")
+
+  given bookingStatus: EnumCopy[BookingStatus] = enumCopy[BookingStatus]
+  given appScope: EnumCopy[AppAccess.AppScope] = enumCopy[AppAccess.AppScope]
+
+  // Always the final declaration in this object.
+  val definitions = CopyCatalog.complete[Schema](
+    bookARoom, helloName, bookingCount, slotTaken, moreHighChairsThanGuests,
+    projectHasMaximumOpenTasks, dueAfterProjectStart, emptyName, taskChanged,
+    assistantCouldNotAnswer, assistantNotConnected, assistantRefusedRequest, projectNotFound,
+    bookingStatus, appScope
+  )
+
+val AppInvariants: InvariantSet =
+  Invariants.exhaustive[Schema](
+    Invariant.count[Task](_.projectId)
+      .where(task => !task.done)
+      .atMost((project, _) => project.openTaskLimit)
+      .message(violation =>
+        Message(
+          Copy.projectHasMaximumOpenTasks,
+          "project" -> violation.group.name,
+          "limit" -> violation.limit,
+          "count" -> violation.measured
+        )
+      ),
+    Invariant.row[Task](Copy.dueAfterProjectStart)((task, db) =>
+      task.dueAt.forall(due =>
+        db.view[Project].find(task.projectId).forall(project => due.isAfter(project.startAt))
+      )
+    ).dependsOn(_.projectId),
+    Invariant.noOverlap[Booking](_.room)
+      .where(_.status != BookingStatus.Cancelled)
+      .range(_.period),
+    Invariant.none[Project],
+    Invariant.none[Comment],
+    Invariant.none[Membership],
+    Invariant.none[Approval],
+    Invariant.none[Document],
+    Invariant.none[FeedbackEntry],
+    Invariant.none[ImportCheckpoint]
+  )

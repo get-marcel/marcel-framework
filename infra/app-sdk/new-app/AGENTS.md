@@ -2,9 +2,8 @@
 
 This app is written with Marcel, a fullstack Scala 3 framework.
 
-- Read `APP-CODER-AGENTS.md` before changing the app. It is the framework's
-  reference, and its "Skill router" says which skill in `.agents/skills/` covers
-  each kind of change.
+- The framework's reference is below. Its "Skill router" says which skill in
+  `.agents/skills/` covers each kind of change.
 - A new app starts with the `bootstrap-app` skill.
 - The Marcel SDK is the folder that holds the `marcel` command. If `marcel` is
   not on `PATH`, ask the user where that folder is and run it by its full path.

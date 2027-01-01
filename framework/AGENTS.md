@@ -166,10 +166,15 @@ code. Apps import the app-facing packages they use (`import marcel.core.*`);
   in the rest of `js/` therefore compiles for both: ask `PageHost` before
   touching the document, and keep state that one render changes in a `PageLocal`.
 - `framework/APP-CODER-AGENTS.md` — reference + skill router for the Coder.
+  `marcel new` writes it into the app's `AGENTS.md`, which an agent loads by
+  itself. Keep there only what every change needs; a subject goes in its skill.
+  `scripts/check-guidance.py` refuses a document an agent would read cut.
   `framework/.skeleton/` — template copied to every new app, with
   `.agents/skills/` (auto-discovered skills).
 - **Guidance code compiles.** Every ```` ```scala ```` block in
-  `APP-CODER-AGENTS.md` takes `<!-- compile-check -->` and compiles against
+  `APP-CODER-AGENTS.md`, and in the skill documents listed in
+  `framework/scripts/.skill-snippets/guide-skill-documents.txt`, takes
+  `<!-- compile-check -->` and compiles against
   `framework/scripts/.skill-snippets/preambleAppCoder.scala`, the parts of
   its running app the guide never shows; an anti-example goes in a `text`
   fence, since the check refuses skip markers in this guide. A new or edited

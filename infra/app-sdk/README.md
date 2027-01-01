@@ -27,7 +27,7 @@ marcel dev
 `marcel` alone lists the commands, and `marcel help COMMAND` explains one.
 
 To make the app yours, open its folder in a coding agent and say what it should
-do. `AGENTS.md` there points the agent to the framework's reference and skills.
+do. `AGENTS.md` there has the framework's reference and points the agent to its skills.
 
 ### Run it while you work
 

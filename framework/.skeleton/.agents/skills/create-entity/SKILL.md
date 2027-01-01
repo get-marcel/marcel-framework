@@ -16,8 +16,8 @@ A concept the app *computes* from existing state — current availability,
 a computed total, a ranking, an eligible option — is NOT an entity: it
 gets no Schema entry and no log rows. Model it as a shared value object
 (a `case class` named by the domain's own word) whose values a
-`<Root>Repository` method computes and returns (see APP-CODER-AGENTS.md "Name the
-domain's nouns" and the `db-aggregates` skill). Use this skill when the
+`<Root>Repository` method computes and returns (see the `domain-validation` skill, "Name the
+domain's nouns", and the `db-aggregates` skill). Use this skill when the
 app must WRITE and hold rows — durable, or `@ephemeral` live state.
 
 ## Record kinds: choose the entity's mutability first
@@ -67,6 +67,12 @@ cascade-delete them. Archive/deactivate the referenced current-state row, or rem
 current-state index such as `BookingOccupancy`. Ephemeral entities are an orthogonal durability
 choice: an ephemeral answer can still be immutable while it exists.
 
+The writer enforces the kinds from `shared/ContractPolicies.scala` on every app
+write: it rejects an update to an immutable record, a change to a lifecycle
+record's frozen terms, and a delete of an immutable record or of a lifecycle
+record outside its deletable states. Current-state rows stay deletable, and
+trusted migrations bypass these checks.
+
 ### Model discrete changes as immutable facts
 
 Choose from the domain meaning of the change:
@@ -112,7 +118,7 @@ It deterministically emits every safe, net-new declaration described by
 
 The scaffold adds no import to a file that already exists: a framework name it writes there that
 the file does not import fails the compile until the file imports that name's subpackage (each
-area of the framework's `API-CHEATSHEET.md` states its import; `APP-CODER-AGENTS.md`, "Skill
+area of the framework's `API-CHEATSHEET.md` states its import; `AGENTS.md`, "Skill
 router", says where to find it).
 
 Read the scaffold's report and the generated files already present in the
@@ -196,7 +202,7 @@ Settle these with the user, in their language, unless the request answers them:
     field plus an end field. A same-day booking whose hours the person
     picks is `date: LocalDate` plus `hours: TimeOfDayInterval`, unless a
     temporal rule or `min-time-before` anchors on it: then it is one
-    `DateTimeInterval`. APP-CODER-AGENTS.md "A span of time" has the rule.
+    `DateTimeInterval`. The `time-and-intervals` skill has the rule.
   - "Date + time of day" combos — model as a single `Instant`
     (`scheduledAt: Instant`), NOT `date: String, time: String`.
     Combining into `Instant` is the correct shape, not a workaround. The
@@ -208,7 +214,7 @@ Settle these with the user, in their language, unless the request answers them:
     business-hours / overlap checks). Recurring hours are one
     `TimeOfDayInterval` field (`openingHours`); a lone recurring time of
     day is a `LocalTime` field (`remindAt: LocalTime`). Duration math
-    always stays on `Instant`; see APP-CODER-AGENTS.md "Which time type"
+    always stays on `Instant`; see the `time-and-intervals` skill
     for the full rule.
   - This rule has no exceptions for "first version" or "the user types
     it freeform". If a field semantically represents when something
@@ -234,9 +240,8 @@ Settle these with the user, in their language, unless the request answers them:
   default fits. Most common override: `OnDeleteRule.Cascade` when the
   child has no meaning without the parent (cart item without cart,
   order line without order). Declare with class-level
-  `@onDelete("fieldName", OnDeleteRule.Cascade)`. See APP-CODER-AGENTS.md
-  ("Cascade-on-delete policy") for the full rules and compile-time
-  checks.
+  `@onDelete("fieldName", OnDeleteRule.Cascade)`. See the
+  `entity-refs` skill for the full rules and compile-time checks.
 - **Who may see and who may mutate rows of this thing?** Both policies are
   exhaustive — read rule AND write rule in `shared/Access.scala` in the same
   edit (the macros fail the build if you forget). For per-user rows ("my
@@ -285,7 +290,7 @@ Order:
    here, `case class TaskDetails(...) extends PatchShape[Task] derives
    PatchSchema`, named for what the edit screen shows, and its command
    declares `onConflict`: what happens when two people change the same field
-   (`APP-CODER-AGENTS.md`, "Edits send per-field patches").
+   (`edit-patches` skill).
    `entity.update(_.copy(...))` is for values the command decides itself
    and for the whole value a create-or-update command writes, and
    `entity.delete` deletes.

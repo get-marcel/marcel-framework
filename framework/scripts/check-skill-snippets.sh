@@ -8,6 +8,8 @@ PREAMBLE="$HERE/preamble.scala"
 JS_PREAMBLE="$HERE/preambleJs.scala"
 GUIDE="framework/APP-CODER-AGENTS.md"
 GUIDE_PREAMBLE="$HERE/preambleAppCoder.scala"
+# Skill documents that share the guide's running app instead of the skills' own.
+GUIDE_SKILL_DOCUMENTS="$HERE/guide-skill-documents.txt"
 SKILLS_DIR="framework/.skeleton/.agents/skills"
 SKELETON_TEST_PROJECT="framework/.skeleton/test/project.scala"
 SKELETON_RUNTIME_USERS="framework/.skeleton/test/RuntimeUsers.scala"
@@ -15,7 +17,7 @@ SPLITTER="framework/scripts/skill-blocks.sh"
 COMPOSER="framework/scripts/compose-skill-snippets.sh"
 SKELETON_SHARED="framework/.skeleton/shared"
 
-for required_path in "$PREAMBLE" "$JS_PREAMBLE" "$GUIDE" "$GUIDE_PREAMBLE" "$SPLITTER" "$COMPOSER" "$SKILLS_DIR" \
+for required_path in "$PREAMBLE" "$JS_PREAMBLE" "$GUIDE" "$GUIDE_PREAMBLE" "$GUIDE_SKILL_DOCUMENTS" "$SPLITTER" "$COMPOSER" "$SKILLS_DIR" \
          "$SKELETON_TEST_PROJECT" "$SKELETON_RUNTIME_USERS" "$SKELETON_SHARED"; do
   if [ ! -e "$required_path" ]; then
     echo "ERROR: expected path not found: $required_path (did the framework layout move? update this script)" >&2
@@ -43,20 +45,27 @@ log() { echo "[check-skill-snippets] $*"; }
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 
+# Both fixtures define app.Schema and app.AppMain, so the guide compiles apart.
+SKILL_DOCS="$WORK/skill-docs"
+GUIDE_DOCS="$WORK/guide-docs"
+mkdir -p "$GUIDE_DOCS/framework"
+cp -R "$SKILLS_DIR" "$SKILL_DOCS"
+cp "$GUIDE" "$GUIDE_DOCS/framework/"
+while IFS= read -r document; do
+  mkdir -p "$(dirname "$GUIDE_DOCS/$document")"
+  mv "$SKILL_DOCS/$document" "$GUIDE_DOCS/$document"
+done < "$GUIDE_SKILL_DOCUMENTS"
+
 BLOCKS="$WORK/blocks"
-bash "$SPLITTER" split "$SKILLS_DIR" "$BLOCKS"
+bash "$SPLITTER" split "$SKILL_DOCS" "$BLOCKS"
 MANIFEST="$BLOCKS/blocks.tsv"
 
-# Both fixtures define app.Schema and app.AppMain, so the guide compiles apart.
-GUIDE_DOCS="$WORK/guide-docs"
 GUIDE_BLOCKS="$WORK/guide-blocks"
-mkdir -p "$GUIDE_DOCS/framework"
-cp "$GUIDE" "$GUIDE_DOCS/framework/"
 : > "$WORK/no-unmarked-blocks.txt"
-log "every scala block in $GUIDE compiles (its fixture: $GUIDE_PREAMBLE)"
+log "every scala block in $GUIDE and the documents of $GUIDE_SKILL_DOCUMENTS compiles (its fixture: $GUIDE_PREAMBLE)"
 if ! bash "$SPLITTER" check "$GUIDE_DOCS" "$WORK/no-unmarked-blocks.txt" ||
-    grep -q '<!-- compile-check-skip' "$GUIDE"; then
-  echo "ERROR: mark every scala block of $GUIDE '<!-- compile-check -->' and give" >&2
+    grep -rq '<!-- compile-check-skip' "$GUIDE_DOCS"; then
+  echo "ERROR: mark every scala block of $GUIDE and the documents of $GUIDE_SKILL_DOCUMENTS '<!-- compile-check -->' and give" >&2
   echo "       it what it needs in $GUIDE_PREAMBLE. An anti-example goes in a" >&2
   echo "       'text' fence; the guide takes no compile-check-skip markers." >&2
   exit 1

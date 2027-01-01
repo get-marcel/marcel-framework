@@ -1,0 +1,7 @@
+domain-validation/SKILL.md
+edit-patches/SKILL.md
+entity-history/SKILL.md
+entity-refs/SKILL.md
+permissions-read-policy/references/access-rules.md
+reactive-logic/SKILL.md
+time-and-intervals/SKILL.md
