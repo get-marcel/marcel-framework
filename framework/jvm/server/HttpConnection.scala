@@ -1,6 +1,7 @@
 package marcel.server
 
 import cats.effect.IO
+import cats.syntax.all.*
 import com.comcast.ip4s.{IpAddress, SocketAddress}
 import fs2.{Chunk, Stream}
 import io.netty.buffer.{ByteBuf, ByteBufUtil}
@@ -11,11 +12,12 @@ import io.netty.handler.codec.http.websocketx.{
   WebSocket13FrameDecoder,
   WebSocket13FrameEncoder,
   WebSocketDecoderConfig,
-  WebSocketFrame
+  WebSocketFrame as NettyFrame
 }
 import io.netty.handler.codec.http.{
   FullHttpResponse,
   HttpContent,
+  HttpHeaderNames,
   HttpObject,
   HttpRequest,
   HttpRequestDecoder,
@@ -26,14 +28,15 @@ import io.netty.handler.codec.http.{
 import io.netty.util.ReferenceCountUtil
 import io.netty.util.concurrent.ScheduledFuture
 import marcel.runtime.MarcelLog
-import org.http4s.websocket.WebSocketFrame as ReceivedFrame
-import org.http4s.{EmptyBody, EntityBody}
+import org.http4s.headers.`Transfer-Encoding`
+import org.http4s.websocket.WebSocketFrame
+import org.http4s.{EmptyBody, EntityBody, TransferCoding}
 
 import java.io.IOException
 import java.util.List as JavaList
 import java.util.concurrent.TimeUnit.NANOSECONDS
 import scala.collection.immutable.Queue
-import scala.concurrent.duration.FiniteDuration
+import scala.jdk.CollectionConverters.*
 import scala.util.control.NoStackTrace
 
 /** One client's connection, as `IO`s that one exchange at a time runs. */
@@ -49,11 +52,11 @@ private[server] final class HttpConnection private (
   val remoteAddress: SocketAddress[IpAddress] =
     SocketAddress.fromInetSocketAddress(channel.remoteAddress)
 
-  // Mutable, as a measured hot path: only the channel's event loop uses these.
+  // A hot path, so mutable: only the channel's event loop may use these.
   private val encoder = HttpResponseEncoder()
   private val decoder = RequestDecoder()
   private val requests = Inbox[Received]()
-  private val frames = Inbox[ReceivedFrame]()
+  private val frames = Inbox[WebSocketFrame]()
   private var arriving = Arriving.Head(None)
   private var lastReadAt = System.nanoTime()
   private var writingSince: Option[Long] = None
@@ -65,6 +68,7 @@ private[server] final class HttpConnection private (
 
   /** Sends a whole response, and then does what [[nextRequest]] does. */
   def answerThenNextRequest(response: FullHttpResponse): IO[Option[Received]] =
+    // One `IO`: a second one would cost each request a fiber hop.
     receive(requests) { callback =>
       send(response).addListener((sending: ChannelFuture) =>
         outcomeOf(sending).fold(failure => callback(Left(failure)), _ => awaitRequest(callback))
@@ -72,10 +76,15 @@ private[server] final class HttpConnection private (
     }
 
   /** The next frame, or `None` once the connection is closed. */
-  val nextFrame: IO[Option[ReceivedFrame]] = receive(frames)(takeFrom(frames))
+  val nextFrame: IO[Option[WebSocketFrame]] = receive(frames)(takeFrom(frames))
 
   /** Completes when the system took all of `message`. */
-  def write(message: HttpObject | WebSocketFrame): IO[Unit] =
+  def write(message: HttpObject): IO[Unit] = sent(message)
+
+  /** Completes when the system took all of `frame`. Only after [[upgrade]]. */
+  def writeFrame(frame: WebSocketFrame): IO[Unit] = sent(WebSocketFrames.toNetty(frame))
+
+  private def sent(message: HttpObject | NettyFrame): IO[Unit] =
     IO.async_ { callback =>
       onEventLoop { () =>
         send(message).addListener((sending: ChannelFuture) => callback(outcomeOf(sending))): Unit
@@ -122,7 +131,7 @@ private[server] final class HttpConnection private (
     lastReadAt = System.nanoTime()
     channel.read(): Unit
 
-  private def send(message: HttpObject | WebSocketFrame): ChannelFuture =
+  private def send(message: HttpObject | NettyFrame): ChannelFuture =
     writingSince = Some(System.nanoTime())
     channel.writeAndFlush(message).addListener((_: ChannelFuture) => writingSince = None)
 
@@ -149,13 +158,13 @@ private[server] final class HttpConnection private (
           receiveMalformed(malformed.decoderResult.cause)
         case request: HttpRequest => receiveHead(request)
         case content: HttpContent => receiveContent(content)
-        case frame: WebSocketFrame => frames.add(WebSocketSession.fromNetty(frame))
+        case frame: NettyFrame => frames.add(WebSocketFrames.fromNetty(frame))
         case _ => ()
     finally ReferenceCountUtil.release(message): Unit
 
   override def channelReadComplete(context: ChannelHandlerContext): Unit =
     if requests.isAwaited then limitHeadTime()
-    // To read ahead spares two changes of the selector for each request.
+    // Keep reading ahead: else each request changes the selector twice.
     if !hasUnread then read()
     context.fireChannelReadComplete(): Unit
 
@@ -165,7 +174,7 @@ private[server] final class HttpConnection private (
       case _: CorruptedWebSocketFrameException => ()
       case _: IOException => context.close(): Unit
       case failure =>
-        MarcelLog.lineSync(None, describe(failure))
+        MarcelLog.lineSync(None, s"http: ${MarcelLog.describe(failure)}")
         context.close(): Unit
 
   override def userEventTriggered(context: ChannelHandlerContext, event: Any): Unit =
@@ -177,6 +186,11 @@ private[server] final class HttpConnection private (
       // The client ended its side, and may still wait for an answer.
       case ChannelInputShutdownEvent.INSTANCE => endInboxes()
       case other => context.fireUserEventTriggered(other): Unit
+
+  private def end(): Unit =
+    cancelHeadDeadline()
+    endInboxes()
+    arriving = Arriving.Head(None)
 
   private def endInboxes(): Unit =
     requests.end(Right(None))
@@ -194,12 +208,15 @@ private[server] final class HttpConnection private (
     requests.hasUnread || frames.hasUnread || arrivingParts.exists(_.hasUnread)
 
   private def receiveHead(request: HttpRequest): Unit =
-    arriving match
-      case Arriving.Head(Some(deadline)) => deadline.cancel(false): Unit
-      case _ => ()
-    val isSmall = !HttpUtil.isTransferEncodingChunked(request) &&
+    cancelHeadDeadline()
+    val transferEncodings = request.headers.getAll(HttpHeaderNames.TRANSFER_ENCODING).asScala
+    // A client that expects `100 Continue` may wait for the app's answer.
+    val isSmall = transferEncodings.isEmpty && !HttpUtil.is100ContinueExpected(request) &&
       HttpUtil.getContentLength(request, 0L) <= MaxWholeBytes
-    if isSmall then arriving = Arriving.SmallBody(request, Array.emptyByteArray)
+    if !transferEncodings.forall(isOnlyChunked) then
+      arriving = Arriving.Head(None)
+      receiveMalformed(UnsupportedTransferEncoding())
+    else if isSmall then arriving = Arriving.SmallBody(request, Array.emptyByteArray)
     else
       val parts = Inbox[Chunk[Byte]]()
       arriving = Arriving.LargeBody(parts)
@@ -234,22 +251,27 @@ private[server] final class HttpConnection private (
       case _ => ()
 
   private def headDeadline(): ScheduledFuture[?] =
-    after(limits.headTimeout)(() => channel.close(): Unit)
+    val close: Runnable = () => channel.close(): Unit
+    channel.eventLoop.schedule(close, limits.headTimeout.toNanos, NANOSECONDS)
+
+  private def cancelHeadDeadline(): Unit =
+    arriving match
+      case Arriving.Head(Some(deadline)) => deadline.cancel(false): Unit
+      case _ => ()
 
   private def closeWhenIdle(): Unit =
     def isOverdue(since: Long): Boolean =
       System.nanoTime() - since >= limits.idleTimeout.toNanos
-    after(limits.idleTimeout / 4) { () =>
+    val closeIfIdle: Runnable = () =>
       if (isReading && isOverdue(lastReadAt)) || writingSince.exists(isOverdue) then
         channel.close(): Unit
-      else if channel.isOpen then closeWhenIdle()
-    }: Unit
-
-  private def after(delay: FiniteDuration)(action: Runnable): ScheduledFuture[?] =
-    channel.eventLoop.schedule(action, delay.toNanos, NANOSECONDS)
+    val interval = limits.idleTimeout.toNanos / 4
+    val checks =
+      channel.eventLoop.scheduleWithFixedDelay(closeIfIdle, interval, interval, NANOSECONDS)
+    channel.closeFuture.addListener((_: ChannelFuture) => checks.cancel(false): Unit): Unit
 
 private[server] object HttpConnection:
-  /** A body of up to this size reaches the app, and the client, whole. */
+  /** The most bytes of a body that are held together, or leave in one write. */
   val MaxWholeBytes: Int = 64 * 1024
 
   val MaxReadBytes: Int = 16 * 1024
@@ -266,6 +288,10 @@ private[server] object HttpConnection:
   /** Ends an exchange whose connection is gone. */
   final class ConnectionClosed extends IOException("the connection is closed") with NoStackTrace
 
+  private final class UnsupportedTransferEncoding
+      extends IOException("the transfer encoding is not chunked")
+      with NoStackTrace
+
   /** Puts a new connection and its codec in the pipeline of `channel`. */
   def open(
       channel: SocketChannel,
@@ -274,7 +300,7 @@ private[server] object HttpConnection:
   ): HttpConnection =
     val connection = HttpConnection(channel, limits, isServerStopping)
     channel.pipeline.addLast(connection.encoder, connection.decoder, connection): Unit
-    channel.closeFuture.addListener((_: ChannelFuture) => connection.endInboxes()): Unit
+    channel.closeFuture.addListener((_: ChannelFuture) => connection.end()): Unit
     connection
 
   private def outcomeOf(sending: ChannelFuture): Either[Throwable, Unit] =
@@ -284,13 +310,13 @@ private[server] object HttpConnection:
         case _: IOException => Left(ConnectionClosed())
         case failure => Left(failure)
 
-  /** The log line of `failure`, with the start of its stack trace. */
-  def describe(failure: Throwable): String =
-    (s"http: $failure" :: failure.getStackTrace.take(10).toList).mkString("\n  ")
+  private def isOnlyChunked(transferEncoding: String): Boolean =
+    `Transfer-Encoding`
+      .parse(transferEncoding)
+      .exists(_.values.forall(_ === TransferCoding.chunked))
 
   private type Callback[A] = Either[Throwable, Option[A]] => Unit
 
-  /** What the client sends at the moment. */
   private enum Arriving:
     case Head(deadline: Option[ScheduledFuture[?]])
     case SmallBody(head: HttpRequest, start: Array[Byte])
@@ -326,7 +352,6 @@ private[server] object HttpConnection:
 
     def forget(callback: Callback[A]): Unit = if reader.contains(callback) then reader = None
 
-  /** Also tells whether the client is in the middle of a message. */
   private final class RequestDecoder
       extends HttpRequestDecoder(MaxRequestLineBytes, MaxHeadersBytes, MaxReadBytes):
     private var isInsideMessage = false

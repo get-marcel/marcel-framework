@@ -13,12 +13,13 @@ import org.http4s.server.websocket.WebSocketBuilder2
 import org.http4s.websocket.WebSocketFrame
 import org.http4s.{HttpApp, HttpRoutes, Response, Status}
 
-import java.io.{ByteArrayOutputStream, InputStream, PrintStream}
+import java.io.InputStream
+import java.lang.ref.WeakReference
 import java.net.Socket
 import java.nio.charset.StandardCharsets.ISO_8859_1
 import scala.concurrent.duration.*
 
-/** [[NettyServer]] over raw sockets, so that the bytes on the wire are what is asserted. */
+/** Checks the bytes that [[NettyServer]] puts on raw sockets. */
 class NettyServerSpec extends CatsEffectSuite:
   private val immediate = Limits(shutdownTimeout = Duration.Zero)
 
@@ -67,7 +68,6 @@ class NettyServerSpec extends CatsEffectSuite:
 
     def read(size: Int): IO[Array[Byte]] = IO.blocking(input.readNBytes(size))
 
-    /** The status line and headers of the next response. */
     def readHead: IO[String] = IO.blocking {
       val head = StringBuilder()
       while !head.endsWith("\r\n\r\n") do
@@ -235,7 +235,7 @@ class NettyServerSpec extends CatsEffectSuite:
         assertEquals(twice._2, "one,")
     }
 
-  test("an app that stops waiting for a body misses nothing of it, and may still answer"):
+  test("an app that stops waiting for a body may read it later, and still answer"):
     for
       hasStoppedWaiting <- Deferred[IO, Unit]
       app = HttpApp[IO] { request =>
@@ -287,6 +287,64 @@ class NettyServerSpec extends CatsEffectSuite:
       talking()(client => client.send(request) *> client.readHead).map(assertStatus(_, status))
     }
 
+  test("a transfer encoding other than chunked is refused, and nothing after it runs"):
+    val encodings = List(
+      "Transfer-Encoding: xchunked\r\n",
+      "Transfer-Encoding: gzip\r\nContent-Length: 3\r\n",
+      "Transfer-Encoding: gzip, chunked\r\n",
+      "Transfer-Encoding: gzip\r\nTransfer-Encoding: chunked\r\n",
+      "Transfer-Encoding: \r\n"
+    )
+    encodings.traverse_ { encoding =>
+      val request = s"POST /echo HTTP/1.1\r\nHost: localhost\r\n$encoding\r\n"
+      talking()(client => client.send(request + get("/")) *> client.readToEnd).map { answer =>
+        assertStatus(answer, 400)
+        assert(answer.endsWith("\r\n\r\n"), answer)
+      }
+    }
+
+  test("the app may refuse a body that its client has announced but not sent"):
+    val head = (path: String) =>
+      s"POST $path HTTP/1.1\r\nHost: localhost\r\nExpect: 100-continue\r\nContent-Length: 4\r\n\r\n"
+    for
+      refused <- talking()(client => client.send(head("/ignored")) *> client.readToEnd)
+      echoed <- talking()(client => client.send(head("/echo") + "body") *> client.readAnswer)
+    yield
+      assert(refused.endsWith("\r\n\r\nignored"), refused)
+      assertEquals(echoed._2, "body")
+
+  test("a body that is not as long as it says is a failure, whatever its size"):
+    def answering(declared: Int, body: Stream[IO, Byte]): IO[String] =
+      val response = Response[IO]()
+        .putHeaders("Content-Length" -> declared.toString)
+        .withBodyStream(body)
+      talking(app = HttpApp[IO](_ => IO.pure(response))) { client =>
+        client.send(get("/", "Connection: close\r\n")) *> client.readToEnd
+      }
+    def bytes(size: Int): Stream[IO, Byte] = Stream.emits(Array.fill[Byte](size)('x'))
+    val endless = bytes(1000).repeat
+    for
+      answers <- IO.ref(List.empty[String])
+      printed <- printedDuring {
+        List(10 -> bytes(3), 10 -> endless, 200000 -> bytes(150000), 200000 -> endless)
+          .traverse(answering(_, _))
+          .flatMap(answers.set)
+      }
+      received <- answers.get
+    yield
+      received.take(2).foreach { answer =>
+        assertStatus(answer, 500)
+        assert(answer.endsWith("\r\n\r\n"), answer)
+      }
+      received.drop(2).foreach { answer =>
+        assertStatus(answer, 200)
+        assert(answer.count(_ == 'x') < 200000)
+      }
+      List(10, 200000).foreach { declared =>
+        val line = s"a response body does not have the $declared bytes it declares"
+        assertEquals(printed.linesIterator.count(_.endsWith(line)), 2, printed)
+      }
+
   test("a failed app answers 500, and a failed body closes the connection early"):
     talking() { client =>
       for
@@ -303,13 +361,6 @@ class NettyServerSpec extends CatsEffectSuite:
         }
         assert(broken.endsWith("3\r\none\r\n"), broken)
     }
-
-  private def printedDuring(action: IO[Unit]): IO[String] = IO.defer {
-    val terminal = System.out
-    val printed = ByteArrayOutputStream()
-    IO(System.setOut(PrintStream(printed, true)))
-      .bracket(_ => action)(_ => IO(System.setOut(terminal))) *> IO(printed.toString)
-  }
 
   test("a failure of the app is logged, and a client that leaves is not"):
     val answersLate = HttpApp[IO](_ => IO.sleep(200.millis) *> Ok(Array.fill[Byte](3000000)('x')))
@@ -379,6 +430,34 @@ class NettyServerSpec extends CatsEffectSuite:
         assertEquals(end, "")
     }
 
+  test("the server lets go of a connection that closes inside a request"):
+    val addresses = IO.ref(List.empty[WeakReference[AnyRef]])
+    val limits = immediate.copy(headTimeout = 1.hour, idleTimeout = 1.hour)
+    val cuts = List("GET / HT", post("/echo", "body").dropRight(1), s"${chunkedPost}3\r\non")
+    def isReleased(connection: WeakReference[AnyRef]): IO[Boolean] =
+      IO.blocking(System.gc()) *> IO(connection.get == null)
+    addresses.flatMap { seen =>
+      // A connection holds on to the address that its requests show.
+      val app = HttpApp[IO] { request =>
+        seen.update(WeakReference[AnyRef](request.remote.get) :: _) *> routes(request)
+      }
+      serving(limits, app).use { server =>
+        cuts.traverse_ { cut =>
+          for
+            _ <- seen.set(Nil)
+            _ <- connect(server).use { client =>
+              client.send(get("/")) *> client.readAnswer *> client.send(cut)
+            }
+            connection <- seen.get.map(_.last)
+            _ <- isReleased(connection)
+              .flatTap(isGone => IO.sleep(20.millis).unlessA(isGone))
+              .iterateUntil(identity)
+              .timeoutTo(5.seconds, IO(fail(s"still holds the connection cut after: $cut")))
+          yield ()
+        }
+      }
+    }
+
   test("a connection over the limit waits until another one closes"):
     serving(immediate.copy(maxConnections = 1)).use { server =>
       connect(server).use { first =>
@@ -440,7 +519,7 @@ class NettyServerSpec extends CatsEffectSuite:
       }
     yield ()
 
-  /** Ends `server` while its client stays connected; returns what the client still receives. */
+  /** What a client still receives when its server shuts down. */
   private def shutDownDuring(app: WebSocketBuilder2[IO] => HttpApp[IO], request: String)(
       isOpen: Client => IO[Unit]
   ): IO[String] =

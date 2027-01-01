@@ -2,7 +2,7 @@ package marcel.server
 
 import cats.effect.IO
 import cats.syntax.all.*
-import fs2.Chunk
+import fs2.{Chunk, Pull}
 import io.netty.buffer.{ByteBuf, Unpooled}
 import io.netty.handler.codec.http.{
   DefaultFullHttpResponse,
@@ -43,6 +43,7 @@ import org.typelevel.vault.Vault
 
 import java.util.Date
 import scala.jdk.CollectionConverters.*
+import scala.util.control.NoStackTrace
 
 /** Runs the app on the requests of one connection, one after the other. */
 private[server] final class HttpExchanges(
@@ -96,33 +97,30 @@ private[server] final class HttpExchanges(
     framing match
       case Framing.NoBody => answerWhole(Chunk.empty)
       case Framing.Sized(length) if length <= HttpConnection.MaxWholeBytes =>
-        response.body.compile.to(Chunk).attempt.flatMap {
+        ofLength(length, response.body).compile.to(Chunk).attempt.flatMap {
           case Right(body) =>
-            headers.set("Content-Length", body.size): Unit
+            headers.set("Content-Length", length): Unit
             answerWhole(body)
           case Left(failure) => failed(failure).flatMap(answer(request, _))
         }
       case Framing.Sized(length) =>
         headers.set("Content-Length", length): Unit
-        val parts = response.body.chunkMin(HttpConnection.MaxWholeBytes).unchunks
-        stream(response.status, headers, parts).flatMap { sentBytes =>
-          // The client would take what follows for the rest of this body.
-          if sentBytes == length then next else IO.none
-        }
+        val parts =
+          ofLength(length, response.body).chunkMin(HttpConnection.MaxWholeBytes).unchunks
+        stream(response.status, headers, parts) *> next
       case Framing.Chunked =>
         headers.set("Transfer-Encoding", "chunked").remove("Content-Length"): Unit
         stream(response.status, headers, response.body) *> next
       case Framing.UntilClose => stream(response.status, headers, response.body) *> next
 
-  /** Returns how many bytes it sent. */
-  private def stream(status: Status, headers: HttpHeaders, body: EntityBody[IO]): IO[Long] =
+  private def stream(status: Status, headers: HttpHeaders, body: EntityBody[IO]): IO[Unit] =
     val head = DefaultHttpResponse(NettyVersion.HTTP_1_1, statusOf(status), headers)
     connection.write(head) *>
       body
         .chunkLimit(HttpConnection.MaxWholeBytes)
-        .evalMap(part => connection.write(DefaultHttpContent(bufferOf(part))).as(part.size.toLong))
+        .foreach(part => connection.write(DefaultHttpContent(bufferOf(part))))
         .compile
-        .foldMonoid <*
+        .drain *>
       connection.write(LastHttpContent.EMPTY_LAST_CONTENT)
 
   private def requestOf(head: HttpRequest, body: EntityBody[IO]): ParseResult[Request[IO]] =
@@ -174,6 +172,21 @@ private[server] object HttpExchanges:
           case None if response.body eq EmptyBody => Sized(0)
           case None => if canChunk then Chunked else UntilClose
 
+  private final class WrongContentLength(declared: Long)
+      extends RuntimeException(s"a response body does not have the $declared bytes it declares")
+      with NoStackTrace
+
+  /** `body`, which fails where it turns out not to have `length` bytes. */
+  private def ofLength(length: Long, body: EntityBody[IO]): EntityBody[IO] =
+    def checked(rest: EntityBody[IO], missing: Long): Pull[IO, Byte, Unit] =
+      rest.pull.uncons.flatMap {
+        case Some((part, later)) if part.size <= missing =>
+          Pull.output(part) >> checked(later, missing - part.size)
+        case None if missing == 0 => Pull.done
+        case _ => Pull.raiseError[IO](WrongContentLength(length))
+      }
+    checked(body, length).stream
+
   private def asksToKeep(request: Request[IO]): Boolean =
     val connection = request.headers.get[Connection]
     if request.httpVersion == HttpVersion.`HTTP/1.0` then
@@ -190,7 +203,7 @@ private[server] object HttpExchanges:
 
   private def log(failure: Throwable): IO[Unit] = failure match
     case _: HttpConnection.ConnectionClosed => IO.unit
-    case _ => MarcelLog.line(None, HttpConnection.describe(failure))
+    case _ => MarcelLog.line(None, s"http: ${MarcelLog.describe(failure)}")
 
   private def wholeResponse(
       status: Status,
@@ -205,8 +218,8 @@ private[server] object HttpExchanges:
       EmptyHttpHeaders.INSTANCE
     )
 
-  /** The app's headers, except for the ones that the framing decides. */
   private def responseHeaders(headers: Headers, isKept: Boolean): HttpHeaders =
+    // The app's `Content-Length` stays, as the answer to a HEAD needs it.
     nettyHeaders(headers)
       .set("Connection", if isKept then "keep-alive" else "close")
       .remove("Transfer-Encoding")

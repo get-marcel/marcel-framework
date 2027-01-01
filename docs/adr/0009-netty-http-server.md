@@ -39,6 +39,8 @@ version that the SDK brings, for all of Netty's modules.
 - We own the code between Netty and http4s: framing, timeouts, shutdown and
   WebSockets. `NettyServerSpec` checks it on raw sockets.
 - A Netty security release matters to every app, not only to those that use S3.
+- A request with a body of up to 64 KB reaches the app, and the log, once the
+  body is in. An upload cut off before that leaves no `in-request` line.
 - The server speaks HTTP/1.1 and WebSocket. The proxy in front of an app speaks
   TLS and HTTP/2.
 - `AppWebSocket` is in an `org.http4s` package, because http4s shows the
