@@ -30,6 +30,7 @@ import scala.annotation.tailrec
 import scala.collection.immutable.TreeSet
 import scala.concurrent.duration.*
 import scala.jdk.DurationConverters.*
+import scala.util.Using
 
 // HEAD alone says what the log is; readers cut segments at its `segmentsEnd`.
 
@@ -178,8 +179,15 @@ enum LeaseWrite:
   case Unsettled(failure: S3Failure, readFailure: S3Failure)
 
 trait ShipCalls:
-  /** Stores `segment` once: a repeat succeeds and changes nothing. */
-  def shipSegment(uuid: String, epoch: Long, segment: SegmentBody): IO[Either[S3Failure, Unit]]
+  /** Stores `segment` once: a repeat succeeds and changes nothing. `encoding` is the
+    * `segmentEncoding` of the HEAD that will cover it.
+    */
+  def shipSegment(
+      uuid: String,
+      epoch: Long,
+      segment: SegmentBody,
+      encoding: SegmentEncoding
+  ): IO[Either[S3Failure, Unit]]
 
   /** Stores `next` if HEAD is still `head`. */
   def replaceHead(uuid: String, head: Head, next: HeadBody): IO[Either[S3Failure, Head]]
@@ -475,8 +483,9 @@ final class S3EventLog private (
       def shipSegment(
           uuid: String,
           epoch: Long,
-          segment: SegmentBody
-      ): IO[Either[S3Failure, Unit]] = putSegment(ops, uuid, epoch, segment)
+          segment: SegmentBody,
+          encoding: SegmentEncoding
+      ): IO[Either[S3Failure, Unit]] = putSegment(ops, uuid, epoch, segment, encoding)
       def replaceHead(uuid: String, head: Head, next: HeadBody): IO[Either[S3Failure, Head]] =
         putHead(ops, uuid, head, next)
       def readHead(uuid: String): IO[Either[S3Failure, Option[Head]]] = getHead(ops, uuid)
@@ -622,7 +631,7 @@ final class S3EventLog private (
     readLogHead(uuid).flatMap {
       case Left(failure) => IO.pure(Left(failure))
       case Right(None) =>
-        val body = HeadBody.ofSegments(epoch, segmentsEnd = 0L, SegmentEncoding.Gzip)
+        val body = HeadBody.ofSegments(epoch, segmentsEnd = 0L, SegmentEncoding.Newest)
         calls.control
           .put(headKey(uuid), body.toBytes, Precondition.IfAbsent)
           .map(_.map(Head(body, _)))
@@ -638,7 +647,7 @@ final class S3EventLog private (
   def lowerHead(uuid: String, head: Head, chainEnd: Long): IO[Either[S3Failure, Head]] =
     if !head.recent.isEmpty then IO.pure(Left(S3Failure.HeadHoldsEvents(head)))
     else
-      val atChainEnd = HeadBody.ofSegments(head.epoch, chainEnd, head.encoding)
+      val atChainEnd = HeadBody.ofSegments(head.epoch, chainEnd, head.segmentEncoding)
       putHead(calls.control, uuid, head, atChainEnd).flatMap {
         case Right(lowered) => IO.pure(Right(lowered))
         case Left(failure) =>
@@ -665,9 +674,9 @@ final class S3EventLog private (
       ops: S3Ops,
       uuid: String,
       epoch: Long,
-      segment: SegmentBody
+      segment: SegmentBody,
+      encoding: SegmentEncoding
   ): IO[Either[S3Failure, Unit]] =
-    val encoding = SegmentEncoding.Gzip
     val key = segKey(uuid, epoch, segment.firstSeq, segment.lastSeq, encoding)
     ops.put(key, encoding.encode(segment.lines.iterator), Precondition.IfAbsent).map {
       case Right(_) | Left(S3Failure.PreconditionFailed) => Right(())
@@ -791,7 +800,9 @@ final class S3EventLog private (
       stored: Array[Byte],
       skippedEvents: Long
   ): Stream[IO, Event] =
-    Stream.suspend(decodeLines(encoding.decode(stored).drop(skippedEvents.toInt)))
+    Stream
+      .fromAutoCloseable(IO(encoding.decode(stored)))
+      .flatMap(lines => decodeLines(lines.drop(skippedEvents.toInt)))
 
   private def decodeLines(lines: Iterator[String]): Stream[IO, Event] =
     Stream
@@ -819,7 +830,7 @@ final class S3EventLog private (
           // HEAD must already refuse the releases that cannot read a merge.
           (epoch, head).tupled
             .filter((own, current) => current.epoch <= own)
-            .traverse((own, current) => mergeGroup(uuid, own, current.encoding, group))
+            .traverse((own, current) => mergeGroup(uuid, own, current.segmentEncoding, group))
         }
       }
       .unNoneTerminate
@@ -837,7 +848,7 @@ final class S3EventLog private (
     getSegmentBodiesInOrder(group).flatMap { bodies =>
       val lines = group.toList.iterator
         .zip(bodies)
-        .flatMap((segment, body) => segment.encoding.decode(body))
+        .flatMap((segment, body) => Using.resource(segment.encoding.decode(body))(_.toVector))
       val merged = encoding.encode(lines)
       calls.control.put(mergedKey, merged, Precondition.IfAbsent).flatMap {
         // A 412 means this deterministic merge key already exists.

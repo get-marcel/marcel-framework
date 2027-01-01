@@ -82,8 +82,8 @@ a writer that was replaced long ago could store one and take it for a commit.
 - The first writer of this version rewrites an old HEAD in the new format when it
   claims it. Segments do not change. An older release still reads a HEAD without
   events, so a deploy that fails before its first commit gives the app back. After
-  that it can take the app only while HEAD holds no events, right after a commit
-  that stored a segment.
+  that commit it cannot take the app: HEAD holds events, or covers a gzipped
+  segment (ADR 0011).
 - An older release that cannot read HEAD refuses to start. One that is already
   running, after a handoff, tries to take the app back again and again, and only
   answers reads until the newer machine returns.

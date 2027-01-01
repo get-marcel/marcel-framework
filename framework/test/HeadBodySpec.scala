@@ -41,7 +41,7 @@ class HeadBodySpec extends FunSuite:
       String(line, "UTF-8"),
       """{"format":3,"epoch":3,"logEnd":42,"recentEvents":2}"""
     )
-    val plainEvents = body.copy(encoding = Plain).toBytes.dropWhile(_ != '\n')
+    val plainEvents = body.copy(segmentEncoding = Plain).toBytes.dropWhile(_ != '\n')
     assertEquals(events.toVector, plainEvents.toVector)
 
   test("HEAD ends at its last recent event, or with the segments when it holds none"):

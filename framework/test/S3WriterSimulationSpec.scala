@@ -33,7 +33,8 @@ class S3WriterSimulationSpec extends CatsEffectSuite:
           RepeatedCommit,
           "merges",
           "segment puts",
-          LatePut
+          LatePut,
+          PlainLog
         )
           .foreach(what => assert(counts.getOrElse(what, 0) > 0, s"no $what in $counts"))
       }
@@ -48,6 +49,7 @@ object S3WriterSimulationSpec:
   private val FirstSeed = 1
   private val SeedCount = 150
   private val RepeatedCommit = "commits repeated"
+  private val PlainLog = "logs left with a HEAD that names plain segments"
   private val LatePut = "head put applied after its writer gave up on it"
 
   private final case class Report(
@@ -281,6 +283,17 @@ object S3WriterSimulationSpec:
           )
         )
         head <- clean.stored(s"$Uuid/HEAD")
+        keys <- clean.list(Uuid)
+        plainEnd = S3EventLog
+          .chooseChain(keys.filter(_.endsWith(".ndjson")).flatMap(S3EventLog.parseSegKey))
+          .lastOption
+          .fold(0L)(_.readTo)
+        _ <- head.map((bytes, _) => usableHead(bytes)).traverse_ { body =>
+          val isPlain = body.segmentEncoding == SegmentEncoding.Plain
+          count(PlainLog).whenA(isPlain) *>
+            problem("release 0.0.1 would miss segments that HEAD covers")
+              .whenA(isPlain && plainEnd < body.segmentsEnd)
+        }
         _ <- problem("HEAD has no format")
           .whenA(head.forall((bytes, _) => !String(bytes, "UTF-8").startsWith("{\"format\":")))
         found <- problems.get

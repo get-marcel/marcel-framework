@@ -149,7 +149,7 @@ final class S3EventLogShipper(
   ): IO[Either[Unsettled, CommitOutcome]] =
     progress.plan match
       case CommitPlan.SegmentThenHead(segment, next) =>
-        calls.shipSegment(uuid, expected.epoch, segment).flatMap {
+        calls.shipSegment(uuid, expected.epoch, segment, next.segmentEncoding).flatMap {
           case Right(()) =>
             moveHead(expected, next, progress.copy(plan = CommitPlan.OnlyHead(next)), calls)
           case Left(failure) => IO.pure(progress.failed(failure))

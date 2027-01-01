@@ -44,14 +44,15 @@ object SegmentBody:
   def of(logged: LoggedEvents): SegmentBody =
     SegmentBody(logged.firstSeq, logged.events.toNev.map(EventLines.lineOf))
 
-/** What HEAD stores: the log is the segments up to `segmentsEnd`, then `recent`. `encoding` is the
-  * newest one that a segment may have, so a release that does not know it must refuse the log.
+/** What HEAD stores: the log is the segments up to `segmentsEnd`, then `recent`. None of those
+  * segments has a newer encoding than `segmentEncoding`, so a release that does not know it must
+  * refuse the log.
   */
 final case class HeadBody(
     epoch: Long,
     segmentsEnd: Long,
     recent: EventLines,
-    encoding: SegmentEncoding
+    segmentEncoding: SegmentEncoding
 ):
   def lastSeq: Long = segmentsEnd + recent.size
 
@@ -64,7 +65,7 @@ final case class HeadBody(
   def withRecent(events: EventLines): HeadBody = copy(recent = recent ++ events)
 
   /** The same log, once a segment in the newest encoding holds the recent events. */
-  def inSegments: HeadBody = HeadBody.ofSegments(epoch, lastSeq, SegmentEncoding.Gzip)
+  def inSegments: HeadBody = HeadBody.ofSegments(epoch, lastSeq, SegmentEncoding.Newest)
 
   /** A JSON line about the log, then the recent events, if there are any, deflated. */
   lazy val toBytes: Array[Byte] =
@@ -86,7 +87,7 @@ object HeadBody:
   private final case class GzipHeader(format: Int, epoch: Long, logEnd: Long, recentEvents: Int)
       derives Codec.AsObject
 
-  private def headerOf(head: HeadBody): Json = head.encoding match
+  private def headerOf(head: HeadBody): Json = head.segmentEncoding match
     case SegmentEncoding.Plain =>
       PlainHeader(PlainFormat, head.epoch, head.lastSeq, head.recent.size).asJson
     case SegmentEncoding.Gzip =>
@@ -182,7 +183,7 @@ final class UnusableHeadException(key: String, val reason: UnusableHead)
 
 /** HEAD as one version of its S3 object, which `etag` names. */
 final case class Head(body: HeadBody, etag: String):
-  export body.{encoding, epoch, lastSeq, recent, segmentsEnd}
+  export body.{epoch, lastSeq, recent, segmentEncoding, segmentsEnd}
 
 /** How much HEAD may hold. With zero of either, every commit stores a segment. */
 final case class HeadCapacity(events: Int, bytes: Int):

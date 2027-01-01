@@ -47,6 +47,7 @@ Release 0.0.1 needs `lastSeq`, so it refuses to start on format 3.
 
 ## Consequences
 
-- Once an app stores a gzipped segment, release 0.0.1 cannot take it back.
+- Once an app stores a gzipped segment, release 0.0.1 cannot take it back. It can
+  never read a log that this release created.
 - A merge reads and compresses its segments again, where it used to join their
   bytes. That takes more CPU, in the background.

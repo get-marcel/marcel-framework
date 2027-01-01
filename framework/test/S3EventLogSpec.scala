@@ -804,6 +804,32 @@ class S3EventLogSpec extends CatsEffectSuite:
       )
       assertEquals(read, events)
 
+  test("release 0.0.1 can take the app over a gzip segment whose HEAD write never landed"):
+    val events = eventsOf(1 to 7)
+    for
+      (log, ops) <- storedByRelease001(events.take(4))
+      _ <- shipperOf(log, epoch = 2, NoHeadCapacity)
+      _ <- log.seedSegment(uuid, epoch = 2, firstSeq = 5, lastSeq = 6, eventsOf(98 to 99))
+      orphaned <- log.readContiguousTail(uuid)
+      _ <- ops.putPlainSegment(uuid, epoch = 3, firstSeq = 5, events.slice(4, 5))
+      _ <- ops.put(
+        s"$uuid/HEAD",
+        """{"epoch":3,"lastSeq":5}""".getBytes("UTF-8"),
+        Precondition.Always
+      )
+      takenOver <- log.readContiguousTail(uuid)
+      next <- shipperOf(log, epoch = 4, NoHeadCapacity)
+      reads <- List(6, 7).traverse(seq =>
+        next.ship(logged(seq, List(events(seq - 1)))) *> log.readContiguousTail(uuid)
+      )
+      _ <- log.compact(uuid, IO.pure(Some(4)), minSegments = 2, keepTail = 0).compile.drain
+      merged <- log.readContiguousTail(uuid)
+    yield
+      assertEquals(orphaned, events.take(4))
+      assertEquals(takenOver, events.take(5))
+      assertEquals(reads, List(events.take(6), events))
+      assertEquals(merged, events)
+
   test("a cut segment fails the read"):
     for
       (log, ops) <- freshLog

@@ -170,7 +170,7 @@ object S3CompactionInterleavingSpec:
     def readHead: IO[HeadBody] = ops.get(s"$Uuid/HEAD").flatMap {
       case Right(Some((bytes, _))) =>
         val head = usableHead(bytes)
-        IO.raiseWhen(head.encoding != SegmentEncoding.Plain)(
+        IO.raiseWhen(head.segmentEncoding != SegmentEncoding.Plain)(
           IllegalStateException(UnreadableByLegacy)
         ).as(head)
       case missing => IO.raiseError(AssertionError(s"HEAD: $missing"))

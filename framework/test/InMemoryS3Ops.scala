@@ -114,7 +114,7 @@ extension (log: S3EventLog)
       calls.readHead(uuid).flatMap {
         case Right(None) => log.claimHead(uuid, epoch = 0L).void
         case _ => IO.unit
-      } *> calls.shipSegment(uuid, epoch, segment)
+      } *> calls.shipSegment(uuid, epoch, segment, SegmentEncoding.Gzip)
     )
 
   private[test] def advanceHead(

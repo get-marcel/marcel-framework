@@ -241,9 +241,10 @@ Application state has one canonical logical source: the append-only event histor
   once when HEAD belongs to another writer or S3 refuses the request.
   While the app runs, the writer merges small segments into larger ones (`CompactionSchedule`): a
   reader beside it must accept that a listed segment is gone, or ends after the HEAD it read.
-  New segments are gzipped; older logs hold plain ones, and a log can mix both. Before writing an
-  encoding that a released reader would miss, HEAD must take a form that reader refuses. See
-  `docs/adr/0011-compressed-segments.md`.
+  New segments are gzipped; older logs hold plain ones, and a log can mix both. HEAD may cover a
+  segment that a released reader would miss only in a form that reader refuses. So a commit stores
+  such a segment before the HEAD that covers it, and a merge, which replaces covered segments,
+  stores one only once HEAD has that form. See `docs/adr/0011-compressed-segments.md`.
 - **Database copy:** the writer keeps a copy of its SQLite file in S3, a cache of the log up to one
   event, its anchor. Boot trusts a database file, the local one or the copy, only up to its anchor
   and only when the canonical log has that event at that seq; it reads the rest from the log, and

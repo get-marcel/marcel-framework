@@ -8,7 +8,7 @@ import scala.util.Using
 
 /** How a segment stores its events, one JSON line each. Its key ends in `extension`. */
 enum SegmentEncoding(val extension: String):
-  /** What release 0.0.1 and earlier ones store. */
+  /** The only encoding that release 0.0.1 reads. */
   case Plain extends SegmentEncoding("ndjson")
 
   case Gzip extends SegmentEncoding("ndjson.gz")
@@ -26,10 +26,22 @@ enum SegmentEncoding(val extension: String):
     )
     stored.toByteArray
 
-  /** The lines of a stored segment, read as they are needed. */
-  def decode(stored: Array[Byte]): Iterator[String] =
+  def decode(stored: Array[Byte]): SegmentLines =
     val bytes = ByteArrayInputStream(stored)
     val in = this match
       case Plain => bytes
       case Gzip => GZIPInputStream(bytes)
-    BufferedReader(InputStreamReader(in, UTF_8)).lines().iterator().asScala.filter(_.nonEmpty)
+    SegmentLines(BufferedReader(InputStreamReader(in, UTF_8)))
+
+object SegmentEncoding:
+  /** The encoding of the segments that commits store. */
+  val Newest: SegmentEncoding = Gzip
+
+/** The lines of a stored segment, read as they are needed and only until `close`. */
+final class SegmentLines private[store] (reader: BufferedReader)
+    extends Iterator[String],
+      AutoCloseable:
+  private val lines = reader.lines().iterator().asScala.filter(_.nonEmpty)
+  def hasNext: Boolean = lines.hasNext
+  def next(): String = lines.next()
+  def close(): Unit = reader.close()

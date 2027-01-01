@@ -25,6 +25,14 @@ class SegmentEncodingSpec extends FunSuite:
     val stored = "a\n\nb\n".getBytes("UTF-8")
     assertEquals(SegmentEncoding.Plain.decode(stored).toVector, Vector("a", "b"))
 
+  test("a closed segment gives no more lines"):
+    SegmentEncoding.values.foreach { encoding =>
+      val stored = encoding.decode(encoding.encode(lines.iterator))
+      assertEquals(stored.next(), lines.head)
+      stored.close()
+      intercept[UncheckedIOException](stored.next()): Unit
+    }
+
   test("a cut gzip segment fails instead of ending early"):
     val cut = SegmentEncoding.Gzip.encode(lines.iterator).dropRight(9)
     val error = intercept[UncheckedIOException](SegmentEncoding.Gzip.decode(cut).toVector)
