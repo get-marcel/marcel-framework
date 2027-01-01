@@ -95,6 +95,11 @@ class S3EventLogSpec extends CatsEffectSuite:
       S3Failure.HeadHoldsEvents(
         Head(HeadBody(1L, segmentsEnd = 2L, EventLines.of(eventsOf(3 to 4))), "etag-4")
       ) -> "HEAD alone holds the events from seq 3 to 4",
+      S3Failure.SegmentsWithoutHead("app/HEAD", "app/1/seg-1-2.ndjson") ->
+        ("the object app/HEAD is missing from S3, but events of this app are still there, such as " +
+          "app/1/seg-1-2.ndjson. Put back the last version of app/HEAD that the app wrote: with " +
+          "an older one, the app loses the events written after it. Do not delete the app's " +
+          "other objects: they hold its events"),
       refused -> "S3 rejected the request (403 AccessDenied)",
       S3Failure.DeadlinePassed -> "S3 request not sent: the retry deadline passed",
       ShipStop.HeadTakenOver(1L, head.copy(head.body.claimedBy(2L))) ->
@@ -143,6 +148,7 @@ class S3EventLogSpec extends CatsEffectSuite:
       S3Failure.Conflict,
       S3Failure.HeadOwnedByLaterEpoch(1L, head),
       S3Failure.HeadHoldsEvents(head),
+      S3Failure.SegmentsWithoutHead("app/HEAD", "app/1/seg-1-2.ndjson"),
       S3Failure.Rejected(403, "AccessDenied"),
       S3Failure.DeadlinePassed
     )
@@ -572,6 +578,7 @@ class S3EventLogSpec extends CatsEffectSuite:
         def put(k: String, b: Array[Byte], p: Precondition) = ops.put(k, b, p)
         def get(k: String) = ops.get(k)
         def deleteAll(k: List[String]) = ops.deleteAll(k)
+        def location = ops.location
         def until(deadline: RetryDeadline) = this
         def list(prefix: String) =
           isRaced.getAndSet(true).flatMap { wasRaced =>
@@ -767,13 +774,16 @@ class S3EventLogSpec extends CatsEffectSuite:
       _ <- ops.deleteAll(List(s"$uuid/HEAD"))
     yield (log, ops)
 
+  private val withoutHead =
+    S3Failure.SegmentsWithoutHead(s"$uuid/HEAD", s"$uuid/1/seg-1-1.ndjson")
+
   test("a log with segments but no HEAD refuses to be read"):
     for
       (log, _) <- logWithoutHead
       read <- log.readContiguousTail(uuid).attempt
     yield assertEquals(
       read.left.map(_.getMessage),
-      Left(s"[s3-event-log] $uuid has segments but no HEAD")
+      Left(s"[s3-event-log] GET $uuid/HEAD failed: $withoutHead")
     )
 
   test("a log with segments but no HEAD refuses a claim, and stays as it is"):
@@ -782,10 +792,10 @@ class S3EventLogSpec extends CatsEffectSuite:
       claim <- log.claimHead(uuid, epoch = 2)
       keys <- ops.list(uuid)
     yield
-      assertEquals(claim, Left(S3Failure.SegmentsWithoutHead(s"$uuid/1/seg-1-1.ndjson")))
+      assertEquals(claim, Left(withoutHead))
       assertEquals(keys, List(s"$uuid/1/seg-1-1.ndjson"))
 
-  test("a claim that finds no HEAD goes on from the one a writer creates before the listing"):
+  private def logWhoseHeadComesBeforeTheListing: IO[S3EventLog] =
     for
       (log, ops) <- freshLog
       isRaced <- Ref.of[IO, Boolean](false)
@@ -793,6 +803,7 @@ class S3EventLogSpec extends CatsEffectSuite:
         def put(k: String, b: Array[Byte], p: Precondition) = ops.put(k, b, p)
         def get(k: String) = ops.get(k)
         def deleteAll(k: List[String]) = ops.deleteAll(k)
+        def location = ops.location
         def until(deadline: RetryDeadline) = this
         def list(prefix: String) =
           isRaced.getAndSet(true).flatMap { wasRaced =>
@@ -800,8 +811,17 @@ class S3EventLogSpec extends CatsEffectSuite:
               log.seedSegment(uuid, 1, 1, 1, eventsOf(1 to 1)) *> coverWithHead(log, 1)
             ) *> ops.list(prefix)
           }
-      claim <- InMemoryS3Ops.logOver(racing).claimHead(uuid, epoch = 2)
-    yield assertEquals(claim.map(head => (head.epoch, head.lastSeq)), Right((2L, 1L)))
+    yield InMemoryS3Ops.logOver(racing)
+
+  test("a claim that finds no HEAD goes on from the one a writer creates before the listing"):
+    logWhoseHeadComesBeforeTheListing
+      .flatMap(_.claimHead(uuid, epoch = 2))
+      .map(claim => assertEquals(claim.map(head => (head.epoch, head.lastSeq)), Right((2L, 1L))))
+
+  test("a read that finds no HEAD goes on from the one a writer creates before the listing"):
+    logWhoseHeadComesBeforeTheListing
+      .flatMap(_.readContiguousTail(uuid))
+      .map(read => assertEquals(read, eventsOf(1 to 1)))
 
   test("fencedWipePrefix wipes a log with segments but no HEAD"):
     for
@@ -824,6 +844,7 @@ class S3EventLogSpec extends CatsEffectSuite:
         def put(k: String, b: Array[Byte], p: Precondition) = base.put(k, b, p)
         def list(p: String) = base.list(p)
         def deleteAll(k: List[String]) = base.deleteAll(k)
+        def location = base.location
         def until(deadline: RetryDeadline) = this
         def get(k: String) =
           // seg-1 sleeps 60ms, seg-6 sleeps 10ms → reverse completion order.
@@ -888,6 +909,7 @@ class S3EventLogSpec extends CatsEffectSuite:
         def get(k: String) = ops.get(k)
         def list(prefix: String) = ops.list(prefix)
         def deleteAll(k: List[String]) = IO.raiseError(RuntimeException("crashed"))
+        def location = ops.location
         def until(deadline: RetryDeadline) = this)
       compact = (target: S3EventLog) =>
         target
@@ -941,6 +963,7 @@ class S3EventLogSpec extends CatsEffectSuite:
       def get(k: String) = beforeGet(k) *> ops.get(k)
       def list(prefix: String) = onList *> ops.list(prefix)
       def deleteAll(k: List[String]) = ops.deleteAll(k) *> afterDelete
+      def location = ops.location
       def until(deadline: RetryDeadline) = this)
 
   private def singleEventLog(count: Int): IO[(S3EventLog, InMemoryS3Ops, List[Event])] =
@@ -1131,6 +1154,7 @@ class S3EventLogSpec extends CatsEffectSuite:
         def put(k: String, b: Array[Byte], p: Precondition) = ops.put(k, b, p)
         def get(k: String) = ops.get(k)
         def deleteAll(k: List[String]) = ops.deleteAll(k)
+        def location = ops.location
         def until(deadline: RetryDeadline) = this
         def list(prefix: String) =
           isMerged.getAndSet(true).flatMap {

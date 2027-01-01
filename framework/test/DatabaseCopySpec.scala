@@ -291,7 +291,7 @@ class DatabaseCopySpec extends CatsEffectSuite:
 
   /** Also keeps the keys that are written or deleted through it. */
   private final class WritesOf(s3: S3Ops, keys: Ref[IO, List[String]]) extends S3Ops:
-    export s3.{get, list}
+    export s3.{get, list, location}
     def put(key: String, bytes: Array[Byte], pre: Precondition): IO[Either[S3Failure, String]] =
       keys.update(key :: _) *> s3.put(key, bytes, pre)
     def deleteAll(deleted: List[String]): IO[Unit] =
@@ -854,7 +854,7 @@ class DatabaseCopySpec extends CatsEffectSuite:
       for
         (_, s3) <- InMemoryS3Ops.fresh
         keeping = new S3Ops:
-          export s3.{get, list, put, until}
+          export s3.{get, list, location, put, until}
           def deleteAll(keys: List[String]): IO[Unit] =
             IO.raiseError(RuntimeException("S3 is down"))
         log = InMemoryS3Ops.logOver(keeping)

@@ -823,9 +823,8 @@ class S3ShipRetrySpec extends CatsEffectSuite:
       assertEquals(
         boot.left.map(_.getMessage),
         Left(
-          s"claimHead of $uuid under epoch 2 failed: S3 has the event segment $segment but no " +
-            "HEAD, which says which events the log has. Restore HEAD, or delete every object of " +
-            "this app to start it empty"
+          s"claimHead of $uuid under epoch 2 failed: " +
+            S3Failure.SegmentsWithoutHead(headKey, segment)
         )
       )
       assertEquals(head, None)
@@ -834,33 +833,34 @@ class S3ShipRetrySpec extends CatsEffectSuite:
         case other => fail(s"the lease is not free: $other")
 
   private def startedAt(
-      location: Either[S3Failure, BucketLocation]
+      found: Either[S3Failure, BucketLocation]
   ): IO[(Either[String, Unit], List[String])] =
     for
       fixture <- newFixture
-      s3log = S3EventLog.over(fixture.s3, bucketLocation = IO.pure(location))
+      bucket = new S3Ops:
+        export fixture.s3.{deleteAll, get, list, put}
+        def location = IO.pure(found)
+        def until(deadline: RetryDeadline) = this
       path <- freshPath
-      boot <- writer(fixture.copy(seen = s3log), path).use_.attempt
+      boot <- writer(fixture.copy(seen = S3EventLog.over(bucket)), path).use_.attempt
       keys <- fixture.s3.list("")
     yield (boot.left.map(_.getMessage), keys)
 
-  test("an app does not start on a Global or dual-region bucket, and writes nothing to it"):
-    List(
-      BucketLocation.Global -> "Global",
-      BucketLocation.DualRegion("iad,sjc") -> "iad,sjc"
-    ).traverse_((location, name) =>
-      startedAt(Right(location)).map { (boot, keys) =>
+  test("an app does not start on a bucket that is not strongly consistent, and writes nothing"):
+    startedAt(Right(BucketLocation.EventuallyConsistentAcrossRegions("iad,sjc"))).map {
+      (boot, keys) =>
         assertEquals(
           boot,
           Left(
-            s"MARCEL_S3_EVENT_LOG_BUCKET names a bucket with the location $name, where a machine " +
-              "in another region can read an old log and lose confirmed events. Give the bucket a " +
-              "single region: npx @tigrisdata/cli buckets set-locations BUCKET --locations REGION"
+            "MARCEL_S3_EVENT_LOG_BUCKET names a bucket with the location iad,sjc, where a " +
+              "machine in another region can read an old log and lose confirmed events. Stop " +
+              "every machine of the app, give the bucket a single region with npx " +
+              "@tigrisdata/cli buckets set-locations BUCKET --locations REGION, and start the " +
+              "app in the region where it ran last"
           )
         )
         assertEquals(keys, Nil)
-      }
-    )
+    }
 
   test("an app starts when S3 does not tell the location of the bucket"):
     startedAt(Left(accessDenied)).map((boot, _) => assertEquals(boot, Right(())))

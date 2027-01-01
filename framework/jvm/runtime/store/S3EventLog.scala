@@ -52,8 +52,8 @@ enum S3Failure:
   /** Lowering `head` would lose the events only it holds, so no write was sent. */
   case HeadHoldsEvents(head: Head)
 
-  /** A claim found no HEAD but the segment `segmentKey`, and sent no write. */
-  case SegmentsWithoutHead(segmentKey: String)
+  /** The app has the event segment `segmentKey`, but no HEAD at `headKey`. */
+  case SegmentsWithoutHead(headKey: String, segmentKey: String)
 
   case Rejected(statusCode: Int, errorCode: String)
 
@@ -63,25 +63,25 @@ enum S3Failure:
   def cause: Option[Throwable] = this match
     case Inconclusive(error) => Some(error)
     case PreconditionFailed | Conflict | HeadOwnedByLaterEpoch(_, _) | HeadHoldsEvents(_) |
-        SegmentsWithoutHead(_) | Rejected(_, _) | DeadlinePassed =>
+        SegmentsWithoutHead(_, _) | Rejected(_, _) | DeadlinePassed =>
       None
 
   def isInconclusive: Boolean = this match
     case Inconclusive(_) => true
     case PreconditionFailed | Conflict | HeadOwnedByLaterEpoch(_, _) | HeadHoldsEvents(_) |
-        SegmentsWithoutHead(_) | Rejected(_, _) | DeadlinePassed =>
+        SegmentsWithoutHead(_, _) | Rejected(_, _) | DeadlinePassed =>
       false
 
   def isConditionLost: Boolean = this match
     case PreconditionFailed | Conflict | HeadOwnedByLaterEpoch(_, _) => true
-    case Inconclusive(_) | HeadHoldsEvents(_) | SegmentsWithoutHead(_) | Rejected(_, _) |
+    case Inconclusive(_) | HeadHoldsEvents(_) | SegmentsWithoutHead(_, _) | Rejected(_, _) |
         DeadlinePassed =>
       false
 
   def isRefusal: Boolean = this match
     case Rejected(_, _) => true
     case Inconclusive(_) | PreconditionFailed | Conflict | HeadOwnedByLaterEpoch(_, _) |
-        HeadHoldsEvents(_) | SegmentsWithoutHead(_) | DeadlinePassed =>
+        HeadHoldsEvents(_) | SegmentsWithoutHead(_, _) | DeadlinePassed =>
       false
 
   def raised(operation: String): IllegalStateException =
@@ -96,9 +96,11 @@ enum S3Failure:
       s"HEAD belongs to epoch ${head.epoch} at seq ${head.lastSeq}, later than epoch $claimedEpoch"
     case HeadHoldsEvents(head) =>
       s"HEAD alone holds the events from seq ${head.segmentsEnd + 1} to ${head.lastSeq}"
-    case SegmentsWithoutHead(segmentKey) =>
-      s"S3 has the event segment $segmentKey but no HEAD, which says which events the log has. " +
-        "Restore HEAD, or delete every object of this app to start it empty"
+    case SegmentsWithoutHead(headKey, segmentKey) =>
+      s"the object $headKey is missing from S3, but events of this app are still there, such as " +
+        s"$segmentKey. Put back the last version of $headKey that the app wrote: with an older " +
+        "one, the app loses the events written after it. Do not delete the app's other objects: " +
+        "they hold its events"
     case Rejected(statusCode, errorCode) => s"S3 rejected the request ($statusCode $errorCode)"
     case DeadlinePassed => "S3 request not sent: the retry deadline passed"
 
@@ -146,8 +148,10 @@ trait S3Ops:
 
   def deleteAll(keys: List[String]): IO[Unit]
 
-  /** This bucket with each `put` and `get` sent only while `deadline` leaves usable time, with the
-    * time left as its SDK call timeout.
+  def location: IO[Either[S3Failure, BucketLocation]]
+
+  /** This bucket with each `put`, `get` and `location` sent only while `deadline` leaves usable
+    * time, with the time left as its SDK call timeout.
     */
   def until(deadline: RetryDeadline): S3Ops
 
@@ -329,6 +333,10 @@ object S3EventLog:
 
   private val ReadAttempts = 5
 
+  private[marcel] val BucketLocationTimeout = 5.seconds
+
+  private val BucketLocationSocketTimeout = 2.seconds
+
   private val BulkReadAttemptTimeout = 2.minutes
 
   // A shutdown waits for the attempt in progress.
@@ -338,7 +346,8 @@ object S3EventLog:
       control: S3Ops,
       shipPath: S3Ops,
       bulkReads: S3Ops,
-      bulkWrites: S3Ops
+      bulkWrites: S3Ops,
+      locationReads: S3Ops
   )
 
   def from(env: S3EventLogEnv, keyPrefix: String = ""): S3EventLog =
@@ -383,10 +392,13 @@ object S3EventLog:
       noRetries,
       UrlConnectionHttpClient.builder().socketTimeout(BulkWriteAttemptTimeout.toJava)
     )
-    val control = new AwsS3Ops(standard, env.bucket)
+    val locationReads = client(
+      ClientOverrideConfiguration.builder().build(),
+      UrlConnectionHttpClient.builder().socketTimeout(BucketLocationSocketTimeout.toJava)
+    )
     val log = new S3EventLog(
       Calls(
-        control = control,
+        control = new AwsS3Ops(standard, env.bucket),
         shipPath = new AwsS3Ops(
           singleAttempt,
           singleAttemptReads,
@@ -394,26 +406,20 @@ object S3EventLog:
           AwsS3Ops.BaseAttemptTimeout
         ),
         bulkReads = new AwsS3Ops(standard, env.bucket, BulkReadAttemptTimeout),
-        bulkWrites = new AwsS3Ops(singleBulkWrite, env.bucket, BulkWriteAttemptTimeout)
+        bulkWrites = new AwsS3Ops(singleBulkWrite, env.bucket, BulkWriteAttemptTimeout),
+        locationReads = new AwsS3Ops(locationReads, env.bucket)
       ),
       keyPrefix,
-      env.segmentReadConcurrency,
-      control.location
+      env.segmentReadConcurrency
     )
-    (log, List(standard, singleAttempt, singleAttemptReads, singleBulkWrite))
+    (log, List(standard, singleAttempt, singleAttemptReads, singleBulkWrite, locationReads))
 
   /** A log that makes every call through `ops`, bounded and retried only as `ops` is. */
-  def over(
-      ops: S3Ops,
-      keyPrefix: String = "",
-      bucketLocation: IO[Either[S3Failure, BucketLocation]] =
-        IO.pure(Right(BucketLocation.StronglyConsistent))
-  ): S3EventLog =
+  def over(ops: S3Ops, keyPrefix: String = ""): S3EventLog =
     new S3EventLog(
-      Calls(ops, ops, ops, ops),
+      Calls(ops, ops, ops, ops, ops),
       keyPrefix,
-      S3EventLogEnv.DefaultSegmentReadConcurrency,
-      bucketLocation
+      S3EventLogEnv.DefaultSegmentReadConcurrency
     )
 
   private def credentialsProviderFor(
@@ -442,10 +448,17 @@ object S3EventLog:
 final class S3EventLog private (
     calls: S3EventLog.Calls,
     keyPrefix: String,
-    segmentReadConcurrency: Int,
-    val bucketLocation: IO[Either[S3Failure, BucketLocation]]
+    segmentReadConcurrency: Int
 ):
   import S3EventLog.*
+
+  /** Fails once `BucketLocationTimeout` has passed, or up to a socket timeout later when the body
+    * of the answer stalls.
+    */
+  def bucketLocation: IO[Either[S3Failure, BucketLocation]] =
+    IO.monotonic.flatMap(now =>
+      calls.locationReads.until(RetryDeadline(now + BucketLocationTimeout)).location
+    )
 
   /** The ship path's calls, each made once under `deadline` as [[S3Ops.until]] sets it; a GET whose
     * body stalls can outlast `deadline` by up to its socket timeout.
@@ -570,35 +583,42 @@ final class S3EventLog private (
           .map(Head(_, etag))
       }))
 
-  /** Moves HEAD to `epoch` with the log it covers, or starts an empty log. A HEAD of a later epoch
-    * stays as it is, and the claim fails with `HeadOwnedByLaterEpoch`. Segments without a HEAD are
-    * a damaged log, and the claim fails with `SegmentsWithoutHead`.
+  /** HEAD, or `None` for an app without a log. Segments without a HEAD are a damaged log, and the
+    * read fails with `SegmentsWithoutHead`.
     */
-  def claimHead(uuid: String, epoch: Long): IO[Either[S3Failure, Head]] =
+  private def readLogHead(uuid: String): IO[Either[S3Failure, Option[Head]]] =
     readHead(uuid).flatMap {
-      case Left(failure) => IO.pure(Left(failure))
       case Right(None) =>
         calls.control.list(appPrefix(uuid)).map(_.find(parseSegKey(_).isDefined)).flatMap {
-          case None => createHead(uuid, epoch)
+          case None => IO.pure(Right(None))
           case Some(segmentKey) =>
-            // A writer that created HEAD after the read can have stored it.
-            readHead(uuid).flatMap {
-              case Right(None) => IO.pure(Left(S3Failure.SegmentsWithoutHead(segmentKey)))
-              case Right(Some(_)) => claimHead(uuid, epoch)
-              case Left(failure) => IO.pure(Left(failure))
-            }
+            // Another writer may have created HEAD and this segment since the read.
+            readHead(uuid).map(
+              _.flatMap(
+                _.toRight(S3Failure.SegmentsWithoutHead(headKey(uuid), segmentKey)).map(Some(_))
+              )
+            )
         }
+      case read => IO.pure(read)
+    }
+
+  /** Moves HEAD to `epoch` with the log it covers, or starts an empty log. A HEAD of a later epoch
+    * stays as it is, and the claim fails with `HeadOwnedByLaterEpoch`. Segments without a HEAD stay
+    * too, and the claim fails with `SegmentsWithoutHead`.
+    */
+  def claimHead(uuid: String, epoch: Long): IO[Either[S3Failure, Head]] =
+    readLogHead(uuid).flatMap {
+      case Left(failure) => IO.pure(Left(failure))
+      case Right(None) =>
+        val body = HeadBody.ofSegments(epoch, segmentsEnd = 0L)
+        calls.control
+          .put(headKey(uuid), body.toBytes, Precondition.IfAbsent)
+          .map(_.map(Head(body, _)))
       case Right(Some(prev)) if prev.epoch > epoch =>
         IO.pure(Left(S3Failure.HeadOwnedByLaterEpoch(epoch, prev)))
       case Right(Some(prev)) =>
         putHead(calls.control, uuid, prev, prev.body.claimedBy(epoch))
     }
-
-  private def createHead(uuid: String, epoch: Long): IO[Either[S3Failure, Head]] =
-    val body = HeadBody.ofSegments(epoch, segmentsEnd = 0L)
-    calls.control
-      .put(headKey(uuid), body.toBytes, Precondition.IfAbsent)
-      .map(_.map(Head(body, _)))
 
   /** Moves a HEAD a pre-104.0.0 shipper left past `chainEnd` back to it, or finds it there. A HEAD
     * with events stays as it is, and the call fails with `HeadHoldsEvents`.
@@ -701,15 +721,8 @@ final class S3EventLog private (
           new IllegalStateException(s"[s3-event-log] $uuid kept changing during a read")
         )
     val listSegments = calls.control.list(appPrefix(uuid)).map(_.flatMap(parseSegKey))
-    readCanonicalHead(uuid).flatMap {
-      case None =>
-        listSegments.flatMap { segments =>
-          if segments.isEmpty then IO.pure(LogContents.empty)
-          else
-            IO.raiseError(
-              new IllegalStateException(s"[s3-event-log] $uuid has segments but no HEAD")
-            )
-        }
+    readLogHead(uuid).flatMap(orRaise("GET", headKey(uuid))).flatMap {
+      case None => IO.pure(LogContents.empty)
       case Some(head) =>
         // A merge after the HEAD read can hold covered events and later ones.
         val listChain = listSegments.map(chooseChain(_).flatMap(_.upTo(head.segmentsEnd)))
@@ -842,7 +855,7 @@ final class S3EventLog private (
           case AcquireOutcome.Acquired(lease) =>
             claimHead(uuid, lease.epoch).flatMap {
               // Without HEAD no older writer can commit, so there is nothing to fence.
-              case Right(_) | Left(S3Failure.SegmentsWithoutHead(_)) => IO.unit
+              case Right(_) | Left(S3Failure.SegmentsWithoutHead(_, _)) => IO.unit
               case Left(failure) if failure.isConditionLost => releaseLease(uuid, lease) *> fence
               case Left(failure) =>
                 IO.raiseError(failure.raised(s"[s3-event-log] claim ${headKey(uuid)}"))

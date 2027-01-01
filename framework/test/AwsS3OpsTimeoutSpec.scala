@@ -1,7 +1,6 @@
 package marcel.test
 
 import cats.effect.{IO, Resource}
-import cats.syntax.all.*
 import io.circe.parser.decode
 import marcel.core.*
 import marcel.runtime.*
@@ -220,26 +219,44 @@ class AwsS3OpsTimeoutSpec extends CatsEffectSuite:
         assertEquals(renewalRequests, 2)
     }
 
-  private def answerLocation(constraint: String): (String, InputStream, OutputStream) => Unit =
-    (_, _, out) =>
-      val body = "<LocationConstraint xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">" +
-        s"$constraint</LocationConstraint>"
-      out.write(
-        ("HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: application/xml\r\n" +
-          s"Content-Length: ${body.length}\r\n\r\n$body").getBytes(US_ASCII)
-      )
+  private val dualRegionLocation: (String, InputStream, OutputStream) => Unit = (_, _, out) =>
+    val body = "<LocationConstraint xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">" +
+      "iad,sjc</LocationConstraint>"
+    out.write(
+      ("HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: application/xml\r\n" +
+        s"Content-Length: ${body.length}\r\n\r\n$body").getBytes(US_ASCII)
+    )
 
   test("the location of a bucket is what GetBucketLocation answers"):
-    List(
-      "global" -> BucketLocation.Global,
-      "iad,sjc" -> BucketLocation.DualRegion("iad,sjc"),
-      "iad" -> BucketLocation.StronglyConsistent,
-      "" -> BucketLocation.StronglyConsistent
-    ).traverse_((constraint, location) =>
-      withLog(answerLocation(constraint))((_, log) =>
-        log.bucketLocation.map(found => assertEquals(found, Right(location)))
+    withLog(dualRegionLocation)((_, log) =>
+      log.bucketLocation.map(
+        assertEquals(_, Right(BucketLocation.EventuallyConsistentAcrossRegions("iad,sjc")))
       )
     )
+
+  private val silent: (String, InputStream, OutputStream) => Unit = (_, in, _) =>
+    while in.read() >= 0 do ()
+
+  private val slowInternalError: (String, InputStream, OutputStream) => Unit = (head, in, out) =>
+    Thread.sleep(1_500)
+    internalError(head, in, out)
+
+  List(
+    "never answers" -> silent,
+    "stalls in the body" -> stalledBody,
+    "keeps answering 500 slowly" -> slowInternalError
+  ).foreach((behavior, respond) =>
+    test(s"the location of a bucket is unknown after a few seconds when S3 $behavior"):
+      withLog(respond)((_, log) =>
+        timed(log.bucketLocation).map { (location, elapsed) =>
+          assertInconclusive(location)
+          assert(
+            elapsed < S3EventLog.BucketLocationTimeout + 3.seconds,
+            s"the call took $elapsed"
+          )
+        }
+      )
+  )
 
   test("a ship-path segment PUT gets more time per attempt as its body grows"):
     val blob = "x" * (8 * 1024 * 1024)

@@ -1,20 +1,20 @@
 package marcel.runtime.store
 
-/** Where a bucket keeps its objects, by what that means for machines in different regions. Only
-  * Tigris has `Global` and `DualRegion`, where a read from another region can return an older
-  * version of an object.
-  */
+/** What the location of a bucket means for machines in different regions. */
 enum BucketLocation:
-  case Global
-
-  case DualRegion(regions: String)
-
+  /** A read from any region returns the last write. */
   case StronglyConsistent
 
+  /** A read from another region can return an older version of an object. */
+  case EventuallyConsistentAcrossRegions(location: String)
+
 object BucketLocation:
-  /** Reads the `LocationConstraint` that `GetBucketLocation` answers, empty in `us-east-1`. */
+  /** Reads the `LocationConstraint` that `GetBucketLocation` answers, empty in `us-east-1`. Only
+    * Tigris answers `global`, or the regions of a dual-region bucket, such as `iad,sjc`. Any other
+    * answer names a place whose reads are strongly consistent.
+    */
   def parse(constraint: String): BucketLocation =
     constraint.trim match
-      case "global" => Global
-      case regions if regions.contains(',') => DualRegion(regions)
+      case location if location == "global" || location.contains(',') =>
+        EventuallyConsistentAcrossRegions(location)
       case _ => StronglyConsistent

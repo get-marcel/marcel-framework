@@ -36,6 +36,8 @@ private[test] final class InMemoryS3Ops private (
   def list(prefix: String): IO[List[String]] =
     objects.get.map(_.keys.filter(_.startsWith(prefix)).toList.sorted)
   def deleteAll(keys: List[String]): IO[Unit] = objects.update(_ -- keys)
+  def location: IO[Either[S3Failure, BucketLocation]] =
+    IO.pure(Right(BucketLocation.StronglyConsistent))
   def until(deadline: RetryDeadline): S3Ops = this
 
 private[test] object InMemoryS3Ops:
@@ -74,7 +76,7 @@ extension (log: S3EventLog)
       case claimed => IO.pure(claimed)
     }
 
-  /** Stores a segment HEAD does not cover, after a HEAD like the one its writer had. */
+  // A claim refuses segments without a HEAD, so create one first.
   private[test] def seedSegment(
       uuid: String,
       epoch: Long,
@@ -143,6 +145,7 @@ private[test] final class FaultyS3Ops(
     })
   def list(prefix: String): IO[List[String]] = inner.list(prefix)
   def deleteAll(keys: List[String]): IO[Unit] = inner.deleteAll(keys)
+  def location: IO[Either[S3Failure, BucketLocation]] = inner.location
   def until(deadline: RetryDeadline): S3Ops =
     FaultyS3Ops(inner.until(deadline), fault, Some(deadline))
 
