@@ -9,6 +9,7 @@ import cats.data.EitherT
 import cats.effect.std.Mutex
 import cats.effect.{IO, Outcome}
 import cats.syntax.all.*
+import io.circe.JsonObject
 import io.circe.syntax.*
 
 import java.sql.{Connection, ResultSet}
@@ -91,16 +92,6 @@ private[marcel] object EntityTableRepo:
 
   private val RowsPerAdoptedBatch = 5_000
 
-  private val FieldsPerPass = 200
-
-  // One pass over the log is faster than finding each entity's events by index.
-  private val EntityPastSql =
-    """SELECT json_extract(payload, '$.entity') FROM events
-      |WHERE seq <= (SELECT seq FROM events WHERE id = ?1)
-      |  AND json_extract(payload, '$.version') > (
-      |    SELECT value FROM json_each(?2) WHERE key = json_extract(payload, '$.entity')
-      |  ) LIMIT 1""".stripMargin
-
   private enum RowSource(val table: String, val columns: List[String]):
     case InPlace(own: EntityTable) extends RowSource(own.name, own.columns)
 
@@ -132,10 +123,6 @@ private[marcel] object EntityTableRepo:
         ).nextOption()
       )
     else None
-
-  // Every seq up to the last holds an event.
-  private[runtime] def eventCount(connection: Connection): Long =
-    select(connection, "SELECT coalesce(max(seq), 0) FROM events")(_.map(_.getLong(1)).next())
 
   private def select[A](connection: Connection, sql: String, parameters: String*)(
       read: Iterator[ResultSet] => A
@@ -267,44 +254,34 @@ private[marcel] object EntityTableRepo:
         update: TablesUpdate,
         cursor: EventId
     ): Option[TablesUpdate.Obstacle] =
-      laterEvents(update, cursor).orElse(earlierValues(update.addedFields, cursor))
-
-    // In parts, since SQLite limits how deep an expression is.
-    private def earlierValues(
-        fields: List[(EntityName, String)],
-        cursor: EventId
-    ): Option[TablesUpdate.Obstacle] =
-      fields.grouped(FieldsPerPass).flatMap(earlierValue(_, cursor)).nextOption()
-
-    private def earlierValue(
-        fields: List[(EntityName, String)],
-        cursor: EventId
-    ): Option[TablesUpdate.Obstacle] =
-      val isWritten = "(json_extract(payload, '$.entity') = ? AND json_type(payload, ?) NOTNULL)"
-      val sql = "SELECT json_extract(payload, '$.entity') FROM events " +
-        "WHERE seq <= (SELECT seq FROM events WHERE id = ?) " +
-        s"AND (${fields.map(_ => isWritten).mkString(" OR ")}) LIMIT 1"
-      val parameters = cursor.value :: fields.flatMap((entity, field) =>
-        List(entity.value, s"$$.data.${EntityTable.quoted(field)}")
-      )
-      select(connection, sql, parameters*)(
-        _.map(row => TablesUpdate.Obstacle.EarlierValues(EntityName(row.getString(1)))).nextOption()
-      )
-
-    private def laterEvents(
-        update: TablesUpdate,
-        cursor: EventId
-    ): Option[TablesUpdate.Obstacle] =
-      val versions = update.newestVersions
-      if versions.isEmpty then None
+      val addedFields = update.addedFields.groupMap(_._1)(_._2)
+      def laterEvent(entity: EntityName, event: JsonObject) =
+        for
+          newest <- update.newestVersions.get(entity)
+          version <- event("version").flatMap(_.as[Version].toOption)
+          if version.value > newest.value
+        yield TablesUpdate.Obstacle.LaterEvents(entity)
+      def earlierValue(entity: EntityName, event: JsonObject) =
+        for
+          fields <- addedFields.get(entity)
+          data <- event("data").flatMap(_.asObject)
+          if fields.exists(data.contains)
+        yield TablesUpdate.Obstacle.EarlierValues(entity)
+      if update.newestVersions.isEmpty && addedFields.isEmpty then None
       else
-        Using.resource(connection.prepareStatement(EntityPastSql)) { statement =>
-          statement.setString(1, cursor.value)
-          statement.setString(2, versions.asJson.noSpaces)
-          Using.resource(statement.executeQuery())(found =>
-            Option.when(found.next())(
-              TablesUpdate.Obstacle.LaterEvents(EntityName(found.getString(1)))
-            )
+        Using.resource(EventBlockRepo(connection)) { log =>
+          val lastSeq = log.seqOf(cursor).getOrElse(0L)
+          // One pass over the log is faster than finding each entity's events.
+          log.after(0L)(
+            _.takeWhile(_.seq <= lastSeq)
+              .flatMap(_.json.asObject)
+              .flatMap { event =>
+                event("entity")
+                  .flatMap(_.asString)
+                  .map(EntityName(_))
+                  .flatMap(entity => laterEvent(entity, event).orElse(earlierValue(entity, event)))
+              }
+              .nextOption()
           )
         }
 
@@ -436,7 +413,7 @@ private[marcel] object EntityTableRepo:
       transaction {
         val indexNamesBefore = indexNames()
         (tables.tables.flatMap(_.createIndexes) ++ keyTables.map(_.createIndex)).foreach(execute)
-        val eventCount = EntityTableRepo.eventCount(connection)
+        val eventCount = Using.resource(EventBlockRepo(connection))(_.lastSeq)
         if indexNames() != indexNamesBefore || !eventCountAtAnalysis().exists(eventCount < _ * 2)
         then analyze(eventCount)
       }

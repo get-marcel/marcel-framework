@@ -918,7 +918,7 @@ class DatabaseCopySpec extends CatsEffectSuite:
         copiedSeq.map(seq =>
           DatabaseCopy(
             DatabaseCopy.Id(1L, "copy"),
-            EventStore.FormatVersion,
+            EventStoreFormat.Version,
             LogAnchor(seq, EventId("an-event")),
             copiedStamp,
             fileBytes = 0L,

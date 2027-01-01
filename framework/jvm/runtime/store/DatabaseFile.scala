@@ -1,7 +1,7 @@
 package marcel.runtime.store
 
 import marcel.core.EventId
-import marcel.runtime.db.{EntityTableRepo, TablesStamp}
+import marcel.runtime.db.{EntityTableRepo, EventBlockRepo, TablesStamp}
 
 import cats.effect.{IO, Resource}
 
@@ -188,21 +188,24 @@ private[marcel] object DatabaseFile:
   private def endAtTables(copy: Connection): Option[TablesPosition] =
     val position = positionIn(copy)
     position.foreach { found =>
-      Using.resource(copy.createStatement()) { statement =>
-        statement.executeUpdate(s"DELETE FROM events WHERE seq > ${found.anchor.seq}"): Unit
+      copy.setAutoCommit(false)
+      Using.resource(EventBlockRepo(copy)) { log =>
+        log.truncateAfter(found.anchor.seq)
+        log.commit()
       }
+      copy.setAutoCommit(true)
     }
     position
 
   private def anchorIn(connection: Connection): Either[Unusable, LogAnchor] =
-    EventStore.formatOf(connection) match
-      case EventStore.FormatVersion =>
+    EventStoreFormat.of(connection) match
+      case EventStoreFormat.Version =>
         positionIn(connection).map(_.anchor).toRight(Unusable.WithoutPosition)
       case other => Left(Unusable.OtherFormat(other))
 
   private def positionIn(connection: Connection): Option[TablesPosition] =
     EntityTableRepo.storedPosition(connection).flatMap { stored =>
-      EventStore
+      EventBlockRepo
         .seqOf(connection, stored.cursor)
         .map(seq => TablesPosition(LogAnchor(seq, stored.cursor), stored.stamp))
     }

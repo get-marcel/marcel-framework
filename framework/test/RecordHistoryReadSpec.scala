@@ -1,7 +1,6 @@
 package marcel.test
 
 import java.nio.file.{Files, Path}
-import java.sql.DriverManager
 import java.time.Instant
 
 import cats.effect.{Deferred, IO}
@@ -118,29 +117,6 @@ class RecordHistoryReadSpec extends CatsEffectSuite:
       }
     )
 
-  test("a store written before the history indexes gains them and reads through indexes only"):
-    for
-      path <- freshPath
-      _ <- IO.blocking(writeLegacyStore(path, frozen))
-      read <- EventStore
-        .open(path)
-        .use(_.readRecordHistory(userDef, alice, frozen.last.envelope.id))
-      plans <- IO.blocking(queryPlans(path))
-    yield
-      assertEquals(ids(read), ids(List(0, 1, 2, 3).map(frozen)))
-      assert(plans.flatten.forall(_.startsWith("SEARCH events ")), plans)
-      assertEquals(
-        plans.map(_.map(_.split(' ').dropWhile(_ != "INDEX").drop(1).headOption)),
-        List(
-          List(Some("idx_events_entity_ref"), Some("idx_events_user_id")),
-          List(
-            Some("sqlite_autoindex_events_1"),
-            Some("idx_events_requested_job"),
-            Some("idx_events_migration_txn")
-          )
-        )
-      )
-
   test("every event variant is read exactly when the history selection selects it"):
     stored(everyVariant).flatMap(path =>
       EventStore.open(path).use { store =>
@@ -206,48 +182,6 @@ class RecordHistoryReadSpec extends CatsEffectSuite:
       assert(!durable.events.map(_.event).contains(created), durable)
       assertEquals(read, List(created))
       assert(shipped.events.map(_.event).contains(created), shipped)
-
-  private val legacySchema = List(
-    """CREATE TABLE events (
-      |  seq     INTEGER PRIMARY KEY,
-      |  id      TEXT    NOT NULL UNIQUE,
-      |  payload TEXT    NOT NULL
-      |) STRICT""".stripMargin,
-    "CREATE INDEX idx_events_txn ON events(json_extract(payload, '$.txn'))",
-    "CREATE INDEX idx_events_entity_ref " +
-      "ON events(json_extract(payload, '$.entity'), json_extract(payload, '$.ref'))",
-    "PRAGMA user_version=1"
-  )
-
-  private def writeLegacyStore(path: Path, events: List[Event]): Unit =
-    val connection = DriverManager.getConnection(s"jdbc:sqlite:$path")
-    try
-      val statement = connection.createStatement()
-      try legacySchema.foreach(statement.execute(_): Unit)
-      finally statement.close()
-      val insert = connection.prepareStatement("INSERT INTO events (id, payload) VALUES (?, ?)")
-      try
-        events.foreach { event =>
-          insert.setString(1, event.envelope.id.value)
-          insert.setString(2, event.asJson.noSpaces)
-          insert.executeUpdate(): Unit
-        }
-      finally insert.close()
-    finally connection.close()
-
-  private def queryPlans(path: Path): List[List[String]] =
-    val connection = DriverManager.getConnection(s"jdbc:sqlite:$path")
-    try
-      List(EventStore.RecordRowsSql, EventStore.OriginRowsSql).map { sql =>
-        val statement = connection.prepareStatement(s"EXPLAIN QUERY PLAN $sql")
-        try
-          val rows = statement.executeQuery()
-          val details = List.newBuilder[String]
-          while rows.next() do details += rows.getString("detail")
-          details.result().filter(_.contains(" events "))
-        finally statement.close()
-      }
-    finally connection.close()
 
   private inline def variantNames[T](using mirror: Mirror.SumOf[T]): Set[String] =
     constValueTuple[mirror.MirroredElemLabels].toList.map(_.toString).toSet

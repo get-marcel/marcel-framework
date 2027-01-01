@@ -1,15 +1,19 @@
 Generate, check and describe an app's code. Coding agents and builds use these.
 
-Usage: marcel app COMMAND [--json] [--workspace PATH]
+Usage:
+  marcel app COMMAND [--json] [--workspace PATH]
+  marcel app events  [--db PATH] [--workspace PATH]
 
   scaffold   Write the managed files and pending stubs the contract asks for
   verify     Check the app against its contract, without writing anything
   describe   Print the app's machine-made API surface
   snapshot   Print the compiled app's contract inventory, always as JSON
   bundle     Shrink web/app.js and compress the scripts and stylesheets in web/
+  events     Print the app's event log, one event in JSON per line
 
   --json             Print the report as JSON
   --workspace PATH   The app's folder (default: the current one)
+  --db PATH          The database to read (default: the one of marcel dev)
 
 verify is the publish gate. scaffold is not: a clean scaffold does not mean the
 app passes.
@@ -24,5 +28,8 @@ page Model/Msg/init/update, are out of scope and the card says so.
 
 snapshot reads both platforms. There, --json selects only the format of the
 report a failed inspection prints.
+
+events changes nothing and works while the app runs. The app stores its events
+in a compact binary form, so a SQLite tool does not show them.
 
 marcel build runs bundle. Run it after any other tool that writes those files.

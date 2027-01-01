@@ -24,7 +24,6 @@ import org.scalacheck.Gen
 import org.scalacheck.Prop.forAll
 
 import java.nio.file.{Files, Path}
-import java.sql.DriverManager
 
 /** Command lookup and commit rebuild over a real SQLite log. */
 class CommandLogSpec extends CatsEffectSuite, ScalaCheckSuite:
@@ -148,24 +147,6 @@ class CommandLogSpec extends CatsEffectSuite, ScalaCheckSuite:
         assertEquals(first.map(_._2), events.take(3))
         assertEquals(rest.map(_._2), events.drop(3))
         assertEquals(end, Nil)
-    }
-
-  test("a command lookup reads through indexes"):
-    withStoreAt { (store, path) =>
-      store.append(things(1)) *> IO.blocking {
-        val connection = DriverManager.getConnection(s"jdbc:sqlite:$path")
-        try
-          val rows = connection
-            .createStatement()
-            .executeQuery(s"EXPLAIN QUERY PLAN ${EventStore.CommandRowsSql}")
-          val details = List.newBuilder[String]
-          while rows.next() do details += rows.getString("detail")
-          val scans = details.result().filter(_.contains(" events "))
-          assertEquals(scans.size, 2)
-          assert(scans.exists(_.contains("idx_events_txn")), scans)
-          assert(scans.exists(_.contains("idx_events_client_req_id")), scans)
-        finally connection.close()
-      }
     }
 
   test("rebuild replays across pages and restores the state around each command"):

@@ -249,8 +249,14 @@ Application state has one canonical logical source: the append-only event histor
   event, its anchor. Boot trusts a database file, the local one or the copy, only up to its anchor
   and only when the canonical log has that event at that seq; it reads the rest from the log, and
   the whole log when neither file is usable. Boot does not encode the events of such a file again,
-  so `EventStore.FormatVersion` covers their encoding too. Copy only after promotion: before it, the
+  so `EventStoreFormat.Version` covers their encoding too. Copy only after promotion: before it, the
   file holds boot events that S3 lacks. See `docs/adr/0006-database-copy.md`.
+- **Events in SQLite:** `EventBlockRepo` keeps the events of a commit in one row, as deflated CBOR,
+  with tables that find it by id, record, command, job or transaction. To look events up by another
+  field, add a key there and a new format version. Only names from code may get a number in
+  `event_names`, which never loses one. A new format converts the last one and compares every event
+  before it drops the old rows, since the file is the only copy of an app without S3.
+  `marcel app events` prints the events as JSON. See `docs/adr/0012-binary-events-in-sqlite.md`.
 - **Standby:** while another process holds the lease, a machine brings its database file, or a new
   one, to the end of the canonical log and follows it (`StandbyDatabase`). It writes nothing to S3
   and takes the lease only once it is free. One process of a machine at a time prepares and opens
@@ -278,7 +284,7 @@ Application state has one canonical logical source: the append-only event histor
   every commit behind it fails, and the writer stops.
 - **Promotion:** a served app writes nothing canonical until its supervisor promotes it;
   in-process runtimes, and apps served with `MARCEL_PROMOTION=at-boot`, promote themselves.
-- **Development without the S3 bucket:** local SQLite is canonical. The `events` table is append-only
+- **Development without the S3 bucket:** local SQLite is canonical. The event log is append-only
   on the live path, uses WAL and `synchronous=FULL`, and commits a multi-event batch atomically.
 - **Projection:** state is a pure fold of the event history. Boot folds the log in pages, straight
   into the entity tables, and holds neither the log nor the state whole in memory.
