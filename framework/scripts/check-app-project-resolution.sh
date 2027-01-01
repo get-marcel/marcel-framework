@@ -22,7 +22,8 @@ package probe
 @main def linkedFrameworkVersion(): Unit =
   val frameworkLoader = marcel.server.FrameworkVersion.getClass.getClassLoader
   val linked = marcel.server.FrameworkVersion.readEmbedded(frameworkLoader)
-  println(linked.map(_.text).getOrElse("none"))
+  val catsEffect = classOf[cats.effect.unsafe.IORuntime].getPackage.getImplementationVersion
+  println(s"${linked.map(_.text).getOrElse("none")} $catsEffect")
 SCALA
 cat > "$workspace/js/Page.scala" <<'SCALA'
 package probe
@@ -37,7 +38,8 @@ cd "$workspace"
 heap="--bloop-java-opt=-Xmx${MARCEL_BLOOP_HEAP:-3g}"
 linked="$(scala-cli --power run project.scala shared jvm --platform jvm "$heap" \
   --main-class probe.linkedFrameworkVersion)"
-[ "$linked" = "$version" ] || { echo "jvm linked '$linked', expected '$version'" >&2; exit 1; }
+expected="$version 3.7.1.1-marcel"
+[ "$linked" = "$expected" ] || { echo "jvm linked '$linked', expected '$expected'" >&2; exit 1; }
 js_classpath="$(scala-cli --power compile project.scala shared js --platform scala-js "$heap" \
   --print-class-path)"
 snabbdom="$(tr ':' '\n' <<< "$js_classpath" | grep 'scala-js-snabbdom' || true)"

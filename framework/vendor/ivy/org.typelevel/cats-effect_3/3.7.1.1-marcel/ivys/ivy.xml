@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<ivy-module version="2.0" xmlns:e="http://ant.apache.org/ivy/extra">
+  <info organisation="org.typelevel" module="cats-effect_3" revision="3.7.1.1-marcel" status="release" publication="20270101000000" e:info.versionScheme="early-semver">
+    <description homepage="https://github.com/typelevel/cats-effect">cats-effect</description>
+  </info>
+  <configurations>
+    <conf name="compile" visibility="public" description=""/>
+    <conf extends="compile" name="runtime" visibility="public" description=""/>
+    <conf name="sources" visibility="public" description=""/>
+    <conf name="pom" visibility="public" description=""/>
+  </configurations>
+  <publications>
+    <artifact name="cats-effect_3" type="jar" ext="jar" conf="compile"/>
+    <artifact e:classifier="sources" name="cats-effect_3" type="src" ext="jar" conf="sources"/>
+    <artifact name="cats-effect_3" type="pom" ext="pom" conf="pom"/>
+  </publications>
+  <dependencies>
+    <dependency org="org.typelevel" name="cats-effect-kernel_3" rev="3.7.1" conf="compile->default(compile)"> </dependency>
+    <dependency org="org.typelevel" name="cats-effect-std_3" rev="3.7.1" conf="compile->default(compile)"> </dependency>
+    <dependency org="org.scala-lang" name="scala3-library_3" rev="3.3.4" conf="compile->default(compile)"> </dependency>
+    <dependency org="org.typelevel" name="cats-mtl_3" rev="1.6.0" conf="compile->default(compile)"> </dependency>
+  </dependencies>
+</ivy-module>

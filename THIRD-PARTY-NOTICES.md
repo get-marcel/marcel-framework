@@ -15,6 +15,10 @@
   of [Snabbdom](https://github.com/snabbdom/snabbdom). The versions named
   0.4.1-marcel are modified by the patches in `framework/vendor`. The license text
   is in `LICENSES/Apache-2.0.txt`, in the repository and in the SDK.
+- `framework/vendor` also holds a build of
+  [cats-effect](https://github.com/typelevel/cats-effect), Copyright 2020-2025
+  Typelevel, under the same license. `cats-effect/publish-before-unpark.patch` there
+  modifies `WorkStealingThreadPool`.
 - `THIRD-PARTY-LIBRARIES.txt`, under `META-INF/marcel-framework` in the framework
   jars, holds the notices of the Maven libraries.
 - In the source repository only, `.agents/skills/THIRD-PARTY-NOTICES.md` covers
