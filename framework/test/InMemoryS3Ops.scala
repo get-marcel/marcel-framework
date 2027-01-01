@@ -58,6 +58,24 @@ private[test] def logged(firstSeq: Long, events: List[Event]): LoggedEvents =
 private[test] def usableHead(bytes: Array[Byte]): HeadBody =
   HeadBody.parse(bytes).fold(reason => throw AssertionError(s"HEAD: $reason"), identity)
 
+extension (ops: S3Ops)
+  /** A segment as release 0.0.1 stores it. */
+  private[test] def putPlainSegment(
+      uuid: String,
+      epoch: Long,
+      firstSeq: Long,
+      events: List[Event]
+  ): IO[Unit] =
+    val segment = SegmentBody.of(logged(firstSeq, events))
+    ops
+      .put(
+        s"$uuid/$epoch/seg-${segment.firstSeq}-${segment.lastSeq}.ndjson",
+        SegmentEncoding.Plain.encode(segment.lines.iterator),
+        Precondition.IfAbsent
+      )
+      .flatMap(S3Failure.orRaise("store a plain segment"))
+      .void
+
 extension (log: S3EventLog)
   private[test] def shipPath: IO[ShipCalls] =
     IO.monotonic.map(now => log.until(RetryDeadline(now + 1.minute)))
@@ -72,7 +90,13 @@ extension (log: S3EventLog)
   ): IO[Either[S3Failure, Head]] =
     log.claimHead(uuid, epoch).flatMap {
       case Right(head) if head.lastSeq < durableTailSeq =>
-        shipPath.flatMap(_.replaceHead(uuid, head, HeadBody.ofSegments(epoch, durableTailSeq)))
+        shipPath.flatMap(
+          _.replaceHead(
+            uuid,
+            head,
+            HeadBody.ofSegments(epoch, durableTailSeq, SegmentEncoding.Gzip)
+          )
+        )
       case claimed => IO.pure(claimed)
     }
 
@@ -96,9 +120,12 @@ extension (log: S3EventLog)
   private[test] def advanceHead(
       uuid: String,
       head: Head,
-      lastSeq: Long
+      lastSeq: Long,
+      encoding: SegmentEncoding = SegmentEncoding.Gzip
   ): IO[Either[S3Failure, Head]] =
-    shipPath.flatMap(_.replaceHead(uuid, head, HeadBody.ofSegments(head.epoch, lastSeq)))
+    shipPath.flatMap(
+      _.replaceHead(uuid, head, HeadBody.ofSegments(head.epoch, lastSeq, encoding))
+    )
 
   private[test] def acquireOrFail(
       uuid: String,

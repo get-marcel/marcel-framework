@@ -14,6 +14,7 @@ import java.net.{InetAddress, ServerSocket, Socket}
 import java.nio.charset.StandardCharsets.US_ASCII
 import java.util.concurrent.atomic.AtomicInteger
 import scala.concurrent.duration.*
+import scala.util.Random
 
 class AwsS3OpsTimeoutSpec extends CatsEffectSuite:
 
@@ -169,9 +170,12 @@ class AwsS3OpsTimeoutSpec extends CatsEffectSuite:
 
   test("a ship-path HEAD write to an endpoint that trickles headers makes one bounded attempt"):
     withLog(tricklingHeaders) { (endpoint, log) =>
-      val head = Head(HeadBody.ofSegments(epoch = 1L, segmentsEnd = 0L), etag = "etag")
+      val head =
+        Head(HeadBody.ofSegments(epoch = 1L, segmentsEnd = 0L, SegmentEncoding.Gzip), etag = "etag")
       shipPathOf(log)
-        .flatMap(calls => timed(calls.replaceHead("app", head, HeadBody.ofSegments(1L, 1L))))
+        .flatMap(calls =>
+          timed(calls.replaceHead("app", head, HeadBody.ofSegments(1L, 1L, SegmentEncoding.Gzip)))
+        )
         .map { (advanced, elapsed) =>
           assertInconclusive(advanced)
           assertOneBoundedAttempt(elapsed, endpoint)
@@ -259,7 +263,8 @@ class AwsS3OpsTimeoutSpec extends CatsEffectSuite:
   )
 
   test("a ship-path segment PUT gets more time per attempt as its body grows"):
-    val blob = "x" * (8 * 1024 * 1024)
+    // Random text, since the segment is compressed before it is sent.
+    val blob = Random(1).alphanumeric.take(8 * 1024 * 1024).mkString
     val event = decode[Event](
       s"""{"kind":"command.invoked","id":"e","t":1,"txn":"e","causation":null,"name":"X","args":{"blob":"$blob"},"actor":null,"clientReqId":"c"}"""
     ).fold(error => throw RuntimeException(error.toString), identity)

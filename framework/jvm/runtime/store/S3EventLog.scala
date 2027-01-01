@@ -26,12 +26,9 @@ import software.amazon.awssdk.http.urlconnection.UrlConnectionHttpClient
 import software.amazon.awssdk.regions.Region
 import software.amazon.awssdk.services.s3.S3Client
 
-import java.io.{BufferedReader, ByteArrayInputStream, InputStreamReader}
-import java.nio.charset.StandardCharsets.UTF_8
 import scala.annotation.tailrec
 import scala.collection.immutable.TreeSet
 import scala.concurrent.duration.*
-import scala.jdk.CollectionConverters.*
 import scala.jdk.DurationConverters.*
 
 // HEAD alone says what the log is; readers cut segments at its `segmentsEnd`.
@@ -215,16 +212,25 @@ enum AcquireOutcome:
   case Contended
 
 object S3EventLog:
-  private[marcel] final case class SegMeta(epoch: Long, firstSeq: Long, lastSeq: Long, key: String)
+  private[marcel] final case class SegMeta(
+      epoch: Long,
+      firstSeq: Long,
+      lastSeq: Long,
+      encoding: SegmentEncoding,
+      key: String
+  )
 
-  private val SegRe = raw".*/(\d+)/seg-(\d+)-(\d+)\.ndjson$$".r
+  private val SegRe = raw".*/(\d+)/seg-(\d+)-(\d+)\.([a-z.]+)$$".r
 
   private[marcel] def parseSegKey(key: String): Option[SegMeta] =
     key match
-      case SegRe(e, f, l) => Some(SegMeta(e.toLong, f.toLong, l.toLong, key))
+      case SegRe(epoch, firstSeq, lastSeq, extension) =>
+        SegmentEncoding.values
+          .find(_.extension == extension)
+          .map(SegMeta(epoch.toLong, firstSeq.toLong, lastSeq.toLong, _, key))
       case _ => None
 
-  /** The bytes `events` add to a segment, counting a line break for each. */
+  /** The bytes `events` add to a segment before it is compressed, with a line break for each. */
   private[marcel] def segmentBytes(events: NonEmptyList[Event]): Long =
     EventLines.of(events.toList).byteCount
 
@@ -479,8 +485,14 @@ final class S3EventLog private (
     (keyPrefix.split('/').filter(_.nonEmpty).toList ++ parts.toList).mkString("/")
   private def leaseKey(uuid: String): String = k(uuid, "LEASE")
   private def headKey(uuid: String): String = k(uuid, "HEAD")
-  private def segKey(uuid: String, epoch: Long, firstSeq: Long, lastSeq: Long): String =
-    k(uuid, epoch.toString, s"seg-$firstSeq-$lastSeq.ndjson")
+  private def segKey(
+      uuid: String,
+      epoch: Long,
+      firstSeq: Long,
+      lastSeq: Long,
+      encoding: SegmentEncoding
+  ): String =
+    k(uuid, epoch.toString, s"seg-$firstSeq-$lastSeq.${encoding.extension}")
   private def appPrefix(uuid: String): String = k(uuid) + "/"
 
   private def jsonBytes[A: Encoder](a: A): Array[Byte] = a.asJson.noSpaces.getBytes("UTF-8")
@@ -610,7 +622,7 @@ final class S3EventLog private (
     readLogHead(uuid).flatMap {
       case Left(failure) => IO.pure(Left(failure))
       case Right(None) =>
-        val body = HeadBody.ofSegments(epoch, segmentsEnd = 0L)
+        val body = HeadBody.ofSegments(epoch, segmentsEnd = 0L, SegmentEncoding.Gzip)
         calls.control
           .put(headKey(uuid), body.toBytes, Precondition.IfAbsent)
           .map(_.map(Head(body, _)))
@@ -626,7 +638,8 @@ final class S3EventLog private (
   def lowerHead(uuid: String, head: Head, chainEnd: Long): IO[Either[S3Failure, Head]] =
     if !head.recent.isEmpty then IO.pure(Left(S3Failure.HeadHoldsEvents(head)))
     else
-      putHead(calls.control, uuid, head, HeadBody.ofSegments(head.epoch, chainEnd)).flatMap {
+      val atChainEnd = HeadBody.ofSegments(head.epoch, chainEnd, head.encoding)
+      putHead(calls.control, uuid, head, atChainEnd).flatMap {
         case Right(lowered) => IO.pure(Right(lowered))
         case Left(failure) =>
           readHead(uuid).attempt.map {
@@ -654,8 +667,9 @@ final class S3EventLog private (
       epoch: Long,
       segment: SegmentBody
   ): IO[Either[S3Failure, Unit]] =
-    val key = segKey(uuid, epoch, segment.firstSeq, segment.lastSeq)
-    ops.put(key, segment.events.toBytes, Precondition.IfAbsent).map {
+    val encoding = SegmentEncoding.Gzip
+    val key = segKey(uuid, epoch, segment.firstSeq, segment.lastSeq, encoding)
+    ops.put(key, encoding.encode(segment.lines.iterator), Precondition.IfAbsent).map {
       case Right(_) | Left(S3Failure.PreconditionFailed) => Right(())
       case Left(failure) => Left(failure)
     }
@@ -769,31 +783,20 @@ final class S3EventLog private (
     IllegalStateException(s"[s3-event-log] vanished segment ${segment.key}")
 
   private def decodeLink(link: ChainLink, body: Array[Byte]): Stream[IO, Event] =
-    decodeSegment(body, link.skippedEvents).take(link.readEvents)
+    decodeSegment(link.segment.encoding, body, link.skippedEvents).take(link.readEvents)
 
   // One segment can hold a whole log, so decode by page.
-  private def decodeSegment(bytes: Array[Byte], skippedEvents: Long): Stream[IO, Event] =
-    Stream
-      .suspend {
-        val lines = BufferedReader(InputStreamReader(ByteArrayInputStream(bytes), UTF_8)).lines()
-        decodeLines(lines.iterator().asScala.filter(_.nonEmpty).drop(skippedEvents.toInt))
-      }
+  private def decodeSegment(
+      encoding: SegmentEncoding,
+      stored: Array[Byte],
+      skippedEvents: Long
+  ): Stream[IO, Event] =
+    Stream.suspend(decodeLines(encoding.decode(stored).drop(skippedEvents.toInt)))
 
   private def decodeLines(lines: Iterator[String]): Stream[IO, Event] =
     Stream
       .fromIterator[IO](lines, EventStore.ReplayPageSize)
       .evalMapChunk(line => IO.fromEither(decode[Event](line)))
-
-  private def concatSegments(bodies: List[Array[Byte]]): Array[Byte] =
-    val nonEmpty = bodies.filter(_.nonEmpty)
-    if nonEmpty.isEmpty then Array.emptyByteArray
-    else
-      val out = new java.io.ByteArrayOutputStream()
-      nonEmpty.zipWithIndex.foreach { (b, i) =>
-        if i > 0 then out.write('\n'.toInt)
-        out.write(b)
-      }
-      out.toByteArray
 
   /** Merges each group of small segments in turn, and ends early once a later epoch owns HEAD.
     * `writerEpoch` is read before each merge, and is `None` once this process stopped writing.
@@ -813,9 +816,10 @@ final class S3EventLog private (
       .evalMap { group =>
         // This can go stale during a merge; chooseChain covers late merges.
         (writerEpoch, readCanonicalHead(uuid)).flatMapN { (epoch, head) =>
-          epoch
-            .filterNot(own => head.exists(_.epoch > own))
-            .traverse(mergeGroup(uuid, _, group))
+          // HEAD must already refuse the releases that cannot read a merge.
+          (epoch, head).tupled
+            .filter((own, current) => current.epoch <= own)
+            .traverse((own, current) => mergeGroup(uuid, own, current.encoding, group))
         }
       }
       .unNoneTerminate
@@ -824,13 +828,17 @@ final class S3EventLog private (
   private def mergeGroup(
       uuid: String,
       epoch: Long,
+      encoding: SegmentEncoding,
       group: NonEmptyList[SegMeta]
   ): IO[CompactionOutcome] =
     val firstSeq = group.head.firstSeq
     val lastSeq = group.last.lastSeq
-    val mergedKey = segKey(uuid, epoch, firstSeq, lastSeq)
+    val mergedKey = segKey(uuid, epoch, firstSeq, lastSeq, encoding)
     getSegmentBodiesInOrder(group).flatMap { bodies =>
-      val merged = concatSegments(bodies)
+      val lines = group.toList.iterator
+        .zip(bodies)
+        .flatMap((segment, body) => segment.encoding.decode(body))
+      val merged = encoding.encode(lines)
       calls.control.put(mergedKey, merged, Precondition.IfAbsent).flatMap {
         // A 412 means this deterministic merge key already exists.
         case Right(_) | Left(S3Failure.PreconditionFailed) => IO.unit

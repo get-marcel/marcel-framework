@@ -246,9 +246,9 @@ object S3WriterSimulationSpec:
 
       val old = List.tabulate(5)(i => event(s"old:${i + 1}"))
       for
-        _ <- cleanLog.seedSegment(Uuid, 1, 1, 2, old.take(2))
-        _ <- cleanLog.seedSegment(Uuid, 1, 3, 5, old.drop(2))
-        _ <- cleanLog.seedSegment(Uuid, 1, 6, 7, List(event("never:6"), event("never:7")))
+        _ <- clean.putPlainSegment(Uuid, 1, 1, old.take(2))
+        _ <- clean.putPlainSegment(Uuid, 1, 3, old.drop(2))
+        _ <- clean.putPlainSegment(Uuid, 1, 6, List(event("never:6"), event("never:7")))
         _ <- clean.put(
           s"$Uuid/HEAD",
           """{"epoch":1,"lastSeq":5}""".getBytes("UTF-8"),
@@ -282,7 +282,7 @@ object S3WriterSimulationSpec:
         )
         head <- clean.stored(s"$Uuid/HEAD")
         _ <- problem("HEAD has no format")
-          .unlessA(head.exists((bytes, _) => String(bytes, "UTF-8").contains("\"format\":2")))
+          .whenA(head.forall((bytes, _) => !String(bytes, "UTF-8").startsWith("{\"format\":")))
         found <- problems.get
         totals <- counts.get
       yield Report(seed, found, totals, ends)

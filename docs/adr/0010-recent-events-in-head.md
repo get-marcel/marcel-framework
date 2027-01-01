@@ -18,6 +18,8 @@ The first line of HEAD is `{"format":2,"epoch":…,"lastSeq":…,"recentEvents":
 After it come those events, one per line as in a segment, deflated together. The
 segments hold the log up to them, `segmentsEnd` in the code.
 
+[ADR 0011](0011-compressed-segments.md) adds format 3, for logs with gzipped segments.
+
 A commit stays in HEAD while HEAD has at most 32 events and 1,024 stored bytes
 (`HeadCapacity`). The commit that would pass either stores one segment with the
 events of HEAD and its own, then replaces HEAD with one that covers the segment and
