@@ -1,6 +1,13 @@
 package marcel.entity
 
-import marcel.core.{DefectCode, EntityDef, FrameworkErrors, OperationError, encodeAsMap}
+import marcel.core.{
+  CommandSpec,
+  DefectCode,
+  EntityDef,
+  FrameworkErrors,
+  OperationError,
+  encodeAsMap
+}
 import marcel.forms.{FileContent, FormPath}
 import marcel.i18n.{FrameworkCopy, Message}
 import marcel.policy.RowReader
@@ -27,61 +34,88 @@ private[marcel] object PatchConflicts:
     case product: Product => product.productIterator.flatMap(patchesWithin).toList
     case _ => Nil
 
-  def errors(
-      args: Any,
-      onConflict: OnConflict,
-      db: TypedDb[?],
-      reader: RowReader
-  ): List[OperationError] = onConflict match
-    case OnConflict.LastWins => Nil
-    case OnConflict.Undeclared =>
-      Option
-        .when(patchesIn(args).nonEmpty)(
-          OperationError.defect(
-            DefectCode.UndeclaredOnConflict,
-            "this command edits through a Patch and does not say what an edit conflict does; add " +
-              "`override def onConflict = OnConflict.Reject(Copy.x)` or " +
-              "`override def onConflict = OnConflict.LastWins` to its spec"
-          )
-        )
-        .toList
-    case OnConflict.Reject(message) =>
-      patchesIn(args)
-        .filterNot((_, patch) => patch.isEmpty)
-        .flatMap((argument, patch) =>
-          errorsOf(argument, patch, patch.schema.entityDef, message)(db, reader)
-        )
-        .distinct
+  /** `blockers` replace a refusal: the sender may not read the row, or did not say what they saw.
+    */
+  final case class Found(changes: List[ConflictFacts.Change], blockers: List[OperationError]):
+    def ++(other: Found): Found =
+      Found((changes ++ other.changes).distinct, (blockers ++ other.blockers).distinct)
 
-  private def errorsOf[E](
+  object Found:
+    val nothing: Found = Found(Nil, Nil)
+
+  def in(args: Any, db: TypedDb[?], reader: RowReader): Found =
+    patchesIn(args)
+      .filterNot((_, patch) => patch.isEmpty)
+      .map((argument, patch) => foundIn(argument, patch, patch.schema.entityDef)(db, reader))
+      .foldLeft(Found.nothing)(_ ++ _)
+
+  private def foundIn[E](
       argument: String,
       patch: Patch[?],
-      entityDef: EntityDef[E],
-      message: Message
-  )(db: TypedDb[?], reader: RowReader): List[OperationError] =
-    db.findOne(entityDef, patch.rowRef.toRef).toOption.toList.flatMap { row =>
-      // Never compare a row the sender may not read: a refusal would reveal it.
+      entityDef: EntityDef[E]
+  )(db: TypedDb[?], reader: RowReader): Found =
+    val edited = patch.fields.toList.sortBy(_._1)
+    db.findOne(entityDef, patch.rowRef.toRef).toOption.fold(Found.nothing) { row =>
+      // Answer the same whatever the row holds: the sender may not read it.
       if !reader.canRead(entityDef, row) then
-        List(OperationError.Permission(FrameworkErrors.Forbidden, Message(FrameworkCopy.forbidden)))
+        Found(
+          edited.map((name, _) =>
+            ConflictFacts.Change(FormPath.patchField(argument, name), None, Json.Null)
+          ),
+          List(
+            OperationError.Permission(FrameworkErrors.Forbidden, Message(FrameworkCopy.forbidden))
+          )
+        )
       else
         val stored = patch.schema.valuesIn(encodeAsMap(row)(using entityDef.encoder))
         def isStored(name: String, value: Json): Boolean =
           patch.schema.fields(name).isSame(value, stored(name))
-        patch.fields.toList.sortBy(_._1).filterNot(isStored).flatMap { (name, _) =>
-          val path = FormPath.patchField(argument, name)
-          patch.seen.get(name) match
-            case Some(seen) if isStored(name, seen) => None
-            case Some(_) =>
-              Some(OperationError.Conflict(Some(path), FrameworkErrors.EditConflict, message))
-            case None =>
-              Some(
-                unverifiable(
-                  s"the patch does not say what the person saw in $path; build it with " +
-                    "Patch.fromRow, or bind the form before every update"
-                )
+        edited
+          .filterNot(isStored)
+          .flatMap { (name, _) =>
+            val path = FormPath.patchField(argument, name)
+            val seen = patch.seen.get(name)
+            Option.unless(seen.exists(isStored(name, _)))(
+              Found(
+                List(ConflictFacts.Change(path, seen, stored(name))),
+                Option
+                  .when(seen.isEmpty)(
+                    unverifiable(
+                      s"the patch does not say what the person saw in $path; build it with " +
+                        "Patch.fromRow, or bind the form before every update"
+                    )
+                  )
+                  .toList
               )
-        }
+            )
+          }
+          .foldLeft(Found.nothing)(_ ++ _)
     }
 
   private def unverifiable(reason: String): OperationError =
-    OperationError.defect(DefectCode.UnverifiableEdit, s"OnConflict.Reject: $reason")
+    OperationError.defect(DefectCode.UnverifiableEdit, s"Reject: $reason")
+
+/** Asks a command what to do about the conflicts its run met. */
+private[marcel] object ConflictRefusal:
+  /** The errors that refuse the command; `Nil` stores it. */
+  def of[A](
+      spec: CommandSpec[?, ?, A, ?],
+      patches: PatchConflicts.Found,
+      facts: ConflictFacts
+  ): List[OperationError] =
+    if facts.changes.isEmpty && facts.kind != Conflict.Kind.Removed then Nil
+    else
+      spec.whenDataChangedSinceSeen(Conflict[A](facts)) match
+        case ConflictDecision.Overwrite => Nil
+        case ConflictDecision.Reject(message) =>
+          if patches.blockers.nonEmpty then patches.blockers else facts.refusal(message)
+        case ConflictDecision.Undeclared if patches.changes.isEmpty => Nil
+        case ConflictDecision.Undeclared =>
+          List(
+            OperationError.defect(
+              DefectCode.UndeclaredConflictDecision,
+              "this command edits through a Patch and does not say what happens when someone else " +
+                "changed the same field; add `override def whenDataChangedSinceSeen(conflict: " +
+                "Conflict[Args]) = Reject(Copy.x)`, or answer `Overwrite`, in its spec"
+            )
+          )

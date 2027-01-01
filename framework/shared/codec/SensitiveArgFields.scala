@@ -23,6 +23,7 @@ object SensitiveArgFields:
     * `SensitiveValue` given in scope, and record the full declared field-name set. Non-case-class /
     * abstract `A` yields empty sets (no sensitive fields → no guard). Fails to compile when `A`
     * carries a `StoredFileRef`: a command takes `FileContent` and uploads it. Fails to compile in a
-    * `CommandSpec` whose `A` carries a `Patch` and that does not declare `onConflict`.
+    * `CommandSpec` whose `A` carries a `Patch` and that does not declare
+    * `whenDataChangedSinceSeen`.
     */
   inline given derived[A]: SensitiveArgFields[A] = ${ SensitiveArgFieldsMacro.derive[A] }

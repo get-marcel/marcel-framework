@@ -6,7 +6,8 @@ import marcel.codec.*
 import marcel.contracts.*
 import marcel.core.*
 import marcel.effects.*
-import marcel.entity.*
+// http4s has its own Conflict.
+import marcel.entity.{Conflict as _, *}
 import marcel.evolution.*
 import marcel.jobs.*
 import marcel.native.*
@@ -1281,7 +1282,8 @@ object MarcelServer:
                 body.args,
                 actor,
                 body.causation.map(CausationId(_)),
-                ClientReqId(body.clientReqId)
+                ClientReqId(body.clientReqId),
+                body.seen.getOrElse(Map.empty)
               )
               .attempt
               .flatMap { result =>

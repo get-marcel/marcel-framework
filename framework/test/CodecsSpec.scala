@@ -287,6 +287,25 @@ class CodecsSpec extends ScalaCheckSuite:
       assertEquals(decode[OperationError](raw), Right(expected), raw)
     }
 
+  test("a conflict travels with what changed, what was untouched and where it was read"):
+    val error: OperationError = OperationError.Conflict(
+      Some("limit"),
+      "EDIT_CONFLICT",
+      TestMessages.text("Changed"),
+      facts = Some(
+        ConflictFacts(
+          Conflict.Kind.Changed,
+          changes = List(
+            ConflictFacts.Change("limit", seen = Some(Json.fromInt(10)), current = Json.Null),
+            ConflictFacts.Change("note", seen = None, current = Json.fromString("new"))
+          ),
+          untouched = List(ConflictFacts.Untouched("color", Json.fromString("blue"))),
+          at = EventId("e1")
+        )
+      )
+    )
+    assertEquals(decode[OperationError](error.asJson.noSpaces), Right(error))
+
   test("OperationError back-compat: an unknown kind with a string message keeps the message"):
     val raw = """{"kind":"whatever","code":"C","message":"legacy"}"""
     assertEquals(

@@ -30,7 +30,7 @@ import marcel.http.CommandOutbox
 import marcel.core.Ref as EntityRef
 import marcel.shell.MarcelTyrianApp.{CommandResult, Model, Msg}
 import marcel.sync.ServerLink.{Attempt, BackoffReason, Heartbeat, Reachability, Socket}
-import marcel.transport.{OperationRejectedResponse, QueryResponse}
+import marcel.transport.{OperationRejectedResponse, QueryResponse, SeenPosition}
 import marcel.i18n.{
   Catalog,
   CatalogEntry,
@@ -439,6 +439,15 @@ class MarcelTyrianAppSpec extends FunSuite:
     scopes = PermissionScopes.empty
   )
 
+  private def withForm(page: Page[Any])(
+      change: CommandFormHandle[Any, Unit, AddNote] => CommandFormHandle[Any, Unit, AddNote]
+  ): Page[Any] = page match
+    case Page.Home(home) => Page.Home(home.copy(add = change(home.add)))
+    case other => other
+
+  private def withoutPositions(page: Page[Any]): Page[Any] =
+    withForm(page)(form => form.copy(handle = form.handle.copy(seen = SeenFields.unopened)))
+
   private def model(
       page: Page[Any] = Page.Home(HomeModel.init),
       hasConfirmedView: Boolean = true,
@@ -499,7 +508,10 @@ class MarcelTyrianAppSpec extends FunSuite:
     Model[Page[Any], Int, Unit](
       sync = sync,
       link = ServerLink.State(Socket.Idle(SocketAttempt.initial), Reachability.Reached),
-      page = page,
+      page =
+        if hasConfirmedView then
+          withForm(page)(_.shownAt(SeenPosition(EventId.logStart, inFlight.keys.toList)))
+        else page,
       appState = appState,
       pendingProtectedPage = None,
       pendingRoute = None,
@@ -1358,7 +1370,10 @@ class MarcelTyrianAppSpec extends FunSuite:
     val start = model(page = Page.About).copy(appState = ())
     val (atRoot, _) = app.update(start)(Msg.RouteChanged(""))
     val (elsewhere, _) = app.update(start)(Msg.RouteChanged("nowhere"))
-    assertEquals((atRoot.page, atRoot.notFound), (Page.Home(HomeModel.init), None))
+    assertEquals(
+      (withoutPositions(atRoot.page), atRoot.notFound),
+      (Page.Home(HomeModel.init), None)
+    )
     assertEquals((elsewhere.page, elsewhere.notFound), (Page.About, Some("/nowhere")))
 
   test("the app root opens initialPage ahead of the app's onUnmatched page"):
@@ -1377,7 +1392,10 @@ class MarcelTyrianAppSpec extends FunSuite:
     val start = model(page = Page.RoomPreview("room-1", RoomModel("preview"))).copy(appState = ())
     val (atRoot, _) = app.update(start)(Msg.RouteChanged(""))
     val (elsewhere, _) = app.update(start)(Msg.RouteChanged("nowhere"))
-    assertEquals((atRoot.page, atRoot.notFound), (Page.Home(HomeModel.init), None))
+    assertEquals(
+      (withoutPositions(atRoot.page), atRoot.notFound),
+      (Page.Home(HomeModel.init), None)
+    )
     assertEquals((elsewhere.page, elsewhere.notFound), (Page.About, None))
 
   test("initPage defaults to no side effect — a page that fetches nothing wires nothing"):
@@ -1430,13 +1448,12 @@ class MarcelTyrianAppSpec extends FunSuite:
 
   test("view dispatches a public page to viewPublic with the resolved viewer"):
     val app = new TestApp()
-    val out = render(app.view(model(page = Page.Home(HomeModel("welcome", AddNoteCommand.form)))))
+    val shown = model(page = Page.Home(HomeModel("welcome", AddNoteCommand.form)))
+    val out = render(app.view(shown))
     assert(out.contains("welcome"), out)
     assertEquals(
       app.reached,
-      List(
-        Reached.ViewPublic(Page.Home(HomeModel("welcome", AddNoteCommand.form)), Viewer.Anonymous)
-      )
+      List(Reached.ViewPublic(shown.page, Viewer.Anonymous))
     )
 
   test("app-global state is visible to the app wrapper and changes through typed app messages"):
@@ -1821,9 +1838,9 @@ class MarcelTyrianAppSpec extends FunSuite:
 
   test("view hands a logged-in viewer to viewPublic as Viewer.LoggedIn"):
     val app = new TestApp()
-    val page = Page.Home(HomeModel.init)
-    val _ = render(app.view(authedModel(page)))
-    assertEquals(app.reached, List(Reached.ViewPublic(page, Viewer.LoggedIn(ada))))
+    val shown = authedModel(Page.Home(HomeModel.init))
+    val _ = render(app.view(shown))
+    assertEquals(app.reached, List(Reached.ViewPublic(shown.page, Viewer.LoggedIn(ada))))
 
   test("view dispatches an authed page to viewAuthed with the verified user"):
     val app = new TestApp()
@@ -1895,13 +1912,14 @@ class MarcelTyrianAppSpec extends FunSuite:
 
   test("a page message reaches updatePublic and the returned page becomes current"):
     val app = new TestApp()
-    val (next, _) = app.update(model())(Msg.Page(0, PageMsg.SetGreeting("bonjour")))
+    val before = model()
+    val (next, _) = app.update(before)(Msg.Page(0, PageMsg.SetGreeting("bonjour")))
     assertEquals(greetingOf(next.page), "bonjour")
     assertEquals(
       app.reached,
       List(
         Reached.UpdatePublic(
-          Page.Home(HomeModel.init),
+          before.page,
           Viewer.Anonymous,
           PageMsg.SetGreeting("bonjour")
         )
@@ -1961,7 +1979,7 @@ class MarcelTyrianAppSpec extends FunSuite:
           List(io.circe.Json.obj("body" -> io.circe.Json.fromString("ready")))
         )
         assert(formOf(dispatched.page).submitting)
-        assertEquals(initPages(app), List(confirmed.page))
+        assertEquals(initPages(app), List(withoutPositions(confirmed.page)))
         assertEquals(
           app.reached.collect { case Reached.UpdatePublic(_, viewer, message) =>
             (viewer, message)
@@ -2404,7 +2422,7 @@ class MarcelTyrianAppSpec extends FunSuite:
 
     executeWithBrowserNavigation("/apps/app-123/", command)
       .map { navigation =>
-        assertEquals(next.page, Page.Home(HomeModel.init))
+        assertEquals(withoutPositions(next.page), Page.Home(HomeModel.init))
         assertEquals(navigation.pushedUrls, Nil)
         assertEquals(navigation.assignedUrls, List("/apps/app-123/auth/people"))
       }
@@ -2490,7 +2508,7 @@ class MarcelTyrianAppSpec extends FunSuite:
     // server never verified.
     val app = new TestApp()
     val (next, _) = app.update(model(pageEpoch = 4))(Msg.Page(4, PageMsg.GoToProfile))
-    assertEquals(next.page, Page.Home(HomeModel.init))
+    assertEquals(withoutPositions(next.page), Page.Home(HomeModel.init))
     assertEquals(next.pageEpoch, 4)
     assertEquals(next.actor, None)
     assertEquals(
@@ -3094,7 +3112,7 @@ class MarcelTyrianAppSpec extends FunSuite:
     val app = new TestApp()
     val (next, _) =
       app.update(model())(Msg.WsMessage(socketAttempt(0), presenceRejectedFrame))
-    assertEquals(next.page, Page.Home(HomeModel.init))
+    assertEquals(withoutPositions(next.page), Page.Home(HomeModel.init))
     assertEquals(next.error, None)
     assert(next.lastPresenceRejectMs > 0d)
 
@@ -3148,7 +3166,7 @@ class MarcelTyrianAppSpec extends FunSuite:
   private val profile: Page[Any] = Page.Profile(ProfileModel("overview"))
 
   private def initPages(app: TestApp): List[Page[Any]] =
-    app.reached.collect { case Reached.InitPage(page) => page }
+    app.reached.collect { case Reached.InitPage(page) => withoutPositions(page) }
 
   test("a #/ page URL moves to its path at boot, keeping the query"):
     val app = new TestApp()
@@ -3238,7 +3256,7 @@ class MarcelTyrianAppSpec extends FunSuite:
       yield
         assert(started.hasConfirmedView && started.i18nReady)
         assertEquals(
-          (started.page, started.notFound),
+          (withoutPositions(started.page), started.notFound),
           (Page.Home(HomeModel.init), Some("/apps/app-123/orders"))
         )
         assertEquals(initPages(app), Nil)
@@ -3371,7 +3389,7 @@ class MarcelTyrianAppSpec extends FunSuite:
             s"http://app.test/apps/app-123/auth/login?next=.%2F$route%2Fboard-1%3Ftab%3Dhistory"
           )
           assertEquals(resolved.notFound, None)
-          assertEquals(resolved.page, Page.Home(HomeModel.init))
+          assertEquals(withoutPositions(resolved.page), Page.Home(HomeModel.init))
           assertEquals(initPages(app), Nil)
 
   for hasFallback <- List(false, true) do
@@ -3394,7 +3412,7 @@ class MarcelTyrianAppSpec extends FunSuite:
             browser.href,
             s"http://app.test/apps/app-123/auth/login?next=.%2F$route%2Fboard-1"
           )
-          assertEquals(next.page, Page.Home(HomeModel.init))
+          assertEquals(withoutPositions(next.page), Page.Home(HomeModel.init))
           assertEquals(next.notFound, None)
 
   test("a public entity route still applies its fallback without sign-in"):
@@ -4225,7 +4243,7 @@ class MarcelTyrianAppSpec extends FunSuite:
     val app = new TestApp()
     val (next, cmd) = app.update(model(hasConfirmedView = false))(Msg.RouteChanged("profile"))
     assertEquals(next.pendingRoute, Some("profile"))
-    assertEquals(next.page, Page.Home(HomeModel.init))
+    assertEquals(withoutPositions(next.page), Page.Home(HomeModel.init))
     assertEquals(cmd, Cmd.None)
 
   test("a route change after the snapshot enters the matching page and bumps the epoch"):

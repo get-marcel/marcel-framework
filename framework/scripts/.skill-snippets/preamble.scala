@@ -235,7 +235,9 @@ case class RenameChatThreadCommand(thread: Patch[ChatThreadTitle]) derives Marce
 
 object RenameChatThreadCommand extends Authed[RenameChatThreadCommand]:
   def access = AccessRule.authenticated[Schema, RenameChatThreadCommand]
-  override def onConflict = OnConflict.Reject(Copy.threadChanged)
+  override def whenDataChangedSinceSeen(conflict: Conflict[RenameChatThreadCommand]) = Reject(
+    Copy.threadChanged
+  )
   def validate(args: RenameChatThreadCommand, db: Db, clock: Clock) = Nil
   def optimisticHint(args: RenameChatThreadCommand, db: Db) =
     List(EventDraft.updateEntity(args.thread))
@@ -1162,7 +1164,7 @@ case class UpdateArticleCommand(article: Patch[ArticleTitle]) derives MarcelCode
 
 object UpdateArticleCommand extends Authed[UpdateArticleCommand]:
   def access = AccessRule.authenticated[Schema, UpdateArticleCommand]
-  override def onConflict = OnConflict.LastWins
+  override def whenDataChangedSinceSeen(conflict: Conflict[UpdateArticleCommand]) = Overwrite
   def validate(args: UpdateArticleCommand, db: Db, clock: Clock) = Nil
   def optimisticHint(args: UpdateArticleCommand, db: Db) = List(
     EventDraft.updateEntity(args.article)

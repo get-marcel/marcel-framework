@@ -12,7 +12,9 @@ import marcel.codec.Codecs.given
 private[marcel] final case class CommandRequest(
     args: Json,
     causation: Option[String] = None,
-    clientReqId: String
+    clientReqId: String,
+    // Keyed by argument; absent from tabs opened before it existed.
+    seen: Option[Map[String, SeenPosition]] = None
 ) derives MarcelCodec
 
 private[marcel] final case class QueryRequest(args: Json = Json.obj()) derives MarcelCodec

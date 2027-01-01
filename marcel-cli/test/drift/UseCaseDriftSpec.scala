@@ -89,6 +89,62 @@ final class UseCaseDriftSpec extends FunSuite:
     )
   }
 
+  test("a command that writes an argument to an existing row must decide what a conflict does") {
+    val source = SourceLocation("shared/Commands.scala", 1)
+    val limit = Field("limit", "Limit", ValueShape.Integer())
+    val budget = Entity(
+      id = "budget",
+      title = "Budget",
+      ref = "Budget",
+      description = "A budget.",
+      fields = List(limit, limit.copy(name = "spent")),
+      visibility = Visibility.Authenticated
+    )
+    def codes(
+        effects: NonEmptyList[Effect],
+        argument: Field = limit,
+        isUndecided: Boolean = true
+    ): List[DiagnosticCode] =
+      val command = UseCase.Command(
+        "set-budget",
+        "Set a budget",
+        "SetBudgetCommand",
+        effects,
+        args = List(argument)
+      )
+      val contract = ContractFixtures.initializedDocument.copy(
+        model = ContractModel(entities = List(budget)),
+        domains = List(Domain("main", None, None, List(command), Nil, Nil))
+      )
+      val operation = ActualOperation(
+        command.ref,
+        OperationKind.Command,
+        List(ActualField(argument.name, "Int", "Int")),
+        None,
+        SpecAccess.Declared(ActualAccess.Authenticated),
+        Some(source),
+        source,
+        source,
+        isConflictUndecided = isUndecided
+      )
+      val actual = AppContractSnapshot(
+        operations = List(operation),
+        registrations = List(ActualRegistration(command.ref, source))
+      )
+      UseCaseDrift
+        .diagnostics(ContractFixtures.loadedContract(contract), actual)
+        .map(_.code)
+        .filter(_ == DriftCode.MissingConflictDecision)
+    val createOrUpdate = NonEmptyList.of(Effect.Create("budget"), Effect.Update("budget"))
+    val missing = List(DriftCode.MissingConflictDecision)
+    assertEquals(codes(createOrUpdate), missing)
+    assertEquals(codes(createOrUpdate, isUndecided = false), Nil)
+    assertEquals(codes(NonEmptyList.one(Effect.Create("budget"))), Nil)
+    assertEquals(codes(createOrUpdate, limit.copy(name = "amount")), Nil)
+    assertEquals(codes(NonEmptyList.one(Effect.Update("budget", List("limit")))), missing)
+    assertEquals(codes(NonEmptyList.one(Effect.Update("budget", List("spent")))), Nil)
+  }
+
   test("a coder's own DTO name for an object result raises no diagnostic") {
     val query = UseCase.ExternalQuery(
       "order-summary",

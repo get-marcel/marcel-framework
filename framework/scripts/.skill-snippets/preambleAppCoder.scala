@@ -141,3 +141,5 @@ object AppMain extends MarcelApp[Schema, AuthContext, CommandPorts, Ports, AppHa
 
 object AppPorts:
   val fakes = PortFakes.forApp(AppMain.ports)
+
+def createOrUpdateBudget(args: SetBudgetCommand, db: Db): List[EventDraft] = Nil

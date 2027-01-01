@@ -110,8 +110,9 @@ final case class ActionHandle[S, AuthContext, A](
     val (settled, remaining) =
       submissions.partition((_, submission) => submission.id == clientReqId)
     val conflict = outcome match
-      case ActionHandle.Outcome.EditConflicted(_) =>
-        settled.values.headOption.map(sent => EditConflict.refused(clientReqId, sent.rows))
+      case ActionHandle.Outcome.EditConflicted(message) =>
+        settled.values.headOption
+          .map(sent => EditConflict.refused(clientReqId, sent.rows, message, facts = None))
       case ActionHandle.Outcome.Confirmed | ActionHandle.Outcome.Failed(_) => None
     if lastReqId.contains(clientReqId) then
       copy(

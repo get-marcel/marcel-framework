@@ -276,6 +276,8 @@ final case class ActualOperation(
     argumentSource: SourceLocation,
     /** True when the spec's optimistic hint body is literally empty. */
     isOptimisticHintEmpty: Boolean = false,
+    /** True when no class of the app says what a conflict does. */
+    isConflictUndecided: Boolean = false,
     /** Query handles may expose the args type instead of the spec name. */
     argumentRef: Option[String] = None
 ) derives Codec.AsObject

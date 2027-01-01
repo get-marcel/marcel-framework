@@ -27,7 +27,8 @@ private[cli] object OperationReader:
       symbol: String,
       access: SpecAccess,
       source: SourceLocation,
-      isOptimisticHintEmpty: Boolean
+      isOptimisticHintEmpty: Boolean,
+      isConflictUndecided: Boolean
   )
 
   private final case class SpecShape(
@@ -125,7 +126,11 @@ private[cli] object OperationReader:
                   member(specClass.definition, "optimisticHint").exists {
                     case MemberBody.Defined(rhs) => isLiteralEmptyDrafts(rhs)
                     case MemberBody.Abstract => false
-                  }
+                  },
+                isConflictUndecided = shape.kind == OperationKind.Command &&
+                  symbol
+                    .methodMember("whenDataChangedSinceSeen")
+                    .forall(_.owner.fullName == FrameworkMarker.CommandSpec.fullName)
               )
           }
         )
@@ -200,6 +205,7 @@ private[cli] object OperationReader:
             spec.source,
             argument.source,
             isOptimisticHintEmpty = spec.isOptimisticHintEmpty,
+            isConflictUndecided = spec.isConflictUndecided,
             argumentRef = Some(spec.argumentRef)
           )
         )

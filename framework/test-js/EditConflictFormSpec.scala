@@ -83,14 +83,37 @@ class EditConflictFormSpec extends FunSuite:
       messages(beforeItArrives, name),
       List("This value changed while you were editing.")
     )
-    assertEquals(beforeItArrives.conflictOf(name), None)
     val shown = open(conflicted, plan("B"))
     assertEquals(shown.valueOf(name.name), "mine")
     assertEquals(messages(shown, name), List("Current value: B"))
-    assertEquals(shown.conflictOf(name), Some("B"))
-    assertEquals(shown.conflictOf(note), None)
     val (_, _, patch) = sent(deliberate(shown), plan("B"))
     assertEquals(seenIn(patch), Json.obj("name" -> "B".asJson))
+
+  test("the page reads the conflict and puts the current value back with one call"):
+    val edited = typed(typed(open(form, plan("A")), name.name, "mine"), limit.name, "7")
+    val (saving, reqId, _) = sent(edited, plan("A"))
+    val facts = ConflictFacts(
+      Conflict.Kind.Changed,
+      List(
+        ConflictFacts.Change(name.name, Some("A".asJson), "B".asJson),
+        ConflictFacts.Change(limit.name, Some(1.asJson), 3.asJson)
+      ),
+      Nil,
+      EventId("e9")
+    )
+    val conflicted = open(saving.reject(reqId, facts.refusal(planChanged)), plan("B"))
+    val conflict = conflicted.conflict.get
+    assertEquals(conflict.seen(name), Some("A"))
+    assertEquals(conflict.current(name), Some("B"))
+    assertEquals(conflict.changed(note), false)
+    assertEquals(conflicted.conflictMessage, Some(planChanged))
+    assertEquals(conflicted.useCurrent(note), conflicted)
+    val settled = open(conflicted.useCurrent(name), plan("B"))
+    assertEquals(settled.valueOf(name.name), "B")
+    assertEquals(settled.valueOf(limit.name), "7")
+    assertEquals(settled.conflict.map(_.changed(name)), Some(false))
+    assertEquals(settled.conflict.map(_.changed(limit)), Some(true))
+    assertEquals(typed(settled, limit.name, "8").conflict, None)
 
   test("the second click of a double click confirms nothing, a later save does"):
     val edited = typed(open(form, plan("A")), name.name, "mine")
@@ -110,7 +133,6 @@ class EditConflictFormSpec extends FunSuite:
     assertEquals(effect, PageEffect.None)
     assertEquals(stopped.errors.keySet, Set(name.name, limit.name))
     assertEquals(messages(stopped, name), List("Current value: B"))
-    assertEquals(stopped.conflictOf(name), Some("B"))
     assertEquals(stopped.openEditConflict, Some(reqId))
     val (confirming, _, patch) = sent(typed(stopped, limit.name, "8"), plan("B"))
     assertEquals(seenIn(patch), Json.obj("limit" -> 1.asJson, "name" -> "B".asJson))
@@ -178,8 +200,6 @@ class EditConflictFormSpec extends FunSuite:
     assertEquals(messages(now, limit), List("Current value: 9"))
     assertEquals(messages(now, note), List("This field was emptied while you were editing."))
     assertEquals(messages(now, status), List("Current value: Paused"))
-    assertEquals(now.conflictOf(note), Some(None))
-    assertEquals(now.conflictOf(status), Some(PlanStatus.Paused))
 
   test("a field edited again while its save is in flight rests on the saved value"):
     val (saving, reqId, _) = sent(typed(open(form, plan("A")), name.name, "B"), plan("A"))
@@ -224,7 +244,7 @@ object EditConflictFormSpec:
 
   object EditPlan extends CommandSpec[Any, Unit, EditPlanCommand, Unit]:
     def access = AccessRule.public[Any, EditPlanCommand]
-    override def onConflict = OnConflict.Reject(planChanged)
+    override def whenDataChangedSinceSeen(conflict: Conflict[EditPlanCommand]) = Reject(planChanged)
     def validate(args: EditPlanCommand, db: TypedDb[Any], clock: Clock) = Nil
     def optimisticHint(args: EditPlanCommand, db: TypedDb[Any]) =
       List(EventDraft.updateEntity(args.plan))

@@ -4,6 +4,7 @@ import marcel.codec.*
 import marcel.core.*
 import marcel.effects.*
 import marcel.entity.*
+import marcel.forms.FormPath
 import marcel.jobs.*
 import marcel.policy.RowReader
 import marcel.read.*
@@ -314,12 +315,12 @@ object Optimistic:
       })
 
   /** Checks a command against the optimistic view (`state.displayDb`). It refuses args carrying a
-    * provisional `local:` ref, unless it is only what a `LastWins` patch saw, runs `validate`,
-    * expands the hint's deletes by their `OnDeleteRule` as the writer does, and checks the
-    * client-safe invariants over the expanded batch, which the returned `Pending` carries. A
-    * `Restrict` referrer means the hint may omit deletes its handler runs, so the final batch is
-    * unknown: the `Pending` carries only the hint's events, no invariant is checked, and the server
-    * decides.
+    * provisional `local:` ref, unless it is only what a patch saw and the spec would overwrite,
+    * runs `validate`, expands the hint's deletes by their `OnDeleteRule` as the writer does, and
+    * checks the client-safe invariants over the expanded batch, which the returned `Pending`
+    * carries. A `Restrict` referrer means the hint may omit deletes its handler runs, so the final
+    * batch is unknown: the `Pending` carries only the hint's events, no invariant is checked, and
+    * the server decides.
     */
   def dispatch[S, A](
       state: State,
@@ -332,23 +333,17 @@ object Optimistic:
       invariants: InvariantSet = InvariantSet.empty
   ): Either[List[OperationError], (State, Pending)] =
     val argsJson = spec.argsEncoder(args)
-    // LastWins never reads what the person saw.
-    val ignoredRefs =
-      if spec.onConflict == OnConflict.LastWins then
-        PatchConflicts
-          .patchesIn(args)
-          .flatMap((_, patch) => patch.seen.values)
-          .flatMap(scanLocalRefs)
-      else Nil
+    val ignoredRefs = provisionalRefsSeen(spec, args)
     // The server cannot resolve a provisional local: ref.
     val pendingRefs = scanLocalRefs(argsJson).diff(ignoredRefs).distinct
     if pendingRefs.nonEmpty then Left(pendingRefs.map(refError(_, state.pending)))
     else
       val view = state.displayDb(defs)
       val typedView = view.as[S]
+      val patches = PatchConflicts.in(args, view, RowReader.EveryRow)
       // The server records a defect; a client only knows the conflicts it can show.
-      val conflicts = PatchConflicts
-        .errors(args, spec.onConflict, view, RowReader.EveryRow)
+      val conflicts = ConflictRefusal
+        .of(spec, patches, patchFacts(patches.changes, view))
         .filterNot(_.isDefect)
       val refusals = if conflicts.nonEmpty then conflicts else spec.validate(args, typedView, clock)
       if refusals.nonEmpty then Left(refusals)
@@ -371,6 +366,22 @@ object Optimistic:
           case Right(events) =>
             val p = Pending(clientReqId, spec.name, argsJson, events)
             Right((state.copy(pending = state.pending :+ p), p))
+
+  private def patchFacts(changes: List[ConflictFacts.Change], view: TypedDb[Any]): ConflictFacts =
+    ConflictFacts(Conflict.Kind.Changed, changes, Nil, view.basis.cursorOrStart)
+
+  // The server always takes a provisional ref for a value that changed.
+  private def provisionalRefsSeen[A](spec: CommandSpec[?, ?, A, ?], args: A): List[String] =
+    val changes = PatchConflicts.patchesIn(args).flatMap { (argument, patch) =>
+      patch.seen.collect {
+        case (name, seen) if scanLocalRefs(seen).nonEmpty =>
+          ConflictFacts.Change(FormPath.patchField(argument, name), Some(seen), seen)
+      }
+    }
+    val facts = ConflictFacts(Conflict.Kind.Changed, changes, Nil, EventId.logStart)
+    if ConflictRefusal.of(spec, PatchConflicts.Found.nothing, facts).isEmpty then
+      changes.flatMap(_.seen).flatMap(scanLocalRefs)
+    else Nil
 
   /** Full shape of every provisional identifier this file mints: `local:` + the UUID-shaped
     * `ClientReqId` (always `ClientReqId.fresh()` in the real client — lowercase hex), optionally

@@ -479,6 +479,22 @@ abstract class MarcelTyrianApp[Page[+_], PageMsg, AppState, AppMsg, S, AuthConte
         )
       }
 
+  // A form filled in this update showed the rows this update read.
+  private def rememberShown(
+      model: Model[AppPage, AppState, AuthContext]
+  ): Model[AppPage, AppState, AuthContext] =
+    val position = for
+      view <- model.optimistic
+      cursor <- view.confirmed.basis match
+        case DbBasis.At(cursor) => Some(cursor)
+        case DbBasis.Detached => None
+    yield SeenPosition(cursor, view.pending.map(_.clientReqId))
+    position.fold(model) { shown =>
+      val page = handleLifecycle.transform(model.page, HandleEvent.Shown(shown))
+      if page.asInstanceOf[AnyRef] eq model.page.asInstanceOf[AnyRef] then model
+      else model.copy(page = page)
+    }
+
   private def dismissSettledEditConflicts(
       model: Model[AppPage, AppState, AuthContext]
   ): Model[AppPage, AppState, AuthContext] =
@@ -1017,7 +1033,7 @@ abstract class MarcelTyrianApp[Page[+_], PageMsg, AppState, AppMsg, S, AuthConte
           case _ => ()
         val (modelWithTitle, titleCommand) = retitle(
           recordConnectionNotice(
-            dismissSettledEditConflicts(discardAbandonedCommands(next)),
+            rememberShown(dismissSettledEditConflicts(discardAbandonedCommands(next))),
             ConnectionObservation.ShellUpdated
           )
         )
@@ -1580,7 +1596,8 @@ abstract class MarcelTyrianApp[Page[+_], PageMsg, AppState, AppMsg, S, AuthConte
                   val (enqueued, send) = outboxUpdate(
                     dispatched,
                     CommandOutbox.Event.Dispatched(
-                      CommandOutbox.OutgoingCommand(reqId, c.spec.name, pending.argsJson)
+                      CommandOutbox
+                        .OutgoingCommand(reqId, c.spec.name, pending.argsJson, c.seen)
                     )
                   )
                   AppliedEffect(
@@ -2357,7 +2374,11 @@ abstract class MarcelTyrianApp[Page[+_], PageMsg, AppState, AppMsg, S, AuthConte
       abortAt: Instant
   ): Cmd[IO, Msg[PageMsg, AppMsg, AuthContext, AppPage]] =
     val body = SyncCommandRequest(
-      CommandRequest(command.args, clientReqId = command.id.value),
+      CommandRequest(
+        command.args,
+        clientReqId = command.id.value,
+        seen = Option.when(command.seen.nonEmpty)(command.seen)
+      ),
       coverRequest(model, model.sync.desired)
     ).asJson.noSpaces
     def answered(

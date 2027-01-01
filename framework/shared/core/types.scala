@@ -10,7 +10,15 @@ import marcel.effects.{
   ReconciliationFinding,
   TrackedEffect
 }
-import marcel.entity.{MarcelEntity, OnConflict, Patch, StoredFileRef, User}
+import marcel.entity.{
+  Conflict,
+  ConflictDecision,
+  ConflictFacts,
+  MarcelEntity,
+  Patch,
+  StoredFileRef,
+  User
+}
 import marcel.forms.{FieldConstraint, FileContent, MarcelValidator, ValidationCode, ValidationError}
 import marcel.jobs.{CarrierClose, TrackedJob}
 import marcel.macros.EventDraftMacro
@@ -1748,10 +1756,14 @@ object OperationError:
       field: Option[String],
       code: String,
       message: Message,
-      detail: Option[String] = None
+      detail: Option[String] = None,
+      private[marcel] val facts: Option[ConflictFacts] = None
   ) extends OperationError
 
   object Conflict:
+    def unapply(conflict: Conflict): Some[(Option[String], String, Message, Option[String])] =
+      Some((conflict.field, conflict.code, conflict.message, conflict.detail))
+
     def apply(field: Option[String], code: String, message: CopyText[EmptyTuple]): Conflict =
       Conflict(field, code, Message(message))
 
@@ -1867,12 +1879,22 @@ trait CommandSpec[-S, -AuthContext, A, +P](using
   def optimisticHint(args: A, db: TypedDb[S]): List[EventDraft]
   def access: AccessRule[S, AuthContext, A, P]
 
-  /** What to do when a field a [[marcel.entity.Patch]] argument changes was changed by someone else
-    * since the person saw it. A spec whose args hold a `Patch` must override this to compile. Where
-    * a generic base class hides the args type from the compiler, a spec without an answer refuses
-    * every patch with `UNDECLARED_ON_CONFLICT`.
+  /** What to do when a field this save writes was changed by someone else since the person saw it,
+    * or its row was created or deleted meanwhile. Asked only when that happened, so most specs can
+    * ignore `conflict` and answer `Reject(Copy.x)` or `Overwrite`.
+    *
+    * A form knows what the person saw. It covers each [[marcel.entity.Patch]] field and each plain
+    * argument that the command stores as it came in an entity field of the same name. An argument
+    * the person left as they saw it never overwrites a newer value, whatever this answers.
+    *
+    * A spec whose args hold a `Patch` must override this to compile, and `marcel build` asks for it
+    * where the contract says the command updates a field named like an argument. Where a generic
+    * base class hides a `Patch` from the compiler, a conflict is refused with
+    * `UNDECLARED_ON_CONFLICT`.
     */
-  def onConflict: OnConflict = OnConflict.Undeclared
+  def whenDataChangedSinceSeen(
+      @annotation.unused conflict: Conflict[A]
+  ): ConflictDecision = ConflictDecision.Undeclared
 
   /** Whether this command can only ever run for a logged-in actor, read off the access rule's
     * provenance (see `AccessRule.requiresAuth`). The runtime sums this over the app's declared

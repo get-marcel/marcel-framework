@@ -25,7 +25,15 @@ import marcel.forms.{
   ValidationError,
   WeekDraft
 }
-import marcel.forms.{BoundRow, EditConflictMessage, EditedRow, FormPath, FormSchema, OpenConflict}
+import marcel.forms.{
+  BoundRow,
+  EditConflictMessage,
+  EditedRow,
+  FormPath,
+  FormSchema,
+  OpenConflict,
+  SeenFields
+}
 import marcel.native.{DurationText, NativeRejection}
 import marcel.sync.InputRevisions
 import marcel.values.{
@@ -127,6 +135,16 @@ final case class SchemaFormField(
               FieldDef.Duration(_, _) =>
             defaultValue.map(json => name -> FormField.encodedDraft(fieldDef, json, locale)).toMap
           case _ => Map.empty
+
+  /** The editing text that holds a stored `value`, by draft key. */
+  private[marcel] def draftsOf(value: Json, locale: Locale): Map[String, String] =
+    val draft =
+      if value.isNull then FieldDraft.empty(fieldDef)
+      else
+        IntervalFormKind
+          .draftOf(fieldDef, value)
+          .getOrElse(FieldDraft.Text(FormField.encodedDraft(fieldDef, value, locale)))
+    draft.entries(name).map((key, raw) => key.toString -> raw)
 
   // Skips coerce's strip: a plain string default keeps its surrounding spaces.
   private[marcel] def canonical(value: Json, locale: Locale): Json =
@@ -650,7 +668,8 @@ final case class FormHandle[A](
     defaultDrafts: Map[String, String] = Map.empty,
     private[marcel] val inputRevisions: InputRevisions = InputRevisions(),
     private[marcel] val editedRows: Map[String, EditedRow] = Map.empty,
-    private[marcel] val editConflicts: Map[String, OpenConflict] = Map.empty
+    private[marcel] val editConflicts: Map[String, OpenConflict] = Map.empty,
+    private[marcel] val seen: SeenFields = SeenFields.unopened
 ):
   private lazy val boundRows: List[BoundRow] = editedRows.values.flatMap(_.bound).toList
 
@@ -863,7 +882,28 @@ final case class FormHandle[A](
       errorOrigins = errorOrigins - field,
       editConflicts = editConflicts - field,
       formErrors = Nil,
-      leftEndpoints = leftEndpoints - field
+      leftEndpoints = leftEndpoints - field,
+      seen = seen.refilled(field)
+    )
+
+  /** Put a stored `value` in a field. */
+  private[marcel] def holdStored(field: SchemaFormField, value: Json): FormHandle[A] =
+    replaceDrafts(
+      field.name,
+      field.draftsOf(value, locale).map((key, raw) => DraftKey.parse(key) -> raw)
+    )
+
+  /** Drop the edit of a row's field, which shows its row again. */
+  private[marcel] def withoutEdit(field: SchemaFormField): FormHandle[A] =
+    val keys = field.draftKeys.map(_.toString)
+    dropEdits(keys).copy(
+      inputRevisions = keys.foldLeft(inputRevisions)(_.replace(_)),
+      rejectedSelectFields = rejectedSelectFields - field.name,
+      timeEditingModes = timeEditingModes -- keys,
+      errors = errors - field.name,
+      errorOrigins = errorOrigins - field.name,
+      editConflicts = editConflicts - field.name,
+      formErrors = Nil
     )
 
   def setDraft[B](field: FormPath[A, B], raw: String)(using SingleDraft[B]): FormHandle[A] =
@@ -1099,7 +1139,9 @@ final case class FormHandle[A](
   private[marcel] def isInEditConflict(field: String): Boolean =
     editConflicts.contains(field)
 
-  private[marcel] def hasEditConflict: Boolean = editConflicts.nonEmpty
+  /** Whether the refusal of the last save still waits for the person. */
+  private[marcel] def hasEditConflict: Boolean =
+    editConflicts.nonEmpty || formErrors.exists(EditConflictMessage.isEditConflict)
 
   // None until the row that caused the refusal reaches this client.
   private[marcel] def newerValue(field: String): Option[Json] =

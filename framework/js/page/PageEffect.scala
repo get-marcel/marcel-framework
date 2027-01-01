@@ -4,6 +4,7 @@ import cats.effect.IO
 import marcel.core.*
 import marcel.entity.*
 import marcel.read.*
+import marcel.transport.SeenPosition
 import marcel.ui.ToastIntent
 import tyrian.Cmd
 
@@ -19,7 +20,7 @@ sealed trait PageEffect[+Msg, -S, -AuthContext]:
       case PageEffect.Error(message) => PageEffect.Error(message)
       case PageEffect.Logout => PageEffect.Logout
       case PageEffect.Navigation(destination) => PageEffect.Navigation(destination)
-      case PageEffect.Command(spec, args, reqId) => PageEffect.Command(spec, args, reqId)
+      case command @ PageEffect.Command(_, _, _) => command
       case PageEffect.Query(spec, args, reqId) => PageEffect.Query(spec, args, reqId)
       case PageEffect.Toast(intent) => PageEffect.Toast(intent)
       case PageEffect.SetPresence(secret) => PageEffect.SetPresence(secret)
@@ -61,7 +62,8 @@ object PageEffect:
   final case class Command[S, AuthContext, A] private[marcel] (
       spec: CommandSpec[S, AuthContext, A, Any],
       args: A,
-      reqId: Option[ClientReqId] = Option.empty
+      reqId: Option[ClientReqId] = Option.empty,
+      private[marcel] val seen: Map[String, SeenPosition] = Map.empty
   ) extends PageEffect[Nothing, S, AuthContext]:
     def authorizeForUi(
         actor: Option[User],
@@ -72,6 +74,12 @@ object PageEffect:
 
     def canRun(actor: Option[User], db: TypedDb[S], authContext: AuthContext): Boolean =
       authorizeForUi(actor, db, authContext).isEmpty
+
+  object Command:
+    def unapply[S, AuthContext, A](
+        command: Command[S, AuthContext, A]
+    ): Some[(CommandSpec[S, AuthContext, A, Any], A, Option[ClientReqId])] =
+      Some((command.spec, command.args, command.reqId))
 
   /** Dispatch a read-only query created by `QueryHandle.run`. */
   final case class Query[S, AuthContext, A, R] private[marcel] (

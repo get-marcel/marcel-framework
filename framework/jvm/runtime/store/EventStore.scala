@@ -99,6 +99,9 @@ trait EventStore:
     */
   private[marcel] def positionOf(cursor: EventId): IO[Option[Long]]
 
+  /** The rows of `entity` deleted by the events after `afterSeq`, newest first. */
+  private[marcel] def deletedAfter(entity: EntityName, afterSeq: Long): IO[List[Ref]]
+
   private[marcel] def eventCount: IO[Long]
 
   /** The first `limit` events after `afterSeq`, in log order; empty past the end of the log. */
@@ -175,6 +178,16 @@ object EventStore:
       private[marcel] def positionOf(cursor: EventId): IO[Option[Long]] =
         if cursor == EventId.logStart then IO.pure(Some(0L))
         else readMutex.lock.surround(IO.blocking(seqOf(reader, cursor)))
+
+      private[marcel] def deletedAfter(entity: EntityName, afterSeq: Long): IO[List[Ref]] =
+        historyMutex.lock.surround {
+          IO.blocking {
+            selectRows(historyReader, DeletedRowsSql) { statement =>
+              statement.setString(1, entity.value)
+              statement.setLong(2, afterSeq)
+            }.map(_.event).collect { case deleted: Event.EntityDeleted => deleted.ref }
+          }
+        }
 
       private[marcel] def eventCount: IO[Long] =
         readMutex.lock.surround(IO.blocking(EntityTableRepo.eventCount(reader)))
@@ -400,6 +413,13 @@ object EventStore:
   private val MigrationRecordRow =
     "json_extract(payload, '$.entity') = '" + HistoryLog.MigrationRecordDef.name.value + "'"
 
+  private val DeletionRow = "json_extract(payload, '$.kind') = 'entity.deleted'"
+
+  private[marcel] val DeletedRowsSql =
+    s"""SELECT seq, payload FROM events
+      |WHERE $DeletionRow AND json_extract(payload, '$$.entity') = ?1 AND seq > ?2
+      |ORDER BY seq DESC""".stripMargin
+
   private[marcel] val RecordRowsSql =
     """SELECT seq, payload FROM events WHERE seq <= ?1 AND (
       |  (json_extract(payload, '$.entity') = ?2 AND json_extract(payload, '$.ref') = ?3)
@@ -557,6 +577,10 @@ object EventStore:
       statement.execute(
         "CREATE INDEX IF NOT EXISTS idx_events_migration_txn " +
           s"ON events(json_extract(payload, '$$.txn')) WHERE $MigrationRecordRow"
+      )
+      statement.execute(
+        "CREATE INDEX IF NOT EXISTS idx_events_deleted_entity " +
+          s"ON events(json_extract(payload, '$$.entity')) WHERE $DeletionRow"
       )
       // Stamp only a fresh DB; re-stamping an already-current store is a redundant write.
       if currentVersion == 0 then statement.execute(s"PRAGMA user_version=$FormatVersion"): Unit

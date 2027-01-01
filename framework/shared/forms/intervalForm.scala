@@ -196,6 +196,28 @@ private[marcel] object IntervalFormKind:
 
   final case class OfField(kind: IntervalFormKind[?, ?, ?], defaultDraft: Option[FieldDraft])
 
+  /** The ends of a stored interval; `None` for another kind of field or an unreadable value. */
+  def draftOf(fieldDef: FieldDef, value: Json): Option[FieldDraft] =
+    val holding = fieldDef match
+      case field: FieldDef.DateTimeInterval =>
+        value.as[DateTimeInterval].toOption.map(held => field.copy(default = Some(held)))
+      case field: FieldDef.DateInterval =>
+        DateInterval
+          .wire(field.end)
+          .parse(value.hcursor)
+          .toOption
+          .map(held => field.copy(default = Some(held)))
+      case field: FieldDef.MonthInterval =>
+        MonthInterval
+          .wire(field.end)
+          .parse(value.hcursor)
+          .toOption
+          .map(held => field.copy(default = Some(held)))
+      case field: FieldDef.TimeOfDayInterval =>
+        value.as[TimeOfDayInterval].toOption.map(held => field.copy(default = Some(held)))
+      case _ => None
+    holding.flatMap(of).flatMap(_.defaultDraft)
+
   def of(fieldDef: FieldDef): Option[OfField] =
     fieldDef match
       case FieldDef.DateTimeInterval(_, default) => Some(dateTimeInterval.withDefault(default))

@@ -3,6 +3,7 @@ package marcel.shell
 import marcel.core.*
 import marcel.page.*
 import marcel.i18n.Message
+import marcel.transport.SeenPosition
 import io.circe.Decoder
 
 import scala.deriving.Mirror
@@ -13,6 +14,8 @@ private[marcel] enum HandleEvent:
   case Reject(reqId: ClientReqId, errors: List[OperationError])
   // Consumers render this Message with their own catalog.
   case Fail(reqId: ClientReqId, message: Message)
+  // The page just showed the rows at `position`.
+  case Shown(position: SeenPosition)
 
 private[marcel] object HandleEvent:
   def applyToForm[S, C, A](
@@ -23,6 +26,7 @@ private[marcel] object HandleEvent:
     case HandleEvent.Recovering(reqId, phase) => h.recovering(reqId, phase)
     case HandleEvent.Reject(reqId, errors) => h.reject(reqId, errors)
     case HandleEvent.Fail(reqId, message) => h.fail(reqId, message = message)
+    case HandleEvent.Shown(position) => h.shownAt(position)
 
   def applyToAction[S, C, A](
       h: ActionHandle[S, C, A],
@@ -32,6 +36,7 @@ private[marcel] object HandleEvent:
     case HandleEvent.Recovering(reqId, phase) => h.recovering(reqId, phase)
     case HandleEvent.Reject(reqId, errors) => h.reject(reqId, errors)
     case HandleEvent.Fail(reqId, message) => h.fail(reqId, message)
+    case HandleEvent.Shown(_) => h
 
   def applyToQuery[S, C, A, R](
       h: QueryHandle[S, C, A, R],
@@ -39,7 +44,7 @@ private[marcel] object HandleEvent:
   ): QueryHandle[S, C, A, R] = e match
     case HandleEvent.Reject(reqId, errors) => h.reject(reqId, errors)
     case HandleEvent.Fail(reqId, message) => h.fail(reqId, message)
-    case HandleEvent.Confirm(_) | HandleEvent.Recovering(_, _) => h
+    case HandleEvent.Confirm(_) | HandleEvent.Recovering(_, _) | HandleEvent.Shown(_) => h
 
 private[marcel] enum CommandOwnership:
   case Active, Retained

@@ -7,6 +7,7 @@ import marcel.forms.*
 import marcel.native.*
 import marcel.read.*
 import marcel.schema.*
+import marcel.transport.SeenPosition
 import marcel.values.*
 import marcel.ui.FileInput
 import io.circe.Json
@@ -108,15 +109,51 @@ final case class CommandFormHandle[S, AuthContext, A](
         current.withBoundRow(argument, row, I18n.current)
       }))
 
-  /** The value `field` holds now, when the last save was refused because it changed while the
-    * person was editing it: `None` with no such refusal, or until the new value reaches this
-    * client. Read it on a bound form. `FormUi.fieldErrorsPath` already shows it.
+  /** What the last save met when it was refused because someone else changed the same data: the
+    * fields still to settle, with the value seen and the current one. `None` once the person
+    * settles them, by typing, with [[useCurrent]] or by saving again. The framework already shows
+    * the message as a notice and the current value beside each field.
     */
-  def conflictOf[B](field: FormPath[A, B])(using formSchema: FormSchema[A]): Option[B] =
-    for
-      patchField <- formSchema.patchFields.get(field.name)
-      newer <- handle.newerValue(field.name)
-    yield patchField.asInstanceOf[PatchArg.Field[B]].decoded(newer)
+  def conflict: Option[Conflict[A]] =
+    openConflict.flatMap(_.facts).map { facts =>
+      Conflict(
+        facts.copy(changes = facts.changes.filter(change => handle.isInEditConflict(change.field)))
+      )
+    }
+
+  /** The message the command answered with, while [[conflict]] is open. */
+  def conflictMessage: Option[Message] = openConflict.map(_.message)
+
+  /** Replace the person's text in a field of [[conflict]] with the current value, as a "use the
+    * current value" button does. A field that is not in conflict stays as it is.
+    */
+  def useCurrent[B](field: FormPath[A, B])(using
+      formSchema: FormSchema[A]
+  ): CommandFormHandle[S, AuthContext, A] =
+    val settled = for
+      _ <- Option.unless(isAwaitingVerification || submitting)(())
+      refusal <- openConflict.flatMap(_.facts)
+      change <- refusal.changes.find(_.field == field.name)
+      if handle.isInEditConflict(change.field)
+      definition <- formSchema.form.field(change.field)
+    yield
+      if formSchema.patchFields.contains(change.field) then
+        copy(handle = handle.withoutEdit(definition))
+      else holdingStored(definition, change.current, SeenPosition(refusal.at, Nil))
+    settled.fold(this)(_.synchronizeFileInput(field.name))
+
+  inline def useCurrent[B](inline selector: A => B)(using
+      FormSchema[A]
+  ): CommandFormHandle[S, AuthContext, A] =
+    useCurrent(FormPath.select(selector))
+
+  private def holdingStored(
+      definition: SchemaFormField,
+      value: Json,
+      position: SeenPosition
+  ): CommandFormHandle[S, AuthContext, A] =
+    val held = handle.holdStored(definition, value)
+    copy(handle = held.copy(seen = held.seen.restingAt(position, List(definition.name))))
 
   private def settledField(field: String)(using
       FormSchema[A]
@@ -215,7 +252,7 @@ final case class CommandFormHandle[S, AuthContext, A](
       field: FormPath[A, FileContent | Option[FileContent]],
       event: FileInput.Event
   )(using schema: FormSchema[A]): CommandFormHandle[S, AuthContext, A] =
-    if event == FileInput.Event.Clear then setDraft(field.name, "")
+    if event == FileInput.Event.Clear then chooseDraft(field.name, "")
     else updateObservedFileInput(field, event)
 
   inline def updateFileInput(
@@ -385,7 +422,7 @@ final case class CommandFormHandle[S, AuthContext, A](
       case Input.Observation.Intent.Blurred => settledField(field)
       case Input.Observation.Intent.Edit(raw) =>
         if handle.drafts.get(field).contains(raw) then this
-        else if fileInputs.contains(field) then setDraft(field, raw)
+        else if fileInputs.contains(field) then chooseDraft(field, raw)
         else
           copy(
             handle = handle.setNativeDraft(DraftKey.parse(field), raw, false),
@@ -425,6 +462,11 @@ final case class CommandFormHandle[S, AuthContext, A](
     )
 
     next.synchronizeFileInput(field)
+
+  // The person chose this draft, so the field still rests on what it showed before.
+  private def chooseDraft(field: String, raw: String): CommandFormHandle[S, AuthContext, A] =
+    val chosen = setDraft(field, raw)
+    chosen.copy(handle = chosen.handle.copy(seen = handle.seen))
 
   def setDraft[B](field: FormPath[A, B], raw: String)(using
       SingleDraft[B]
@@ -727,9 +769,9 @@ final case class CommandFormHandle[S, AuthContext, A](
     if isAwaitingVerification then return this
     observation.intent match
       case Select.Observation.Intent.Choice(Right(Some(raw))) =>
-        setDraft(field, raw).settledField(field.name)
+        chooseDraft(field.name, raw).settledField(field.name)
       case Select.Observation.Intent.Choice(Right(None)) =>
-        setDraft(field, "").settledField(field.name)
+        chooseDraft(field.name, "").settledField(field.name)
       case Select.Observation.Intent.Choice(Left(SelectError.InvalidSelection)) =>
         copy(handle = handle.rejectSelect(field.name), confirmed = false)
       case Select.Observation.Intent.ValidateMissing(revision) =>
@@ -1018,9 +1060,9 @@ final case class CommandFormHandle[S, AuthContext, A](
 
   /** On a form with a `Patch` argument, each `Patch` carries only the fields edited away from their
     * row: an emptied optional field clears it, an emptied required one is an error. Such a form
-    * without [[hasEdits]] emits no command. After a save is refused as an edit conflict, the next
-    * one confirms it; a submit within a second of the refusal is taken for a double click and emits
-    * nothing.
+    * without [[hasEdits]] emits no command. After a save is refused as an edit [[conflict]], the
+    * next one confirms it; a submit within a second of the refusal is taken for a double click and
+    * emits nothing.
     */
   def submit(using
       FormSchema[A]
@@ -1182,15 +1224,23 @@ final case class CommandFormHandle[S, AuthContext, A](
       handle = handle.copy(submitting = true),
       submission = Some(original.copy(recovery = Some(CommandRecoveryPhase.Retrying)))
     )
-    (retrying, PageEffect.Command(spec, original.args, reqId = Some(reqId)))
+    (retrying, PageEffect.Command(spec, original.args, Some(reqId), original.positions))
 
   private def dispatch(
       args: A
+  )(using
+      formSchema: FormSchema[A]
   ): (CommandFormHandle[S, AuthContext, A], PageEffect[Nothing, S, AuthContext]) =
     val reqId = lastReqId.getOrElse(ClientReqId.fresh())
-    val submitted = submittedFormFor(reqId)
-      .copy(submission = Some(CommandFormHandle.Submission(args, handle.edits)))
-    (submitted, PageEffect.Command(spec, args, reqId = Some(reqId)))
+    // A `Patch` field carries the value it showed instead.
+    val positions = formSchema.form.fields
+      .map(_.name)
+      .filterNot(formSchema.patchFields.contains)
+      .flatMap(field => handle.seen.positionOf(field).map(field -> _))
+      .toMap
+    val sent = CommandFormHandle.Submission(args, handle.edits, handle.seen, positions, formSchema)
+    val submitted = submittedFormFor(reqId).copy(submission = Some(sent))
+    (submitted, PageEffect.Command(spec, args, Some(reqId), positions))
 
   private def submittedFormFor(reqId: ClientReqId): CommandFormHandle[S, AuthContext, A] =
     val cleared = clearErrors
@@ -1221,7 +1271,9 @@ final case class CommandFormHandle[S, AuthContext, A](
           val saved = if handle.isEditForm then submission.fold(Map.empty)(_.edits) else Map.empty
           val rebased = restingOn(_.fields)
           rebased.copy(
-            handle = rebased.handle.copy(submitting = false).withoutSaved(saved),
+            handle = rebased.handle
+              .copy(submitting = false, seen = rebased.handle.seen.afterSaving(clientReqId))
+              .withoutSaved(saved),
             lastReqId = None,
             pendingEdits = None,
             submission = None
@@ -1244,7 +1296,7 @@ final case class CommandFormHandle[S, AuthContext, A](
         case error => Right(error)
       }
       restorePendingEdits
-        .refusedAsConflict(clientReqId, conflicts)
+        .refusedAsConflict(clientReqId, conflicts, errors)
         .withErrors(others)
         .notSubmitting
         .copy(lastReqId = None, submission = None, pendingEdits = None, confirmed = false)
@@ -1277,7 +1329,10 @@ final case class CommandFormHandle[S, AuthContext, A](
   def clearConfirmed: CommandFormHandle[S, AuthContext, A] = copy(confirmed = false)
 
   private def restorePendingEdits: CommandFormHandle[S, AuthContext, A] =
-    pendingEdits.fold(this)(edits => restoreEdits(edits).restingOn(_.seen))
+    val restored = pendingEdits.fold(this)(edits => restoreEdits(edits).restingOn(_.seen))
+    submission
+      .filter(_ => resetOnConfirm)
+      .fold(restored)(sent => restored.copy(handle = restored.handle.copy(seen = sent.seen)))
 
   private def restingOn(
       valuesOf: Patch[?] => Map[String, Json]
@@ -1290,19 +1345,74 @@ final case class CommandFormHandle[S, AuthContext, A](
 
   private def refusedAsConflict(
       clientReqId: ClientReqId,
-      errors: List[ValidationError.Field]
+      fieldErrors: List[ValidationError.Field],
+      errors: List[OperationError]
   ): CommandFormHandle[S, AuthContext, A] =
+    val refusal = errors.collectFirst {
+      case error: OperationError.Conflict if error.code == FrameworkErrors.EditConflict => error
+    }
     val seen = submittedValues(_.seen).flatMap(_._2).toMap
-    val conflicts = errors.map(error => error.field -> OpenConflict(seen.get(error.field), error))
-    copy(
+    val conflicts =
+      fieldErrors.map(error => error.field -> OpenConflict(seen.get(error.field), error))
+    val marked = copy(
       handle = handle.copy(editConflicts = conflicts.toMap),
       editConflict = submission
-        .filter(_ => conflicts.nonEmpty)
-        .map(sent => EditConflict.refused(clientReqId, EditConflict.rowsIn(sent.args)))
+        .zip(refusal)
+        .map((sent, error) =>
+          EditConflict
+            .refused(clientReqId, EditConflict.rowsIn(sent.args), error.message, error.facts)
+        )
     )
+    submission
+      .zip(refusal.flatMap(_.facts))
+      .fold(marked)((sent, facts) => marked.showingCurrent(sent, facts))
+
+  /** The form after a refusal: a field the person left alone takes the newer value, and one they
+    * changed keeps their text with the newer value beside it. The next save rests on both.
+    */
+  private def showingCurrent(
+      sent: CommandFormHandle.Submission[A],
+      facts: ConflictFacts
+  ): CommandFormHandle[S, AuthContext, A] =
+    val position = SeenPosition(facts.at, Nil)
+    val plainFields = sent.schema.form.fields
+      .filterNot(field => sent.schema.patchFields.contains(field.name))
+      .map(field => field.name -> field)
+      .toMap
+    val refilled = facts.untouched
+      .flatMap(untouched => plainFields.get(untouched.field).map(_ -> untouched.current))
+      .filter((field, _) => isAsSent(field, sent))
+      .foldLeft(this) { case (form, (field, current)) =>
+        form
+          .holdingStored(field, current, position)
+          .synchronizeFileInput(field.name)
+      }
+    val changes = facts.changes.flatMap(change => plainFields.get(change.field).map(_ -> change))
+    val explained = changes.foldLeft(refilled.handle.editConflicts) {
+      case (open, (field, change)) =>
+        val message = EditConflictMessage.of(field, change.current, I18n.current)
+        open.updatedWith(field.name)(
+          _.map(conflict => conflict.copy(error = conflict.error.copy(message = message)))
+        )
+    }
+    val seen =
+      if facts.kind == Conflict.Kind.Removed then SeenFields.openedAt(facts.at)
+      else refilled.handle.seen.restingAt(position, changes.map(_._1.name))
+    refilled.copy(handle = refilled.handle.copy(editConflicts = explained, seen = seen))
+
+  private def isAsSent(field: SchemaFormField, sent: CommandFormHandle.Submission[A]): Boolean =
+    field.draftKeys
+      .map(_.toString)
+      .forall(key => handle.edits.get(key) == sent.edits.get(key))
+
+  private[marcel] def shownAt(position: SeenPosition): CommandFormHandle[S, AuthContext, A] =
+    val seen = handle.seen.shownAt(position)
+    if seen eq handle.seen then this else copy(handle = handle.copy(seen = seen))
+
+  private def openConflict: Option[EditConflict] = editConflict.filter(_ => handle.hasEditConflict)
 
   private[marcel] def openEditConflict: Option[ClientReqId] =
-    editConflict.filter(_ => handle.hasEditConflict).map(_.reqId)
+    openConflict.map(_.reqId)
 
   // Each argument with its patch's values, keyed by form path.
   private def submittedValues(
@@ -1339,6 +1449,9 @@ object CommandFormHandle:
   private[marcel] final case class Submission[A](
       args: A,
       edits: Map[String, String],
+      seen: SeenFields,
+      positions: Map[String, SeenPosition],
+      schema: FormSchema[A],
       recovery: Option[CommandRecoveryPhase] = None
   )
 

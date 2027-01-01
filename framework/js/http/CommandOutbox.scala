@@ -2,6 +2,7 @@ package marcel.http
 
 import io.circe.Json
 import marcel.core.{ClientReqId, CommandName}
+import marcel.transport.SeenPosition
 import marcel.write.InteractiveWrite
 
 import java.time.{Duration, Instant}
@@ -17,7 +18,12 @@ private[marcel] object CommandOutbox:
 
   val empty: CommandOutbox = CommandOutbox(Vector.empty)
 
-  final case class OutgoingCommand(id: ClientReqId, name: CommandName, args: Json)
+  final case class OutgoingCommand(
+      id: ClientReqId,
+      name: CommandName,
+      args: Json,
+      seen: Map[String, SeenPosition] = Map.empty
+  )
 
   enum AppliedOnServer:
     /** No attempt reached the write: the command was not applied. */

@@ -13,7 +13,9 @@ import munit.CatsEffectSuite
 
 import java.nio.file.Files as JFiles
 import java.nio.file.Path
+import java.sql.DriverManager
 import scala.concurrent.duration.*
+import scala.util.Using
 
 class EventStoreSpec extends CatsEffectSuite:
 
@@ -107,6 +109,35 @@ class EventStoreSpec extends CatsEffectSuite:
           store.readAll
       }
     yield assertEquals(back.map(_.envelope.id.value), List("a", "b"))
+  }
+
+  test("deletedAfter names the rows of one entity deleted after a position, newest first") {
+    def deleted(ref: String, entity: String): Event =
+      Event.EntityDeleted(eventEnvelope(s"$entity-$ref"), EntityName(entity), Ref(ref), Version(1))
+    for
+      p <- freshPath
+      rows <- EventStore.open(p).use { store =>
+        for
+          _ <- store.append(List(created("a"), deleted("a", "user"), created("b"), created("c")))
+          _ <- store.append(
+            List(deleted("b", "user"), deleted("x", "memo"), deleted("c", "user"))
+          )
+          all <- store.deletedAfter(EntityName("user"), 0)
+          later <- store.deletedAfter(EntityName("user"), 2)
+          none <- store.deletedAfter(EntityName("user"), 7)
+        yield (all, later, none)
+      }
+      plan <- IO.blocking {
+        Using.resource(DriverManager.getConnection(s"jdbc:sqlite:$p")) { connection =>
+          val answer = connection
+            .createStatement()
+            .executeQuery(s"EXPLAIN QUERY PLAN ${EventStore.DeletedRowsSql}")
+          Iterator.continually(answer).takeWhile(_.next()).map(_.getString("detail")).toList
+        }
+      }
+    yield
+      assertEquals(rows, (List("c", "b", "a").map(Ref(_)), List("c", "b").map(Ref(_)), Nil))
+      assert(plan.exists(_.contains("idx_events_deleted_entity")), plan)
   }
 
   test("readAll on a path with no database yet returns empty") {

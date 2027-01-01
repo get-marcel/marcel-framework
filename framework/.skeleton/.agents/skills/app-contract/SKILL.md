@@ -293,8 +293,12 @@ Use the same closed `type` union for entity fields, operation args, and query re
 - `json` only for an intentionally opaque payload.
 - `patch`, only as a command argument: an edit of one existing row,
   `{"kind":"patch","entity":"task","shape":"TaskDetails","fields":["title","description"]}`, which
-  becomes `task: Patch[TaskDetails]` over a case class of those entity fields. Its command also
-  declares `onConflict`, which the scaffold leaves as `???`.
+  becomes `task: Patch[TaskDetails]` over a case class of those entity fields.
+
+A command with a `patch`, or with an `update` effect and an argument named like a field of that
+entity, declares `whenDataChangedSinceSeen`: what happens when someone else changed the same data.
+The scaffold leaves it as `???`, and `marcel build` reports `MISSING_CONFLICT_DECISION` without it
+(`APP-CODER-AGENTS.md`, "Edits send per-field patches").
 
 After a framework upgrade, if a change touches a command whose handler writes its arguments back
 onto the row it references, follow `UPGRADING-PER-FIELD-PATCHES.md` beside this skill.

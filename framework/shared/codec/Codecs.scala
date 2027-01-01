@@ -690,14 +690,14 @@ object Codecs:
         "code" -> code.asJson,
         "message" -> message.asJson
       )
-    case OperationError.Conflict(field, code, message, _) =>
-      val base = List(
-        "kind" -> "conflict".asJson,
-        "code" -> code.asJson,
-        "message" -> message.asJson
+    case conflict @ OperationError.Conflict(field, code, message, _) =>
+      JsonObject.fromIterable(
+        List(
+          "kind" -> "conflict".asJson,
+          "code" -> code.asJson,
+          "message" -> message.asJson
+        ) ++ field.map("field" -> _.asJson) ++ conflict.facts.map("facts" -> _.asJson)
       )
-      val withField = field.fold(base)(f => base :+ ("field" -> f.asJson))
-      JsonObject.fromIterable(withField)
     case defect: OperationError.Defect =>
       JsonObject("kind" -> "defect".asJson, "code" -> defect.code.wire.asJson, defectField(defect))
   }
@@ -801,7 +801,8 @@ object Codecs:
           field <- c.get[Option[String]]("field")
           code <- c.get[String]("code")
           message <- operationErrorMessage(c)
-        yield OperationError.Conflict(field, code, message)
+          facts <- c.get[Option[ConflictFacts]]("facts")
+        yield OperationError.Conflict(field, code, message, facts = facts)
       case "defect" => decodeDefect(c)
       case other =>
         for

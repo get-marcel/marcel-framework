@@ -50,6 +50,7 @@ import marcel.runtime.store.{
   DatabaseLock,
   EventStore,
   EventStoreLog,
+  LoggedPastRows,
   Head,
   Lease,
   LeaseBody,
@@ -71,6 +72,7 @@ import marcel.runtime.store.{
 import marcel.schema.*
 import marcel.server.*
 import marcel.sync.*
+import marcel.transport.SeenPosition
 import marcel.webhooks.*
 import marcel.write.*
 import marcel.runtime.files.StoredFileUploads.LockedRound
@@ -253,13 +255,16 @@ trait Runtime[F[_], AuthContext, CPorts, EPorts]:
       clientReqId: ClientReqId
   ): F[List[Event]]
 
-  /** Return the whole commit under the retry contract of [[invoke]]. */
+  /** Return the whole commit under the retry contract of [[invoke]]. `seen` is what the form that
+    * sent the command showed for each argument.
+    */
   def invokeByNameCommit(
       name: CommandName,
       argsJson: Json,
       actor: Option[RefTo[User]] = None,
       causation: Option[CausationId] = None,
-      clientReqId: ClientReqId
+      clientReqId: ClientReqId,
+      seen: Map[String, SeenPosition] = Map.empty
   ): F[Commit]
 
   /** Invoke a read-only query by wire name. Resolves the [[ServerQueryHandler]], reads a consistent
@@ -1912,6 +1917,7 @@ object Runtime:
       booted = reconciled.copy(
         log = Some(EventStoreLog(writer, registry, historyDispatcher))
       )
+      pastRows = LoggedPastRows(writer, registry, historyDispatcher)
       stateRef <- Resource.eval(CatsRef.of[IO, CommittedState](booted))
       durableCursor <- Resource.eval(CatsRef.of[IO, EventId](reconciled.cursor))
       initialActiveJobs <- Resource.eval(
@@ -2006,6 +2012,7 @@ object Runtime:
           eventCountRef,
           recentCommands,
           commandLog,
+          pastRows,
           lock,
           topic,
           shipQueue,
@@ -2203,6 +2210,7 @@ object Runtime:
       eventCountRef: CatsRef[IO, Long],
       recentCommands: CatsRef[IO, RecentCommands],
       commandLog: CommandLog,
+      pastRows: PastRows,
       lock: Semaphore[IO],
       topic: Topic[IO, PublishedCommit],
       shipQueue: ShipQueue[PublishedCommit],
@@ -3004,16 +3012,18 @@ object Runtime:
           argsJson: Json,
           actor: Option[RefTo[User]] = None,
           causation: Option[CausationId] = None,
-          clientReqId: ClientReqId
+          clientReqId: ClientReqId,
+          seen: Map[String, SeenPosition] = Map.empty
       ): IO[Commit] =
-        invokeNamed(name, argsJson, actor, causation, clientReqId).flatMap(wholeCommit)
+        invokeNamed(name, argsJson, actor, causation, clientReqId, seen).flatMap(wholeCommit)
 
       private def invokeNamed(
           name: CommandName,
           argsJson: Json,
           actor: Option[RefTo[User]],
           causation: Option[CausationId],
-          clientReqId: ClientReqId
+          clientReqId: ClientReqId,
+          seen: Map[String, SeenPosition] = Map.empty
       ): IO[InvokedCommand] =
         log(
           s"invokeByName name=${name.value} actor=${actor.map(_.value).getOrElse("-")} clientReqId=${clientReqId.value}"
@@ -3056,7 +3066,8 @@ object Runtime:
                       ports,
                       commandClock,
                       authContext,
-                      opts.readPolicy.rowReader(actorUser, db, authContext)
+                      opts.readPolicy.rowReader(actorUser, db, authContext),
+                      SeenArguments(seen, defs, pastRows)
                     )
                   ,
                   actor = actor,

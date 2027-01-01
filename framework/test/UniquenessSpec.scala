@@ -71,6 +71,19 @@ class UniquenessSpec extends FunSuite:
       case Left(err: OperationError.Conflict) => err
       case Left(other) => fail(s"expected Conflict, got: $other")
 
+  test("records hold the same key when each part agrees, empty parts included") {
+    val key = UniqueKey(List("email", "workspaceId"))
+    val ed = userDef(List(key))
+    def holds(left: Map[String, Json], right: Map[String, Json]): Boolean =
+      Uniqueness.holdSameKey(ed, key, left, right)
+    val inA = Map("email" -> "a@x.com".asJson, "workspaceId" -> "w-1".asJson)
+    val unassigned = Map("email" -> "a@x.com".asJson, "workspaceId" -> Json.Null)
+    assert(holds(inA, inA + ("name" -> "Ana".asJson)))
+    assert(holds(unassigned, Map("email" -> "a@x.com".asJson)))
+    assert(!holds(inA, unassigned))
+    assert(!holds(Map.empty, Map.empty))
+  }
+
   // Single-field uniqueness
 
   test("single-field: second create with same email is rejected") {
