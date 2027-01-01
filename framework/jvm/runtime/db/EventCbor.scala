@@ -249,6 +249,7 @@ private[marcel] object EventCbor:
           .array
       )
 
-  private def uuidText(bytes: Array[Byte]): String =
+  /** The UUID that [[uuidBytes]] gave `bytes` for. */
+  def uuidText(bytes: Array[Byte]): String =
     val stored = ByteBuffer.wrap(bytes)
     UUID(stored.getLong(), stored.getLong()).toString

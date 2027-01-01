@@ -3,7 +3,6 @@ package marcel.test
 import java.time.Instant
 
 import cats.effect.{Deferred, IO, Ref, Resource}
-import fs2.Stream
 import io.circe.Json
 import io.circe.syntax.*
 import marcel.boot.*
@@ -12,7 +11,6 @@ import marcel.core.*
 import marcel.policy.*
 import marcel.read.*
 import marcel.runtime.*
-import marcel.runtime.db.EntityTables
 import marcel.runtime.store.{EventStore, LoggedEvents, Shipper}
 import marcel.server.*
 import marcel.jobs.*
@@ -70,28 +68,8 @@ class RuntimeWritePoisonSpec extends CatsEffectSuite:
   private type SeqRange = Option[(Long, Long)]
 
   private def appending(durableStore: EventStore)(answer: SeqRange => IO[SeqRange]): EventStore =
-    new EventStore:
-      private[marcel] def readAdminPage(
-          durableCursor: EventId,
-          query: Runtime.OperatorEventLogQuery
-      ) = IO.pure(Nil)
-      def readAll = durableStore.readAll
-      def eventsSince(cursor: EventId) = durableStore.eventsSince(cursor)
-      private[marcel] def readRecordHistory[E](
-          entityDef: EntityDef[E],
-          ref: RefTo[E],
-          cursor: EventId
-      ) = durableStore.readRecordHistory(entityDef, ref, cursor)
-      private[marcel] def readCommand(id: ClientReqId) = durableStore.readCommand(id)
-      private[marcel] def positionOf(cursor: EventId) = durableStore.positionOf(cursor)
-      private[marcel] def eventCount = durableStore.eventCount
-      private[marcel] def readPage(afterSeq: Long, limit: Int) =
-        durableStore.readPage(afterSeq, limit)
-      def replaceAfter(seq: Long, events: Stream[IO, Event]) =
-        durableStore.replaceAfter(seq, events)
-      private[marcel] def entityTables(tables: EntityTables) = durableStore.entityTables(tables)
-      private[marcel] def tableReads = durableStore.tableReads
-      def append(events: List[Event]) = durableStore.append(events).flatMap(answer)
+    new DelegatingEventStore(durableStore):
+      override def append(events: List[Event]) = super.append(events).flatMap(answer)
 
   test("durable-before-ack append error poisons without state advance; restart replays once"):
     for

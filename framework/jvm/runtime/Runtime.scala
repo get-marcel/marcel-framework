@@ -1558,10 +1558,7 @@ object Runtime:
       published: PublishedCommit
   ): IO[Unit] =
     published.commit.events
-      .collectFirst {
-        case invoked: Event.CommandInvoked => invoked.clientReqId
-        case rejected: Event.CommandRejected => rejected.clientReqId
-      }
+      .collectFirst(Function.unlift(CommandLog.commandIdOf))
       .fold(IO.unit)(clientReqId => recentCommands.update(_.settle(clientReqId, published.commit)))
 
   /** The worker measures dueness on the transaction clock, the same one boot reconciliation arms
@@ -1935,6 +1932,11 @@ object Runtime:
         CatsRef.of[IO, RecentCommands](RecentCommands.empty(opts.recentCommandCapacity))
       )
       commandLog <- Resource.eval(CommandLog.create(writer, defs, registry))
+      _ <- commandLog.loadIds
+        .handleErrorWith(error =>
+          MarcelLog.line(opts.name, s"command ids not loaded: ${MarcelLog.describe(error)}")
+        )
+        .background
       lock <- Resource.eval(Semaphore[IO](1))
       topic <- Resource.eval(Topic[IO, PublishedCommit])
       publishedRef <- Resource.eval(
@@ -4053,8 +4055,8 @@ object Runtime:
             // Once SQLite append/fsync begins, cancellation cannot strand the durable local log
             // between fsync and the state/ship-queue handoff. The caller's pre-lock backpressure
             // admission remains cancelable; masking starts only at the irreversible append.
-            writer
-              .append(durableEvents.toList)
+            commandLog
+              .append(durableEvents)
               .flatMap { range =>
                 opts.beforeShipQueueHandoff *> {
                   // Shipping a wrong range would corrupt the S3 log silently.

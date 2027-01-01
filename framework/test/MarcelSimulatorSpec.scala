@@ -714,6 +714,10 @@ class SimulatorStorageIsolationSpec extends SalonScenarioSuite:
     ): IO[List[Event]] = reached("an injected event store")
     private[marcel] def readCommand(id: ClientReqId): IO[Option[List[Event]]] =
       reached("an injected event store")
+    private[marcel] def commandIdsAfter(
+        previous: Option[ClientReqId],
+        limit: Int
+    ): IO[List[ClientReqId]] = reached("an injected event store")
     private[marcel] def positionOf(cursor: EventId): IO[Option[Long]] =
       reached("an injected event store")
     private[marcel] def eventCount: IO[Long] = reached("an injected event store")

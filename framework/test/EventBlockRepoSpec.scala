@@ -129,6 +129,27 @@ class EventBlockRepoSpec extends FunSuite:
       assertEquals(found(log, EventKey.Migration(TxnId("x"))), Nil)
     }
 
+  test("client requests are read in pages, each once and as the file holds it"):
+    withLog { log =>
+      val uuid = "0198a0a0-0000-7000-8000-0000000000ff"
+      val ids = List(uuid, "b", "", uuid.toUpperCase, "a\u0000b", "a", "\u00e9", "a\ud800", "b")
+      ids.zipWithIndex.foreach((id, index) =>
+        log.append(
+          List(
+            withFields(s"e$index", "kind" -> "command.invoked", "txn" -> "t", "clientReqId" -> id)
+          )
+        )
+      )
+      def pagesAfter(previous: Option[ClientReqId], limit: Int): List[ClientReqId] =
+        val page = log.clientRequestsAfter(previous, limit)
+        page ++ page.lastOption.toList.flatMap(last => pagesAfter(Some(last), limit))
+      val stored =
+        List("", uuid.toUpperCase, "a", "a\u0000b", "a?", "b", "\u00e9", uuid).map(ClientReqId(_))
+      assertEquals(log.clientRequestsAfter(None, 100), stored)
+      assertEquals(pagesAfter(None, 1), stored)
+      assertEquals(pagesAfter(None, 3), stored)
+    }
+
   test("the migration key of a transaction finds its migration record alone"):
     withLog { log =>
       val marker = event("marker", "t1").deepMerge(

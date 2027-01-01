@@ -134,6 +134,11 @@ private[marcel] object CandidateEventStore:
     private[marcel] def readCommand(id: ClientReqId): IO[Option[List[Event]]] =
       withStore(_.readCommand(id))
 
+    private[marcel] def commandIdsAfter(
+        previous: Option[ClientReqId],
+        limit: Int
+    ): IO[List[ClientReqId]] = withStore(_.commandIdsAfter(previous, limit))
+
     private[marcel] def positionOf(cursor: EventId): IO[Option[Long]] =
       withStore(_.positionOf(cursor))
 

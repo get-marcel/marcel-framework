@@ -97,6 +97,14 @@ trait EventStore:
     */
   private[marcel] def readCommand(id: ClientReqId): IO[Option[List[Event]]]
 
+  /** At most `limit` distinct ids of logged commands, in an order of the store's own: those after
+    * `previous`, or the first ones for None. Reads no event.
+    */
+  private[marcel] def commandIdsAfter(
+      previous: Option[ClientReqId],
+      limit: Int
+  ): IO[List[ClientReqId]]
+
   /** The seq of the event `cursor`, 0 for the start of the log, or None for one it does not hold.
     */
   private[marcel] def positionOf(cursor: EventId): IO[Option[Long]]
@@ -288,6 +296,14 @@ object EventStore:
                   .having(EventKey.Transaction(accepted.envelope.txn))(_.map(eventOf).toList)
               )
           }
+        }
+
+      private[marcel] def commandIdsAfter(
+          previous: Option[ClientReqId],
+          limit: Int
+      ): IO[List[ClientReqId]] =
+        commandMutex.lock.surround {
+          IO.blocking(commandReader.clientRequestsAfter(previous, limit))
         }
 
       private[marcel] def readPage(afterSeq: Long, limit: Int): IO[List[(Long, Event)]] =
