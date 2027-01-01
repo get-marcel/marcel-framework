@@ -20,12 +20,10 @@ private[marcel] object FieldRefusal:
 
 private[marcel] object FieldRefusals:
 
-  final case class UnshownFields(
-      command: CommandName,
-      fields: Set[String],
-      isUnexplained: Boolean,
-      isOutdatedPage: Boolean
-  )
+  /** `fields` are the refused ones that the page did not show; `isUnexplained` when it showed none.
+    */
+  final case class UnshownFields(refusal: FieldRefusal, fields: Set[String]):
+    def isUnexplained: Boolean = fields == refusal.fields
 
   private final case class State(
       fieldsShownInDrawing: Option[Map[FieldRefusal, Set[String]]] = None,
@@ -61,12 +59,7 @@ private[marcel] object FieldRefusals:
           val unshownFields = newRefusals.flatMap { refusal =>
             val hidden = refusal.fields -- shownFields.getOrElse(refusal, Set.empty)
             Option.when(hidden.nonEmpty)(
-              UnshownFields(
-                refusal.command,
-                hidden,
-                isUnexplained = hidden == refusal.fields,
-                refusal.isOutdatedPage
-              )
+              UnshownFields(refusal, hidden)
             )
           }
           if unshownFields.nonEmpty then deliver(unshownFields)

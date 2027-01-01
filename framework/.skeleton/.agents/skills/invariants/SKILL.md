@@ -22,7 +22,7 @@ projection inside the single-writer lock, so they:
   boot loudly (fix with a migration).
 
 A violation rejects the whole batch with `OperationError.Conflict`
-(code `INVARIANT_VIOLATION`), persisted as `CommandRejected` — same
+(code `INVARIANT_VIOLATION`, or the entry's own `.code(...)`), persisted as `CommandRejected` — same
 path as uniqueness. Never re-check the same rule in the handler and
 never catch the rejection.
 
@@ -103,6 +103,9 @@ val guestSitsAtOwnWedding =
   count; `.where` is an optional row predicate, which makes "one active X per
   Y" a one-liner.
 - **`sum`** bounds a summed field per parent: stock, budgets, quotas.
+- **`.code(RuleErrors.TableFull)`** on any entry replaces `INVARIANT_VIOLATION`. Add it
+  when the contract declares the rule's code, or when a command marks the fields to fix
+  (`whenRejectedShows`, `db-aggregates` skill).
 - **The message of a `count` or `sum`** is a definition without placeholders, or
   a function that fills them from the violation: `group` is the parent row (the
   key itself for a value key), `limit` the bound, and `measured` the count or sum
@@ -265,7 +268,7 @@ bookings of one resource at the same time need no clock: use
 
 Drive the rule through the runtime in `RuntimeSpec` style: invoke the
 command that fills the group, then assert the N+1th invocation is
-rejected with `INVARIANT_VIOLATION` (and that a `CommandRejected`
+rejected with `INVARIANT_VIOLATION`, or with the entry's own code (and that a `CommandRejected`
 event is persisted). For pure checks, `Invariants.validate(set, defs,
 TypedDb.detached(state), events)` is directly callable with hand-built
 events.

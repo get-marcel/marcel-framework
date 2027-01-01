@@ -661,6 +661,7 @@ object Copy:
 
   val couldNotFindChecklist = copy("We could not find that checklist.")
 
+  val expenseRepeated = copy("This expense is already saved.")
   val checklistAlreadyCompleted = copy("This checklist is already completed.")
 
   val tooManyVouchers = copy(
@@ -744,6 +745,7 @@ object Copy:
     appointmentStatus,
     paymentStatus,
     couldNotFindChecklist,
+    expenseRepeated,
     checklistAlreadyCompleted,
     tooManyVouchers,
     tableIsFull,
@@ -1228,6 +1230,7 @@ object RuleErrors:
   inline val ShopClosed = "SHOP_CLOSED"
   inline val ChecklistCompleted = "CHECKLIST_COMPLETED"
   inline val TooManyVouchers = "TOO_MANY_VOUCHERS"
+  inline val BudgetBlocked = "BUDGET_BLOCKED"
 
 enum ReservationStatus derives EnumCodec:
   case Confirmed, Cancelled
