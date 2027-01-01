@@ -258,8 +258,9 @@ Html.form(onSubmit(Msg.Submit))(
 <p>Generic <code>FormUi.input</code> and phone callbacks carry
 <code>Input.Observation</code>. Apply native edits with
 <code>currentForm.setInput(field, observation)</code> so typing preserves focus and caret.
-Use <code>setDraft(field, raw)</code> or <code>setValue(_.field, value)</code> for
-programmatic replacement. The form holds only these edits, in <code>edits</code>; a field
+Use <code>chooseValue(_.field, value)</code> for what the person picks, as in a checkbox or a
+calendar, and <code>setDraft(field, raw)</code> or <code>setValue(_.field, value)</code> for a
+value the page fills. The form holds only these edits, in <code>edits</code>; a field
 without one shows its default. <code>currentForm.reset</code> drops every edit.
 The framework formats typed values for the form, including localized money amounts.</p>
 

@@ -62,8 +62,9 @@ meanwhile someone else made it 600. What happens?
   person edits the row, or the latest answer is the right one: a preference, a
   personal note, a display name.
 
-The framework calls it only when there is a conflict, and the answer covers the
-whole command. Read `conflict` to decide per field or to write a richer message:
+The answer covers the whole command. Read `conflict` to decide per field or to
+write a richer message, and nothing else: the framework may also ask without a
+save in conflict, to learn whether the answer is always `Overwrite`.
 
 <!-- compile-check -->
 ```scala
@@ -99,11 +100,16 @@ command form for plain arguments. For plain arguments the framework compares
 only an argument named like the entity field it writes, so keep the names
 equal. A command sent without a form, by a button or a job, overwrites.
 
-On the page, `setValue` and `setDraft` say "this is the stored value". Apply what
-the person types with `setInput` and the other observation methods, or through
-`FormUi`, and what they pick in a radio group, a combobox or a toggle group with
-`form.chooseValue(_.field, picked)`. A pick applied with `setValue` overwrites
-what someone else changed before it.
+On the page, who chose the value decides the call. `setValue` and `setDraft` say
+"this is the stored value". What the person types goes through `FormUi`, `setInput`
+or the other observation methods, and what they pick, with any control, through
+`form.chooseValue(_.field, picked)`: a radio group, a combobox, a checkbox, a
+switch, a calendar day, a button. A pick applied with `setValue` overwrites what
+someone else changed before it.
+
+After a framework upgrade, if a page applies what a person picks with `setValue` or
+`setDraft`, which still compiles, follow `UPGRADING-CHOSEN-VALUES.md` beside this
+skill.
 
 For a `Patch` outside a form, such as a button on a row or a test, build it
 from the row on screen:

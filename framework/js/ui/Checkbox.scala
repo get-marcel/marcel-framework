@@ -16,6 +16,8 @@ import tyrian.Html.*
   *   text("Email me updates")
   * )
   * ```
+  *
+  * In a command form, apply the pick with `form.chooseValue(_.field, picked)`, not `setValue`.
   */
 object Checkbox:
   private val base =
