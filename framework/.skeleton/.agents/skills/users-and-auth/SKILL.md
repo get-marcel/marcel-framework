@@ -503,7 +503,7 @@ it does nothing.
 The framework serves bare login + register pages at `/auth/login` and
 `/auth/register`. App pages link to them with `Link(NativePage.Login)` and
 `Link(NativePage.Register)` (the
-[Framework pages](../frontend-tyrian/SKILL.md#framework-pages) recipe).
+[Framework pages](../frontend-tyrian/references/navigation.md#framework-pages) recipe).
 Apps can shadow either with their own page by writing
 `web/auth-login.html` (resp. `web/auth-register.html`) in the app's webDir —
 the route checks the app's webDir first, then falls back to the bundled
@@ -580,7 +580,7 @@ restore with the roles shown for confirmation). A person without people
 authority gets a refusal, so the screen is safe to offer from anywhere.
 
 When app UI opens People, follow the
-[Framework pages](../frontend-tyrian/SKILL.md#framework-pages) recipe. Shadow
+[Framework pages](../frontend-tyrian/references/navigation.md#framework-pages) recipe. Shadow
 its appearance with `web/auth-people.html` only when the look demands it.
 
 After a framework upgrade, if the app has a `web/auth-people.js` file, follow
