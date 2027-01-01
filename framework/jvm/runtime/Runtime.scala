@@ -3341,7 +3341,8 @@ object Runtime:
                   ended <- attempt match
                     case EvaluationOutcome.Ended(end) => IO.pure(end)
                     case EvaluationOutcome.NewerValuesRefused =>
-                      evaluate(n, invocation, uploads, heldIncidents, OutdatedArguments.Ask)
+                      logNewerValuesRefused(name, clientReqId) *>
+                        evaluate(n, invocation, uploads, heldIncidents, OutdatedArguments.Ask)
                     case EvaluationOutcome.Stale =>
                       if n < Runtime.MaxOptimisticRounds then
                         log(
@@ -3738,7 +3739,7 @@ object Runtime:
                   ).flatMap {
                     case Some(end) => IO.pure(LockedRound.Done(end))
                     case None =>
-                      runFullyLocked(
+                      logNewerValuesRefused(name, clientReqId) *> runFullyLocked(
                         name,
                         argsMap,
                         callHandle,
@@ -3951,18 +3952,26 @@ object Runtime:
               )
             }.uncancelable
           }
-          _ <- finalErr match
-            case Some(errors) =>
-              log(
-                s"cmd.rejected name=${name.value} actor=${actor.map(_.value).getOrElse("-")} " +
-                  s"errors='${errors.map(OperationError.diagnosticLine).mkString("; ")}'" +
-                  (if mustRunAgain then " retrying with the values sent" else "")
-              )
-            case None =>
-              log(
-                s"cmd.invoked name=${name.value} actor=${actor.map(_.value).getOrElse("-")} events=${events.size - 1}"
-              ) *> logEvents(events.tail)
+          _ <- shipped.traverse_(_ => logEnd(name, actor, finalErr, events))
         yield shipped.map((commit, done) => InvocationEnd.Committed(commit, finalErr, done))
+
+      private def logEnd(
+          name: CommandName,
+          actor: Option[RefTo[User]],
+          rejection: Option[List[OperationError]],
+          events: List[Event]
+      ): IO[Unit] =
+        val actorId = actor.map(_.value).getOrElse("-")
+        rejection match
+          case Some(errors) =>
+            val reasons = errors.map(OperationError.diagnosticLine).mkString("; ")
+            log(s"cmd.rejected name=${name.value} actor=$actorId errors='$reasons'")
+          case None =>
+            log(s"cmd.invoked name=${name.value} actor=$actorId events=${events.size - 1}") *>
+              logEvents(events.tail)
+
+      private def logNewerValuesRefused(name: CommandName, clientReqId: ClientReqId): IO[Unit] =
+        log(s"cmd.newer_values_refused name=${name.value} clientReqId=${clientReqId.value}")
 
       /** True when the event mutates a row of an `@ephemeral` entity — the events the durable log
         * must skip. Non-entity events (CommandInvoked/Rejected, effects, app events, jobs, scope
