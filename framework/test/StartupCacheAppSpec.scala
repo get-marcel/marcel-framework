@@ -3,10 +3,12 @@ package marcel.test
 import marcel.runtime.Promotion
 import marcel.runtime.publication.IndexRequirement
 import marcel.server.{MarcelServer, StartupCacheApp, StartupCacheClient}
+import marcel.sync.AuthorizedUpdate
 
 import cats.effect.IO
 import com.comcast.ip4s.{host, port}
 import fs2.io.file.Files
+import io.circe.Json
 import munit.CatsEffectSuite
 
 class StartupCacheAppSpec extends CatsEffectSuite:
@@ -15,7 +17,7 @@ class StartupCacheAppSpec extends CatsEffectSuite:
     Files[IO].tempDirectory.use { directory =>
       MarcelServer
         .run(
-          StartupCacheApp.App.opts.copy(dbPath = (directory / "app.db").toNioPath),
+          StartupCacheApp.options((directory / "app.db").toNioPath),
           directory,
           host"127.0.0.1",
           port"0",
@@ -28,11 +30,25 @@ class StartupCacheAppSpec extends CatsEffectSuite:
           for
             _ <- client.schema
             orders <- client.createOrders(2)
-            quote <- client.useOrder(orders.head)
+            answers <- client.useOrder(orders.head, quantity = 5)
           yield
-            assertEquals(orders.distinct.size, 2)
+            val changed = answers.change match
+              case AuthorizedUpdate.Delta(delta) => delta.patch.upserts.values.toList
+              case snapshot => fail(s"expected a delta, got $snapshot")
             assertEquals(
-              quote,
+              changed.map(_.view.mapValues(_.get("quantity")).toMap),
+              List(Map(orders.head.toRef -> Some(Json.fromInt(5))))
+            )
+            assertEquals(
+              answers.found.map(order => (order.id, order.quantity)),
+              Some((orders.head, 5))
+            )
+            assertEquals(
+              answers.listed.map(order => order.id -> order.quantity).toMap,
+              Map(orders.head -> 5, orders.last -> 1)
+            )
+            assertEquals(
+              answers.quote,
               StartupCacheApp.TrainingQuote(List.range(1, 11).map(_ * 250L), totalCents = 13750)
             )
         }

@@ -1,7 +1,9 @@
 package marcel.server
 
-import marcel.core.RefTo
+import marcel.core.{CommandSpec, RefTo}
+import marcel.read.QuerySpec
 import marcel.server.StartupCacheApp.*
+import marcel.sync.{AuthorizedUpdate, SyncCommandRequest, SyncCommandResponse, SyncCoverRequest}
 import marcel.transport.{CommandRequest, QueryRequest, QueryResponse}
 
 import cats.effect.{IO, Resource}
@@ -15,7 +17,9 @@ import java.net.URI
 import java.net.http.{HttpClient, HttpRequest, HttpResponse}
 import java.time.Duration
 
-/** Sends requests to a served [[StartupCacheApp]]. An answer other than 200 is a failure. */
+/** Sends a served [[StartupCacheApp]] the requests that an app's browser client sends. An answer
+  * other than 200 is a failure.
+  */
 private[marcel] final class StartupCacheClient private (port: Int, client: HttpClient):
 
   def schema: IO[Unit] = send("schema", _.GET()).void
@@ -23,36 +27,48 @@ private[marcel] final class StartupCacheClient private (port: Int, client: HttpC
   def createOrders(count: Int): IO[List[RefTo[TrainingOrder]]] =
     List
       .range(0, count)
-      .traverse_(number => command(CreateTrainingOrderCommand(s"Customer $number"))) *>
-      query[ListTrainingOrders, TrainingOrders](ListTrainingOrders()).map(_.orders.map(_.id))
+      .traverse_(number =>
+        command(CreateTrainingOrderCommand, CreateTrainingOrderCommand(s"Customer $number"))
+      ) *> query(ListTrainingOrders, ListTrainingOrders()).map(_.orders.map(_.id))
 
-  /** Changes an order, reads it alone and among all, and asks for a quote. */
-  def useOrder(order: RefTo[TrainingOrder]): IO[TrainingQuote] =
+  def useOrder(order: RefTo[TrainingOrder], quantity: Int): IO[StartupCacheClient.OrderAnswers] =
+    val items = List.range(1, 11).map(number => QuoteItem(s"Product $number", number, 250))
     for
-      _ <- command(SetTrainingQuantityCommand(order, quantity = 3))
-      _ <- query[FindTrainingOrder, FoundTrainingOrder](FindTrainingOrder(order))
-      _ <- query[ListTrainingOrders, TrainingOrders](ListTrainingOrders())
-      items = List.range(1, 11).map(number => QuoteItem(s"Product $number", number, 250))
-      quote <- query[QuoteTrainingOrder, TrainingQuote](QuoteTrainingOrder(items))
-    yield quote
+      change <- command(SetTrainingQuantityCommand, SetTrainingQuantityCommand(order, quantity))
+      found <- query(FindTrainingOrder, FindTrainingOrder(order))
+      listed <- query(ListTrainingOrders, ListTrainingOrders())
+      quote <- query(QuoteTrainingOrder, QuoteTrainingOrder(items))
+    yield StartupCacheClient.OrderAnswers(change, found.order, listed.orders, quote)
 
-  private def command[A: Encoder](args: A): IO[Unit] =
-    UUIDGen
-      .randomString[IO]
-      .flatMap(id => post("commands", args, CommandRequest(args.asJson, clientReqId = id)))
-      .void
+  private def command[A](
+      spec: CommandSpec[Schema, Unit, A, Unit],
+      args: A
+  ): IO[AuthorizedUpdate[Unit]] =
+    for
+      id <- UUIDGen.randomString[IO]
+      request = SyncCommandRequest(
+        CommandRequest(spec.argsEncoder(args), clientReqId = id),
+        SyncCoverRequest(covers = Set.empty)
+      )
+      response <- post[SyncCommandRequest, SyncCommandResponse[Unit]](
+        s"commands/${spec.name.value}?sync=2",
+        request
+      )
+    yield response.update
 
-  private def query[A: Encoder, R: Decoder](args: A): IO[R] =
-    post("queries", args, QueryRequest(args.asJson))
-      .flatMap(body => IO.fromEither(decode[QueryResponse[R]](body)))
-      .map(_.result)
+  private def query[A, R](spec: QuerySpec[Schema, Unit, A, Unit, R], args: A): IO[R] =
+    given Decoder[R] = spec.resultDecoder
+    post[QueryRequest, QueryResponse[R]](
+      s"queries/${spec.name.value}",
+      QueryRequest(spec.argsEncoder(args))
+    ).map(_.result)
 
-  private def post[A, B: Encoder](kind: String, args: A, body: B): IO[String] =
+  private def post[Body: Encoder, Answer: Decoder](path: String, body: Body): IO[Answer] =
     send(
-      s"$kind/${args.getClass.getSimpleName}",
+      path,
       _.header("Content-Type", "application/json")
         .POST(HttpRequest.BodyPublishers.ofString(body.asJson.noSpaces))
-    )
+    ).flatMap(answer => IO.fromEither(decode[Answer](answer)))
 
   private def send(
       path: String,
@@ -69,6 +85,13 @@ private[marcel] final class StartupCacheClient private (port: Int, client: HttpC
       )
 
 private[marcel] object StartupCacheClient:
+  final case class OrderAnswers(
+      change: AuthorizedUpdate[Unit],
+      found: Option[TrainingOrder],
+      listed: List[TrainingOrder],
+      quote: TrainingQuote
+  )
+
   /** Close it before the server, which waits for open connections to end. */
   def open(port: Int): Resource[IO, StartupCacheClient] =
     Resource

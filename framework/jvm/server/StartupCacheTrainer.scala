@@ -1,20 +1,22 @@
 package marcel.server
 
 import marcel.boot.*
+import marcel.core.RefTo
 import marcel.runtime.Promotion
 import marcel.runtime.store.S3EventLog
+import marcel.server.StartupCacheApp.TrainingOrder
 
 import cats.effect.{ExitCode, IO, IOApp}
 import cats.effect.unsafe.IORuntime
 import cats.syntax.all.*
+import fs2.Stream
 
 import java.io.{OutputStream, PrintStream}
 import scala.concurrent.duration.DurationInt
 
-/** Boots [[StartupCacheApp]] through `AppRunner`, sends it requests for 20 seconds and exits, so a
-  * JVM run with `-XX:AOTCacheOutput` records the classes every app loads and how the framework's
-  * code runs under load, which lets a later start compile that code sooner. It holds no `app.*`
-  * class: the JVM would serve a recorded one to every app that uses the cache.
+/** Boots [[StartupCacheApp]] through `AppRunner`, sends it requests and exits, so a JVM run with
+  * `-XX:AOTCacheOutput` records the classes every app loads and how the framework's code runs. It
+  * holds no `app.*` class: the JVM would serve a recorded one to every app that uses the cache.
   */
 object StartupCacheTrainer extends IOApp:
   private val LoadDuration = 20.seconds
@@ -29,23 +31,36 @@ object StartupCacheTrainer extends IOApp:
       appEnv <- EnvParsing.loadOrCrash(AppEnv.parse(AppEnv.processEnv))
       _ <- AppRunner
         // A command is refused until the app is promoted.
-        .serve(appEnv.copy(promotion = Promotion.AtBoot), IO(StartupCacheApp.App.opts))
+        .serve(
+          appEnv.copy(promotion = Promotion.AtBoot),
+          IO(StartupCacheApp.options(appEnv.dbPath))
+        )
         .race(StartupCacheClient.open(appEnv.port.value).use(train) *> loadS3Client)
         .timeout(2.minutes)
     yield ExitCode.Success
 
   private def train(client: StartupCacheClient): IO[Unit] =
-    firstResponse(client) *> withoutOutput(load(client))
+    for
+      _ <- firstResponse(client)
+      orders <- client.createOrders(Connections)
+      // Only the server's log names the cause of an unexpected failure.
+      _ <- orders.traverse_(client.useOrder(_, quantity = 2))
+      _ <- withoutOutput(sendRequests(client, orders))
+    yield ()
 
   private def firstResponse(client: StartupCacheClient): IO[Unit] =
     client.schema.handleErrorWith(_ => IO.sleep(100.millis) *> firstResponse(client))
 
-  private def load(client: StartupCacheClient): IO[Unit] =
-    client
-      .createOrders(Connections)
-      .flatMap(_.parTraverse_(client.useOrder(_).foreverM).timeoutTo(LoadDuration, IO.unit))
+  private def sendRequests(
+      client: StartupCacheClient,
+      orders: List[RefTo[TrainingOrder]]
+  ): IO[Unit] =
+    orders
+      .parTraverse_(order =>
+        Stream.iterate(3)(_ + 1).covary[IO].evalMap(client.useOrder(order, _)).compile.drain
+      )
+      .timeoutTo(LoadDuration, IO.unit)
 
-  /** A build log has no use for the lines of each request. */
   private def withoutOutput(work: IO[Unit]): IO[Unit] =
     IO(System.out).bracket(_ =>
       IO(System.setOut(PrintStream(OutputStream.nullOutputStream()))) *> work
