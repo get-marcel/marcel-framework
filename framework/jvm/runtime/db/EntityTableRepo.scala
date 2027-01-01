@@ -9,10 +9,10 @@ import cats.data.EitherT
 import cats.effect.std.Mutex
 import cats.effect.{IO, Outcome}
 import cats.syntax.all.*
-import io.circe.JsonObject
+import io.circe.{Decoder, JsonObject}
 import io.circe.syntax.*
 
-import java.sql.{Connection, ResultSet}
+import java.sql.Connection
 import scala.util.Using
 
 /** The entity tables beside the log in the event store's file: a disposable copy of the state the
@@ -108,6 +108,24 @@ private[marcel] object EntityTableRepo:
       values: List[Option[StoredScalar]]
   )
 
+  /** An event that writes a row of its `entity`. */
+  private final case class RowEvent(
+      entity: EntityName,
+      version: Option[Version],
+      data: Option[JsonObject]
+  ) derives Decoder
+
+  private object RowEvent:
+    def of(stored: StoredEvent): Option[RowEvent] =
+      Option.when(stored.json.hcursor.downField("entity").succeeded)(
+        stored.json
+          .as[RowEvent]
+          .fold(
+            error => throw IllegalStateException(s"event ${stored.seq} cannot be read: $error"),
+            identity
+          )
+      )
+
   private[runtime] final case class Position(stamp: Option[TablesStamp], cursor: EventId)
 
   /** Where the tables in this file stand, whether or not they are whole. */
@@ -123,16 +141,6 @@ private[marcel] object EntityTableRepo:
         ).nextOption()
       )
     else None
-
-  private def select[A](connection: Connection, sql: String, parameters: String*)(
-      read: Iterator[ResultSet] => A
-  ): A =
-    Using.resource(connection.prepareStatement(sql)) { statement =>
-      parameters.zipWithIndex.foreach((value, index) => statement.setString(index + 1, value))
-      Using.resource(statement.executeQuery())(found =>
-        read(Iterator.continually(found).takeWhile(_.next()))
-      )
-    }
 
   /** `connection` has autocommit off, and `writes` guards the store's writers. */
   def over(
@@ -255,33 +263,23 @@ private[marcel] object EntityTableRepo:
         cursor: EventId
     ): Option[TablesUpdate.Obstacle] =
       val addedFields = update.addedFields.groupMap(_._1)(_._2)
-      def laterEvent(entity: EntityName, event: JsonObject) =
-        for
-          newest <- update.newestVersions.get(entity)
-          version <- event("version").flatMap(_.as[Version].toOption)
-          if version.value > newest.value
-        yield TablesUpdate.Obstacle.LaterEvents(entity)
-      def earlierValue(entity: EntityName, event: JsonObject) =
-        for
-          fields <- addedFields.get(entity)
-          data <- event("data").flatMap(_.asObject)
-          if fields.exists(data.contains)
-        yield TablesUpdate.Obstacle.EarlierValues(entity)
+      def obstacleIn(event: RowEvent): Option[TablesUpdate.Obstacle] =
+        val version = event.version.getOrElse(Version(1))
+        if update.newestVersions.get(event.entity).exists(version.value > _.value) then
+          Some(TablesUpdate.Obstacle.LaterEvents(event.entity))
+        else
+          Option.when(
+            addedFields
+              .getOrElse(event.entity, Nil)
+              .exists(name => event.data.exists(_(name).nonEmpty))
+          )(TablesUpdate.Obstacle.EarlierValues(event.entity))
       if update.newestVersions.isEmpty && addedFields.isEmpty then None
       else
         Using.resource(EventBlockRepo(connection)) { log =>
           val lastSeq = log.seqOf(cursor).getOrElse(0L)
           // One pass over the log is faster than finding each entity's events.
           log.after(0L)(
-            _.takeWhile(_.seq <= lastSeq)
-              .flatMap(_.json.asObject)
-              .flatMap { event =>
-                event("entity")
-                  .flatMap(_.asString)
-                  .map(EntityName(_))
-                  .flatMap(entity => laterEvent(entity, event).orElse(earlierValue(entity, event)))
-              }
-              .nextOption()
+            _.takeWhile(_.seq <= lastSeq).flatMap(RowEvent.of).flatMap(obstacleIn).nextOption()
           )
         }
 

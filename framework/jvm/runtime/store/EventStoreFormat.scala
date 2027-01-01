@@ -1,11 +1,11 @@
 package marcel.runtime.store
 
-import marcel.runtime.db.{EventBlockRepo, StoredEvent}
+import marcel.runtime.db.{EventBlockRepo, StoredEvent, select}
 
 import io.circe.parser.parse
 
 import java.nio.file.Path
-import java.sql.{Connection, ResultSet}
+import java.sql.Connection
 import scala.util.Using
 
 /** The version of an event store's file, in its `PRAGMA user_version`. Bump it when the layout
@@ -14,7 +14,6 @@ import scala.util.Using
 private[marcel] object EventStoreFormat:
   val Version = 2
 
-  // One row of `events` per event, as JSON text.
   private val JsonRows = 1
 
   /** The version that wrote this file, 0 for a new one. */
@@ -94,15 +93,8 @@ private[marcel] object EventStoreFormat:
     )
 
   private def jsonRows[A](connection: Connection)(read: Iterator[(Long, String)] => A): A =
-    Using.resource(connection.createStatement())(statement =>
-      Using.resource(statement.executeQuery("SELECT seq, payload FROM events ORDER BY seq"))(rows =>
-        read(
-          Iterator
-            .continually(rows)
-            .takeWhile(_.next())
-            .map((row: ResultSet) => row.getLong(1) -> row.getString(2))
-        )
-      )
+    select(connection, "SELECT seq, payload FROM events ORDER BY seq")(rows =>
+      read(rows.map(row => row.getLong(1) -> row.getString(2)))
     )
 
   private def execute(connection: Connection, sql: String): Unit =

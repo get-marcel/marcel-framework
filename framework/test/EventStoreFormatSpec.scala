@@ -114,6 +114,14 @@ class EventStoreFormatSpec extends CatsEffectSuite:
         )
   }
 
+  test("an event as deep as the old format took is converted on the stack of an app"):
+    val event = Json.obj("id" -> Json.fromString("deep"), "data" -> nestedObjects(999))
+    for
+      path <- oldStore(List((1L, "deep", event.noSpaces)))
+      _ <- IO.blocking(onAppStack(connected(path)(EventStoreFormat.prepare(_, path))))
+      converted <- IO.blocking(storedLines(path))
+    yield assertEquals(converted, List(event.noSpaces))
+
   test("a converted store takes new events after the old ones"):
     val rows = rowsOf(linesOf(logs.head))
     for

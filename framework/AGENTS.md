@@ -253,10 +253,12 @@ Application state has one canonical logical source: the append-only event histor
   file holds boot events that S3 lacks. See `docs/adr/0006-database-copy.md`.
 - **Events in SQLite:** `EventBlockRepo` keeps up to 32 consecutive events that were added together
   in one row, as deflated CBOR, with tables that find it by id, record, command, job or transaction.
-  To look events up by another field, add a key there and a new format version. `event_names` never
+  To look events up by another field, add an `EventKey` and a new format version. `event_names` never
   loses a name, so a name that a client can choose, like that of a command argument, must not get a
   number there; it may use one that exists. A new format converts the last one and compares every event
-  before it drops the old rows, since the file is the only copy of an app without S3.
+  before it drops the old rows, since the file is the only copy of an app without S3. An event has
+  at most 1,000 levels of nesting: the runtime refuses a deeper one before it writes, since circe
+  prints JSON recursively and a thread has 1 MB of stack.
   `marcel app events` prints the events as JSON. See `docs/adr/0012-binary-events-in-sqlite.md`.
 - **Standby:** while another process holds the lease, a machine brings its database file, or a new
   one, to the end of the canonical log and follows it (`StandbyDatabase`). It writes nothing to S3

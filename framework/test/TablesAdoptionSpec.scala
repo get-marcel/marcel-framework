@@ -1,6 +1,7 @@
 package marcel.test
 
 import marcel.codec.*
+import marcel.codec.Codecs.given
 import marcel.core.*
 import marcel.entity.*
 import marcel.evolution.*
@@ -643,6 +644,26 @@ class TablesAdoptionSpec extends CatsEffectSuite:
         )
       )
     )
+
+  test("an event whose version cannot be read keeps the tables from being adopted"):
+    val next = first.copy(migrations = List(notesMigration(1)(addsWeight)))
+    for
+      path <- freshPath
+      _ <- EventStore.appendTo(path)(notes)
+      _ <- bootLikeReplay(path, first)
+      _ <- IO.blocking(
+        Using.resource(DriverManager.getConnection(s"jdbc:sqlite:$path"))(connection =>
+          Using.resource(EventBlockRepo(connection)) { log =>
+            log.truncateAfter(4L)
+            log.append(List(notes.last.asJson.deepMerge(Json.obj("version" -> "one".asJson))))
+          }
+        )
+      )
+      adoption <- EventStore.open(path).use(_.entityTables(next.tables).adoption)
+    yield adoption match
+      case Left(Unusable.Unreadable(error)) =>
+        assert(error.getMessage.startsWith("event 5 cannot be read"), error)
+      case other => fail(s"expected unreadable tables, got $other")
 
   test("tables at an event that the log lacks are not gone through"):
     val next = first.copy(migrations = List(notesMigration(1)(addsWeight)))

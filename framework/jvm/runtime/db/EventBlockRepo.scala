@@ -1,20 +1,33 @@
 package marcel.runtime.db
 
-import marcel.core.{EventId, TxnId}
+import marcel.core.{ClientReqId, EventId, Ref, RefTo, TxnId}
+import marcel.jobs.TrackedJob
 import marcel.read.HistoryLog
 
 import io.circe.Json
 
 import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
-import java.nio.charset.StandardCharsets.UTF_8
-import java.sql.{Connection, PreparedStatement, ResultSet}
+import java.nio.charset.StandardCharsets.{ISO_8859_1, UTF_8}
+import java.sql.{Connection, ResultSet}
 import java.util.zip.{DataFormatException, Deflater, Inflater}
+import scala.annotation.tailrec
 import scala.collection.mutable
 import scala.util.Using
 
-/** An event of the log and its place there. */
 private[marcel] final case class StoredEvent(seq: Long, json: Json)
+
+/** What finds an event, beside its id. Its `kind`, which the file holds, keeps text that a client
+  * chooses apart from ids of the framework.
+  */
+private[marcel] enum EventKey(val kind: Long, val text: String):
+  case Transaction(txn: TxnId) extends EventKey(0, txn.value)
+  case Record(ref: Ref) extends EventKey(1, ref.value)
+  case ClientRequest(id: ClientReqId) extends EventKey(2, id.value)
+  case RequestedJob(id: RefTo[TrackedJob]) extends EventKey(3, id.value)
+
+  /** Of the event that created the `MigrationRecord` of `txn`. */
+  case Migration(txn: TxnId) extends EventKey(4, txn.value)
 
 /** The log in an event store's file, in blocks of consecutive events that were added together.
   *
@@ -55,14 +68,13 @@ private[marcel] final class EventBlockRepo(connection: Connection) extends AutoC
       val block = use(connection.prepareStatement("INSERT INTO event_blocks VALUES (?, ?)"))
       val id = use(connection.prepareStatement("INSERT INTO event_ids VALUES (?, ?)"))
       // Two keys can become the same UTF-8.
-      val key = use(connection.prepareStatement("INSERT OR IGNORE INTO event_keys VALUES (?, ?)"))
+      val key =
+        use(connection.prepareStatement("INSERT OR IGNORE INTO event_keys VALUES (?, ?, ?)"))
       blocksOf(events).foreach { stored =>
         val last = stored.last.seq
-        block.setLong(1, last)
-        block.setBytes(2, encoded(stored))
-        block.executeUpdate(): Unit
-        stored.foreach(event => execute(id, idOf(event), event.seq))
-        stored.flatMap(event => keysOf(event.json)).distinct.foreach(execute(key, _, last))
+        execute(block, last, encoded(stored))
+        stored.foreach(event => execute(id, bound(idOf(event)), event.seq))
+        keysOf(stored).foreach(each => execute(key, each.kind, bound(each.text), last))
       }
     }.get
 
@@ -78,23 +90,22 @@ private[marcel] final class EventBlockRepo(connection: Connection) extends AutoC
     else
       lockLog()
       val blocks =
-        select("SELECT last_seq FROM event_blocks WHERE last_seq > ?")(_.setLong(1, seq))(
+        select(connection, "SELECT last_seq FROM event_blocks WHERE last_seq > ?", seq)(
           _.map(_.getLong(1)).toVector
         )
       Using.Manager { use =>
         val block = use(connection.prepareStatement("DELETE FROM event_blocks WHERE last_seq = ?"))
         val id = use(connection.prepareStatement("DELETE FROM event_ids WHERE id = ?"))
-        val key =
-          use(connection.prepareStatement("DELETE FROM event_keys WHERE key = ? AND last_seq = ?"))
+        val key = use(
+          connection.prepareStatement(
+            "DELETE FROM event_keys WHERE kind = ? AND key = ? AND last_seq = ?"
+          )
+        )
         blocks.foreach { last =>
-          val stored = blockOf(last)
-          block.setLong(1, last)
-          block.executeUpdate(): Unit
-          stored.foreach { event =>
-            setKey(id, idOf(event))
-            id.executeUpdate(): Unit
-          }
-          stored.flatMap(event => keysOf(event.json)).distinct.foreach(execute(key, _, last))
+          val stored = blockOf(last).map(_.event)
+          execute(block, last)
+          stored.foreach(event => execute(id, bound(idOf(event))))
+          keysOf(stored).foreach(each => execute(key, each.kind, bound(each.text), last))
           store(stored.iterator.takeWhile(_.seq <= seq))
         }
       }.get
@@ -107,50 +118,64 @@ private[marcel] final class EventBlockRepo(connection: Connection) extends AutoC
 
   /** Hands `read` the events after `seq`, in log order, decoded as it asks for them. */
   def after[A](seq: Long)(read: Iterator[StoredEvent] => A): A =
-    select("SELECT last_seq, body FROM event_blocks WHERE last_seq > ? ORDER BY last_seq")(
-      _.setLong(1, seq)
+    select(
+      connection,
+      "SELECT last_seq, body FROM event_blocks WHERE last_seq > ? ORDER BY last_seq",
+      seq
     )(rows => read(rows.flatMap(decoded).dropWhile(_.seq <= seq)))
 
   /** Hands `read` the events up to and including `seq`, the last one first. */
   def backFrom[A](seq: Long)(read: Iterator[StoredEvent] => A): A =
-    select(BackFromSql)(_.setLong(1, seq))(rows =>
+    select(connection, BackFromSql, seq)(rows =>
       read(rows.flatMap(decoded(_).reverseIterator).dropWhile(_.seq > seq))
     )
 
-  /** Hands `read` every event of the blocks that concern `key`, in log order, decoded as it asks
-    * for them. They hold other events too, so the caller filters.
-    */
-  def near[A](key: String)(read: Iterator[StoredEvent] => A): A =
-    select(BlocksOfKeySql)(setKey(_, key))(rows => read(rows.flatMap(decoded)))
-
-  /** `known`, all that an earlier [[near]] read, with every event of the other blocks that concern
-    * one of `keys` or hold an event with one of `ids`, in log order.
-    */
-  def alsoNear(
-      known: Vector[StoredEvent],
-      keys: Iterable[String],
-      ids: Iterable[String]
-  ): Vector[StoredEvent] =
-    val knownSeqs = known.iterator.map(_.seq).toSet
-    def others(sql: String, wanted: Iterable[String]): Iterable[(Long, Array[Byte])] =
-      wanted.flatMap(key =>
-        select(sql)(setKey(_, key))(
-          _.filterNot(row => knownSeqs(row.getLong(1)))
-            .map(row => row.getLong(1) -> row.getBytes(2))
-            .toVector
-        )
-      )
-    val added = (others(BlocksOfKeySql, keys) ++ others(BlockOfIdSql, ids)).toMap
-    (known ++ added.iterator.flatMap(decoded(_, _))).sortBy(_.seq)
-
-  private def blockOf(last: Long): Vector[StoredEvent] =
-    select("SELECT body FROM event_blocks WHERE last_seq = ?")(_.setLong(1, last))(rows =>
-      decoded(last, rows.next().getBytes(1))
+  /** Hands `read` the events with `key`, in log order, decoded as it asks for them. */
+  def having[A](key: EventKey)(read: Iterator[StoredEvent] => A): A =
+    select(connection, BlocksOfKeySql, key.kind, bound(key.text))(rows =>
+      read(rows.flatMap(packed).filter(carries(key)).map(_.event))
     )
 
-  private def select[A](sql: String)(bind: PreparedStatement => Unit)(
-      read: Iterator[ResultSet] => A
-  ): A = EventBlockRepo.select(connection, sql)(bind)(read)
+  /** Hands `read` the events that have one of `ids` or `keys`, in log order, decoded as it asks for
+    * them.
+    */
+  def havingAny[A](ids: Iterable[EventId], keys: Iterable[EventKey])(
+      read: Iterator[StoredEvent] => A
+  ): A =
+    val wantedById = ids.flatMap(id =>
+      select(connection, PlaceOfIdSql, bound(id.value))(_.map { row =>
+        val seq = row.getLong(1)
+        row.getLong(2) -> ((event: PackedEvent) => event.seq == seq)
+      }.toList)
+    )
+    val wantedByKey = keys.flatMap(key =>
+      select(connection, SeqsOfKeySql, key.kind, bound(key.text))(
+        _.map(_.getLong(1) -> carries(key)).toList
+      )
+    )
+    val wanted = (wantedById ++ wantedByKey).groupMap(_._1)(_._2)
+    read(
+      wanted.toVector
+        .sortBy(_._1)
+        .iterator
+        .flatMap((last, isWanted) => blockOf(last).filter(event => isWanted.exists(_(event))))
+        .map(_.event)
+    )
+
+  private def carries(key: EventKey): PackedEvent => Boolean =
+    val stored = bound(key.text) match
+      case text: String => text.getBytes(UTF_8)
+      case uuid: Array[Byte] => uuid
+    val text = EventCbor.storedText(key.text)
+    val part = String(stored, ISO_8859_1)
+    event =>
+      event.contains(part) &&
+        keysOf(event.event.json).exists(own => own.kind == key.kind && own.text == text)
+
+  private def blockOf(last: Long): Vector[PackedEvent] =
+    select(connection, "SELECT last_seq, body FROM event_blocks WHERE last_seq = ?", last)(
+      _.flatMap(packed).toVector
+    )
 
   private def encoded(events: Vector[StoredEvent]): Array[Byte] =
     val plain = ByteArrayOutputStream(EventSizeGuess * events.size)
@@ -161,26 +186,40 @@ private[marcel] final class EventBlockRepo(connection: Connection) extends AutoC
     drained(deflater.finished, deflater.deflate)
 
   private def decoded(row: ResultSet): Vector[StoredEvent] =
-    decoded(row.getLong(1), row.getBytes(2))
+    eventsIn(row)(cbor.read).map(StoredEvent(_, _))
 
-  private def decoded(last: Long, body: Array[Byte]): Vector[StoredEvent] =
-    val events =
-      try eventsIn(body)
-      catch
-        case error: (DataFormatException | RuntimeException) =>
-          throw IllegalStateException(
-            s"the block of the event log that ends at seq $last is damaged: $error",
-            error
-          )
-    val first = last - events.size + 1
-    events.zipWithIndex.map((event, index) => StoredEvent(first + index, event))
+  private def packed(row: ResultSet): Vector[PackedEvent] =
+    eventsIn(row)(EventCbor.takeEvent).map(PackedEvent(row.getLong(1), _, _))
 
-  private def eventsIn(body: Array[Byte]): Vector[Json] =
-    inflater.reset()
-    inflater.setInput(body)
-    val plain = ByteBuffer.wrap(drained(inflater.finished, inflater.inflate))
-    Vector.unfold(plain)(rest => Option.when(rest.hasRemaining)(cbor.read(rest) -> rest))
+  private def eventsIn[A](row: ResultSet)(next: ByteBuffer => A): Vector[(Long, A)] =
+    val last = row.getLong(1)
+    val events = orDamaged(last) {
+      inflater.reset()
+      inflater.setInput(row.getBytes(2))
+      val block = ByteBuffer.wrap(drained(inflater.finished, inflater.inflate))
+      Vector.unfold(block)(rest => Option.when(rest.hasRemaining)(next(rest) -> rest))
+    }
+    events.zipWithIndex.map((event, index) => (last - events.size + 1 + index, event))
 
+  private def orDamaged[A](last: Long)(read: => A): A =
+    try read
+    catch
+      case error: (DataFormatException | RuntimeException) =>
+        throw IllegalStateException(
+          s"the block of the event log that ends at seq $last is damaged: $error",
+          error
+        )
+
+  // Reading an event takes much longer than a look at its bytes.
+  private final class PackedEvent(last: Long, val seq: Long, bytes: ByteBuffer):
+    lazy val event: StoredEvent =
+      StoredEvent(seq, orDamaged(last)(cbor.read(bytes.duplicate())))
+
+    /** `part` has a character for each byte. */
+    def contains(part: String): Boolean =
+      String(bytes.array, bytes.arrayOffset, bytes.capacity, ISO_8859_1).contains(part)
+
+  // Used again for each block, since a log has a great many of them.
   private val buffer = new Array[Byte](8 * 1024)
 
   private def drained(isFinished: => Boolean, fill: Array[Byte] => Int): Array[Byte] =
@@ -192,19 +231,22 @@ private[marcel] final class EventBlockRepo(connection: Connection) extends AutoC
     out.toByteArray
 
 private[marcel] object EventBlockRepo:
-  /** A lookup decodes whole blocks, so this bounds what it pays for one event. */
+  /** A lookup inflates whole blocks, so this bounds what it pays for one event. */
   val MaxEventsPerBlock = 32
 
   private val EventSizeGuess = 256
 
-  private[marcel] val BlocksOfKeySql =
+  private val BlocksOfKeySql =
     """SELECT last_seq, body FROM event_keys JOIN event_blocks USING (last_seq)
-      |WHERE key = ? ORDER BY last_seq""".stripMargin
+      |WHERE kind = ? AND key = ? ORDER BY last_seq""".stripMargin
 
-  private[marcel] val BlockOfIdSql =
-    """SELECT last_seq, body FROM event_blocks
-      |WHERE last_seq >= (SELECT seq FROM event_ids WHERE id = ?)
-      |ORDER BY last_seq LIMIT 1""".stripMargin
+  private val SeqsOfKeySql = "SELECT last_seq FROM event_keys WHERE kind = ? AND key = ?"
+
+  private val PlaceOfIdSql =
+    """SELECT seq, (SELECT min(last_seq) FROM event_blocks WHERE last_seq >= seq)
+      |FROM event_ids WHERE id = ?""".stripMargin
+
+  private[marcel] val LookupSqls = List(BlocksOfKeySql, SeqsOfKeySql, PlaceOfIdSql)
 
   // The first block can also hold events after the seq.
   private val BackFromSql =
@@ -223,9 +265,10 @@ private[marcel] object EventBlockRepo:
       |  seq INTEGER NOT NULL
       |) STRICT, WITHOUT ROWID""".stripMargin,
     """CREATE TABLE IF NOT EXISTS event_keys (
+      |  kind     INTEGER NOT NULL,
       |  key      ANY     NOT NULL,
       |  last_seq INTEGER NOT NULL,
-      |  PRIMARY KEY (key, last_seq)
+      |  PRIMARY KEY (kind, key, last_seq)
       |) STRICT, WITHOUT ROWID""".stripMargin,
     """CREATE TABLE IF NOT EXISTS event_names (
       |  number INTEGER PRIMARY KEY,
@@ -239,30 +282,23 @@ private[marcel] object EventBlockRepo:
     )
 
   def lastSeq(connection: Connection): Long =
-    select(connection, "SELECT coalesce(max(last_seq), 0) FROM event_blocks")(_ => ())(
+    select(connection, "SELECT coalesce(max(last_seq), 0) FROM event_blocks")(
       _.next().getLong(1)
     )
 
   def seqOf(connection: Connection, id: EventId): Option[Long] =
-    select(connection, "SELECT seq FROM event_ids WHERE id = ?")(setKey(_, id.value))(
+    select(connection, "SELECT seq FROM event_ids WHERE id = ?", bound(id.value))(
       _.map(_.getLong(1)).nextOption()
     )
 
-  /** The key of the block with the `MigrationRecord` that `txn` made. */
-  def migrationKey(txn: TxnId): String = s"migration:${txn.value}"
-
   private def blocksOf(events: Iterator[StoredEvent]): Iterator[Vector[StoredEvent]] =
     val rest = events.buffered
-    Iterator.unfold(rest)(from =>
-      from.nextOption().map { first =>
-        val block = Vector.newBuilder[StoredEvent].addOne(first)
-        var size = 1
-        while size < MaxEventsPerBlock && from.headOption.exists(_.seq == first.seq + size) do
-          block += from.next()
-          size += 1
-        block.result() -> from
-      }
-    )
+    @tailrec
+    def filled(block: Vector[StoredEvent]): Vector[StoredEvent] =
+      if block.size < MaxEventsPerBlock && rest.headOption.exists(_.seq == block.last.seq + 1) then
+        filled(block :+ rest.next())
+      else block
+    rest.map(first => filled(Vector(first)))
 
   private def textOf(event: Json, field: String): Option[String] =
     event.asObject.flatMap(_(field)).flatMap(_.asString)
@@ -271,37 +307,31 @@ private[marcel] object EventBlockRepo:
     textOf(event.json, "id")
       .getOrElse(throw IllegalArgumentException(s"event ${event.seq} has no id"))
 
-  private def keysOf(event: Json): List[String] =
-    val requestedJob = Option
+  private def keysOf(events: Vector[StoredEvent]): Vector[EventKey] =
+    events.flatMap(event => keysOf(event.json)).distinct
+
+  private def keysOf(event: Json): List[EventKey] =
+    val txn = textOf(event, "txn").map(TxnId(_))
+    val job = Option
       .when(textOf(event, "kind").contains("job.requested"))(textOf(event, "trackedJobId"))
       .flatten
     val isMigration = textOf(event, "kind").contains("entity.created") &&
       textOf(event, "entity").contains(HistoryLog.MigrationRecordDef.name.value)
-    val migration =
-      Option.when(isMigration)(textOf(event, "txn").map(txn => migrationKey(TxnId(txn)))).flatten
-    List("txn", "ref", "userId", "clientReqId").flatMap(textOf(event, _)) ++
-      requestedJob ++ migration
+    List(
+      txn.map(EventKey.Transaction(_)),
+      // A change of a user's scopes writes the user's record.
+      textOf(event, "ref").orElse(textOf(event, "userId")).map(ref => EventKey.Record(Ref(ref))),
+      textOf(event, "clientReqId").map(id => EventKey.ClientRequest(ClientReqId(id))),
+      job.map(id => EventKey.RequestedJob(RefTo(id))),
+      txn.filter(_ => isMigration).map(EventKey.Migration(_))
+    ).flatten
 
-  private def setKey(statement: PreparedStatement, key: String): Unit =
-    EventCbor.uuidBytes(key).fold(statement.setString(1, key))(statement.setBytes(1, _))
+  // A UUID takes 16 bytes as a key too.
+  private def bound(key: String): String | Array[Byte] = EventCbor.uuidBytes(key).getOrElse(key)
 
-  private def execute(statement: PreparedStatement, key: String, seq: Long): Unit =
-    setKey(statement, key)
-    statement.setLong(2, seq)
-    statement.executeUpdate(): Unit
-
-  private def select[A](connection: Connection, sql: String)(bind: PreparedStatement => Unit)(
-      read: Iterator[ResultSet] => A
-  ): A =
-    Using.resource(connection.prepareStatement(sql)) { statement =>
-      bind(statement)
-      Using.resource(statement.executeQuery())(rows =>
-        read(Iterator.continually(rows).takeWhile(_.next()))
-      )
-    }
-
-  /** The names in the file, which only gains new ones. */
+  // Blocks give names by number, so a stored name never goes.
   private final class StoredNames(connection: Connection) extends EventNames:
+    // Each name of each event is looked up here.
     private val names = mutable.ArrayBuffer.empty[String]
     private val numbers = mutable.HashMap.empty[String, Int]
 
@@ -327,16 +357,16 @@ private[marcel] object EventBlockRepo:
         UTF_8.newEncoder().canEncode(name)
 
     private def load(): Unit =
-      select(connection, "SELECT name FROM event_names WHERE number >= ? ORDER BY number")(
-        _.setInt(1, names.size)
+      select(
+        connection,
+        "SELECT name FROM event_names WHERE number >= ? ORDER BY number",
+        names.size.toLong
       )(_.map(_.getString(1)).toVector).foreach(keep(_): Unit)
 
     private def add(name: String): Int =
       Using.resource(connection.prepareStatement("INSERT INTO event_names VALUES (?, ?)")) {
         insert =>
-          insert.setInt(1, names.size)
-          insert.setString(2, name)
-          insert.executeUpdate(): Unit
+          execute(insert, names.size.toLong, name)
       }
       keep(name)
 

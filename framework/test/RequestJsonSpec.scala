@@ -46,6 +46,11 @@ class RequestJsonSpec extends CatsEffectSuite:
     assertEquals(deepest.map(isWithinLimit), List(true, true))
     assertEquals(tooDeep.map(isWithinLimit), List(false, false))
 
+  test("nesting deeper than any stack is counted"):
+    val value = nestedArrays(1_000_000)
+    assert(RequestJson.isNestedWithin(value, 1_000_000))
+    assert(!RequestJson.isNestedWithin(value, 999_999))
+
   test("a request body is read up to the level limit and refused beyond it"):
     for
       read <- IO.traverse(deepest)(text => request(text).attemptAs[Json].value)

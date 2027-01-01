@@ -66,9 +66,9 @@ Stop and discuss any proposed change that conflicts with these rules.
    except a declared upload, which the runtime writes before commit and
    framework cleanup deletes when nothing references it.
 4. Migrations run lazily on read. They never rewrite the log.
-5. An event is JSON, in memory and in the S3 log. SQLite holds it in a compact
-   form from which the same JSON comes back. Framework and generated code
-   remain typed, with conversion at system boundaries.
+5. The S3 log holds events as JSON. SQLite holds them in a compact form from
+   which the same JSON comes back. Framework and generated code remain typed,
+   with conversion at system boundaries.
 6. Pure code needed by clients belongs in `shared/` and cross-compiles for JVM
    and Scala.js. Frontend and backend share types, codecs, visible-state
    repositories, validations, policies, and optimistic declarations. JVM

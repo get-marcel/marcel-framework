@@ -7,8 +7,8 @@ status: accepted
 An app's SQLite file had one row per event, with the event as JSON text, and six
 indexes over JSON paths to find the events of a record, command, job or
 transaction. Now a row holds up to 32 consecutive events that were added
-together, as deflated CBOR, and two small tables find the row. Events stay JSON
-everywhere else: in memory, in the S3 log and in each API.
+together, as deflated CBOR, and two small tables find the row. The S3 log and
+each API hold events as JSON, as before.
 
 Recorded for FEL-785.
 
@@ -18,7 +18,7 @@ Recorded for FEL-785.
 | --- | --- |
 | `event_blocks` | `last_seq`, the seq of the last event in the row, and `body`: at most 32 consecutive events that were added together |
 | `event_ids` | The seq of each event id |
-| `event_keys` | The rows that concern a transaction, client request, record, user or requested job, and the row with the migration record of a transaction |
+| `event_keys` | The rows that concern a transaction, client request, record or requested job, and the row with the migration record of a transaction. Each key has its kind, so text that a client chooses never finds the events of a record |
 | `event_names` | The names that `body` gives by number |
 
 `body` is CBOR ([RFC 8949](https://www.rfc-editor.org/rfc/rfc8949)), deflated
@@ -28,13 +28,17 @@ instead of 36 characters.
 Reading it gives back the same JSON text, so nothing that an event says is lost,
 not even the difference between `1` and `1.0`.
 
+An event has at most 1,000 arrays and objects inside each other, the most that the
+JSON rows could hold. Below 64 of them, `body` has a value as JSON text, since CBOR
+is written and read recursively, and a thread has 1 MB of stack.
+
 ## Why
 
 On January 1, 2027, in a prototype with generated events of a task app, an event
 with its indexes took 712 bytes as JSON rows and 204 in this format. Measured
-again with the final code, it takes 205 when the app writes it, two events per
-commit, and 198 when a boot reads the log from S3. Most of the
-712 were indexes: each repeats ids of 36 characters.
+again with the final code, it takes 206 when the app writes it, two events per
+commit, and 200 when a boot reads the log from S3. Most of the 712 were indexes:
+each repeats ids of 36 characters.
 
 **CBOR, not JSON.** Compressed JSON with the same names took 209 bytes, close to
 CBOR. But CBOR is read again with less CPU, which every boot without a database
@@ -47,8 +51,8 @@ reads the same after the app or the framework renames or removes something, and
 no release has to carry a list. Names inside app data stay in `body`, since an app
 can have any number of them. A client can send arguments with any name, and the log
 keeps them, so an argument never adds a name, but uses the number of one that is
-there, such as that of a field. An event that the app writes takes 223 bytes, not
-205, when no argument has the name of a field.
+there, such as that of a field. An event that the app writes takes about 18 bytes
+more when no argument has the name of a field.
 
 **No blocks larger than a commit while the app runs.** Blocks of 1,000 events took 181 bytes
 per event, but need a task that gathers them in the background. A conversion or a
@@ -74,6 +78,8 @@ S3 reads the log again.
 
 - A SQLite tool no longer shows the events. `marcel app events` prints them as
   JSON, and in an app's image `marcel.server.EventLogPrinter` does.
-- A lookup decodes each row it finds, so finding one event costs up to 32.
+- A lookup inflates each row it finds and passes over the events it does not want.
+  The worst case is the history of a busy record in a log that a boot wrote: 5,000
+  updates among 160,000 events take 0.9 s, where the JSON rows took 0.13.
 - The check for changed fields when an app updates decodes the log once, instead
   of asking SQLite for a JSON path.

@@ -77,6 +77,9 @@ class EventCborSpec extends ScalaCheckSuite:
       uuid.toUpperCase,
       uuid.replace('-', '_'),
       uuid.updated(35, 'g'),
+      "0-1a1c1f-e00a-7b02-8b2a-18b026f5b4cb",
+      "00000000-0000-0000-0000-000000000000",
+      "ffffffff-ffff-ffff-ffff-ffffffffffff",
       "a" * 300,
       "São João 🎉",
       "\\u0000\\n\\\""
@@ -111,6 +114,32 @@ class EventCborSpec extends ScalaCheckSuite:
 
   test("an event keeps its names when they get no number"):
     assertRoundTrip("""{"kind":"a","entity":"b","data":{"c":"d"},"name":1}""", KnownNames(true))
+
+  test("an event nests up to the limit on the stack of an app, and not beyond it"):
+    def events(levels: Int): List[Json] =
+      List(nestedArrays(_), nestedObjects(_)).flatMap { nested =>
+        nested(levels) :: List("args", "data").map(name => Json.obj(name -> nested(levels - 1)))
+      }
+    onAppStack(events(EventCbor.MaxLevels).foreach { event =>
+      val names = KnownNames()
+      val read = EventCbor(names).read(ByteBuffer.wrap(stored(event, names)))
+      assertEquals(read.noSpaces, event.noSpaces)
+    })
+    (events(EventCbor.MaxLevels + 1) ++ events(1_000_000)).foreach(event =>
+      intercept[IllegalArgumentException](stored(event, KnownNames()))
+    )
+
+  test("each event is taken whole out of a block"):
+    val names = KnownNames()
+    val events = List(
+      s"""{"id":"$uuid","data":{"n":[1,-2,1.5,1e3,null,true],"text":"${"a" * 300}","o":{}}}""",
+      "{}",
+      """{"args":{"a":[[],[{"b":"c"}]]}}"""
+    ).map(json)
+    val block = ByteBuffer.wrap(events.map(stored(_, names)).toArray.flatten)
+    val taken = events.map(_ => EventCbor.takeEvent(block))
+    assertEquals(block.remaining, 0)
+    assertEquals(taken.map(EventCbor(names).read(_)), events)
 
   test("bytes of another form are refused"):
     List(0x40, 0x1c, 0xf7, 0xc0).foreach(first =>

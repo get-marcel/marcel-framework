@@ -1,9 +1,9 @@
 package marcel.test
 
-import marcel.core.{EventId, TxnId}
+import marcel.core.{ClientReqId, EventId, Ref, RefTo, TxnId}
 import marcel.entity.MarcelEntity
 import marcel.evolution.MigrationRecord
-import marcel.runtime.db.{EventBlockRepo, StoredEvent}
+import marcel.runtime.db.{EventBlockRepo, EventKey, StoredEvent}
 
 import io.circe.Json
 import io.circe.syntax.*
@@ -35,12 +35,19 @@ class EventBlockRepoSpec extends FunSuite:
       "ref" -> ref.asJson
     )
 
+  private def withFields(id: String, fields: (String, String)*): Json =
+    Json.fromFields((("id" -> id) +: fields).map((name, value) => name -> value.asJson))
+
   private def all(log: EventBlockRepo): List[StoredEvent] = log.after(0L)(_.toList)
 
   private def seqs(events: IterableOnce[StoredEvent]): List[Long] =
     events.iterator.map(_.seq).toList
 
-  private def near(log: EventBlockRepo, key: String): List[Long] = log.near(key)(seqs(_))
+  private def found(log: EventBlockRepo, key: EventKey): List[Long] = log.having(key)(seqs(_))
+
+  private def record(ref: String): EventKey = EventKey.Record(Ref(ref))
+
+  private def transaction(id: String): EventKey = EventKey.Transaction(TxnId(id))
 
   private def execute(connection: Connection, sql: String): Unit =
     Using.resource(connection.createStatement())(_.executeUpdate(sql): Unit)
@@ -76,49 +83,66 @@ class EventBlockRepoSpec extends FunSuite:
       assertEquals(seqs(log.backFrom(0L)(_.toList)), Nil)
     }
 
-  test("keys and ids find their blocks, also when they are UUIDs"):
+  test("a key finds the events that have it, and no other one of their blocks"):
     withLog { log =>
       val (id, txn, ref) = (UUID.randomUUID, UUID.randomUUID, UUID.randomUUID)
-      log.append(List(event("a", "t1", "r1")))
-      log.append(List(event(id.toString, txn.toString, ref.toString)))
-      List(txn, ref).foreach(key => assertEquals(near(log, key.toString), List(2L)))
-      assertEquals(near(log, "none"), Nil)
-      assertEquals(seqs(log.alsoNear(Vector.empty, Nil, List(id.toString))), List(2L))
-      assertEquals(
-        seqs(log.alsoNear(Vector.empty, List("t1", "r1", ref.toString), List("a"))),
-        List(1L, 2L)
-      )
-      assertEquals(log.alsoNear(Vector.empty, List("none"), List("none")), Vector.empty)
+      log.append(event("a", "t1", "r1") :: event(id.toString, txn.toString, ref.toString) :: long)
+      log.append(List(event("b", "t2", "r1")))
+      assertEquals(found(log, record("r1")), List(1L, 3L, 303L))
+      assertEquals(found(log, transaction(txn.toString)), List(2L))
+      assertEquals(found(log, record(ref.toString)), List(2L))
+      assertEquals(found(log, record("none")), Nil)
       assertEquals(log.seqOf(EventId(id.toString)), Some(2L))
       assertEquals(log.seqOf(EventId("none")), None)
     }
 
-  test("blocks that an earlier lookup read come back once, in log order"):
+  test("several ids and keys find each event once, in log order"):
     withLog { log =>
-      List(event("a", "t1", "r1"), event("b", "t2", "r2"), event("c", "t3", "r1")).foreach(added =>
-        log.append(List(added))
+      log.append(event("a", "t1", "r1") :: long)
+      log.append(List(event("b", "t2", "r2"), event("c", "t3", "r1")))
+      assertEquals(
+        log.havingAny(
+          ids = List("c", "long-1", "none").map(EventId(_)),
+          keys = List(record("r1"), transaction("t2"), transaction("none"))
+        )(seqs(_)),
+        List(1L, 2L, 302L, 303L)
       )
-      val known = log.near("r1")(_.toVector)
-      assertEquals(seqs(known), List(1L, 3L))
-      assertEquals(seqs(log.alsoNear(known, List("t1", "t2"), ids = List("c"))), List(1L, 2L, 3L))
+      assertEquals(log.havingAny(Nil, Nil)(seqs(_)), Nil)
     }
 
-  test("only the block with its migration record has the migration key of a transaction"):
+  test("the same text as another kind of key finds other events"):
     withLog { log =>
-      val record = event("marker", "t1").deepMerge(
+      log.append(
+        List(
+          event("a", txn = "x", ref = "r"),
+          event("b", txn = "t", ref = "x"),
+          withFields("c", "kind" -> "command.invoked", "clientReqId" -> "x"),
+          withFields("d", "kind" -> "job.requested", "trackedJobId" -> "x"),
+          withFields("e", "kind" -> "job.succeeded", "trackedJobId" -> "x"),
+          withFields("f", "kind" -> "user.scopes.granted", "userId" -> "x")
+        )
+      )
+      assertEquals(found(log, transaction("x")), List(1L))
+      assertEquals(found(log, record("x")), List(2L, 6L))
+      assertEquals(found(log, EventKey.ClientRequest(ClientReqId("x"))), List(3L))
+      assertEquals(found(log, EventKey.RequestedJob(RefTo("x"))), List(4L))
+      assertEquals(found(log, EventKey.Migration(TxnId("x"))), Nil)
+    }
+
+  test("the migration key of a transaction finds its migration record alone"):
+    withLog { log =>
+      val marker = event("marker", "t1").deepMerge(
         Json.obj("entity" -> MarcelEntity.of[MigrationRecord].name.asJson)
       )
-      log.append(long.map(_.deepMerge(Json.obj("txn" -> "t1".asJson))) :+ record)
-      assertEquals(
-        near(log, EventBlockRepo.migrationKey(TxnId("t1"))),
-        (289L to 301L).toList
-      )
+      log.append(long.map(_.deepMerge(Json.obj("txn" -> "t1".asJson))) :+ marker)
+      assertEquals(found(log, EventKey.Migration(TxnId("t1"))), List(301L))
     }
 
-  test("keys that differ only in half of a surrogate pair share a block"):
+  test("keys that differ only in half of a surrogate pair find the same events"):
     withLog { log =>
-      log.append(List(event("a", "t\ud800", "t\ud801")))
-      assertEquals(near(log, "t\ud802"), List(1L))
+      log.append(List(event("a", "t\ud800", "t\ud801"), event("b", "t\ud801")))
+      assertEquals(found(log, transaction("t\ud802")), List(1L, 2L))
+      assertEquals(found(log, record("t\ud802")), List(1L))
     }
 
   test("a lookup reads no block after the last event it is asked for"):
@@ -126,7 +150,7 @@ class EventBlockRepoSpec extends FunSuite:
       Using.resource(EventBlockRepo(connection)) { log =>
         (1 to 3).foreach(index => log.append(List(event(s"e$index"))))
         execute(connection, "UPDATE event_blocks SET body = x'00' WHERE last_seq = 2")
-        assertEquals(log.near("ref")(events => seqs(events.take(1).toList)), List(1L))
+        assertEquals(log.having(record("ref"))(events => seqs(events.take(1).toList)), List(1L))
       }
     }
 
@@ -195,16 +219,21 @@ class EventBlockRepoSpec extends FunSuite:
     }.get
 
   test("truncation inside a block keeps what comes before, and its keys"):
+    // Each event has its own record, and the events of a block share a transaction.
+    def keys(events: Int): Int =
+      events + (events + EventBlockRepo.MaxEventsPerBlock - 1) / EventBlockRepo.MaxEventsPerBlock
     withConnection { connection =>
       Using.resource(EventBlockRepo(connection)) { log =>
         log.append(long)
         log.truncateAfter(200L)
         assertEquals(all(log).map(_.json), long.take(200))
-        assertEquals(near(log, "r200"), (193L to 200L).toList)
-        assertEquals(near(log, "r201"), Nil)
+        assertEquals(count(connection, "event_keys"), keys(200))
+        assertEquals(found(log, record("r200")), List(200L))
+        assertEquals(found(log, record("r201")), Nil)
         assertEquals(log.seqOf(EventId("long-201")), None)
         log.append(long.drop(200))
         assertEquals(all(log).map(_.json), long)
+        assertEquals(count(connection, "event_keys"), keys(200) + 100 + 4)
         log.truncateAfter(0L)
         assertEquals(all(log), Nil)
         List("event_blocks", "event_ids", "event_keys").foreach(table =>
@@ -245,7 +274,7 @@ class EventBlockRepoSpec extends FunSuite:
   test("lookups go through indexes, without a sort"):
     def isSlow(step: String) = step.startsWith("SCAN") || step.contains("TEMP B-TREE")
     withConnection { connection =>
-      List(EventBlockRepo.BlocksOfKeySql, EventBlockRepo.BlockOfIdSql).foreach { sql =>
+      EventBlockRepo.LookupSqls.foreach { sql =>
         Using.resource(connection.prepareStatement(s"EXPLAIN QUERY PLAN $sql")) { statement =>
           val rows = statement.executeQuery()
           val plan =

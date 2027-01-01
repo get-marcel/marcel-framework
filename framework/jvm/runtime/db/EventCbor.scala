@@ -1,10 +1,16 @@
 package marcel.runtime.db
 
+import marcel.codec.RequestJson
+
+import io.circe.parser.parse
 import io.circe.{Json, JsonNumber, JsonObject}
 
 import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
 import java.nio.charset.StandardCharsets.UTF_8
+import java.util.UUID
+import scala.annotation.tailrec
+import scala.util.Try
 
 /** The names that stored events give by number: those of kinds, entities, fields and commands. */
 private[marcel] trait EventNames:
@@ -23,24 +29,25 @@ private[marcel] trait EventNames:
 private[marcel] final class EventCbor(names: EventNames):
   import EventCbor.*
 
+  /** Raises, and may have written a part, when `event` nests deeper than `MaxLevels`. */
   def write(event: Json, out: ByteArrayOutputStream): Unit =
     event.asObject match
       case Some(fields) =>
         writeFields(out, fields, names.numberOf) { (name, value) =>
           (name, value.asObject) match
             case ("data", Some(data)) =>
-              writeFields(out, data, names.numberOf)((_, field) => write(out, field))
+              writeFields(out, data, names.numberOf)((_, field) => write(out, field, 3))
             case ("args", Some(args)) =>
-              writeFields(out, args, names.existingNumberOf)((_, arg) => write(out, arg))
+              writeFields(out, args, names.existingNumberOf)((_, arg) => write(out, arg, 3))
             case _ =>
               value.asString
                 .filter(_ => FieldsWithNames(name))
                 .flatMap(names.numberOf)
-                .fold(write(out, value))(number =>
+                .fold(write(out, value, 2))(number =>
                   writeTagged(out, NameTag)(writeHead(out, Unsigned, number))
                 )
         }
-      case None => write(out, event)
+      case None => write(out, event, 1)
 
   private def writeFields(
       out: ByteArrayOutputStream,
@@ -53,7 +60,8 @@ private[marcel] final class EventCbor(names: EventNames):
       writeValue(name, value)
     }
 
-  private def write(out: ByteArrayOutputStream, json: Json): Unit =
+  // `level` counts the arrays and objects around `json`, and `json` itself.
+  private def write(out: ByteArrayOutputStream, json: Json, level: Int): Unit =
     json.fold(
       out.write(Null),
       value => out.write(if value then True else False),
@@ -63,10 +71,14 @@ private[marcel] final class EventCbor(names: EventNames):
           writeTagged(out, UuidTag)(writeBytes(out, bytes))
         ),
       values =>
-        writeHead(out, Values, values.size)
-        values.foreach(write(out, _))
+        if level > MaxCborLevels then writeJson(out, json, level)
+        else
+          writeHead(out, Values, values.size)
+          values.foreach(write(out, _, level + 1))
       ,
-      fields => writeFields(out, fields, _ => None)((_, value) => write(out, value))
+      fields =>
+        if level > MaxCborLevels then writeJson(out, json, level)
+        else writeFields(out, fields, _ => None)((_, value) => write(out, value, level + 1))
     )
 
   def read(stored: ByteBuffer): Json =
@@ -94,12 +106,16 @@ private[marcel] final class EventCbor(names: EventNames):
     tag match
       case NameTag => Json.fromString(names.nameOf(argument(stored, head).toInt))
       case UuidTag => Json.fromString(uuidText(readBytes(stored, head)))
-      case JsonTag =>
-        val text = String(readBytes(stored, head), UTF_8)
-        Json.fromJsonNumber(JsonNumber.fromString(text).getOrElse(throw unreadable(head)))
+      case JsonTag => parse(readText(stored, head)).getOrElse(throw unreadable(head))
       case _ => throw unreadable(head)
 
 private[marcel] object EventCbor:
+  /** The most arrays and objects inside each other that an event can have, itself included. */
+  val MaxLevels = 1_000
+
+  // Reading and writing CBOR recurse, and a thread has 1 MB of stack.
+  private final val MaxCborLevels = 64
+
   // A client must choose none of them: each new name stays in the file.
   private val FieldsWithNames =
     Set("kind", "entity", "name", "transition", "eventType", "effectType", "jobType")
@@ -124,7 +140,6 @@ private[marcel] object EventCbor:
   private final val JsonTag = 262L
 
   private final val UuidLength = 36
-  private val HexDigits = "0123456789abcdef".toCharArray
 
   private def unreadable(head: Int): IllegalStateException =
     IllegalStateException(f"an event is stored in no form of this release: 0x$head%02x")
@@ -142,10 +157,7 @@ private[marcel] object EventCbor:
       writeBigEndian(out, argument, size)
 
   private def writeBigEndian(out: ByteArrayOutputStream, value: Long, size: Int): Unit =
-    var shift = 8 * (size - 1)
-    while shift >= 0 do
-      out.write((value >>> shift).toInt)
-      shift -= 8
+    out.write(ByteBuffer.allocate(8).putLong(value).array, 8 - size, size)
 
   private def writeTagged(out: ByteArrayOutputStream, tag: Long)(writeValue: => Unit): Unit =
     writeHead(out, Tag, tag)
@@ -159,6 +171,11 @@ private[marcel] object EventCbor:
   private def writeBytes(out: ByteArrayOutputStream, bytes: Array[Byte]): Unit =
     writeHead(out, Bytes, bytes.length)
     out.write(bytes, 0, bytes.length)
+
+  private def writeJson(out: ByteArrayOutputStream, json: Json, level: Int): Unit =
+    if !RequestJson.isNestedWithin(json, MaxLevels - level + 1) then
+      throw IllegalArgumentException(s"an event nests deeper than $MaxLevels levels")
+    writeTagged(out, JsonTag)(writeBytes(out, json.noSpaces.getBytes(UTF_8)))
 
   // CBOR tells 1 from 1.0 but not 1e0, so other spellings stay as text.
   private def writeNumber(out: ByteArrayOutputStream, number: JsonNumber): Unit =
@@ -195,42 +212,43 @@ private[marcel] object EventCbor:
     case Float64 => Json.fromDoubleOrNull(stored.getDouble())
     case _ => throw unreadable(head)
 
-  private def isDash(index: Int): Boolean =
-    index == 8 || index == 13 || index == 18 || index == 23
+  /** Takes the bytes of the next event out of `stored`, without reading it. */
+  def takeEvent(stored: ByteBuffer): ByteBuffer =
+    val start = stored.position
+    pass(stored, 1)
+    stored.slice(start, stored.position - start)
+
+  @tailrec
+  private def pass(stored: ByteBuffer, values: Long): Unit =
+    if values > 0 then
+      val head = stored.get() & 0xff
+      val size = argument(stored, head)
+      head >> 5 match
+        case Bytes | Text =>
+          stored.position(stored.position + size.toInt)
+          pass(stored, values - 1)
+        case Values => pass(stored, values - 1 + size)
+        case Fields => pass(stored, values - 1 + 2 * size)
+        case Tag => pass(stored, values)
+        case _ => pass(stored, values - 1)
 
   /** What `text` reads as once it is stored. */
   def storedText(text: String): String = String(text.getBytes(UTF_8), UTF_8)
 
   /** The bytes of a UUID in its usual spelling, in lower case, and None for any other text. */
   def uuidBytes(text: String): Option[Array[Byte]] =
-    if text.length != UuidLength || text.charAt(8) != '-' then None
-    else
-      val bytes = new Array[Byte](16)
-      var index = 0
-      var size = 0
-      var isUuid = true
-      while isUuid && index < UuidLength do
-        if isDash(index) then
-          isUuid = text.charAt(index) == '-'
-          index += 1
-        else
-          val high = hexValue(text.charAt(index))
-          val low = hexValue(text.charAt(index + 1))
-          isUuid = high >= 0 && low >= 0
-          bytes(size) = (high << 4 | low).toByte
-          size += 1
-          index += 2
-      Option.when(isUuid)(bytes)
-
-  private def hexValue(char: Char): Int =
-    if char >= '0' && char <= '9' then char - '0'
-    else if char >= 'a' && char <= 'f' then char - 'a' + 10
-    else -1
+    Option
+      .when(text.length == UuidLength && text.charAt(8) == '-')(text)
+      .flatMap(text => Try(UUID.fromString(text)).toOption)
+      .filter(_.toString == text)
+      .map(id =>
+        ByteBuffer
+          .allocate(16)
+          .putLong(id.getMostSignificantBits)
+          .putLong(id.getLeastSignificantBits)
+          .array
+      )
 
   private def uuidText(bytes: Array[Byte]): String =
-    val text = new StringBuilder(UuidLength)
-    bytes.foreach { byte =>
-      if isDash(text.length) then text.append('-'): Unit
-      text.append(HexDigits(byte >> 4 & 0xf)).append(HexDigits(byte & 0xf)): Unit
-    }
-    text.toString
+    val stored = ByteBuffer.wrap(bytes)
+    UUID(stored.getLong(), stored.getLong()).toString

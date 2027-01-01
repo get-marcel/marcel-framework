@@ -35,7 +35,7 @@ object Main:
           case Outcome.Cloud(result) =>
             println(text)
             result.notices.foreach(System.err.println(_))
-          // A log can be long, so its events are printed as they are read.
+          // `run` already printed the events.
           case Outcome.EventLog(failure) => failure.foreach(System.err.println(_))
           case _ => println(text)
         sys.exit(outcome.exitCode)
@@ -120,7 +120,6 @@ object Main:
       DevServer(workspace, port, sdkRoot, httpClient).run()
     }
 
-  /** A command of the `marcel app` group. */
   private[cli] sealed trait AppCommand
 
   private[cli] enum Command:

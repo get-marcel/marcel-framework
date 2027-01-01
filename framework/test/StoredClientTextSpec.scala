@@ -90,6 +90,41 @@ class StoredClientTextSpec extends CatsEffectSuite:
       assertEquals(stored.collect { case rejected: Event.CommandRejected => rejected }.size, 2)
       assertEquals(again.map(_.map(_.envelope.id)), results(4).map(_.map(_.envelope.id)))
 
+  test("an argument is stored up to the nesting that an event can hold, and refused beyond it"):
+    // The event and its arguments are two levels.
+    val (deepest, tooDeep) =
+      (nestedArrays(EventStore.MaxLevels - 2), nestedArrays(EventStore.MaxLevels - 1))
+    for
+      path <- freshPath
+      results <- withApp(path) { app =>
+        List(
+          create(app, "a", "name" -> "x".asJson, "other" -> deepest),
+          create(app, "b", "name" -> "x".asJson, "other" -> tooDeep),
+          create(app, "c", "name" -> "".asJson, "other" -> tooDeep),
+          create(app, "d", "name" -> "x".asJson)
+        ).sequence
+      }
+      things <- withApp(path)(_.state.map(_(thing.name).size))
+      stored <- EventStore.readAll(path)
+    yield
+      assertEquals(
+        results.map(_.leftMap {
+          case CommandRejectedError(errors) => errors.map(OperationError.code)
+          case other => List(other.toString)
+        }.void),
+        List(
+          Right(()),
+          Left(List("EVENT_NESTED_TOO_DEEP")),
+          Left(List("EVENT_NESTED_TOO_DEEP")),
+          Right(())
+        )
+      )
+      assertEquals(things, 2)
+      assertEquals(
+        stored.collect { case command: Event.CommandInvoked => command.args.get("other") },
+        List(Some(deepest), None)
+      )
+
   test("argument names that no command declares take no place in the names table"):
     val undeclared = (1 to 12_000).map(index => s"undeclared$index" -> index.asJson)
     for

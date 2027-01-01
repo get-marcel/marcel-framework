@@ -6,6 +6,7 @@ import marcel.runtime.db.{
   EntityTables,
   EventBlockRepo,
   EventCbor,
+  EventKey,
   StoredEvent,
   TableReads
 }
@@ -19,6 +20,7 @@ import marcel.core.*
 import marcel.evolution.*
 import marcel.read.*
 import marcel.codec.Codecs.given
+import marcel.codec.RequestJson
 
 import java.nio.file.{Files as JFiles, Path}
 import java.sql.{Connection, DriverManager}
@@ -69,8 +71,8 @@ trait EventStore:
 
   /** Append a batch atomically. Durable (fsynced) when the IO completes. Returns the contiguous
     * `seq` range assigned to the batch — `Some((firstSeq, lastSeq))` — or `None` for an empty
-    * batch. The range is gap-free because the table is INSERT-only and a single writer holds the
-    * write lock; the log in S3 holds the batch at the same seqs.
+    * batch. The range is gap-free because a single writer holds the write lock; the log in S3 holds
+    * the batch at the same seqs.
     */
   def append(events: List[Event]): IO[Option[(Long, Long)]]
 
@@ -145,6 +147,12 @@ private[marcel] final class EventStoreLog(
 object EventStore:
 
   private[marcel] val ReplayPageSize = 1_000
+
+  private[marcel] val MaxLevels = EventCbor.MaxLevels
+
+  /** Whether `event` nests arrays and objects at most `MaxLevels` deep. */
+  private[marcel] def canHold(event: Event): Boolean =
+    RequestJson.isNestedWithin(event.asJson, MaxLevels)
 
   def open(path: Path): Resource[IO, EventStore] =
     for
@@ -252,35 +260,33 @@ object EventStore:
                     s"history cursor ${cursor.value} is not in the event store at $path"
                   )
                 )
-              def upToCursor(stored: Vector[StoredEvent]): List[Event] =
-                stored.iterator.takeWhile(_.seq <= cursorSeq).map(eventOf).toList
-              val nearRecord = historyReader.near(ref.value)(_.toVector)
-              val selection = EntityHistory.rows(entityDef, ref, upToCursor(nearRecord))
-              val causes = selection.causes.map(_.value)
-              val keys = causes ++ selection.migrationTxns.map(EventBlockRepo.migrationKey)
-              upToCursor(historyReader.alsoNear(nearRecord, keys, ids = causes))
+              def upToCursor(events: Iterator[StoredEvent]): Vector[(Long, Event)] =
+                events.takeWhile(_.seq <= cursorSeq).map(placedEvent).toVector
+              val own = historyReader.having(EventKey.Record(ref.toRef))(upToCursor)
+              val selection = EntityHistory.rows(entityDef, ref, own.map(_._2).toList)
+              val origins = historyReader.havingAny(
+                ids = selection.causes.map(cause => EventId(cause.value)),
+                keys = selection.causes.map(cause => EventKey.RequestedJob(RefTo(cause.value))) ++
+                  selection.migrationTxns.map(EventKey.Migration(_))
+              )(upToCursor)
+              (own ++ origins)
+                .distinctBy(_._1)
+                .sortBy(_._1)
+                .map(_._2)
                 .filter(selection.selects)
+                .toList
             }
           }
 
       private[marcel] def readCommand(id: ClientReqId): IO[Option[List[Event]]] =
         commandMutex.lock.surround {
           IO.blocking {
-            val storedId = ClientReqId(EventCbor.storedText(id.value))
-            val nearCommand = commandReader.near(id.value)(_.toVector)
-            for
-              accepted <- nearCommand.reverseIterator
-                .map(eventOf)
-                .collectFirst {
-                  case event: Event.CommandInvoked if event.clientReqId == storedId => event
-                  case event: Event.CommandRejected if event.clientReqId == storedId => event
-                }
-              txn = accepted.envelope.txn
-            yield commandReader
-              .alsoNear(nearCommand, keys = List(txn.value), ids = Nil)
-              .map(eventOf)
-              .filter(_.envelope.txn == txn)
-              .toList
+            commandReader
+              .having(EventKey.ClientRequest(id))(_.map(eventOf).toVector.lastOption)
+              .map(accepted =>
+                commandReader
+                  .having(EventKey.Transaction(accepted.envelope.txn))(_.map(eventOf).toList)
+              )
           }
         }
 
@@ -298,8 +304,8 @@ object EventStore:
           readMutex.lock.surround {
             IO.blocking {
               val lastSeq = reader.seqOf(durableCursor).getOrElse(0L)
-              def oldestFirst(key: String)(isMatch: Event => Boolean): List[(Long, Event)] =
-                reader.near(key)(
+              def oldestFirst(key: EventKey)(isMatch: Event => Boolean): List[(Long, Event)] =
+                reader.having(key)(
                   _.takeWhile(_.seq <= lastSeq)
                     .map(placedEvent)
                     .filter((_, event) => isMatch(event))
@@ -308,9 +314,9 @@ object EventStore:
                 )
               query.filter match
                 case Runtime.OperatorEventFilter.Transaction(txn) =>
-                  oldestFirst(txn)(_.envelope.txn.value == txn)
+                  oldestFirst(EventKey.Transaction(TxnId(txn)))(_ => true)
                 case Runtime.OperatorEventFilter.EntityInstance(entity, ref) =>
-                  oldestFirst(ref)(isOfRecord(_, entity, ref))
+                  oldestFirst(EventKey.Record(Ref(ref)))(entityOf(_).exists(_.value == entity))
                 case Runtime.OperatorEventFilter.NoMatches => Nil
                 case Runtime.OperatorEventFilter.Tail(beforeSeq) =>
                   val newest = beforeSeq.fold(lastSeq)(before => lastSeq.min(before - 1))
@@ -337,11 +343,11 @@ object EventStore:
       .flatMap(blocksIn)
       .use(log => IO.blocking(log.after(0L)(_.map(_.json.noSpaces).toList)))
 
-  private def isOfRecord(event: Event, entity: String, ref: String): Boolean = event match
-    case Event.EntityCreated(_, name, id, _, _) => name.value == entity && id.value == ref
-    case Event.FieldUpdated(_, name, id, _, _, _) => name.value == entity && id.value == ref
-    case Event.EntityDeleted(_, name, id, _) => name.value == entity && id.value == ref
-    case _ => false
+  private def entityOf(event: Event): Option[EntityName] = event match
+    case Event.EntityCreated(_, entity, _, _, _) => Some(entity)
+    case Event.FieldUpdated(_, entity, _, _, _, _) => Some(entity)
+    case Event.EntityDeleted(_, entity, _, _) => Some(entity)
+    case _ => None
 
   private def placedEvent(stored: StoredEvent): (Long, Event) = stored.seq -> eventOf(stored)
 
