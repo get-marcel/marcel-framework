@@ -689,10 +689,10 @@ object AuthRoutes:
       newPassword: NewPassword
   ): IO[Response[IO]] =
     val args = ChangePasswordCommand(verifiedHash, Password.hashed(newPassword))
-    val argsJson = io.circe.Encoder[ChangePasswordCommand].apply(args)
+    val argsJson = Encoder[ChangePasswordCommand].apply(args)
     runtime
       .invokeByName(
-        CommandName("ChangePassword"),
+        ChangePasswordCommand.name,
         argsJson,
         actor = Some(actor),
         causation = None,

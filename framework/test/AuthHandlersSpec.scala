@@ -228,7 +228,7 @@ class AuthHandlersSpec extends CatsEffectSuite:
     val logged = loggedArgs.get(name).flatMap(_.asString)
     assert(logged.exists(_.startsWith("<redacted:")), s"$name must be redacted: $logged")
 
-  test("sign-up and bootstrap log no password hash, whether accepted or refused"):
+  test("sign-up and bootstrap redact the hash in their logged arguments, accepted or refused"):
     val signUpHandler = SignUpHandler(openSignUp)
     val signUp =
       SignUpCommand(Email.unsafe("alice@x.com"), PasswordHashes.labelled("alice"))
