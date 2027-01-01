@@ -226,7 +226,7 @@ Time, size and rate limits apply without the app's author having to remember the
 - **Enforced:** a command answers within 30 seconds, even if only to say that its
   outcome is unknown. Effects and jobs have a maximum number of attempts. Sign-in and
   password-reset requests have rate limits, and webhook bodies have a size limit.
-  JSON that a client sends can nest at most 256 levels deep.
+  JSON that a client sends can nest at most 256 levels deep, and a stored event 1,000.
 - **Gap:** time and rate limits do not yet cover all app code. In an HTTP port that
   an app writes, the timeout is only guidance.
 - **Limit:** the runtime can stop waiting for code that hangs, but it cannot kill it.

@@ -1,5 +1,6 @@
 package marcel.runtime.db
 
+import marcel.codec.Codecs
 import marcel.core.*
 import marcel.policy.RowKey
 import marcel.read.{CommittedState, StoredScalar}
@@ -9,9 +10,10 @@ import cats.data.EitherT
 import cats.effect.std.Mutex
 import cats.effect.{IO, Outcome}
 import cats.syntax.all.*
+import io.circe.{Decoder, JsonObject}
 import io.circe.syntax.*
 
-import java.sql.{Connection, ResultSet}
+import java.sql.Connection
 import scala.util.Using
 
 /** The entity tables beside the log in the event store's file: a disposable copy of the state the
@@ -91,16 +93,6 @@ private[marcel] object EntityTableRepo:
 
   private val RowsPerAdoptedBatch = 5_000
 
-  private val FieldsPerPass = 200
-
-  // One pass over the log is faster than finding each entity's events by index.
-  private val EntityPastSql =
-    """SELECT json_extract(payload, '$.entity') FROM events
-      |WHERE seq <= (SELECT seq FROM events WHERE id = ?1)
-      |  AND json_extract(payload, '$.version') > (
-      |    SELECT value FROM json_each(?2) WHERE key = json_extract(payload, '$.entity')
-      |  ) LIMIT 1""".stripMargin
-
   private enum RowSource(val table: String, val columns: List[String]):
     case InPlace(own: EntityTable) extends RowSource(own.name, own.columns)
 
@@ -117,6 +109,24 @@ private[marcel] object EntityTableRepo:
       values: List[Option[StoredScalar]]
   )
 
+  /** An event that writes a row of its `entity`. */
+  private final case class RowEvent(
+      entity: EntityName,
+      version: Option[Version],
+      data: Option[JsonObject]
+  ) derives Decoder
+
+  private object RowEvent:
+    def of(stored: StoredEvent): Option[RowEvent] =
+      Option.when(stored.json.hcursor.downField("entity").succeeded)(
+        stored.json
+          .as[RowEvent]
+          .fold(
+            error => throw IllegalStateException(s"event ${stored.seq} cannot be read: $error"),
+            identity
+          )
+      )
+
   private[runtime] final case class Position(stamp: Option[TablesStamp], cursor: EventId)
 
   /** Where the tables in this file stand, whether or not they are whole. */
@@ -132,20 +142,6 @@ private[marcel] object EntityTableRepo:
         ).nextOption()
       )
     else None
-
-  // Every seq up to the last holds an event.
-  private[runtime] def eventCount(connection: Connection): Long =
-    select(connection, "SELECT coalesce(max(seq), 0) FROM events")(_.map(_.getLong(1)).next())
-
-  private def select[A](connection: Connection, sql: String, parameters: String*)(
-      read: Iterator[ResultSet] => A
-  ): A =
-    Using.resource(connection.prepareStatement(sql)) { statement =>
-      parameters.zipWithIndex.foreach((value, index) => statement.setString(index + 1, value))
-      Using.resource(statement.executeQuery())(found =>
-        read(Iterator.continually(found).takeWhile(_.next()))
-      )
-    }
 
   /** `connection` has autocommit off, and `writes` guards the store's writers. */
   def over(
@@ -200,7 +196,7 @@ private[marcel] object EntityTableRepo:
         .handleError(error => Left(Unusable.Unreadable(error)))
 
     private def startAdoption(update: TablesUpdate): List[(TablesUpdate.Change, RowSource)] =
-      execute(s"DELETE FROM $PositionTable")
+      execute(connection, s"DELETE FROM $PositionTable")
       update.removedEntities.foreach(entity => dropTable(EntityTable.nameOf(entity)))
       update.addedTables.foreach(createTables)
       val (extensible, replaced) = update.changes.partition(change => isExtensible(change.table))
@@ -208,9 +204,10 @@ private[marcel] object EntityTableRepo:
       replaced.map(_.table).foreach { table =>
         val (name, replacedTable) = (table.name, replacedName(table))
         execute(
+          connection,
           s"ALTER TABLE ${EntityTable.quoted(name)} RENAME TO ${EntityTable.quoted(replacedTable)}"
         )
-        execute(table.createTable)
+        execute(connection, table.createTable)
       }
       extensible.map(change => change -> RowSource.InPlace(change.table)) ++
         replaced.map(change => change -> RowSource.Replaced(change))
@@ -226,7 +223,9 @@ private[marcel] object EntityTableRepo:
       dropOtherIndexes(table)
       table.columns
         .filterNot(stored.contains)
-        .foreach(column => execute(table.addColumn(column, change.expectedValue(column))))
+        .foreach(column =>
+          execute(connection, table.addColumn(column, change.expectedValue(column)))
+        )
 
     private def storedColumnTypes(table: EntityTable): Map[String, String] =
       select(connection, "SELECT name, type FROM pragma_table_info(?)", table.name)(
@@ -242,7 +241,7 @@ private[marcel] object EntityTableRepo:
         table.name
       )(_.map(row => row.getString(1) -> row.getString(2)).toList)
         .collect { case (name, sql) if !declared(sql) => name }
-        .foreach(name => execute(s"DROP INDEX ${EntityTable.quoted(name)}"))
+        .foreach(name => execute(connection, s"DROP INDEX ${EntityTable.quoted(name)}"))
 
     private def obstacleInRows(update: TablesUpdate): Option[TablesUpdate.Obstacle] =
       val stored = update.removedEntities.filter(entity => hasRows(EntityTable.nameOf(entity))) ++
@@ -267,44 +266,24 @@ private[marcel] object EntityTableRepo:
         update: TablesUpdate,
         cursor: EventId
     ): Option[TablesUpdate.Obstacle] =
-      laterEvents(update, cursor).orElse(earlierValues(update.addedFields, cursor))
-
-    // In parts, since SQLite limits how deep an expression is.
-    private def earlierValues(
-        fields: List[(EntityName, String)],
-        cursor: EventId
-    ): Option[TablesUpdate.Obstacle] =
-      fields.grouped(FieldsPerPass).flatMap(earlierValue(_, cursor)).nextOption()
-
-    private def earlierValue(
-        fields: List[(EntityName, String)],
-        cursor: EventId
-    ): Option[TablesUpdate.Obstacle] =
-      val isWritten = "(json_extract(payload, '$.entity') = ? AND json_type(payload, ?) NOTNULL)"
-      val sql = "SELECT json_extract(payload, '$.entity') FROM events " +
-        "WHERE seq <= (SELECT seq FROM events WHERE id = ?) " +
-        s"AND (${fields.map(_ => isWritten).mkString(" OR ")}) LIMIT 1"
-      val parameters = cursor.value :: fields.flatMap((entity, field) =>
-        List(entity.value, s"$$.data.${EntityTable.quoted(field)}")
-      )
-      select(connection, sql, parameters*)(
-        _.map(row => TablesUpdate.Obstacle.EarlierValues(EntityName(row.getString(1)))).nextOption()
-      )
-
-    private def laterEvents(
-        update: TablesUpdate,
-        cursor: EventId
-    ): Option[TablesUpdate.Obstacle] =
-      val versions = update.newestVersions
-      if versions.isEmpty then None
+      val addedFields = update.addedFields.groupMap(_._1)(_._2)
+      def obstacleIn(event: RowEvent): Option[TablesUpdate.Obstacle] =
+        val version = event.version.getOrElse(Codecs.UnstatedVersion)
+        if update.newestVersions.get(event.entity).exists(version.value > _.value) then
+          Some(TablesUpdate.Obstacle.LaterEvents(event.entity))
+        else
+          Option.when(
+            addedFields
+              .getOrElse(event.entity, Nil)
+              .exists(name => event.data.exists(_(name).nonEmpty))
+          )(TablesUpdate.Obstacle.EarlierValues(event.entity))
+      if update.newestVersions.isEmpty && addedFields.isEmpty then None
       else
-        Using.resource(connection.prepareStatement(EntityPastSql)) { statement =>
-          statement.setString(1, cursor.value)
-          statement.setString(2, versions.asJson.noSpaces)
-          Using.resource(statement.executeQuery())(found =>
-            Option.when(found.next())(
-              TablesUpdate.Obstacle.LaterEvents(EntityName(found.getString(1)))
-            )
+        Using.resource(EventBlockRepo(connection)) { log =>
+          val lastSeq = log.seqOf(cursor).getOrElse(0L)
+          // One pass over the log is faster than finding each entity's events.
+          log.after(0L)(
+            _.takeWhile(_.seq <= lastSeq).flatMap(RowEvent.of).flatMap(obstacleIn).nextOption()
           )
         }
 
@@ -312,10 +291,10 @@ private[marcel] object EntityTableRepo:
       select(connection, s"SELECT 1 FROM ${EntityTable.quoted(table)} LIMIT 1")(_.hasNext)
 
     private def dropTable(name: String): Unit =
-      execute(s"DROP TABLE IF EXISTS ${EntityTable.quoted(name)}")
+      execute(connection, s"DROP TABLE IF EXISTS ${EntityTable.quoted(name)}")
 
     private def createTables(table: EntityTable): Unit =
-      (table.createTable :: table.keys.map(_.createTable).toList).foreach(execute)
+      (table.createTable :: table.keys.map(_.createTable).toList).foreach(execute(connection, _))
 
     private def writePosition(cursor: EventId): Unit =
       Using.resource(connection.prepareStatement(s"INSERT INTO $PositionTable VALUES (?, ?)")) {
@@ -410,7 +389,7 @@ private[marcel] object EntityTableRepo:
 
     def clear: IO[Unit] =
       transaction {
-        execute(s"DROP TABLE IF EXISTS $PositionTable")
+        execute(connection, s"DROP TABLE IF EXISTS $PositionTable")
         WholeRecords.all.foreach(records => dropTable(records.name))
         tableNames()
           .filter(name =>
@@ -419,8 +398,8 @@ private[marcel] object EntityTableRepo:
           )
           .foreach(dropTable)
         tables.tables.foreach(createTables)
-        WholeRecords.all.foreach(records => execute(records.createTable))
-        execute(s"CREATE TABLE $PositionTable (stamp TEXT, cursor TEXT NOT NULL)")
+        WholeRecords.all.foreach(records => execute(connection, records.createTable))
+        execute(connection, s"CREATE TABLE $PositionTable (stamp TEXT, cursor TEXT NOT NULL)")
         writePosition(EventId.logStart)
       }
 
@@ -435,18 +414,22 @@ private[marcel] object EntityTableRepo:
     def addIndexes: IO[Unit] =
       transaction {
         val indexNamesBefore = indexNames()
-        (tables.tables.flatMap(_.createIndexes) ++ keyTables.map(_.createIndex)).foreach(execute)
-        val eventCount = EntityTableRepo.eventCount(connection)
+        (tables.tables.flatMap(_.createIndexes) ++ keyTables.map(_.createIndex))
+          .foreach(execute(connection, _))
+        val eventCount = EventBlockRepo.lastSeq(connection)
         if indexNames() != indexNamesBefore || !eventCountAtAnalysis().exists(eventCount < _ * 2)
         then analyze(eventCount)
       }
 
     // PRAGMA optimize would also change the query plans of the event log.
     private def analyze(eventCount: Long): Unit =
-      execute("PRAGMA analysis_limit=1000")
-      (tables.tables.map(_.analyze) ++ keyTables.map(_.analyze)).foreach(execute)
-      execute(s"DROP TABLE IF EXISTS $EventCountAtAnalysisTable")
-      execute(s"CREATE TABLE $EventCountAtAnalysisTable AS SELECT $eventCount AS event_count")
+      execute(connection, "PRAGMA analysis_limit=1000")
+      (tables.tables.map(_.analyze) ++ keyTables.map(_.analyze)).foreach(execute(connection, _))
+      execute(connection, s"DROP TABLE IF EXISTS $EventCountAtAnalysisTable")
+      execute(
+        connection,
+        s"CREATE TABLE $EventCountAtAnalysisTable AS SELECT $eventCount AS event_count"
+      )
 
     private def eventCountAtAnalysis(): Option[Long] =
       if tableNames().contains(EventCountAtAnalysisTable) then
@@ -502,9 +485,6 @@ private[marcel] object EntityTableRepo:
           case Outcome.Errored(_) | Outcome.Canceled() => IO.blocking(connection.rollback())
         }
       )
-
-    private def execute(sql: String): Unit =
-      Using.resource(connection.createStatement())(_.execute(sql): Unit)
 
     private def writeRows(base: EventId, state: CommittedState, keys: Set[RowKey]): Unit =
       moveCursor(base, state.cursor)
