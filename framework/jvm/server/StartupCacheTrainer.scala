@@ -1,25 +1,24 @@
 package marcel.server
 
 import marcel.boot.*
-import marcel.effects.CommandPortRegistry
-import marcel.policy.ReadPolicy
+import marcel.runtime.Promotion
 import marcel.runtime.store.S3EventLog
 
 import cats.effect.{ExitCode, IO, IOApp}
 import cats.effect.unsafe.IORuntime
-import io.circe.Encoder
+import cats.syntax.all.*
 
-import java.net.URI
-import java.net.http.{HttpClient, HttpRequest, HttpResponse}
-import java.nio.file.Path
-import java.time.Duration
+import java.io.{OutputStream, PrintStream}
 import scala.concurrent.duration.DurationInt
 
-/** Boots an app without entities through `AppRunner`, serves one request and exits, so a JVM run
-  * with `-XX:AOTCacheOutput` records the classes every app loads. It holds no `app.*` class: the
-  * JVM would serve a recorded one to every app that uses the cache.
+/** Boots [[StartupCacheApp]] through `AppRunner`, sends it requests for 20 seconds and exits, so a
+  * JVM run with `-XX:AOTCacheOutput` records the classes every app loads and how the framework's
+  * code runs under load, which lets a later start compile that code sooner. It holds no `app.*`
+  * class: the JVM would serve a recorded one to every app that uses the cache.
   */
 object StartupCacheTrainer extends IOApp:
+  private val LoadDuration = 20.seconds
+  private val Connections = 8
 
   // $COVERAGE-OFF$
   // It runs in a JVM of its own, which records no coverage.
@@ -29,33 +28,28 @@ object StartupCacheTrainer extends IOApp:
     for
       appEnv <- EnvParsing.loadOrCrash(AppEnv.parse(AppEnv.processEnv))
       _ <- AppRunner
-        .serve(appEnv, IO(options(appEnv.dbPath)))
-        .race(firstResponse(appEnv.port.value) *> loadS3Client)
-        .timeout(1.minute)
+        // A command is refused until the app is promoted.
+        .serve(appEnv.copy(promotion = Promotion.AtBoot), IO(StartupCacheApp.App.opts))
+        .race(StartupCacheClient.open(appEnv.port.value).use(train) *> loadS3Client)
+        .timeout(2.minutes)
     yield ExitCode.Success
 
-  private def options(dbPath: Path): RuntimeOptions[Unit, Unit, Unit] =
-    RuntimeOptions(
-      dbPath = dbPath,
-      entities = Nil,
-      commandPorts = CommandPortRegistry.withoutPorts,
-      ports = (),
-      appPublicUrl = AppPublicUrl.forScenarios,
-      readPolicy = ReadPolicy.denyAll,
-      authContextEncoder = Encoder.encodeUnit
-    )
+  private def train(client: StartupCacheClient): IO[Unit] =
+    firstResponse(client) *> withoutOutput(load(client))
 
-  private def firstResponse(port: Int): IO[Unit] =
-    val request =
-      HttpRequest
-        .newBuilder(URI.create(s"http://127.0.0.1:$port/__marcel/schema"))
-        .timeout(Duration.ofSeconds(10))
-        .build()
-    IO.interruptible(
-      HttpClient.newHttpClient().send(request, HttpResponse.BodyHandlers.discarding())
-    ).map(_.statusCode)
-      .flatMap(status => IO.raiseUnless(status == 200)(IllegalStateException(s"status $status")))
-      .handleErrorWith(_ => IO.sleep(100.millis) *> firstResponse(port))
+  private def firstResponse(client: StartupCacheClient): IO[Unit] =
+    client.schema.handleErrorWith(_ => IO.sleep(100.millis) *> firstResponse(client))
+
+  private def load(client: StartupCacheClient): IO[Unit] =
+    client
+      .createOrders(Connections)
+      .flatMap(_.parTraverse_(client.useOrder(_).foreverM).timeoutTo(LoadDuration, IO.unit))
+
+  /** A build log has no use for the lines of each request. */
+  private def withoutOutput(work: IO[Unit]): IO[Unit] =
+    IO(System.out).bracket(_ =>
+      IO(System.setOut(PrintStream(OutputStream.nullOutputStream()))) *> work
+    )(terminal => IO(System.setOut(terminal)))
 
   // Port 9 refuses the call; the attempt alone loads the SDK's classes.
   private val loadS3Client: IO[Unit] =

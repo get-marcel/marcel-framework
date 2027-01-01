@@ -16,11 +16,16 @@ docker build --platform linux/amd64 -t my-app -f infra/app-image/Dockerfile <out
 ```
 
 The build starts Java once to record the framework and library classes every app
-loads. An app's own classes are not in this cache and load as before. The image
-keeps it compressed in `/opt/marcel/startup.aot.gz`, about 28 MB, because small
-hosts read their disk slowly. Each start expands it to about 112 MB in `/tmp`. On
-December 27, 2026, a blank app on a Fly `shared-cpu-1x` Machine with 1 GB started
-in about 11 s with the cache and 14 s without, with both of Java's compilers.
+loads, and how the framework's code runs while a small built-in app answers
+requests for 20 seconds. An app's own classes are not in this cache and load as
+before. The image keeps it compressed in `/opt/marcel/startup.aot.gz`, about 33 MB,
+because small hosts read their disk slowly. Each start expands it to about 133 MB in
+`/tmp`. With two or more CPUs, the recorded load lets an app answer more requests in
+its first seconds.
+
+On December 27, 2026, with a smaller cache recorded without load, a blank app on a Fly
+`shared-cpu-1x` Machine with 1 GB started in about 11 s with the cache and 14 s
+without, with both of Java's compilers.
 
 With one CPU, Java runs with its quick compiler only
 (`-XX:TieredStopAtLevel=1`), because the slow one takes the CPU that the start
@@ -34,7 +39,7 @@ constant load the app answered about 900 requests per second instead of 1,400. T
 use both compilers, set `_JAVA_OPTIONS=-XX:TieredStopAtLevel=4`, under `[env]` in
 `fly.toml` or with `docker run -e`.
 
-Give `/tmp` at least 120 MB of free space. In a `tmpfs`, which needs the `exec`
+Give `/tmp` at least 150 MB of free space. In a `tmpfs`, which needs the `exec`
 option, the expanded cache counts against the container's memory limit. To go
 without the cache, delete the `RUN` step that makes it from your copy of the
 `Dockerfile`.
