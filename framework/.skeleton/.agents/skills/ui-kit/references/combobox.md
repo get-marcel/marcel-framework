@@ -53,3 +53,5 @@ scoring (that's `Command`).
 v1 limitations: no arrow-key highlight and no Enter to pick; the component owns the filtered
 list, so a page cannot add them. For Esc to close, return
 `DialogShell.escapeKey(m.cbOpen, Msg.CloseCurrencyCb)` from the page's `subscriptions`.
+
+In a command form, apply the pick with `form.chooseValue(_.field, picked)`, not `setValue`.

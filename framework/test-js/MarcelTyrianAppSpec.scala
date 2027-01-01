@@ -30,7 +30,7 @@ import marcel.http.CommandOutbox
 import marcel.core.Ref as EntityRef
 import marcel.shell.MarcelTyrianApp.{CommandResult, Model, Msg}
 import marcel.sync.ServerLink.{Attempt, BackoffReason, Heartbeat, Reachability, Socket}
-import marcel.transport.{OperationRejectedResponse, QueryResponse, SeenPosition}
+import marcel.transport.{OperationRejectedResponse, QueryResponse, SeenArgument, SeenForm}
 import marcel.i18n.{
   Catalog,
   CatalogEntry,
@@ -154,6 +154,7 @@ class MarcelTyrianAppSpec extends FunSuite:
   enum PageMsg:
     case SetGreeting(greeting: String)
     case SubmitNote(body: String)
+    case SubmitDraft
     case EditNoteDraft(body: String)
     case RunRowAction(row: String)
     case ReplaceNoteDraft(body: String)
@@ -318,6 +319,9 @@ class MarcelTyrianAppSpec extends FunSuite:
           (pageModel.copy(greeting = greeting), PageEffect.None)
         case (Page.Home(pageModel), PageMsg.SubmitNote(body)) =>
           val (form, effect) = pageModel.add.setDraft("body", body).submit
+          (pageModel.copy(add = form), effect)
+        case (Page.Home(pageModel), PageMsg.SubmitDraft) =>
+          val (form, effect) = pageModel.add.submit
           (pageModel.copy(add = form), effect)
         case (Page.Home(pageModel), PageMsg.EditNoteDraft(body)) =>
           (pageModel.copy(add = pageModel.add.setDraft("body", body)), PageEffect.None)
@@ -509,8 +513,7 @@ class MarcelTyrianAppSpec extends FunSuite:
       sync = sync,
       link = ServerLink.State(Socket.Idle(SocketAttempt.initial), Reachability.Reached),
       page =
-        if hasConfirmedView then
-          withForm(page)(_.shownAt(SeenPosition(EventId.logStart, inFlight.keys.toList)))
+        if hasConfirmedView then withForm(page)(_.shownAt(EventId.logStart))
         else page,
       appState = appState,
       pendingProtectedPage = None,
@@ -6955,6 +6958,25 @@ class MarcelTyrianAppSpec extends FunSuite:
         val Page.Home(confirmed) = retried.page: @unchecked
         assert(confirmed.rowAction.confirmed)
         assertEquals(confirmations.get(), List(id))
+
+  test("a command says what its form showed and which commands this tab sent last"):
+    val app = new TestApp()
+    val earlier = Vector.tabulate(SeenForm.MaxOwnCommands)(n => ClientReqId(s"earlier-$n"))
+    BootBrowser.run(Some("user-ada")): browser =>
+      def deliver(model: Model[Page[Any], Int, Unit], message: PageMsg) =
+        browser.deliver(app, model, List(Msg.Page(model.pageEpoch, message))).map(_._1)
+      for
+        synced <- browser.bootSynced(app)
+        acted <- deliver(synced.copy(ownCommands = earlier), PageMsg.RunRowAction("row A"))
+        drafted <- deliver(acted, PageMsg.EditNoteDraft("mine"))
+        _ <- deliver(drafted, PageMsg.SubmitDraft)
+        sent <- browser.commandBodies
+      yield
+        val List(action, save) = sent.map(_.command): @unchecked
+        assertEquals(action.seen, None)
+        val body = SeenArgument(synced.sync.confirmed.get.cursor, wasLeftAlone = true)
+        val own = earlier.toList.drop(1) :+ ClientReqId(action.clientReqId)
+        assertEquals(save.seen, Some(SeenForm(Map("body" -> body), own)))
 
   test("a draft edited during sending survives an ambiguous reply and rejection"):
     val app = new TestApp()

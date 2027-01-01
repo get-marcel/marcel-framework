@@ -4,29 +4,39 @@ import java.nio.file.Files as JFiles
 import java.time.Instant
 
 import cats.effect.{IO, Resource}
-import io.circe.Encoder
+import io.circe.{Encoder, Json}
 import io.circe.syntax.*
 import marcel.boot.*
 import marcel.codec.*
 import marcel.core.*
-import marcel.effects.{Clock, CommandPortRegistry}
+import marcel.effects.{
+  Clock,
+  CommandPortRegistry,
+  InMemoryFileStorage,
+  PresenceRegistry,
+  PresenceStaging
+}
 import marcel.entity.*
+import marcel.forms.FileContent
 import marcel.handlers.*
 import marcel.i18n.{Message, TestMessages}
 import marcel.policy.*
 import marcel.read.*
+import marcel.rules.*
 import marcel.runtime.*
 import marcel.server.*
-import marcel.transport.SeenPosition
+import marcel.transport.{SeenArgument, SeenForm}
 import munit.CatsEffectSuite
 
-/** Commands without a `Patch`, sent by a form that says when it showed each argument. */
 class SeenArgumentsSpec extends CatsEffectSuite:
   import SeenArgumentsSpec.*
 
   private type App = Runtime[IO, Unit, Unit, Unit]
 
-  private def runtime(policy: ReadPolicy.Aux[Schema, Unit] = EveryoneReads): Resource[IO, App] =
+  private def runtime(
+      policy: ReadPolicy.Aux[Schema, Unit] = EveryoneReads,
+      invariants: InvariantSet = InvariantSet.empty
+  ): Resource[IO, App] =
     Resource
       .eval(IO(JFiles.createTempDirectory("seen-arguments-").resolve("app.db")))
       .flatMap(path =>
@@ -37,10 +47,21 @@ class SeenArgumentsSpec extends CatsEffectSuite:
             readPolicy = policy,
             authContextEncoder = Encoder.encodeUnit,
             dbPath = path,
-            entities = List(MarcelEntity.of[Budget], MarcelEntity.of[Memo]),
+            entities = List(
+              MarcelEntity.of[Budget],
+              MarcelEntity.of[Memo],
+              MarcelEntity.of[Receipt]
+            ),
             ports = (),
+            invariants = invariants,
+            fileStorage = Some(new InMemoryFileStorage),
             handlers = List(
+              ReplaceReceipt,
               pureHandler(SetBudget),
+              pureHandler(SetCarefully),
+              pureHandler(SetEveryMode),
+              pureHandler(SetLabels),
+              pureHandler(SetTwo),
               pureHandler(SetQuietly),
               pureHandler(SetPicky),
               pureHandler(RemoveBudget)
@@ -49,28 +70,38 @@ class SeenArgumentsSpec extends CatsEffectSuite:
         )
       )
 
-  private def now(rt: App): IO[SeenPosition] =
-    rt.currentDb.map(db => SeenPosition(db.basis.cursorOrStart, Nil))
+  private def now(rt: App): IO[Opened] =
+    rt.currentDb.map(db => Opened(db.basis.cursorOrStart))
 
   private def save(
       rt: App,
-      seen: SeenPosition,
+      seen: Opened,
       limit: Int,
       mode: String = "warn",
       spec: CommandSpec[?, ?, BudgetArgs, ?] = SetBudget,
-      id: ClientReqId = ClientReqId.fresh()
+      id: ClientReqId = ClientReqId.fresh(),
+      category: String = "food",
+      typed: Set[String] = Set.empty
   ): IO[List[OperationError]] =
-    val args = BudgetArgs("food", limit, mode)
-    send(rt, spec, args, List("category", "limit", "mode").map(_ -> seen).toMap, id)
+    val args = BudgetArgs(category, limit, mode)
+    send(rt, spec, args, seen.copy(typed = typed).showing("category", "limit", "mode"), id)
 
   private def send[A: Encoder](
       rt: App,
       spec: CommandSpec[?, ?, A, ?],
       args: A,
-      seen: Map[String, SeenPosition] = Map.empty,
+      seen: SeenForm = SeenForm.none,
+      id: ClientReqId = ClientReqId.fresh()
+  ): IO[List[OperationError]] = sendJson(rt, spec.name, args.asJson, seen, id)
+
+  private def sendJson(
+      rt: App,
+      name: CommandName,
+      args: Json,
+      seen: SeenForm,
       id: ClientReqId = ClientReqId.fresh()
   ): IO[List[OperationError]] =
-    rt.invokeByNameCommit(spec.name, args.asJson, clientReqId = id, seen = seen).attempt.map {
+    rt.invokeByNameCommit(name, args, clientReqId = id, seen = seen).attempt.map {
       case Right(_) => Nil
       case Left(rejected: CommandRejectedError) => rejected.errors
       case Left(error) => throw error
@@ -87,12 +118,12 @@ class SeenArgumentsSpec extends CatsEffectSuite:
   test("a limit someone else changed refuses the save, and the next one confirms over it"):
     runtime().use { rt =>
       for
-        _ <- save(rt, SeenPosition(EventId.logStart, Nil), 500)
+        _ <- save(rt, Opened.atLogStart, 500)
         opened <- now(rt)
         _ <- save(rt, opened, 800)
         refused <- save(rt, opened, 600)
         kept <- rows(rt)
-        confirmed <- save(rt, SeenPosition(factsOf(refused).at, Nil), 600)
+        confirmed <- save(rt, Opened(factsOf(refused).at), 600)
         stored <- rows(rt)
       yield
         assertEquals(
@@ -118,7 +149,7 @@ class SeenArgumentsSpec extends CatsEffectSuite:
   test("a field the person left alone keeps the newer value, and a counter is no conflict"):
     runtime().use { rt =>
       for
-        _ <- save(rt, SeenPosition(EventId.logStart, Nil), 500)
+        _ <- save(rt, Opened.atLogStart, 500)
         opened <- now(rt)
         _ <- save(rt, opened, 500, "block")
         saved <- save(rt, opened, 600)
@@ -131,7 +162,7 @@ class SeenArgumentsSpec extends CatsEffectSuite:
   test("a refusal stores nothing and says which fields the person left alone"):
     runtime().use { rt =>
       for
-        _ <- save(rt, SeenPosition(EventId.logStart, Nil), 500)
+        _ <- save(rt, Opened.atLogStart, 500)
         opened <- now(rt)
         _ <- save(rt, opened, 800, "block")
         refused <- save(rt, opened, 600)
@@ -162,13 +193,13 @@ class SeenArgumentsSpec extends CatsEffectSuite:
   test("a row deleted meanwhile refuses the save, and the next one creates it again"):
     runtime().use { rt =>
       for
-        _ <- save(rt, SeenPosition(EventId.logStart, Nil), 500)
+        _ <- save(rt, Opened.atLogStart, 500)
         opened <- now(rt)
         ref <- budgetRef(rt)
         _ <- send(rt, RemoveBudget, RemoveArgs(ref))
         refused <- save(rt, opened, 600)
         gone <- rows(rt)
-        created <- save(rt, SeenPosition(factsOf(refused).at, Nil), 600)
+        created <- save(rt, Opened(factsOf(refused).at), 600)
         stored <- rows(rt)
       yield
         assertEquals(factsOf(refused).kind, Conflict.Kind.Removed)
@@ -185,7 +216,7 @@ class SeenArgumentsSpec extends CatsEffectSuite:
     val own = ClientReqId.fresh()
     runtime().use { rt =>
       for
-        _ <- save(rt, SeenPosition(EventId.logStart, Nil), 500)
+        _ <- save(rt, Opened.atLogStart, 500)
         opened <- now(rt)
         _ <- save(rt, opened, 800, id = own)
         saved <- save(rt, opened.copy(own = List(own)), 600)
@@ -198,7 +229,7 @@ class SeenArgumentsSpec extends CatsEffectSuite:
   test("the spec decides by looking at the conflict, and its answer covers the whole save"):
     runtime().use { rt =>
       for
-        _ <- save(rt, SeenPosition(EventId.logStart, Nil), 500)
+        _ <- save(rt, Opened.atLogStart, 500)
         opened <- now(rt)
         _ <- save(rt, opened, 500, "block")
         overwritten <- save(rt, opened, 500, "off", SetPicky)
@@ -216,7 +247,7 @@ class SeenArgumentsSpec extends CatsEffectSuite:
   test("a command that declares nothing, or a save without positions, overwrites"):
     runtime().use { rt =>
       for
-        _ <- save(rt, SeenPosition(EventId.logStart, Nil), 500)
+        _ <- save(rt, Opened.atLogStart, 500)
         opened <- now(rt)
         _ <- save(rt, opened, 800)
         quiet <- save(rt, opened, 600, spec = SetQuietly)
@@ -227,26 +258,228 @@ class SeenArgumentsSpec extends CatsEffectSuite:
         assertEquals(stored.map(_._1), List(700))
     }
 
-  test("a position this log never had counts as a row the person did not see"):
+  test("a position of another log says nothing, so the save is not compared"):
     runtime().use { rt =>
       for
-        _ <- save(rt, SeenPosition(EventId.logStart, Nil), 500)
-        refused <- save(rt, SeenPosition(EventId("another-log"), Nil), 600)
-      yield assertEquals(factsOf(refused).changes.map(_.seen), List(None))
+        _ <- save(rt, Opened.atLogStart, 500)
+        saved <- save(rt, Opened(EventId("another-log")), 600)
+        stored <- rows(rt)
+      yield
+        assertEquals(saved, Nil)
+        assertEquals(stored.map(_._1), List(600))
     }
 
   test("a row the sender may not read is not compared, so nothing in it is revealed"):
     runtime(NobodyReads).use { rt =>
       for
-        _ <- save(rt, SeenPosition(EventId.logStart, Nil), 500)
+        _ <- save(rt, Opened.atLogStart, 500)
         opened <- now(rt)
         _ <- save(rt, opened, 800)
         saved <- save(rt, opened, 600)
       yield assertEquals(saved, Nil)
     }
 
+  private def modes(rt: App): IO[Map[String, String]] =
+    rt.currentDb.map(_.view[Budget].all.map(row => row.category -> row.mode).toMap)
+
+  test("a value the person typed is a change, even when the row held it while the form opened"):
+    runtime().use { rt =>
+      for
+        _ <- save(rt, Opened.atLogStart, 500)
+        opened <- now(rt)
+        _ <- save(rt, opened, 800)
+        refused <- save(rt, opened, 500, typed = Set("limit"))
+        stored <- rows(rt)
+      yield
+        assertEquals(
+          factsOf(refused).changes,
+          List(ConflictFacts.Change("limit", Some(500.asJson), 800.asJson))
+        )
+        assertEquals(stored.map(_._1), List(800))
+    }
+
+  test("an argument written to rows that disagree is not replaced by the value of one of them"):
+    runtime().use { rt =>
+      for
+        start <- now(rt)
+        _ <- save(rt, start, 1, "warn", category = "a")
+        _ <- save(rt, start, 1, "off", category = "b")
+        _ <- save(rt, start, 1, "off", category = "c")
+        opened <- now(rt)
+        _ <- save(rt, opened, 1, "block", category = "a")
+        _ <- send(rt, SetEveryMode, ModeArgs("warn"), opened.showing("mode"))
+        stored <- modes(rt)
+      yield assertEquals(stored, Map("a" -> "warn", "b" -> "warn", "c" -> "warn"))
+    }
+
+  test("a newer value replaces an untouched one in every row, whatever a file upload did before"):
+    val photo = FileContent("receipt.png", Some("image/png"), Vector[Byte](1, 2, 3))
+    def replace(rt: App, seen: Opened, mode: String): IO[List[OperationError]] =
+      val args = ReceiptArgs("food", mode, photo)
+      send(rt, ReplaceReceiptCommand, args, seen.showing("category", "mode", "image"))
+    PresenceRegistry.clear()
+    runtime().use { rt =>
+      for
+        start <- now(rt)
+        first <- replace(rt, start, "warn")
+        opened <- now(rt)
+        _ <- replace(rt, opened, "block")
+        _ <- IO(PresenceRegistry.clear())
+        saved <- replace(rt, opened, "warn")
+        stored <- rt.currentDb.map(_.view[Receipt].all.map(_.mode))
+      yield
+        assertEquals((first, saved), (Nil, Nil))
+        assertEquals(stored, List("block"))
+        assertEquals(PresenceRegistry.claim("warn", Instant.EPOCH), None)
+        assertEquals(PresenceRegistry.claim("block", Instant.EPOCH), Some("food"))
+    }
+
+  private val strictly: InvariantSet =
+    Invariants.unsafe(
+      Invariant.row[Budget](TestMessages.text("A blocking budget needs at least 700."))((row, _) =>
+        isAllowed(row.mode, row.limit)
+      )
+    )
+
+  List(
+    ("its validation", InvariantSet.empty, SetCarefully),
+    ("an invariant", strictly, SetBudget)
+  ).foreach { (refusing, invariants, spec) =>
+    test(s"a newer value that $refusing refuses becomes a change the command decides on"):
+      runtime(invariants = invariants).use { rt =>
+        for
+          start <- now(rt)
+          _ <- save(rt, start, 800)
+          opened <- now(rt)
+          _ <- save(rt, opened, 800, "block")
+          refused <- save(rt, opened, 600, spec = spec)
+          confirmed <- save(rt, Opened(factsOf(refused).at), 600, spec = spec)
+          stored <- rows(rt)
+        yield
+          assertEquals(
+            factsOf(refused).changes,
+            List(ConflictFacts.Change("mode", Some("warn".asJson), "block".asJson))
+          )
+          assertEquals(confirmed, Nil)
+          assertEquals(stored.map(row => (row._1, row._2)), List((600, "warn")))
+      }
+  }
+
+  test("a past row the sender may not read counts as one they did not see"):
+    runtime(OpenRowsRead).use { rt =>
+      for
+        start <- now(rt)
+        _ <- save(rt, start, 111, "hidden")
+        opened <- now(rt)
+        _ <- send(rt, SetBudget, BudgetArgs("food", 800, "open"))
+        refused <- save(rt, opened, 600, "open")
+      yield assertEquals(
+        factsOf(refused).changes,
+        List(ConflictFacts.Change("limit", None, 800.asJson))
+      )
+    }
+
+  test("a name the command no longer has is ignored"):
+    runtime().use { rt =>
+      for
+        start <- now(rt)
+        _ <- save(rt, start, 500)
+        opened <- now(rt)
+        _ <- save(rt, opened, 800)
+        names = opened.showing("saves", "gone")
+        saved <- send(rt, SetBudget, BudgetArgs("food", 600, "warn"), names)
+        stored <- rows(rt)
+      yield
+        assertEquals(saved, Nil)
+        assertEquals(stored.map(_._1), List(600))
+    }
+
+  test("the same set in another order is no change"):
+    val names = List("a", "b", "c")
+    def label(rt: App, seen: Opened, labels: List[String]): IO[List[OperationError]] =
+      val args = Json.obj("category" -> "food".asJson, "labels" -> labels.asJson)
+      sendJson(rt, SetLabels.name, args, seen.showing("category", "labels"))
+    runtime().use { rt =>
+      for
+        start <- now(rt)
+        _ <- save(rt, start, 500)
+        opened <- now(rt)
+        _ <- label(rt, opened, names)
+        filled <- now(rt)
+        _ <- label(rt, filled, names :+ "d")
+        saved <- label(rt, filled, names.reverse)
+        stored <- rt.currentDb.map(_.view[Budget].all.map(_.labels))
+      yield
+        assertEquals(saved, Nil)
+        assertEquals(stored, List((names :+ "d").toSet))
+    }
+
+  test("what the same tab changed from another control is no conflict"):
+    val (deletion, raise) = (ClientReqId.fresh(), ClientReqId.fresh())
+    runtime().use { rt =>
+      for
+        start <- now(rt)
+        _ <- save(rt, start, 500)
+        opened <- now(rt)
+        ref <- budgetRef(rt)
+        _ <- send(rt, RemoveBudget, RemoveArgs(ref), id = deletion)
+        again <- save(rt, opened.copy(own = List(deletion)), 500)
+        reopened <- now(rt)
+        _ <- send(rt, SetQuietly, BudgetArgs("food", 600, "warn"), id = raise)
+        saved <- save(rt, reopened.copy(own = List(raise)), 500, "block")
+        stored <- rows(rt)
+      yield
+        assertEquals((again, saved), (Nil, Nil))
+        assertEquals(stored.map(row => (row._1, row._2)), List((600, "block")))
+    }
+
+  test("a refusal that holds a change says Changed even when another row was removed"):
+    runtime().use { rt =>
+      for
+        start <- now(rt)
+        _ <- save(rt, start, 500, category = "a")
+        ref <- budgetRef(rt)
+        _ <- save(rt, start, 500, category = "b")
+        opened <- now(rt)
+        _ <- send(rt, RemoveBudget, RemoveArgs(ref))
+        _ <- save(rt, opened, 800, category = "b")
+        refused <- send(rt, SetTwo, LimitArgs(600), opened.showing("limit"))
+      yield
+        assertEquals(factsOf(refused).kind, Conflict.Kind.Changed)
+        assertEquals(
+          factsOf(refused).changes,
+          List(ConflictFacts.Change("limit", Some(500.asJson), 800.asJson))
+        )
+    }
+
+  test("many changed fields carry what happened once"):
+    runtime().use { rt =>
+      for
+        start <- now(rt)
+        _ <- save(rt, start, 500)
+        opened <- now(rt)
+        _ <- save(rt, opened, 800, "block")
+        refused <- save(rt, opened, 600, "off")
+      yield
+        val carried = refused.collect { case error: OperationError.Conflict => error.facts }
+        assertEquals(carried.map(_.isDefined), List(true, false))
+        assertEquals(factsOf(refused).compared, List("category", "limit", "mode"))
+    }
+
 object SeenArgumentsSpec:
-  type Schema = (budgets: Budget, memos: Memo)
+  /** A form that filled every field at `position`, except those `typed`. */
+  final case class Opened(
+      at: EventId,
+      own: List[ClientReqId] = Nil,
+      typed: Set[String] = Set.empty
+  ):
+    def showing(fields: String*): SeenForm =
+      SeenForm(fields.map(name => name -> SeenArgument(at, !typed(name))).toMap, own)
+
+  object Opened:
+    val atLogStart: Opened = Opened(EventId.logStart)
+
+  type Schema = (budgets: Budget, memos: Memo, receipts: Receipt)
 
   def limitChanged(current: Int): Message =
     TestMessages.text("Someone else set this limit to {current}.", "current" -> current)
@@ -261,16 +494,38 @@ object SeenArgumentsSpec:
       category: String,
       limit: Int,
       mode: String,
-      saves: Int
+      saves: Int,
+      labels: Set[String]
   ) extends Entity[Budget] derives MarcelCodec, MarcelEntity
 
   object Budget extends MarcelEntityCompanion[Budget]
 
-  final case class NewBudget(category: String, limit: Int, mode: String, saves: Int)
-      derives MarcelCodec
+  final case class NewBudget(
+      category: String,
+      limit: Int,
+      mode: String,
+      saves: Int,
+      labels: Set[String] = Set.empty
+  ) derives MarcelCodec
 
   final case class Memo(id: RefTo[Memo], createdAt: Instant, updatedAt: Instant, body: String)
       extends Entity[Memo] derives MarcelCodec, MarcelEntity
+
+  final case class Receipt(
+      id: RefTo[Receipt],
+      createdAt: Instant,
+      updatedAt: Instant,
+      category: String,
+      mode: String,
+      image: StoredFileRef
+  ) extends Entity[Receipt] derives MarcelCodec, MarcelEntity
+
+  object Receipt extends MarcelEntityCompanion[Receipt]
+
+  final case class NewReceipt(category: String, mode: String, image: StoredFileRef)
+      derives MarcelCodec
+
+  def isAllowed(mode: String, limit: Int): Boolean = mode != "block" || limit >= 700
 
   final case class BudgetArgs(category: String, limit: Int, mode: String) derives MarcelCodec
 
@@ -298,6 +553,62 @@ object SeenArgumentsSpec:
     override def whenDataChangedSinceSeen(conflict: Conflict[BudgetArgs]) =
       if conflict.changed(_.limit) then Reject(TestMessages.text("Look again.")) else Overwrite
 
+  object SetCarefully extends CreateOrUpdate:
+    override def validate(args: BudgetArgs, db: TypedDb[Schema], clock: Clock) =
+      if isAllowed(args.mode, args.limit) then Nil
+      else List(OperationError.Form("LOW_LIMIT", TestMessages.text("Needs at least 700.")))
+    override def whenDataChangedSinceSeen(conflict: Conflict[BudgetArgs]) = Reject(limitGone)
+
+  final case class ModeArgs(mode: String) derives MarcelCodec
+
+  object SetEveryMode extends CommandSpec[Schema, Unit, ModeArgs, Unit]:
+    def access = AccessRule.public[Schema, ModeArgs]
+    override def whenDataChangedSinceSeen(conflict: Conflict[ModeArgs]) = Overwrite
+    def validate(args: ModeArgs, db: TypedDb[Schema], clock: Clock) = Nil
+    def optimisticHint(args: ModeArgs, db: TypedDb[Schema]) =
+      db.budgets.all.map(_.update(_.copy(mode = args.mode)).draft)
+
+  final case class LabelArgs(category: String, labels: Set[String]) derives MarcelCodec
+
+  object SetLabels extends CommandSpec[Schema, Unit, LabelArgs, Unit]:
+    def access = AccessRule.public[Schema, LabelArgs]
+    override def whenDataChangedSinceSeen(conflict: Conflict[LabelArgs]) = Overwrite
+    def validate(args: LabelArgs, db: TypedDb[Schema], clock: Clock) = Nil
+    def optimisticHint(args: LabelArgs, db: TypedDb[Schema]) =
+      db.budgets.all
+        .filter(_.category == args.category)
+        .map(_.update(_.copy(labels = args.labels)).draft)
+
+  final case class LimitArgs(limit: Int) derives MarcelCodec
+
+  /** Updates budget "b" and creates "a" again. */
+  object SetTwo extends CommandSpec[Schema, Unit, LimitArgs, Unit]:
+    def access = AccessRule.public[Schema, LimitArgs]
+    override def whenDataChangedSinceSeen(conflict: Conflict[LimitArgs]) = Reject(limitGone)
+    def validate(args: LimitArgs, db: TypedDb[Schema], clock: Clock) = Nil
+    def optimisticHint(args: LimitArgs, db: TypedDb[Schema]) =
+      Budget.create(NewBudget("a", args.limit, "warn", 1)).draft ::
+        db.budgets.all.map(_.update(_.copy(limit = args.limit)).draft)
+
+  final case class ReceiptArgs(category: String, mode: String, image: FileContent)
+      derives MarcelCodec
+
+  object ReplaceReceiptCommand extends CommandSpec[Schema, Unit, ReceiptArgs, Unit]:
+    def access = AccessRule.public[Schema, ReceiptArgs]
+    override def whenDataChangedSinceSeen(conflict: Conflict[ReceiptArgs]) = Reject(limitGone)
+    def validate(args: ReceiptArgs, db: TypedDb[Schema], clock: Clock) = Nil
+    def optimisticHint(args: ReceiptArgs, db: TypedDb[Schema]) = Nil
+
+  object ReplaceReceipt
+      extends CommandHandler[Schema, Unit, Unit, ReceiptArgs, Unit](ReplaceReceiptCommand):
+    def handle(args: ReceiptArgs, proof: Unit, ports: Unit)(using db: TypedDb[Schema]) =
+      val upload = StoredFileRef.upload(args.image)
+      PresenceStaging.record(args.mode, args.category)
+      val stored = db.receipts.all.find(_.category == args.category) match
+        case Some(row) => row.update(_.copy(mode = args.mode, image = upload.file)).draft
+        case None => Receipt.create(NewReceipt(args.category, args.mode, upload.file)).draft
+      Right(List(upload.draft, stored))
+
   final case class RemoveArgs(budgetId: RefTo[Budget]) derives MarcelCodec
 
   object RemoveBudget extends CommandSpec[Schema, Unit, RemoveArgs, Unit]:
@@ -312,8 +623,14 @@ object SeenArgumentsSpec:
       def buildAuthContext(actor: Option[User])(using db: TypedDb[Schema]): Unit = ()
       def rules = ReadRules.exhaustive[Schema, Unit](
         ReadRuleEntry.of[Schema, Unit, Budget](budgets),
-        ReadRuleEntry.of[Schema, Unit, Memo](ReadRule.public)
+        ReadRuleEntry.of[Schema, Unit, Memo](ReadRule.public),
+        ReadRuleEntry.of[Schema, Unit, Receipt](ReadRule.public)
       )
 
   val EveryoneReads: ReadPolicy.Aux[Schema, Unit] = policyOf(ReadRule.public)
   val NobodyReads: ReadPolicy.Aux[Schema, Unit] = policyOf(ReadRule.hidden)
+  val OpenRowsRead: ReadPolicy.Aux[Schema, Unit] = policyOf(
+    ReadRule.fromPredicate(
+      ReadPredicate.auth[Schema, Unit, Budget]((row, _) => row.mode != "hidden")
+    )
+  )

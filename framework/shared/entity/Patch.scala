@@ -59,9 +59,8 @@ object PatchSchema:
 
     def valueIn(row: Map[String, Json], name: String): Json = codec(decodedIn(row, name))
 
-    // Compares decoded values: two orders of one `Set` are the same.
     def isSame(left: Json, right: Json): Boolean =
-      left == right || codec.decodeJson(left) == codec.decodeJson(right)
+      EncodedValue.areSame(left, right)(codec.decodeJson(_))
 
   inline def derived[S](using shape: Mirror.ProductOf[S]): PatchSchema[S] =
     PatchSchema[S](

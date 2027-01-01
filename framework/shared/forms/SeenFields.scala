@@ -1,38 +1,46 @@
 package marcel.forms
 
-import marcel.core.{ClientReqId, EventId}
-import marcel.transport.SeenPosition
+import marcel.core.EventId
+import marcel.transport.SeenArgument
 
-/** When the page last put a stored value in each field. Typing does not count, so a save can tell
-  * whether the value it replaces is the one the person saw. A field the page never filled rests on
-  * `opened`, and one waiting for a position holds `None` until the shell knows it.
-  */
+private[marcel] final case class SeenField(
+    // None until the shell names the position of the rows the page read.
+    at: Option[EventId],
+    // The edits that showed a stored value, None when the page never put one.
+    filledWith: Option[Map[String, String]]
+)
+
+/** What each field showed; one the page never filled rests on `opened`. */
 private[marcel] final case class SeenFields(
-    opened: Option[SeenPosition],
-    filled: Map[String, Option[SeenPosition]]
+    opened: Option[EventId],
+    byField: Map[String, SeenField]
 ):
-  def refilled(field: String): SeenFields = copy(filled = filled.updated(field, None))
+  def filled(field: String, edits: Map[String, String]): SeenFields =
+    copy(byField = byField.updated(field, SeenField(None, Some(edits))))
 
-  def shownAt(position: SeenPosition): SeenFields =
-    if opened.isDefined && filled.values.forall(_.isDefined) then this
+  def shownAt(position: EventId): SeenFields =
+    if opened.isDefined && byField.values.forall(_.at.isDefined) then this
     else
       SeenFields(
         opened.orElse(Some(position)),
-        filled.view.mapValues(_.orElse(Some(position))).toMap
+        byField.view.mapValues(field => field.copy(at = field.at.orElse(Some(position)))).toMap
       )
 
-  def restingAt(position: SeenPosition, fields: Iterable[String]): SeenFields =
-    copy(filled = filled ++ fields.map(_ -> Some(position)))
+  def restingAt(position: EventId, fields: Iterable[String]): SeenFields =
+    copy(byField = byField ++ fields.map(name => name -> of(name).copy(at = Some(position))))
 
-  /** After a save: the person also saw what their command `id` stored. */
-  def afterSaving(id: ClientReqId): SeenFields =
-    def withSave(position: SeenPosition) = position.copy(own = (position.own :+ id).distinct)
-    SeenFields(opened.map(withSave), filled.view.mapValues(_.map(withSave)).toMap)
+  /** Shows what was `sent`, except in a field the page filled since `atSend`. */
+  def saved(sent: Map[String, Map[String, String]], atSend: SeenFields): SeenFields =
+    copy(byField = byField ++ sent.collect {
+      case (name, edits) if of(name).filledWith == atSend.of(name).filledWith =>
+        name -> of(name).copy(filledWith = Some(edits))
+    })
 
-  def positionOf(field: String): Option[SeenPosition] = filled.getOrElse(field, opened)
+  def argument(field: String, edits: Map[String, String]): Option[SeenArgument] =
+    val SeenField(at, filledWith) = of(field)
+    at.map(SeenArgument(_, wasLeftAlone = filledWith.contains(edits)))
+
+  private def of(field: String): SeenField = byField.getOrElse(field, SeenField(opened, None))
 
 private[marcel] object SeenFields:
   val unopened: SeenFields = SeenFields(None, Map.empty)
-
-  def openedAt(position: EventId): SeenFields =
-    SeenFields(Some(SeenPosition(position, Nil)), Map.empty)

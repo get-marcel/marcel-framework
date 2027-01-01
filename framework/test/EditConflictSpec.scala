@@ -43,7 +43,7 @@ class EditConflictSpec extends CatsEffectSuite:
             dbPath = path,
             entities = List(MarcelEntity.of[Budget], MarcelEntity.of[Memo]),
             ports = (),
-            handlers = List(CreateBudget, EditBudget, OverwriteBudget)
+            handlers = List(CreateBudget, EditBudget, OverwriteBudget, EditUnlessRemoved)
           )
         )
       )
@@ -150,6 +150,32 @@ class EditConflictSpec extends CatsEffectSuite:
         assertEquals(same, right)
     }
 
+  test("a decision that depends on the conflict never lets a row the sender may not read through"):
+    runtime(NobodyReads).use { rt =>
+      for
+        seen <- created(rt)
+        edit = Patch.fromRow[BudgetDetails](seen).set(_.limit, 600)
+        refused <- refusal(
+          send(rt, EditUnlessRemovedCommand, EditUnlessRemovedCommand(edit))
+        )
+        kept <- stored(rt, seen.id)
+      yield
+        assertEquals(refused.map(OperationError.code), List("FORBIDDEN"))
+        assertEquals(kept.limit, 500)
+    }
+
+  test("a patch conflict is answered before the command validates or runs"):
+    val refused = UnreachableEdit.handleOn(
+      rowsOf(budgetOf(800)),
+      limitOf(budgetOf(500), 600),
+      None,
+      (),
+      SystemClock,
+      (),
+      RowReader.EveryRow
+    )
+    assertEquals(refused.left.toOption.map(withoutFacts), Some(conflict))
+
   test("a deleted row is left for the write to refuse"):
     val missing = budgetOf(500).copy(id = RefTo("gone"))
     runtime(EveryoneReads).use(rt =>
@@ -239,7 +265,7 @@ class EditConflictSpec extends CatsEffectSuite:
     def conflictOver(stored: Budget, edit: Patch[BudgetDetails]): Conflict[EditBudgetCommand] =
       val changes = PatchConflicts.in(EditBudgetCommand(edit), rowsOf(stored), RowReader.EveryRow)
       Conflict(
-        ConflictFacts(Conflict.Kind.Changed, changes.changes, Nil, EventId.logStart)
+        ConflictFacts(Conflict.Kind.Changed, changes.changes, Nil, Nil, EventId.logStart)
       )
     val limit = Patch.fromRow[BudgetDetails](budgetOf(500)).set(_.limit, 600)
     val note = Patch.fromRow[BudgetDetails](budgetOf(500)).set(_.note, Some("x"))
@@ -461,6 +487,16 @@ object EditConflictSpec:
     def optimisticHint(args: OverwriteBudgetCommand, db: TypedDb[Any]) =
       List(EventDraft.updateEntity(args.budget))
 
+  final case class EditUnlessRemovedCommand(budget: Patch[BudgetDetails]) derives MarcelCodec
+
+  object EditUnlessRemovedCommand extends CommandSpec[Any, Unit, EditUnlessRemovedCommand, Unit]:
+    def access = AccessRule.public[Any, EditUnlessRemovedCommand]
+    override def whenDataChangedSinceSeen(conflict: Conflict[EditUnlessRemovedCommand]) =
+      if conflict.kind == Conflict.Kind.Removed then Reject(budgetChanged) else Overwrite
+    def validate(args: EditUnlessRemovedCommand, db: TypedDb[Any], clock: Clock) = Nil
+    def optimisticHint(args: EditUnlessRemovedCommand, db: TypedDb[Any]) =
+      List(EventDraft.updateEntity(args.budget))
+
   final case class EditBudgetsCommand(budgets: List[Patch[BudgetDetails]]) derives MarcelCodec
 
   object EditBudgetsCommand extends CommandSpec[Any, Unit, EditBudgetsCommand, Unit]:
@@ -480,6 +516,17 @@ object EditConflictSpec:
       List(EventDraft.updateEntity(args.budget))
 
   object HiddenEdit extends PureHandler[Any, Unit, EditBudgetCommand](HiddenEditCommand)
+  object EditUnlessRemoved
+      extends PureHandler[Any, Unit, EditUnlessRemovedCommand](EditUnlessRemovedCommand)
+
+  object UnreachableEditCommand extends GenericSpec[EditBudgetCommand]:
+    override def whenDataChangedSinceSeen(conflict: Conflict[EditBudgetCommand]) =
+      Reject(budgetChanged)
+    override def validate(args: EditBudgetCommand, db: TypedDb[Any], clock: Clock) =
+      throw new AssertionError("validated an edit in conflict")
+    def optimisticHint(args: EditBudgetCommand, db: TypedDb[Any]) = Nil
+
+  object UnreachableEdit extends PureHandler[Any, Unit, EditBudgetCommand](UnreachableEditCommand)
   object CreateBudget extends PureHandler[Any, Unit, CreateBudgetCommand](CreateBudgetCommand)
   object EditBudget extends PureHandler[Any, Unit, EditBudgetCommand](EditBudgetCommand)
   object OverwriteBudget

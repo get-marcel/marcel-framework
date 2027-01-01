@@ -131,11 +131,12 @@ private[marcel] object CandidateEventStore:
         cursor: EventId
     ): IO[List[Event]] = withStore(_.readRecordHistory(entityDef, ref, cursor))
 
-    private[marcel] def deletedAfter(
+    private[marcel] def writesToDeleted(
         entity: EntityName,
-        afterSeq: Long
-    ): IO[List[marcel.core.Ref]] =
-      withStore(_.deletedAfter(entity, afterSeq))
+        afterSeq: Long,
+        limit: Int
+    ): IO[List[(Long, Event)]] =
+      withStore(_.writesToDeleted(entity, afterSeq, limit))
 
     private[marcel] def readCommand(id: ClientReqId): IO[Option[List[Event]]] =
       withStore(_.readCommand(id))

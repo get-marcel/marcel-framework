@@ -3,7 +3,6 @@ package marcel.shell
 import marcel.core.*
 import marcel.page.*
 import marcel.i18n.Message
-import marcel.transport.SeenPosition
 import io.circe.Decoder
 
 import scala.deriving.Mirror
@@ -14,8 +13,7 @@ private[marcel] enum HandleEvent:
   case Reject(reqId: ClientReqId, errors: List[OperationError])
   // Consumers render this Message with their own catalog.
   case Fail(reqId: ClientReqId, message: Message)
-  // The page just showed the rows at `position`.
-  case Shown(position: SeenPosition)
+  case Shown(position: EventId)
 
 private[marcel] object HandleEvent:
   def applyToForm[S, C, A](

@@ -36,6 +36,7 @@ import marcel.forms.{
 }
 import marcel.native.{DurationText, NativeRejection}
 import marcel.sync.InputRevisions
+import marcel.transport.SeenArgument
 import marcel.values.{
   DateInterval,
   DateTimeInterval,
@@ -136,7 +137,6 @@ final case class SchemaFormField(
             defaultValue.map(json => name -> FormField.encodedDraft(fieldDef, json, locale)).toMap
           case _ => Map.empty
 
-  /** The editing text that holds a stored `value`, by draft key. */
   private[marcel] def draftsOf(value: Json, locale: Locale): Map[String, String] =
     val draft =
       if value.isNull then FieldDraft.empty(fieldDef)
@@ -684,6 +684,9 @@ final case class FormHandle[A](
 
   private[marcel] def isEditForm: Boolean = editedRows.nonEmpty
 
+  private[marcel] def seenArgument(field: String): Option[SeenArgument] =
+    seen.argument(field, FormHandle.editsOf(field, edits))
+
   /** The editing text under `field`. An interval field's ends are `<field>.start` and
     * `<field>.end`, or `<field>.last` when its type is an `Inclusive` interval.
     */
@@ -872,9 +875,10 @@ final case class FormHandle[A](
 
   private def replaceDrafts(field: String, replaced: Map[DraftKey, String]): FormHandle[A] =
     val keys = replaced.keySet.map(_.toString)
+    val replacedEdits = edits ++ replaced.map((key, raw) => key.toString -> raw)
     copy(
       inputRevisions = keys.foldLeft(inputRevisions)(_.replace(_)),
-      edits = edits ++ replaced.map((key, raw) => key.toString -> raw),
+      edits = replacedEdits,
       draftModes = draftModes -- keys,
       rejectedSelectFields = rejectedSelectFields - field,
       timeEditingModes = timeEditingModes -- keys,
@@ -883,10 +887,9 @@ final case class FormHandle[A](
       editConflicts = editConflicts - field,
       formErrors = Nil,
       leftEndpoints = leftEndpoints - field,
-      seen = seen.refilled(field)
+      seen = seen.filled(field, FormHandle.editsOf(field, replacedEdits))
     )
 
-  /** Put a stored `value` in a field. */
   private[marcel] def holdStored(field: SchemaFormField, value: Json): FormHandle[A] =
     replaceDrafts(
       field.name,
@@ -1264,6 +1267,9 @@ object FormHandle:
   def apply[A](locale: Locale)(using formSchema: FormSchema[A]): FormHandle[A] =
     val defaultDrafts = formSchema.form.fields.flatMap(_.defaultDrafts(locale)).toMap
     new FormHandle[A](locale = locale, defaultDrafts = defaultDrafts)
+
+  private[marcel] def editsOf(field: String, edits: Map[String, String]): Map[String, String] =
+    edits.filter((key, _) => DraftKey.parse(key).field == field)
 
   private def byField(errors: List[ValidationError]): Map[String, List[ValidationError]] =
     errors

@@ -9,6 +9,7 @@ import marcel.core.*
 import marcel.entity.*
 import marcel.codec.Codecs.given
 import marcel.i18n.TestMessages
+import marcel.transport.{CommandRequest, SeenArgument, SeenForm}
 import munit.ScalaCheckSuite
 import org.scalacheck.Prop.forAll
 import org.scalacheck.{Arbitrary, Gen}
@@ -300,11 +301,31 @@ class CodecsSpec extends ScalaCheckSuite:
             ConflictFacts.Change("note", seen = None, current = Json.fromString("new"))
           ),
           untouched = List(ConflictFacts.Untouched("color", Json.fromString("blue"))),
+          compared = List("color", "limit"),
           at = EventId("e1")
         )
       )
     )
     assertEquals(decode[OperationError](error.asJson.noSpaces), Right(error))
+
+  test("a command says what its form showed, and one from an older tab says nothing"):
+    val request = CommandRequest(
+      args = Json.obj(),
+      clientReqId = "r1",
+      seen = Some(
+        SeenForm(
+          Map("limit" -> SeenArgument(EventId("e1"), wasLeftAlone = true)),
+          List(ClientReqId("r0"))
+        )
+      )
+    )
+    assertEquals(decode[CommandRequest](request.asJson.noSpaces), Right(request))
+    val older = """{"args":{},"clientReqId":"r1"}"""
+    assertEquals(decode[CommandRequest](older).map(_.seen), Right(None))
+
+  test("only the latest commands of a tab count as its own"):
+    val sent = (1 to SeenForm.MaxOwnCommands + 1).map(n => ClientReqId(s"r$n")).toList
+    assertEquals(SeenForm(Map.empty, sent).recentOwnCommands, sent.tail)
 
   test("OperationError back-compat: an unknown kind with a string message keeps the message"):
     val raw = """{"kind":"whatever","code":"C","message":"legacy"}"""

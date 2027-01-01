@@ -196,7 +196,7 @@ private[marcel] object IntervalFormKind:
 
   final case class OfField(kind: IntervalFormKind[?, ?, ?], defaultDraft: Option[FieldDraft])
 
-  /** The ends of a stored interval; `None` for another kind of field or an unreadable value. */
+  /** `None` for another kind of field or an unreadable value. */
   def draftOf(fieldDef: FieldDef, value: Json): Option[FieldDraft] =
     val holding = fieldDef match
       case field: FieldDef.DateTimeInterval =>

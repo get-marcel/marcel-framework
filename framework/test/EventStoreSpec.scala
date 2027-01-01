@@ -111,33 +111,51 @@ class EventStoreSpec extends CatsEffectSuite:
     yield assertEquals(back.map(_.envelope.id.value), List("a", "b"))
   }
 
-  test("deletedAfter names the rows of one entity deleted after a position, newest first") {
-    def deleted(ref: String, entity: String): Event =
+  test("writesToDeleted reads what was written to the rows deleted last after a position") {
+    def deleted(ref: String, entity: String = "user"): Event =
       Event.EntityDeleted(eventEnvelope(s"$entity-$ref"), EntityName(entity), Ref(ref), Version(1))
+    val renamed = Event.FieldUpdated(
+      eventEnvelope("renamed"),
+      EntityName("user"),
+      Ref("b"),
+      Map("name" -> Json.fromString("B")),
+      Version(1)
+    )
+    def writes(
+        store: EventStore,
+        afterSeq: Long,
+        limit: Int = 10
+    ): IO[List[(Long, String)]] =
+      store
+        .writesToDeleted(EntityName("user"), afterSeq, limit)
+        .map(_.map((seq, event) => seq -> event.envelope.id.value).sorted)
     for
       p <- freshPath
       rows <- EventStore.open(p).use { store =>
         for
-          _ <- store.append(List(created("a"), deleted("a", "user"), created("b"), created("c")))
           _ <- store.append(
-            List(deleted("b", "user"), deleted("x", "memo"), deleted("c", "user"))
+            List(created("a"), created("b"), renamed, created("kept"), deleted("a"))
           )
-          all <- store.deletedAfter(EntityName("user"), 0)
-          later <- store.deletedAfter(EntityName("user"), 2)
-          none <- store.deletedAfter(EntityName("user"), 7)
-        yield (all, later, none)
+          _ <- store.append(List(deleted("b"), deleted("x", "memo")))
+          all <- writes(store, 0)
+          later <- writes(store, 5)
+          last <- writes(store, 0, limit = 1)
+          none <- writes(store, 7)
+        yield (all, later, last, none)
       }
       plan <- IO.blocking {
         Using.resource(DriverManager.getConnection(s"jdbc:sqlite:$p")) { connection =>
           val answer = connection
             .createStatement()
-            .executeQuery(s"EXPLAIN QUERY PLAN ${EventStore.DeletedRowsSql}")
+            .executeQuery(s"EXPLAIN QUERY PLAN ${EventStore.WritesToDeletedSql}")
           Iterator.continually(answer).takeWhile(_.next()).map(_.getString("detail")).toList
         }
       }
     yield
-      assertEquals(rows, (List("c", "b", "a").map(Ref(_)), List("c", "b").map(Ref(_)), Nil))
+      val ofB = List(2L -> "b", 3L -> "renamed")
+      assertEquals(rows, ((1L -> "a") :: ofB, ofB, ofB, Nil))
       assert(plan.exists(_.contains("idx_events_deleted_entity")), plan)
+      assert(plan.exists(_.contains("idx_events_entity_ref")), plan)
   }
 
   test("readAll on a path with no database yet returns empty") {

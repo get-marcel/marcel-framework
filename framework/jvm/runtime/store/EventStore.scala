@@ -99,8 +99,12 @@ trait EventStore:
     */
   private[marcel] def positionOf(cursor: EventId): IO[Option[Long]]
 
-  /** The rows of `entity` deleted by the events after `afterSeq`, newest first. */
-  private[marcel] def deletedAfter(entity: EntityName, afterSeq: Long): IO[List[Ref]]
+  /** The writes, by seq, to the `limit` rows last deleted after `afterSeq`. */
+  private[marcel] def writesToDeleted(
+      entity: EntityName,
+      afterSeq: Long,
+      limit: Int
+  ): IO[List[(Long, Event)]]
 
   private[marcel] def eventCount: IO[Long]
 
@@ -179,13 +183,18 @@ object EventStore:
         if cursor == EventId.logStart then IO.pure(Some(0L))
         else readMutex.lock.surround(IO.blocking(seqOf(reader, cursor)))
 
-      private[marcel] def deletedAfter(entity: EntityName, afterSeq: Long): IO[List[Ref]] =
+      private[marcel] def writesToDeleted(
+          entity: EntityName,
+          afterSeq: Long,
+          limit: Int
+      ): IO[List[(Long, Event)]] =
         historyMutex.lock.surround {
           IO.blocking {
-            selectRows(historyReader, DeletedRowsSql) { statement =>
+            selectRows(historyReader, WritesToDeletedSql) { statement =>
               statement.setString(1, entity.value)
               statement.setLong(2, afterSeq)
-            }.map(_.event).collect { case deleted: Event.EntityDeleted => deleted.ref }
+              statement.setInt(3, limit)
+            }.map(row => row.seq -> row.event)
           }
         }
 
@@ -415,10 +424,15 @@ object EventStore:
 
   private val DeletionRow = "json_extract(payload, '$.kind') = 'entity.deleted'"
 
-  private[marcel] val DeletedRowsSql =
+  private[marcel] val WritesToDeletedSql =
     s"""SELECT seq, payload FROM events
-      |WHERE $DeletionRow AND json_extract(payload, '$$.entity') = ?1 AND seq > ?2
-      |ORDER BY seq DESC""".stripMargin
+      |WHERE json_extract(payload, '$$.entity') = ?1
+      |  AND json_extract(payload, '$$.kind') IN ('entity.created', 'field.updated')
+      |  AND json_extract(payload, '$$.ref') IN (
+      |    SELECT json_extract(payload, '$$.ref') FROM events
+      |    WHERE $DeletionRow AND json_extract(payload, '$$.entity') = ?1 AND seq > ?2
+      |    ORDER BY seq DESC LIMIT ?3
+      |  )""".stripMargin
 
   private[marcel] val RecordRowsSql =
     """SELECT seq, payload FROM events WHERE seq <= ?1 AND (

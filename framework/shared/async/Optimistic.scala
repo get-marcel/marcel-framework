@@ -4,7 +4,6 @@ import marcel.codec.*
 import marcel.core.*
 import marcel.effects.*
 import marcel.entity.*
-import marcel.forms.FormPath
 import marcel.jobs.*
 import marcel.policy.RowReader
 import marcel.read.*
@@ -333,7 +332,14 @@ object Optimistic:
       invariants: InvariantSet = InvariantSet.empty
   ): Either[List[OperationError], (State, Pending)] =
     val argsJson = spec.argsEncoder(args)
-    val ignoredRefs = provisionalRefsSeen(spec, args)
+    // A command that always overwrites never reads what the person saw.
+    val ignoredRefs =
+      if ConflictRefusal.alwaysOverwrites(spec) then
+        PatchConflicts
+          .patchesIn(args)
+          .flatMap((_, patch) => patch.seen.values)
+          .flatMap(scanLocalRefs)
+      else Nil
     // The server cannot resolve a provisional local: ref.
     val pendingRefs = scanLocalRefs(argsJson).diff(ignoredRefs).distinct
     if pendingRefs.nonEmpty then Left(pendingRefs.map(refError(_, state.pending)))
@@ -343,7 +349,7 @@ object Optimistic:
       val patches = PatchConflicts.in(args, view, RowReader.EveryRow)
       // The server records a defect; a client only knows the conflicts it can show.
       val conflicts = ConflictRefusal
-        .of(spec, patches, patchFacts(patches.changes, view))
+        .ofPatches(spec, patches, view.basis.cursorOrStart)
         .filterNot(_.isDefect)
       val refusals = if conflicts.nonEmpty then conflicts else spec.validate(args, typedView, clock)
       if refusals.nonEmpty then Left(refusals)
@@ -366,22 +372,6 @@ object Optimistic:
           case Right(events) =>
             val p = Pending(clientReqId, spec.name, argsJson, events)
             Right((state.copy(pending = state.pending :+ p), p))
-
-  private def patchFacts(changes: List[ConflictFacts.Change], view: TypedDb[Any]): ConflictFacts =
-    ConflictFacts(Conflict.Kind.Changed, changes, Nil, view.basis.cursorOrStart)
-
-  // The server always takes a provisional ref for a value that changed.
-  private def provisionalRefsSeen[A](spec: CommandSpec[?, ?, A, ?], args: A): List[String] =
-    val changes = PatchConflicts.patchesIn(args).flatMap { (argument, patch) =>
-      patch.seen.collect {
-        case (name, seen) if scanLocalRefs(seen).nonEmpty =>
-          ConflictFacts.Change(FormPath.patchField(argument, name), Some(seen), seen)
-      }
-    }
-    val facts = ConflictFacts(Conflict.Kind.Changed, changes, Nil, EventId.logStart)
-    if ConflictRefusal.of(spec, PatchConflicts.Found.nothing, facts).isEmpty then
-      changes.flatMap(_.seen).flatMap(scanLocalRefs)
-    else Nil
 
   /** Full shape of every provisional identifier this file mints: `local:` + the UUID-shaped
     * `ClientReqId` (always `ClientReqId.fresh()` in the real client — lowercase hex), optionally

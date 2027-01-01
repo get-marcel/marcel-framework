@@ -185,7 +185,8 @@ object MarcelTyrianApp:
       socketCacheOffer: Option[(SocketAttempt, SyncCacheRecordV2[AuthContext])] = None,
       outbox: CommandOutbox = CommandOutbox.empty,
       isServerPageOverdue: Boolean = false,
-      editConflictNotices: Set[ClientReqId] = Set.empty
+      editConflictNotices: Set[ClientReqId] = Set.empty,
+      ownCommands: Vector[ClientReqId] = Vector.empty
   ):
     def optimistic: Option[Optimistic.State]
     def hasConfirmedView: Boolean

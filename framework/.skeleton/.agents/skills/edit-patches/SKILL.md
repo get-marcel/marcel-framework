@@ -85,19 +85,25 @@ object SetBudgetCommand extends Authed[SetBudgetCommand]:
 `changed(_.limit)` says whether someone else changed that field, `seen` and
 `current` give the value the person saw and the one stored now. In a `Patch`
 name the field with `FormPath.within[EditTaskCommand](_.task)(_.title)`. `kind`
-is `Changed`, `Created` (the row appeared after the form opened) or `Removed`
-(it was deleted; found through the entity's `@uniqueKeys`).
+is `Changed`, `Created` (every change is in a row the person did not see, such as
+one that appeared after the form opened) or `Removed` (no field changed, but the
+row was deleted; found through the entity's `@uniqueKeys`).
 
 Only a field both people changed, to different values, is a conflict. A field
-the person left as they saw it keeps the newer value.
+the person left as they saw it takes the newer value. If the command refuses
+that value, or the rows it writes hold different ones, the field becomes a
+conflict like any other.
 
 A form knows what the person saw: one bound with `bind(db)` for a `Patch`, any
 command form for plain arguments. For plain arguments the framework compares
 only an argument named like the entity field it writes, so keep the names
-equal. A `setValue` or `setDraft` counts as showing the stored value, so apply
-what the person types or picks with `setInput` and the other observation
-methods, or through `FormUi`. A command sent without a form, by a button or a
-job, overwrites.
+equal. A command sent without a form, by a button or a job, overwrites.
+
+On the page, `setValue` and `setDraft` say "this is the stored value". Apply what
+the person types with `setInput` and the other observation methods, or through
+`FormUi`, and what they pick in a radio group, a combobox or a toggle group with
+`form.chooseValue(_.field, picked)`. A pick applied with `setValue` overwrites
+what someone else changed before it.
 
 For a `Patch` outside a form, such as a button on a row or a test, build it
 from the row on screen:

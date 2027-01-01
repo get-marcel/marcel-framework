@@ -84,6 +84,18 @@ class UniquenessSpec extends FunSuite:
     assert(!holds(Map.empty, Map.empty))
   }
 
+  test("only writes that never held a value of the key rule a record out") {
+    val key = UniqueKey(List("email", "workspaceId"), normalized = true)
+    val row = Map("email" -> "a@x.com".asJson, "workspaceId" -> "w-1".asJson)
+    def mayHaveHeld(writes: Map[String, Json]*): Boolean =
+      Uniqueness.mayHaveHeldKey(key, writes.toList, row)
+    val inW1 = Map("workspaceId" -> "w-1".asJson)
+    assert(mayHaveHeld(inW1 + ("email" -> "A@x.com".asJson)))
+    assert(mayHaveHeld(inW1 + ("email" -> "b@x.com".asJson), Map("email" -> "a@x.com".asJson)))
+    assert(mayHaveHeld(inW1))
+    assert(!mayHaveHeld(inW1 + ("email" -> "b@x.com".asJson)))
+  }
+
   // Single-field uniqueness
 
   test("single-field: second create with same email is rejected") {

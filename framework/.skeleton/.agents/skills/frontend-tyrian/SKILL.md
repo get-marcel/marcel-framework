@@ -1008,7 +1008,8 @@ A form keeps the String only in `CommandFormHandle`. `FormUi.input`/`inputPath`,
 `phone`/`phonePath`, `textarea`/`textareaPath` and `money`/`moneyPath` emit
 `Input.Observation`; use
 `currentForm.setInput(field, observation)`. An observation matching an existing draft preserves feedback and confirmation.
-Use `setDraft`/`setValue` for programmatic replacement and `currentForm.reset` for
+Use `chooseValue` for a pick in a radio group, a combobox or a toggle group,
+`setDraft`/`setValue` for programmatic replacement and `currentForm.reset` for
 reset, including a same-value replacement before the next render. The observation
 has no public String accessor; read the updated Value or form when text is needed.
 `Input.Observation(text)` explicitly declares a text edit from another source; it

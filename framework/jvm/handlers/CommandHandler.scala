@@ -8,7 +8,7 @@ import marcel.policy.*
 import marcel.read.*
 import marcel.server.*
 
-import io.circe.Json
+import io.circe.{Json, JsonObject}
 import marcel.appaccess.FrameworkAsyncWork
 import marcel.effects.Clock
 
@@ -154,60 +154,19 @@ abstract class CommandHandler[-S, -AuthContext, -Ports, A, P](
       ports: Ports,
       clock: Clock,
       authContext: AuthContext,
-      reader: RowReader,
-      seen: SeenArguments = SeenArguments.none
+      reader: RowReader
   ): Either[List[OperationError], List[EventDraft]] =
     given schemaDb: TypedDb[S] = db.as[S]
-
-    def evaluated(args: A): Either[List[OperationError], CommandHandler.Evaluated] =
-      argsValidator.validate(args) match
-        case err :: rest => Left((err :: rest).map(_.toOperationError))
-        case Nil =>
-          prove(args, actor, schemaDb, authContext).map { proof =>
-            val outcome = validated(args, proof, ports, clock)
-            CommandHandler.Evaluated(
-              outcome,
-              PatchConflicts.in(args, db, reader),
-              outcome.fold(
-                _ => ArgumentConflicts.Found.nothing,
-                seen.conflictsIn(argsEncoder(args), _, db, actor, reader, sensitiveArgNames)
-              )
-            )
-          }
-
-    def decided(
-        run: CommandHandler.Evaluated,
-        untouched: List[ConflictFacts.Untouched]
-    ): Either[List[OperationError], List[EventDraft]] =
-      val facts = ConflictFacts(
-        run.arguments.kind,
-        run.patches.changes ++ run.arguments.changes,
-        untouched,
-        db.basis.cursorOrStart
-      )
-      ConflictRefusal.of(spec, run.patches, facts) match
-        case Nil => run.outcome
-        case refusal => Left(refusal)
-
-    evaluated(args).flatMap { run =>
-      // Run again so that what the handler derives uses the newer values.
-      argumentsWith(args, run.arguments.untouched) match
-        case Some(updated) =>
-          evaluated(updated).flatMap(rerun =>
-            decided(rerun.settlingUntouched, run.arguments.untouched)
-          )
-        case None => decided(run.settlingUntouched, Nil)
-    }
-
-  // None when nothing was untouched or an argument cannot hold the value.
-  private def argumentsWith(args: A, newer: List[ConflictFacts.Untouched]): Option[A] =
-    Option
-      .when(newer.nonEmpty)(
-        newer.foldLeft(argsEncoder(args))((json, value) =>
-          json.mapObject(_.add(value.field, value.current))
-        )
-      )
-      .flatMap(argsDecoder.decodeJson(_).toOption)
+    argsValidator.validate(args) match
+      case err :: rest => Left((err :: rest).map(_.toOperationError))
+      case Nil =>
+        prove(args, actor, schemaDb, authContext).flatMap { proof =>
+          // A conflict must not reveal a row the actor may not read.
+          val patches = PatchConflicts.in(args, db, reader)
+          ConflictRefusal.ofPatches(spec, patches, db.basis.cursorOrStart) match
+            case Nil => validated(args, proof, ports, clock)
+            case refusal => Left(refusal)
+        }
 
   // May re-run on a read-set conflict; keep it pure and repeatable.
   private def validated(args: A, proof: P, ports: Ports, clock: Clock)(using
@@ -224,10 +183,58 @@ abstract class CommandHandler[-S, -AuthContext, -Ports, A, P](
       ports: Ports,
       clock: Clock,
       authContext: AuthContext,
-      reader: RowReader,
-      seen: SeenArguments = SeenArguments.none
+      reader: RowReader
   ): Either[List[OperationError], List[EventDraft]] =
-    decodeArgs(argsJson).flatMap(handleOn(db, _, actor, ports, clock, authContext, reader, seen))
+    decodeArgs(argsJson).flatMap(handleOn(db, _, actor, ports, clock, authContext, reader))
+
+  private[marcel] final def handleSeen(
+      db: TypedDb[Any],
+      argsJson: Json,
+      actor: Option[User],
+      ports: Ports,
+      clock: Clock,
+      authContext: AuthContext,
+      reader: RowReader,
+      seen: SeenArguments,
+      outdated: OutdatedArguments
+  ): CommandRun =
+    val newer = outdated match
+      case OutdatedArguments.Replace(values) => values
+      case OutdatedArguments.Report | OutdatedArguments.Ask => Map.empty
+    val run =
+      for
+        args <- decodeArgs(argsJson.mapObject(sent => JsonObject.fromMap(sent.toMap ++ newer)))
+        drafts <- handleOn(db, args, actor, ports, clock, authContext, reader)
+      yield
+        val found = seen.conflictsIn(
+          argsEncoder(args),
+          drafts,
+          db,
+          actor,
+          reader,
+          sensitiveArgNames,
+          ConflictRefusal.canRefuse(spec)
+        )
+        if outdated == OutdatedArguments.Report && found.outdated.nonEmpty then
+          CommandRun.Outdated(found.newerValues)
+        else
+          refusalOf(args, found.askingAboutOutdated, newer, db, reader) match
+            case Nil => CommandRun.Ended(Right(drafts))
+            case refusal => CommandRun.Ended(Left(refusal))
+    run.fold(errors => CommandRun.Ended(Left(errors)), identity)
+
+  private def refusalOf(
+      args: A,
+      found: ArgumentConflicts,
+      untouched: Map[String, Json],
+      db: TypedDb[Any],
+      reader: RowReader
+  ): List[OperationError] =
+    if found.isEmpty then Nil
+    else
+      val patches = PatchConflicts.in(args, db, reader)
+      val facts = found.factsWith(patches.changes, untouched, db.basis.cursorOrStart)
+      ConflictRefusal.of(spec, patches, facts)
 
   private[marcel] final def proveFromJson(
       argsJson: Json,
@@ -251,15 +258,6 @@ def pureHandler[S, AuthContext, A](
   new CommandHandler[S, AuthContext, Any, A, Any](s):
     def handle(args: A, proof: Any, ports: Any)(using db: TypedDb[S]) =
       Right(optimisticHint(args, db))
-
-private[marcel] object CommandHandler:
-  /** One run of a command over one db, and the conflicts it met. */
-  private final case class Evaluated(
-      outcome: Either[List[OperationError], List[EventDraft]],
-      patches: PatchConflicts.Found,
-      arguments: ArgumentConflicts.Found
-  ):
-    def settlingUntouched: Evaluated = copy(arguments = arguments.settlingUntouched)
 
 /** Zero-body handler form for commands whose canonical events are exactly the spec's
   * `optimisticHint` — i.e. CRUD-style commands that don't read external state and don't call effect

@@ -1283,7 +1283,7 @@ object MarcelServer:
                 actor,
                 body.causation.map(CausationId(_)),
                 ClientReqId(body.clientReqId),
-                body.seen.getOrElse(Map.empty)
+                body.seen.getOrElse(SeenForm.none)
               )
               .attempt
               .flatMap { result =>

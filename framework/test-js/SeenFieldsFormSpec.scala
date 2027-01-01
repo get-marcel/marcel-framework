@@ -11,7 +11,7 @@ import marcel.page.*
 import marcel.policy.*
 import marcel.read.*
 import marcel.shell.*
-import marcel.transport.SeenPosition
+import marcel.transport.SeenArgument
 import marcel.ui.{Input, Select}
 import marcel.values.DateInterval
 import munit.FunSuite
@@ -27,10 +27,8 @@ class SeenFieldsFormSpec extends FunSuite:
   private val scan = HandleScan.derived[AppPage]
 
   private def shown(form: Form, at: String): Form =
-    scan.transform(AppPage.Budget(Model(form)), HandleEvent.Shown(position(at))) match
+    scan.transform(AppPage.Budget(Model(form)), HandleEvent.Shown(EventId(at))) match
       case AppPage.Budget(model) => model.save
-
-  private def position(at: String): SeenPosition = SeenPosition(EventId(at), Nil)
 
   private def opened(limit: Int, at: String): Form =
     shown(SetBudget.form.reset.setValue(_.limit, limit).setValue(_.mode, "warn"), at)
@@ -38,7 +36,7 @@ class SeenFieldsFormSpec extends FunSuite:
   private def typed(form: Form, limit: String): Form =
     form.setInput(_.limit, Input.Observation(limit))
 
-  private def sent(form: Form): (Form, ClientReqId, Map[String, SeenPosition]) =
+  private def sent(form: Form): (Form, ClientReqId, Map[String, SeenArgument]) =
     form.submit match
       case (saving, command @ PageEffect.Command(_, _, Some(reqId))) =>
         (saving, reqId, command.seen)
@@ -46,6 +44,13 @@ class SeenFieldsFormSpec extends FunSuite:
 
   private def positions(form: Form): Map[String, String] =
     sent(form)._3.view.mapValues(_.at.value).toMap
+
+  private def leftAlone(form: Form): Set[String] =
+    sent(form)._3.filter(_._2.wasLeftAlone).keySet
+
+  private def saved(form: Form): Form =
+    val (saving, reqId, _) = sent(form)
+    saving.confirm(reqId)
 
   private def deliberate(form: Form): Form =
     form.copy(editConflict =
@@ -56,11 +61,13 @@ class SeenFieldsFormSpec extends FunSuite:
       form: Form,
       kind: Conflict.Kind,
       changes: List[ConflictFacts.Change],
-      untouched: List[ConflictFacts.Untouched] = Nil
+      untouched: List[ConflictFacts.Untouched] = Nil,
+      compared: List[String] = List("days", "limit", "mode"),
+      duringTheSave: Form => Form = identity
   ): Form =
     val (saving, reqId, _) = sent(form)
-    val facts = ConflictFacts(kind, changes, untouched, EventId("e9"))
-    shown(saving.reject(reqId, facts.refusal(limitChanged)), "e10")
+    val facts = ConflictFacts(kind, changes, untouched, compared, EventId("e9"))
+    shown(duringTheSave(saving).reject(reqId, facts.refusal(limitChanged)), "e10")
 
   private val limitOver800 =
     List(ConflictFacts.Change("limit", Some(500.asJson), 800.asJson))
@@ -77,15 +84,41 @@ class SeenFieldsFormSpec extends FunSuite:
     val settled = opened(500, "e1")
     assert(shown(settled, "e5") eq settled)
 
-  test("choosing an option keeps when the field was filled"):
-    val chosen = opened(500, "e1").setSelectInput(_.mode, Select.Observation(Right(Some("block"))))
-    assertEquals(chosen.valueOf(_.mode), "block")
-    assertEquals(positions(shown(chosen, "e5"))("mode"), "e1")
+  test("a field is left alone only while it holds the stored value the page put in it"):
+    val form = opened(500, "e1")
+    assertEquals(leftAlone(form), Set("limit", "mode"))
+    assertEquals(leftAlone(typed(form, "600")), Set("mode"))
+    assertEquals(leftAlone(typed(typed(form, "600"), "500")), Set("limit", "mode"))
+    val blank = typed(shown(SetBudget.form, "e1").chooseValue(_.mode, "warn"), "500")
+    assertEquals(leftAlone(blank), Set.empty)
+    assertEquals(positions(blank), Map("limit" -> "e1", "mode" -> "e1", "days" -> "e1"))
 
-  test("after a save the form rests on what it stored"):
+  test("choosing an option keeps when the field was filled, and the field is not left alone"):
+    val form = opened(500, "e1")
+    val chosen = List(
+      form.setSelectInput(_.mode, Select.Observation(Right(Some("block")))),
+      form.chooseValue(_.mode, "block")
+    )
+    chosen.foreach { form =>
+      assertEquals(form.valueOf(_.mode), "block")
+      assertEquals(positions(shown(form, "e5"))("mode"), "e1")
+      assertEquals(leftAlone(form), Set("limit"))
+    }
+
+  test("after a save the form shows what it stored, and a field edited meanwhile does not"):
+    val form = typed(opened(500, "e1"), "600")
+    assertEquals(leftAlone(shown(saved(form), "e7")), Set("limit", "mode", "days"))
+    assertEquals(positions(shown(saved(form), "e7"))("limit"), "e1")
+    val (saving, reqId, _) = sent(form)
+    val edited = typed(saving, "650").confirm(reqId)
+    assertEquals(edited.valueOf(_.limit), "650")
+    assertEquals(leftAlone(edited), Set("mode", "days"))
+
+  test("a field the page filled during the save is left alone at its new value"):
     val (saving, reqId, _) = sent(typed(opened(500, "e1"), "600"))
-    val (_, _, seen) = sent(shown(saving.confirm(reqId), "e7"))
-    assertEquals(seen("limit"), SeenPosition(EventId("e1"), List(reqId)))
+    val filled = shown(saving.setValue(_.limit, 900).confirm(reqId), "e7")
+    assertEquals(leftAlone(filled), Set("limit", "mode", "days"))
+    assertEquals(positions(filled)("limit"), "e7")
 
   test("a form that clears on confirm gets its positions back when the save fails"):
     val (saving, reqId, _) = sent(opened(500, "e1").clearOnConfirm)
@@ -133,6 +166,22 @@ class SeenFieldsFormSpec extends FunSuite:
     assertEquals(
       positions(deliberate(form)),
       Map("limit" -> "e9", "mode" -> "e9", "days" -> "e9")
+    )
+
+  test("a refusal renews what was compared, except a field edited during the save"):
+    val newerMode = List(ConflictFacts.Untouched("mode", "block".asJson))
+    val form = refused(
+      typed(opened(500, "e1"), "600"),
+      Conflict.Kind.Changed,
+      limitOver800,
+      newerMode,
+      compared = List("limit", "mode"),
+      duringTheSave = _.chooseValue(_.mode, "ignore")
+    )
+    assertEquals(form.valueOf(_.mode), "ignore")
+    assertEquals(
+      positions(deliberate(form)),
+      Map("limit" -> "e9", "mode" -> "e1", "days" -> "e1")
     )
 
   test("a deleted row leaves the form as it is, and saving again rests on the deletion"):

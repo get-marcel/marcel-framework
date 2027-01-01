@@ -1885,7 +1885,8 @@ trait CommandSpec[-S, -AuthContext, A, +P](using
     *
     * A form knows what the person saw. It covers each [[marcel.entity.Patch]] field and each plain
     * argument that the command stores as it came in an entity field of the same name. An argument
-    * the person left as they saw it never overwrites a newer value, whatever this answers.
+    * the person left as they saw it takes the newer value, and is in conflict only when the command
+    * refuses that value or the rows it writes hold different ones.
     *
     * A spec whose args hold a `Patch` must override this to compile, and `marcel build` asks for it
     * where the contract says the command updates a field named like an argument. Where a generic

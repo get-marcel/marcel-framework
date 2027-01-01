@@ -15,7 +15,8 @@ import scala.compiletime.summonInline
   * `FormPath.within[A](_.task)(_.title)` for a field of a [[Patch]] argument.
   *
   * `seen` and `current` answer `None` when there is no such value: the field is not in conflict,
-  * the row was created or removed meanwhile, or the field is empty now and the argument cannot be.
+  * the row was created or removed meanwhile, the person may not read what the row held, or the
+  * field is empty now and the argument cannot be.
   *
   * {{{
   * conflict.current(_.limit).fold(Reject(Copy.limitRemoved))(limit =>
@@ -23,7 +24,9 @@ import scala.compiletime.summonInline
   * )
   * }}}
   */
-final class Conflict[A] private[marcel] (private[marcel] val facts: ConflictFacts):
+final class Conflict[A] private[marcel] (readFacts: => ConflictFacts):
+  private[marcel] lazy val facts: ConflictFacts = readFacts
+
   def kind: Conflict.Kind = facts.kind
 
   def changed[B](field: FormPath[A, B]): Boolean = changeOf(field.name).isDefined
@@ -65,42 +68,40 @@ final class Conflict[A] private[marcel] (private[marcel] val facts: ConflictFact
   override def toString: String = s"Conflict($facts)"
 
 object Conflict:
+  /** What happened to the rows of one save, taken together. */
   enum Kind derives EnumCodec:
-    /** The row held other values when the person saw it. */
+    /** A row the person saw holds other values now. */
     case Changed
 
-    /** The row did not exist when the person opened the form. */
+    /** Every change is in a row the person did not see, such as one created meanwhile. */
     case Created
 
-    /** The row the person saw was deleted, and saving would create another. */
+    /** No field changed, but a row the person saw was deleted, and saving would create another. */
     case Removed
 
   private[marcel] inline def decoderOf[B]: Decoder[B] =
     import EpochMillis.given
     summonInline[Decoder[B]]
 
-/** A [[Conflict]] as it travels. `untouched` holds the newer value of each argument the person left
-  * as they saw it, and `at` is the log position `current` was read at.
-  */
+/** A [[Conflict]] as it travels, read at the log position `at`. */
 private[marcel] final case class ConflictFacts(
     kind: Conflict.Kind,
     changes: List[ConflictFacts.Change],
+    // The newer value of each argument the person left as they saw it.
     untouched: List[ConflictFacts.Untouched],
+    // The plain arguments checked against a row, in conflict or not.
+    compared: List[String],
     at: EventId
 ) derives MarcelCodec:
+  /** One error per changed field; the first alone carries these facts. */
   def refusal(message: Message): List[OperationError] =
-    def errorAt(field: Option[String]) =
-      OperationError.Conflict(
-        field,
-        FrameworkErrors.EditConflict,
-        message,
-        facts = Some(this)
-      )
-    if changes.isEmpty then List(errorAt(None))
-    else changes.map(change => errorAt(Some(change.field)))
+    def errorAt(field: Option[String], facts: Option[ConflictFacts]) =
+      OperationError.Conflict(field, FrameworkErrors.EditConflict, message, facts = facts)
+    errorAt(changes.headOption.map(_.field), Some(this)) ::
+      changes.drop(1).map(change => errorAt(Some(change.field), None))
 
 private[marcel] object ConflictFacts:
-  /** `seen` is `None` when the person saw no such row, or what they saw is unknown. */
+  /** `seen` is `None` when the person saw no such row. */
   final case class Change(field: String, seen: Option[Json], current: Json)
 
   object Change:

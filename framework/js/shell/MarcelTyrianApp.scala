@@ -488,7 +488,7 @@ abstract class MarcelTyrianApp[Page[+_], PageMsg, AppState, AppMsg, S, AuthConte
       cursor <- view.confirmed.basis match
         case DbBasis.At(cursor) => Some(cursor)
         case DbBasis.Detached => None
-    yield SeenPosition(cursor, view.pending.map(_.clientReqId))
+    yield cursor
     position.fold(model) { shown =>
       val page = handleLifecycle.transform(model.page, HandleEvent.Shown(shown))
       if page.asInstanceOf[AnyRef] eq model.page.asInstanceOf[AnyRef] then model
@@ -755,6 +755,7 @@ abstract class MarcelTyrianApp[Page[+_], PageMsg, AppState, AppMsg, S, AuthConte
       presenceOnline = Set.empty,
       lastPresenceRejectMs = 0d,
       toasts = Nil,
+      ownCommands = Vector.empty,
       error = None
     )
     val (stopped, disconnect) = linkUpdate(reset, ServerLink.Instruction.Stop)
@@ -1590,14 +1591,21 @@ abstract class MarcelTyrianApp[Page[+_], PageMsg, AppState, AppMsg, S, AuthConte
                   )
                 case Right((_, pending)) =>
                   val (dispatched, recovery) = applySync(
-                    model.copy(error = None),
+                    model.copy(
+                      error = None,
+                      ownCommands = (model.ownCommands :+ reqId).takeRight(SeenForm.MaxOwnCommands)
+                    ),
                     ClientSync.Event.Dispatched(pending, ClientSync.PageEpoch(model.pageEpoch))
                   )
                   val (enqueued, send) = outboxUpdate(
                     dispatched,
                     CommandOutbox.Event.Dispatched(
-                      CommandOutbox
-                        .OutgoingCommand(reqId, c.spec.name, pending.argsJson, c.seen)
+                      CommandOutbox.OutgoingCommand(
+                        reqId,
+                        c.spec.name,
+                        pending.argsJson,
+                        SeenForm(c.seen, model.ownCommands.toList)
+                      )
                     )
                   )
                   AppliedEffect(
@@ -2377,7 +2385,7 @@ abstract class MarcelTyrianApp[Page[+_], PageMsg, AppState, AppMsg, S, AuthConte
       CommandRequest(
         command.args,
         clientReqId = command.id.value,
-        seen = Option.when(command.seen.nonEmpty)(command.seen)
+        seen = Option.when(command.seen.arguments.nonEmpty)(command.seen)
       ),
       coverRequest(model, model.sync.desired)
     ).asJson.noSpaces
@@ -2696,7 +2704,9 @@ object MarcelTyrianApp:
       /** The page's reads outlasted the time that the server's page may wait for them. */
       isServerPageOverdue: Boolean = false,
       /** The refused requests whose edit-conflict notice is among `toasts`. */
-      editConflictNotices: Set[ClientReqId] = Set.empty
+      editConflictNotices: Set[ClientReqId] = Set.empty,
+      /** The latest commands this tab sent; no change of theirs is someone else's. */
+      ownCommands: Vector[ClientReqId] = Vector.empty
   ):
     def optimistic: Option[Optimistic.State] = sync.optimistic
     def hasConfirmedView: Boolean = sync.confirmed.isDefined

@@ -181,13 +181,15 @@ without anyone having decided that it may.
   or overwrite ([source](shared/entity/ConflictDecision.scala)). With a `Patch` it
   does not compile without that answer; with plain arguments `marcel build` refuses
   it. Each form remembers when it showed each value, and the server compares that
-  with the log. A field the person left alone keeps the newer value.
+  with the log. A field the person left alone takes the newer value.
 - **Enforced:** on a refusal, the runtime shows the message and the form marks each
   field with its current value. For a reference or a JSON value it says only that it
   changed; the page names the new one.
 - **Gap:** for plain arguments the comparison needs the argument and the entity field
-  to have the same name, and a deleted row is noticed only through its unique keys. A
-  command sent without a form, such as a button or a job, overwrites.
+  to have the same name, and a deleted row is noticed only through its unique keys,
+  among the last 1,000 deletions. A page that applies a person's pick with `setValue`
+  instead of `chooseValue` hides an earlier change, and a command sent without a form,
+  such as a button or a job, overwrites.
 
 ## Effects and jobs
 

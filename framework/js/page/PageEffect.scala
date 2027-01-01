@@ -4,7 +4,7 @@ import cats.effect.IO
 import marcel.core.*
 import marcel.entity.*
 import marcel.read.*
-import marcel.transport.SeenPosition
+import marcel.transport.SeenArgument
 import marcel.ui.ToastIntent
 import tyrian.Cmd
 
@@ -63,7 +63,7 @@ object PageEffect:
       spec: CommandSpec[S, AuthContext, A, Any],
       args: A,
       reqId: Option[ClientReqId] = Option.empty,
-      private[marcel] val seen: Map[String, SeenPosition] = Map.empty
+      private[marcel] val seen: Map[String, SeenArgument] = Map.empty
   ) extends PageEffect[Nothing, S, AuthContext]:
     def authorizeForUi(
         actor: Option[User],

@@ -220,6 +220,16 @@ final case class CommandFormHandle[S, AuthContext, A](
       V <:< B,
       FormField[B]
   ): CommandFormHandle[S, AuthContext, A]
+  def chooseValue[B, V](field: FormPath[A, B], value: V)(using
+      FormSchema[A],
+      V <:< B,
+      FormField[B]
+  ): CommandFormHandle[S, AuthContext, A]
+  inline def chooseValue[B, V](inline selector: A => B, value: V)(using
+      FormSchema[A],
+      V <:< B,
+      FormField[B]
+  ): CommandFormHandle[S, AuthContext, A]
   def registerSlider(
       field: FormPath[A, Double],
       rules: SliderRules,

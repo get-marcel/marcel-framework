@@ -2,7 +2,7 @@ package marcel.http
 
 import io.circe.Json
 import marcel.core.{ClientReqId, CommandName}
-import marcel.transport.SeenPosition
+import marcel.transport.SeenForm
 import marcel.write.InteractiveWrite
 
 import java.time.{Duration, Instant}
@@ -22,7 +22,7 @@ private[marcel] object CommandOutbox:
       id: ClientReqId,
       name: CommandName,
       args: Json,
-      seen: Map[String, SeenPosition] = Map.empty
+      seen: SeenForm = SeenForm.none
   )
 
   enum AppliedOnServer:
