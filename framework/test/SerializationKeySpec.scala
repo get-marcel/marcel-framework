@@ -10,7 +10,7 @@ import marcel.handlers.*
 import marcel.policy.*
 import marcel.read.*
 import marcel.runtime.*
-import marcel.runtime.store.Shipper
+import marcel.runtime.store.{LoggedEvents, Shipper}
 import marcel.server.*
 import marcel.effects.{Clock, CommandPortRegistry}
 import munit.CatsEffectSuite
@@ -167,7 +167,7 @@ class SerializationKeySpec extends CatsEffectSuite:
     )
     val boom = new RuntimeException("canonical ship failed")
     val shipper = new Shipper:
-      def ship(firstSeq: Long, lastSeq: Long, events: List[Event]) = IO.raiseError(boom)
+      def ship(logged: LoggedEvents) = IO.raiseError(boom)
     for
       base <- freshOpts(List(handler))
       _ <- Runtime.create(base.copy(shipperOverride = Some(shipper))).use { rt =>

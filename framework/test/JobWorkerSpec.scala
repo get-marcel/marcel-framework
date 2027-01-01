@@ -19,7 +19,7 @@ import marcel.policy.*
 import marcel.read.*
 import marcel.rules.*
 import marcel.runtime.*
-import marcel.runtime.store.{EventStore, Shipper}
+import marcel.runtime.store.{EventStore, LoggedEvents, Shipper}
 import marcel.server.*
 import marcel.effects.{
   CommandPortRegistry,
@@ -737,8 +737,8 @@ class JobWorkerSpec extends CatsEffectSuite:
       releaseHandoff <- Deferred[IO, Unit]
       shipped <- Deferred[IO, List[Event]]
       shipper = new Shipper:
-        def ship(firstSeq: Long, lastSeq: Long, events: List[Event]): IO[Unit] =
-          shipped.complete(events).void
+        def ship(logged: LoggedEvents): IO[Unit] =
+          shipped.complete(logged.events.toList).void
       handler = new ProgrammableHandler(List(Right(Nil)))
       base <- freshOpts
       _ <- Runtime
@@ -790,7 +790,7 @@ class JobWorkerSpec extends CatsEffectSuite:
       releaseShip <- Deferred[IO, Unit]
       shipAcked <- Deferred[IO, Unit]
       shipper = new Shipper:
-        def ship(firstSeq: Long, lastSeq: Long, events: List[Event]): IO[Unit] =
+        def ship(logged: LoggedEvents): IO[Unit] =
           shipStarted.complete(()).void *> releaseShip.get *> shipAcked.complete(()).void
       handler = new ProgrammableHandler(List(Right(Nil)))
       base <- freshOpts

@@ -25,7 +25,7 @@ import marcel.read.{
   SliceOne,
   TypedDb
 }
-import marcel.runtime.store.{EventStore, EventStoreLog, Shipper}
+import marcel.runtime.store.{EventStore, EventStoreLog, LoggedEvents, Shipper}
 import marcel.runtime.Runtime
 import marcel.server.AppPublicUrl
 import marcel.effects.CommandPortRegistry
@@ -296,7 +296,7 @@ class EntityHistoryApiSpec extends SalonScenarioSuite:
       shipStarted <- Deferred[IO, Unit]
       releaseShip <- Deferred[IO, Unit]
       shipper = new Shipper:
-        def ship(firstSeq: Long, lastSeq: Long, events: List[Event]) =
+        def ship(logged: LoggedEvents) =
           shipStarted.complete(()).void *> releaseShip.get
       observed <- Runtime.create(memberOptions(path, Some(shipper))).use { runtime =>
         for

@@ -19,7 +19,7 @@ import marcel.jobs.*
 import marcel.policy.*
 import marcel.read.*
 import marcel.runtime.*
-import marcel.runtime.store.{EventStore, Shipper}
+import marcel.runtime.store.{EventStore, LoggedEvents, Shipper}
 import marcel.server.*
 import marcel.codec.Codecs.given
 import marcel.effects.CommandPortRegistry
@@ -169,7 +169,7 @@ class RecordHistoryReadSpec extends CatsEffectSuite:
       shipStarted <- Deferred[IO, Unit]
       releaseShip <- Deferred[IO, Unit]
       shipper = new Shipper:
-        def ship(firstSeq: Long, lastSeq: Long, events: List[Event]) =
+        def ship(logged: LoggedEvents) =
           shipStarted.complete(()).void *> releaseShip.get
       options = RuntimeOptions[Unit, Unit, Unit](
         appPublicUrl = AppPublicUrl.forScenarios,

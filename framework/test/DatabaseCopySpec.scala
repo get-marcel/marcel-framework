@@ -62,7 +62,8 @@ class DatabaseCopySpec extends CatsEffectSuite:
       ports = (),
       appId = Some(uuid),
       s3EventLog = Some(log),
-      s3LeaseConfig = Some(S3EventLogConfig(copySchedule = schedule)),
+      s3LeaseConfig =
+        Some(S3EventLogConfig(headCapacity = NoHeadCapacity, copySchedule = schedule)),
       buildFingerprint = build("a")
     )
 

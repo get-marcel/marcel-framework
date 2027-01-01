@@ -230,8 +230,12 @@ Application state has one canonical logical source: the append-only event histor
 
 - **Production:** S3 is canonical. It stores a fenced HEAD and write-once event segments per app.
   A lease epoch enforces one active writer. SQLite is a disposable local materialization that boot
-  brings to the end of the S3 log. A segment is canonical only once HEAD covers it: writers PUT the segment,
-  then CAS HEAD over it, and readers and compaction stop at HEAD. A writer repeats the same ship
+  brings to the end of the S3 log. HEAD holds the most recent events itself, deflated, so a small
+  commit is one CAS of HEAD. A commit of any size that would take HEAD past `HeadCapacity` first
+  PUTs one segment with those events and its own, then CASes a HEAD that covers it. The CAS is the
+  only commit point: readers and compaction ignore whatever a segment holds past HEAD's
+  `segmentsEnd`, and nothing else may rewrite or delete HEAD, whose recent events S3 has nowhere
+  else. See `docs/adr/0010-recent-events-in-head.md`. A writer repeats the same ship
   for up to five minutes while S3 does not answer, then stops; it stops at once when HEAD belongs
   to another writer or S3 refuses the request.
   While the app runs, the writer merges small segments into larger ones (`CompactionSchedule`): a
@@ -346,14 +350,14 @@ Application state has one canonical logical source: the append-only event histor
   file deleted. The sweep runs only in the writer of an app with a file field, after a boot that
   replayed up to the S3 HEAD, on per-app storage.
 
-One qualification is important: S3 recovery reads the segments HEAD covers in seq order. Merges can
-leave segments that overlap, so it picks the next one among all that hold the next seq: the newest
-epoch, then the earliest start, then the longest reach. It skips the events of that segment it
-already read, and stops at the first seq no segment holds. A listing of
-several pages is not a snapshot, so recovery trusts a choice only when a second listing gives the
-same one. It does not yet have an immutable manifest/digest chain that proves the canonical history
-is complete. Silent gap truncation must be replaced with loud corruption failure before the
-strongest durability claim is justified.
+One qualification is important: S3 recovery reads the segments HEAD covers in seq order, then the
+events in HEAD. Merges can leave segments that overlap, so it picks the next one among all that hold
+the next seq: the newest epoch, then the earliest start, then the longest reach. It skips the events
+of that segment it already read, and stops at the first seq no segment holds, or fails there when
+HEAD has events of its own. A listing of several pages is not a snapshot, so recovery trusts a
+choice only when a second listing gives the same one. It does not yet have an immutable
+manifest/digest chain that proves the canonical history is complete. Silent gap truncation must be
+replaced with loud corruption failure before the strongest durability claim is justified.
 
 ## Versioning (`version.txt`) + publishing + app upgrades
 

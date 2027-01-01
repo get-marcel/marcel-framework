@@ -164,7 +164,7 @@ object S3CompactionInterleavingSpec:
   private def legacyChain(ops: S3Ops): IO[List[SegMeta]] =
     def readHead: IO[HeadBody] = ops.get(s"$Uuid/HEAD").flatMap {
       case Right(Some((bytes, _))) =>
-        IO.fromEither(io.circe.parser.decode[HeadBody](String(bytes, "UTF-8")))
+        IO(usableHead(bytes))
       case missing => IO.raiseError(AssertionError(s"HEAD: $missing"))
     }
     for
@@ -223,7 +223,7 @@ object S3CompactionInterleavingSpec:
       for
         _ <- IO.whenA(uncommittedEvents > 0)(store(freshEvents(uncommittedEvents)))
         claimed <- log
-          .claimHead(Uuid, epoch, durableTailSeq = 0)
+          .claimHead(Uuid, epoch)
           .flatMap(S3Failure.orRaise("claim HEAD"))
         next <- copy(head = claimed, eventsMade = eventsMade + uncommittedEvents).startMerge
       yield next
@@ -322,7 +322,7 @@ object S3CompactionInterleavingSpec:
     for
       (log, ops) <- InMemoryS3Ops.fresh
       head <- log
-        .claimHead(Uuid, FirstEpoch, durableTailSeq = 0)
+        .claimHead(Uuid, FirstEpoch)
         .flatMap(S3Failure.orRaise("claim"))
       empty = World(log, ops, schedule, head, Nil, eventsMade = 0, Vector.empty)
       seeded <- List.fill(schedule.initialEvents)(1).foldM(empty)(_.commit(_))

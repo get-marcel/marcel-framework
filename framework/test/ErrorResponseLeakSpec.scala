@@ -11,7 +11,7 @@ import marcel.handlers.*
 import marcel.policy.*
 import marcel.read.*
 import marcel.runtime.*
-import marcel.runtime.store.Shipper
+import marcel.runtime.store.{LoggedEvents, Shipper}
 import marcel.schema.*
 import marcel.server.*
 import marcel.appaccess.DeclaredAccess
@@ -106,7 +106,7 @@ class ErrorResponseLeakSpec extends CatsEffectSuite:
     */
   private def poisonedOpts(fatal: Deferred[IO, Throwable]): IO[RuntimeOptions[Unit, Unit, Unit]] =
     val failingShipper = new Shipper:
-      def ship(firstSeq: Long, lastSeq: Long, events: List[Event]): IO[Unit] =
+      def ship(logged: LoggedEvents): IO[Unit] =
         IO.raiseError(new RuntimeException(leakedText))
     freshOpts.map(_.copy(shipperOverride = Some(failingShipper), fatalWriteSignal = Some(fatal)))
 

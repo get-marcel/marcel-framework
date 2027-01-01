@@ -15,7 +15,7 @@ import marcel.policy.*
 import marcel.read.*
 import marcel.runtime.*
 import marcel.runtime.files.StoredFileSweep
-import marcel.runtime.store.{S3EventLog, Shipper}
+import marcel.runtime.store.{S3EventLog, S3EventLogConfig, Shipper}
 import marcel.server.*
 import marcel.runtime.files.StoredFileSweep.{Disabled, Outcome, Schedule, Sweeper}
 import marcel.runtime.files.StoredFileUploads.UploadKey
@@ -435,7 +435,10 @@ class StoredFileSweepSpec extends CatsEffectSuite:
   private def seededOnS3(log: S3EventLog, storage: FileStorageBackend): IO[Unit] =
     freshPath.flatMap(path =>
       Runtime
-        .create(onS3(optsAt(path, storage), log))
+        .create(
+          onS3(optsAt(path, storage), log)
+            .copy(s3LeaseConfig = Some(S3EventLogConfig(headCapacity = NoHeadCapacity)))
+        )
         .use(runtime =>
           List("a", "b", "c").traverse_(name => runtime.append(noteDraft(name, name)))
         )

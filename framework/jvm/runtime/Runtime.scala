@@ -44,6 +44,7 @@ import marcel.runtime.store.{
   AcquireOutcome,
   AwsS3Ops,
   CandidateEventStore,
+  CommitOutcome,
   DatabaseFile,
   DatabaseLock,
   EventStore,
@@ -61,7 +62,6 @@ import marcel.runtime.store.{
   S3EventLogConfig,
   S3EventLogShipper,
   S3Failure,
-  SegmentCommit,
   ShipQueue,
   ShipStop,
   ShipStoppedException,
@@ -775,7 +775,7 @@ object Runtime:
           )(l => currentLease.get.flatMap(cur => s3log.releaseLease(appId, cur.getOrElse(l))))
           head0 <- Resource.eval(
             s3log
-              .claimHead(appId, lease.epoch, durableTailSeq = 0L)
+              .claimHead(appId, lease.epoch)
               .flatMap(S3Failure.orRaise(s"claimHead of $appId under epoch ${lease.epoch}"))
           )
           headRef <- Resource.eval(CatsRef.of[IO, Head](head0))
@@ -807,7 +807,8 @@ object Runtime:
               promoted.tryGet.map(
                 _.fold(cfg.shipRetry.cappedAt(PromotionShipBudget))(_ => cfg.shipRetry)
               ),
-              s3log
+              s3log,
+              cfg.headCapacity
             ),
             holder,
             cfg,
@@ -866,40 +867,27 @@ object Runtime:
     bootWrites(replayedCursor, store).attempt.flatMap {
       case Left(error) => IO.pure(Left(PromotionFailure.NotWritten(error)))
       case Right(Nil) => IO.pure(Right(()))
-      case Right(delta) =>
-        val firstSeq = replayedCount + 1L
-        val lastSeq = replayedCount + delta.size.toLong
+      case Right(first :: rest) =>
+        val delta = LoggedEvents(replayedCount + 1L, NonEmptyList(first, rest))
+        def stopped(outcome: CommitOutcome.NotCommitted | CommitOutcome.Unknown) =
+          ShipStoppedException(st.appId, delta.firstSeq, delta.lastSeq, outcome)
         MarcelLog.line(
           appName,
-          s"boot: shipping ${delta.size} boot-writer events to S3 under epoch ${st.bootEpoch} " +
-            s"(seq $firstSeq..$lastSeq)"
-        ) *> st.shipper.commit(firstSeq, lastSeq, delta).flatMap {
-          case SegmentCommit.Committed(_) => IO.pure(Right(()))
-          case outOfTime @ SegmentCommit.NotCommitted(ShipStop.OutOfTime(_, _)) =>
-            headCovering(st, lastSeq).flatMap {
+          s"boot: shipping ${delta.events.size} boot-writer events to S3 under epoch " +
+            s"${st.bootEpoch} (seq ${delta.firstSeq}..${delta.lastSeq})"
+        ) *> st.shipper.commit(delta).flatMap {
+          case CommitOutcome.Committed(_) => IO.pure(Right(()))
+          case outOfTime @ CommitOutcome.Unknown(ShipStop.OutOfTime(_, _)) =>
+            headCovering(st, delta.lastSeq).flatMap {
               case Some(covering) => st.head.set(covering).as(Right(()))
-              case None => IO.pure(Left(notWritten(st, firstSeq, lastSeq, outOfTime)))
+              case None => IO.pure(Left(PromotionFailure.OutcomeUnknown(stopped(outOfTime))))
             }
-          case notCommitted: SegmentCommit.NotCommitted =>
-            IO.pure(Left(notWritten(st, firstSeq, lastSeq, notCommitted)))
-          case unknown: SegmentCommit.Unknown =>
-            IO.pure(
-              Left(
-                PromotionFailure.OutcomeUnknown(
-                  ShipStoppedException(st.appId, firstSeq, lastSeq, unknown)
-                )
-              )
-            )
+          case unknown: CommitOutcome.Unknown =>
+            IO.pure(Left(PromotionFailure.OutcomeUnknown(stopped(unknown))))
+          case notCommitted: CommitOutcome.NotCommitted =>
+            IO.pure(Left(PromotionFailure.NotWritten(stopped(notCommitted))))
         }
     }
-
-  private def notWritten(
-      st: S3LeaseState,
-      firstSeq: Long,
-      lastSeq: Long,
-      notCommitted: SegmentCommit.NotCommitted
-  ): PromotionFailure =
-    PromotionFailure.NotWritten(ShipStoppedException(st.appId, firstSeq, lastSeq, notCommitted))
 
   // A repeated promotion may find HEAD already covering its delta.
   private def headCovering(st: S3LeaseState, lastSeq: Long): IO[Option[Head]] =
@@ -1950,9 +1938,8 @@ object Runtime:
         )
       )
       shipper = opts.shipperOverride.orElse(s3State.map(_.shipper)).getOrElse(Shipper.noop)
-      countingShipper: Shipper = (firstSeq, lastSeq, events) =>
-        shipper.ship(firstSeq, lastSeq, events) *>
-          eventCountRef.update(_ + (lastSeq - firstSeq + 1))
+      countingShipper: Shipper = logged =>
+        shipper.ship(logged) *> eventCountRef.update(_ + logged.events.size)
       shipQueue <- ShipQueue.start(
         countingShipper,
         onDurable = commit =>
@@ -1968,7 +1955,7 @@ object Runtime:
         poisonFromBackground = Some(error => lock.permit.use(_ => writePoison.trip(error))),
         onLive = publish,
         maxInflight = opts.shipQueueMaxInflight,
-        segmentBytes = if s3State.isDefined then S3EventLog.segmentBytes else _ => 0L
+        shipBytes = if s3State.isDefined then S3EventLog.segmentBytes else _ => 0L
       )
       runtimeImpl <- Resource.pure[IO, Runtime[IO, AuthContext, CPorts, EPorts]](
         newRuntimeImpl[AuthContext, CPorts, EPorts](
@@ -2392,7 +2379,7 @@ object Runtime:
                               s"lease re-acquire overshot the ${maxResumption.toSeconds}s bound"
                             ).as(WriterResumption.NotYet)
                           case false =>
-                            st.s3log.claimHead(st.appId, lease.epoch, durableTailSeq = 0L).flatMap {
+                            st.s3log.claimHead(st.appId, lease.epoch).flatMap {
                               case Left(f) if f.isConditionLost =>
                                 refuse(lease, s"claimHead failed under epoch ${lease.epoch} ($f)")
                                   .as(WriterResumption.NotYet)

@@ -59,8 +59,8 @@ Stop and discuss any proposed change that conflicts with these rules.
    per-app SQLite is canonical in development and only a materialization in
    production. In-memory state is a projection of the log.
 2. One writer appends each transaction to SQLite and fsyncs the local commit.
-   Production acknowledges the write only after its event segment is uploaded
-   to the canonical S3 log.
+   Production acknowledges the write only after the canonical S3 log holds its
+   events.
 3. Replay is deterministic: it only applies persisted events and never
    repeats external effects. External writes react to committed facts,
    except a declared upload, which the runtime writes before commit and

@@ -100,9 +100,14 @@ class PromotionSpec extends CatsEffectSuite:
       s3LeaseConfig = leaseConfig
     )
 
-  private def writerWithMember(s3log: S3EventLog): IO[Unit] =
+  private def writerWithMember(
+      s3log: S3EventLog,
+      leaseConfig: Option[S3EventLogConfig] = None
+  ): IO[Unit] =
     freshPath.flatMap(path =>
-      Runtime.create(opts(path, Some(s3log))).use(_.append(member("A")).void)
+      Runtime
+        .create(opts(path, Some(s3log), leaseConfig = leaseConfig))
+        .use(_.append(member("A")).void)
     )
 
   private def candidate(
@@ -121,8 +126,10 @@ class PromotionSpec extends CatsEffectSuite:
   private def headLastSeq(s3: InMemoryS3Ops): IO[Long] =
     s3.stored(s"$uuid/HEAD").map { stored =>
       val (bytes, _) = stored.getOrElse(fail("HEAD is missing"))
-      parse(String(bytes, "UTF-8")).flatMap(_.hcursor.get[Long]("lastSeq")).toTry.get
+      usableHead(bytes).lastSeq
     }
+
+  private val storingSegments = S3EventLogConfig(headCapacity = NoHeadCapacity)
 
   private def segmentKeys(s3: InMemoryS3Ops): IO[List[String]] =
     s3.list("").map(_.filter(_.contains("/seg-")))
@@ -139,13 +146,11 @@ class PromotionSpec extends CatsEffectSuite:
       _ <- writerWithMember(s3log)
       _ <- candidate(s3log).use { rt =>
         for
-          segmentsAtBoot <- segmentKeys(s3)
           headAtBoot <- headLastSeq(s3)
           statusAtBoot <- rt.promotionStatus
           write <- rt.append(member("B")).attempt
           resumed <- rt.unquiesce
         yield
-          assertEquals(segmentsAtBoot.size, 1)
           assertEquals(headAtBoot, 1L)
           assertEquals(statusAtBoot, PromotionStatus.AwaitingPromotion)
           assertEquals(write, Left(Runtime.AwaitingPromotionException))
@@ -161,17 +166,16 @@ class PromotionSpec extends CatsEffectSuite:
       _ <- candidate(s3log).use { rt =>
         for
           first <- rt.promote
-          segmentsAfterFirst <- segmentKeys(s3)
+          headAfterFirst <- s3.stored(s"$uuid/HEAD").map(_.map((_, etag) => etag))
           second <- rt.promote
-          segmentsAfterSecond <- segmentKeys(s3)
+          headAfterSecond <- s3.stored(s"$uuid/HEAD").map(_.map((_, etag) => etag))
           _ <- rt.append(member("B"))
           tail <- s3log.readContiguousTail(uuid)
           status <- rt.promotionStatus
         yield
           assertEquals(first, Right(()))
           assertEquals(second, Right(()))
-          assertEquals(segmentsAfterFirst.size, 2)
-          assertEquals(segmentsAfterSecond, segmentsAfterFirst)
+          assertEquals(headAfterSecond, headAfterFirst)
           assertEquals(status, PromotionStatus.Promoted)
           assertEquals(memberNames(tail), List("A", "migrated", "B"))
       }
@@ -203,13 +207,15 @@ class PromotionSpec extends CatsEffectSuite:
 
   private val quickShipRetry =
     Some(S3EventLogConfig(shipRetry = ShipRetryPolicy(200.millis, 20.millis, 50.millis, 50.millis)))
+  private val quickSegmentShipRetry =
+    quickShipRetry.map(_.copy(headCapacity = NoHeadCapacity))
 
   test("a failed segment write leaves HEAD alone, and promoting again writes the delta once"):
     for
       (s3log, s3) <- InMemoryS3Ops.fresh
-      _ <- writerWithMember(s3log)
+      _ <- writerWithMember(s3log, Some(storingSegments))
       fault <- Ref.of[IO, Fault](Fault.Healthy)
-      _ <- candidate(faulty(s3, fault), quickShipRetry).use { rt =>
+      _ <- candidate(faulty(s3, fault), quickSegmentShipRetry).use { rt =>
         for
           _ <- fault.set(Fault.SegmentPutsFail)
           failed <- rt.promote
@@ -245,11 +251,11 @@ class PromotionSpec extends CatsEffectSuite:
         fault.set(Fault.HeadPutLandsThenFails) *> rt.promote
       )
       head <- headLastSeq(s3)
-      segments <- segmentKeys(s3)
+      tail <- s3log.readContiguousTail(uuid)
     yield
       assertEquals(promoted, Right(()))
       assertEquals(head, 3L)
-      assertEquals(segments.size, 2)
+      assertEquals(memberNames(tail), List("A", "migrated"))
 
   test("an unreadable HEAD leaves the outcome unknown, and promoting again settles it"):
     for
@@ -333,9 +339,9 @@ class PromotionSpec extends CatsEffectSuite:
   test("promoting again after a HEAD write that landed unseen settles from HEAD as PUTs fail"):
     for
       (s3log, s3) <- InMemoryS3Ops.fresh
-      _ <- writerWithMember(s3log)
+      _ <- writerWithMember(s3log, Some(storingSegments))
       fault <- Ref.of[IO, Fault](Fault.Healthy)
-      _ <- candidate(faulty(s3, fault), quickShipRetry).use { rt =>
+      _ <- candidate(faulty(s3, fault), quickSegmentShipRetry).use { rt =>
         for
           _ <- fault.set(Fault.HeadPutLandsUnseen)
           first <- rt.promote
@@ -379,7 +385,7 @@ class PromotionSpec extends CatsEffectSuite:
       (s3log, s3) <- InMemoryS3Ops.fresh
       _ <- freshPath.flatMap(path =>
         Runtime
-          .create(opts(path, Some(s3log)))
+          .create(opts(path, Some(s3log), leaseConfig = Some(storingSegments)))
           .use(rt => (1 to 24).toList.traverse_(n => rt.append(member(s"member-$n"))))
       )
       shipped <- segmentKeys(s3)
@@ -401,7 +407,7 @@ class PromotionSpec extends CatsEffectSuite:
       path <- freshPath
       _ <- Runtime
         .create(
-          opts(path, Some(s3log), leaseConfig = Some(S3EventLogConfig(compaction = schedule)))
+          opts(path, Some(s3log), leaseConfig = Some(storingSegments.copy(compaction = schedule)))
         )
         .use { rt =>
           names
@@ -421,7 +427,7 @@ class PromotionSpec extends CatsEffectSuite:
       (s3log, s3) <- InMemoryS3Ops.fresh
       _ <- freshPath.flatMap(path =>
         Runtime
-          .create(opts(path, Some(s3log)))
+          .create(opts(path, Some(s3log), leaseConfig = Some(storingSegments)))
           .use(rt => (1 to 24).toList.traverse_(n => rt.append(member(s"member-$n"))))
       )
       shipped <- segmentKeys(s3)
@@ -440,7 +446,7 @@ class PromotionSpec extends CatsEffectSuite:
           opts(
             path,
             Some(failingLog),
-            leaseConfig = Some(S3EventLogConfig(compaction = schedule))
+            leaseConfig = Some(storingSegments.copy(compaction = schedule))
           )
         )
         .use { rt =>
@@ -507,16 +513,15 @@ class PromotionSpec extends CatsEffectSuite:
   test("a HEAD left past the chain by an older shipper never admits an uncovered segment"):
     for
       (s3log, s3) <- InMemoryS3Ops.fresh
-      _ <- writerWithMember(s3log)
-      (headBytes, headEtag) <- s3.stored(s"$uuid/HEAD").map(_.getOrElse(fail("HEAD is missing")))
-      legacyHead = parse(String(headBytes, "UTF-8")).flatMap(_.as[HeadBody]).toTry.get
+      _ <- writerWithMember(s3log, Some(storingSegments))
+      (_, headEtag) <- s3.stored(s"$uuid/HEAD").map(_.getOrElse(fail("HEAD is missing")))
       _ <- s3.put(
         s"$uuid/HEAD",
-        legacyHead.copy(lastSeq = 5L).asJson.noSpaces.getBytes("UTF-8"),
+        """{"epoch":1,"lastSeq":5}""".getBytes("UTF-8"),
         Precondition.IfMatch(headEtag)
       )
       fault <- Ref.of[IO, Fault](Fault.Healthy)
-      promoted <- candidate(faulty(s3, fault), quickShipRetry).use(rt =>
+      promoted <- candidate(faulty(s3, fault), quickSegmentShipRetry).use(rt =>
         fault.set(Fault.HaltAfterSegmentPut) *> rt.promote
       )
       segments <- segmentKeys(s3)

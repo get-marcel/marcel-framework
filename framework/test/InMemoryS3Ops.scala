@@ -1,5 +1,6 @@
 package marcel.test
 
+import cats.data.NonEmptyList
 import cats.effect.{IO, Ref}
 import marcel.core.Event
 import marcel.runtime.*
@@ -47,6 +48,14 @@ private[test] object InMemoryS3Ops:
 
   def logOver(ops: S3Ops): S3EventLog = S3EventLog.over(ops)
 
+private[test] val NoHeadCapacity: HeadCapacity = HeadCapacity(events = 0, bytes = 0)
+
+private[test] def logged(firstSeq: Long, events: List[Event]): LoggedEvents =
+  LoggedEvents(firstSeq, NonEmptyList.fromListUnsafe(events))
+
+private[test] def usableHead(bytes: Array[Byte]): HeadBody =
+  HeadBody.parse(bytes).fold(reason => throw AssertionError(s"HEAD: $reason"), identity)
+
 extension (log: S3EventLog)
   private[test] def shipPath: IO[ShipCalls] =
     IO.monotonic.map(now => log.until(RetryDeadline(now + 1.minute)))
@@ -54,21 +63,34 @@ extension (log: S3EventLog)
   private[test] def readContiguousTail(uuid: String): IO[List[Event]] =
     log.canonicalEvents(uuid).compile.toList
 
+  private[test] def claimHeadAt(
+      uuid: String,
+      epoch: Long,
+      durableTailSeq: Long
+  ): IO[Either[S3Failure, Head]] =
+    log.claimHead(uuid, epoch).flatMap {
+      case Right(head) if head.lastSeq < durableTailSeq =>
+        shipPath.flatMap(_.replaceHead(uuid, head, HeadBody.ofSegments(epoch, durableTailSeq)))
+      case claimed => IO.pure(claimed)
+    }
+
   private[test] def seedSegment(
       uuid: String,
       epoch: Long,
       firstSeq: Long,
       lastSeq: Long,
       events: List[Event]
-  ): IO[Either[S3Failure, SegmentWrite]] =
-    shipPath.flatMap(_.shipSegment(uuid, epoch, firstSeq, lastSeq, events))
+  ): IO[Either[S3Failure, Unit]] =
+    val segment = SegmentBody.of(logged(firstSeq, events))
+    require(segment.lastSeq == lastSeq, s"${events.size} events do not end at seq $lastSeq")
+    shipPath.flatMap(_.shipSegment(uuid, epoch, segment))
 
   private[test] def advanceHead(
       uuid: String,
       head: Head,
       lastSeq: Long
   ): IO[Either[S3Failure, Head]] =
-    shipPath.flatMap(_.advanceHead(uuid, head, lastSeq))
+    shipPath.flatMap(_.replaceHead(uuid, head, HeadBody.ofSegments(head.epoch, lastSeq)))
 
   private[test] def acquireOrFail(
       uuid: String,

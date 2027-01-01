@@ -225,7 +225,7 @@ class AwsS3OpsIntegrationSpec extends CatsEffectSuite:
   test("the HEAD fence over MinIO: a stale HEAD ETag → PreconditionFailed (advanceHead 412)"):
     withLog { (log, uuid) =>
       for
-        h0 <- log.claimHead(uuid, epoch = 1, durableTailSeq = 0).map(_.toOption.get)
+        h0 <- log.claimHead(uuid, epoch = 1).map(_.toOption.get)
         h1 <- log.advanceHead(uuid, h0, lastSeq = 5).map(_.toOption.get) // legit owner advances
         zombie <- log.advanceHead(uuid, h0, lastSeq = 6) // stale h0 etag — a fenced-out zombie
       yield
@@ -244,12 +244,12 @@ class AwsS3OpsIntegrationSpec extends CatsEffectSuite:
         // epoch 1 ships 1..2, then 3..3; epoch 2 (after a move) ships 4..4.
         _ <- log.seedSegment(uuid, 1, 1, 2, List(evt(ids(0)), evt(ids(1))))
         _ <- log.seedSegment(uuid, 1, 3, 3, List(evt(ids(2))))
-        dup <- log.seedSegment(uuid, 1, 3, 3, List(evt(ids(2)))) // self-retry on a unique key
+        dup <- log.seedSegment(uuid, 1, 3, 3, List(evt(ids(0))))
         _ <- log.seedSegment(uuid, 2, 4, 4, List(evt(ids(3))))
-        _ <- log.claimHead(uuid, epoch = 2, durableTailSeq = 4)
+        _ <- log.claimHeadAt(uuid, epoch = 2, durableTailSeq = 4)
         tail <- log.readContiguousTail(uuid)
       yield
-        assertEquals(dup, Right(SegmentWrite.AlreadyStored))
+        assertEquals(dup, Right(()))
         assertEquals(
           tail.map(_.envelope.id.value),
           ids,
@@ -263,7 +263,7 @@ class AwsS3OpsIntegrationSpec extends CatsEffectSuite:
       for
         _ <- log.seedSegment(uuid, 1, 1, 1, List(evt(ids(0))))
         _ <- log.seedSegment(uuid, 1, 3, 3, List(evt(ids(1)))) // seq 2 never shipped (torn)
-        _ <- log.claimHead(uuid, epoch = 1, durableTailSeq = 3)
+        _ <- log.claimHeadAt(uuid, epoch = 1, durableTailSeq = 3)
         tail <- log.readContiguousTail(uuid)
       yield assertEquals(tail.map(_.envelope.id.value), List(ids(0)), "stops before the gap")
     }
@@ -272,7 +272,7 @@ class AwsS3OpsIntegrationSpec extends CatsEffectSuite:
     withLog { (log, uuid) =>
       for
         _ <- log.acquireOrFail(uuid, "A", 1000, 100)
-        _ <- log.claimHead(uuid, 1, 0)
+        _ <- log.claimHead(uuid, 1)
         _ <- log.seedSegment(uuid, 1, 1, 1, List(evt("019ecc8f-c1cd-7fc2-ace1-f9f023163801")))
         before <- ops.list(s"it-test/$uuid")
         _ <- log.wipePrefix(uuid)

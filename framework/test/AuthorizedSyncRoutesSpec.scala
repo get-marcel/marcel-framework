@@ -17,7 +17,7 @@ import marcel.handlers.*
 import marcel.policy.*
 import marcel.read.*
 import marcel.runtime.*
-import marcel.runtime.store.{EventStore, Shipper}
+import marcel.runtime.store.{EventStore, LoggedEvents, Shipper}
 import marcel.server.*
 import marcel.sync.*
 import marcel.values.*
@@ -1136,7 +1136,7 @@ class AuthorizedSyncRoutesSpec extends CatsEffectSuite:
       started <- Deferred[IO, Unit]
       release <- Deferred[IO, Unit]
       shipper = new Shipper:
-        def ship(firstSeq: Long, lastSeq: Long, events: List[Event]): IO[Unit] =
+        def ship(logged: LoggedEvents): IO[Unit] =
           started.complete(()).void *> release.get
       _ <- stand(Some(shipper)).use { stand =>
         stand.socket(sync = true).use { socket =>
@@ -1715,9 +1715,9 @@ class AuthorizedSyncRoutesSpec extends CatsEffectSuite:
       effectTransaction <- Deferred[IO, List[Event]]
       release <- Deferred[IO, Unit]
       shipper = new Shipper:
-        def ship(firstSeq: Long, lastSeq: Long, events: List[Event]): IO[Unit] =
-          if events.exists(_.isInstanceOf[Event.EffectAttemptSucceeded]) then
-            effectTransaction.complete(events).void *> release.get
+        def ship(logged: LoggedEvents): IO[Unit] =
+          if logged.events.exists(_.isInstanceOf[Event.EffectAttemptSucceeded]) then
+            effectTransaction.complete(logged.events.toList).void *> release.get
           else IO.unit
       _ <- stand(Some(shipper), awaitTimeout = timeout, transactionClock = clock).use { stand =>
         def begin = stand.post("begin_activity", Empty().asJson, id.value)

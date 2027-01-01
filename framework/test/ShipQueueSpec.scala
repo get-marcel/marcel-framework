@@ -62,7 +62,7 @@ class ShipQueueSpec extends CatsEffectSuite:
       gate <- Deferred[IO, Unit]
       shipped <- CatsRef.of[IO, Boolean](false)
       gatedShipper = new Shipper:
-        def ship(firstSeq: Long, lastSeq: Long, events: List[Event]): IO[Unit] =
+        def ship(logged: LoggedEvents): IO[Unit] =
           gate.get *> shipped.set(true)
       out <- ShipQueue.start(gatedShipper, _ => IO.unit, _ => IO.unit).use { sq =>
         for
@@ -83,7 +83,7 @@ class ShipQueueSpec extends CatsEffectSuite:
     for
       gate <- Deferred[IO, Unit]
       gatedShipper = new Shipper:
-        def ship(firstSeq: Long, lastSeq: Long, events: List[Event]): IO[Unit] = gate.get
+        def ship(logged: LoggedEvents): IO[Unit] = gate.get
       out <- ShipQueue.start(gatedShipper, _ => IO.unit, _ => IO.unit, maxInflight = 1).use { sq =>
         for
           _ <- sq.admit // the only slot
@@ -103,7 +103,7 @@ class ShipQueueSpec extends CatsEffectSuite:
     for
       gate <- Deferred[IO, Unit]
       failingShipper = new Shipper:
-        def ship(firstSeq: Long, lastSeq: Long, events: List[Event]): IO[Unit] =
+        def ship(logged: LoggedEvents): IO[Unit] =
           gate.get *> IO.raiseError(boom)
       out <- ShipQueue.start(failingShipper, _ => IO.unit, _ => IO.unit, maxInflight = 2).use {
         sq =>
@@ -126,7 +126,7 @@ class ShipQueueSpec extends CatsEffectSuite:
     for
       gate <- Deferred[IO, Unit]
       failing = new Shipper:
-        def ship(firstSeq: Long, lastSeq: Long, events: List[Event]): IO[Unit] =
+        def ship(logged: LoggedEvents): IO[Unit] =
           gate.get *> IO.raiseError(boom)
       out <- ShipQueue.start(failing, _ => IO.unit, _ => IO.unit).use { sq =>
         for
@@ -144,7 +144,7 @@ class ShipQueueSpec extends CatsEffectSuite:
       gate <- Deferred[IO, Unit] // never opened → ship stays suspended
       shipStarted <- Deferred[IO, Unit]
       stuckShipper = new Shipper:
-        def ship(firstSeq: Long, lastSeq: Long, events: List[Event]): IO[Unit] =
+        def ship(logged: LoggedEvents): IO[Unit] =
           shipStarted.complete(()).void *> gate.get
       d <- ShipQueue.start(stuckShipper, _ => IO.unit, _ => IO.unit).use { sq =>
         sq.admit *> sq.enqueue(logged(1, "c1"), commit("c1")).flatTap(_ => shipStarted.get)
@@ -157,7 +157,7 @@ class ShipQueueSpec extends CatsEffectSuite:
     for
       gate <- Deferred[IO, Unit]
       failing = new Shipper:
-        def ship(firstSeq: Long, lastSeq: Long, events: List[Event]): IO[Unit] =
+        def ship(logged: LoggedEvents): IO[Unit] =
           gate.get *> IO.raiseError(boom)
       admitted <- ShipQueue.start(failing, _ => IO.unit, _ => IO.unit, maxInflight = 1).use { sq =>
         for
@@ -184,8 +184,9 @@ class ShipQueueSpec extends CatsEffectSuite:
       shipments <- CatsRef.of[IO, List[(Long, Long)]](Nil)
       published <- CatsRef.of[IO, List[String]](Nil)
       shipper = new Shipper:
-        def ship(firstSeq: Long, lastSeq: Long, events: List[Event]): IO[Unit] =
-          shipments.update(_ :+ (firstSeq, lastSeq)) *> started.complete(()).void *> ack.get
+        def ship(logged: LoggedEvents): IO[Unit] =
+          shipments
+            .update(_ :+ (logged.firstSeq, logged.lastSeq)) *> started.complete(()).void *> ack.get
       result <- ShipQueue
         .start(
           shipper,
@@ -218,7 +219,7 @@ class ShipQueueSpec extends CatsEffectSuite:
       ack <- Deferred[IO, Unit]
       published <- CatsRef.of[IO, List[String]](Nil)
       shipper = new Shipper:
-        def ship(firstSeq: Long, lastSeq: Long, events: List[Event]): IO[Unit] =
+        def ship(logged: LoggedEvents): IO[Unit] =
           started.complete(()).void *> ack.get *> IO.raiseError(failure)
       result <- ShipQueue
         .start(
@@ -255,7 +256,7 @@ class ShipQueueSpec extends CatsEffectSuite:
       admitted <- Deferred[IO, Unit]
       published <- CatsRef.of[IO, List[String]](Nil)
       shipper = new Shipper:
-        def ship(firstSeq: Long, lastSeq: Long, events: List[Event]): IO[Unit] =
+        def ship(logged: LoggedEvents): IO[Unit] =
           started.complete(()).void *> acknowledge.get
       result <- ShipQueue
         .start(
@@ -287,7 +288,7 @@ class ShipQueueSpec extends CatsEffectSuite:
     for
       started <- Deferred[IO, Unit]
       shipper = new Shipper:
-        def ship(firstSeq: Long, lastSeq: Long, events: List[Event]): IO[Unit] =
+        def ship(logged: LoggedEvents): IO[Unit] =
           started.complete(()).void *> IO.never
       waiters <- ShipQueue.start(shipper, _ => IO.unit, _ => IO.unit, maxInflight = 2).use {
         queue =>
@@ -329,10 +330,12 @@ class ShipQueueSpec extends CatsEffectSuite:
       shipments <- Resource.eval(CatsRef.of[IO, List[Shipment]](Nil))
       published <- Resource.eval(CatsRef.of[IO, List[String]](Nil))
       shipper = new Shipper:
-        def ship(firstSeq: Long, lastSeq: Long, events: List[Event]): IO[Unit] =
-          shipments.updateAndGet(_ :+ Shipment(firstSeq, lastSeq, events)).flatMap { all =>
-            if all.sizeIs == 1 then opened.get else later
-          }
+        def ship(logged: LoggedEvents): IO[Unit] =
+          shipments
+            .updateAndGet(_ :+ Shipment(logged.firstSeq, logged.lastSeq, logged.events.toList))
+            .flatMap { all =>
+              if all.sizeIs == 1 then opened.get else later
+            }
       publish = (commit: Commit) =>
         beforePublish(commit) *> published.update(_ :+ commit.cursor.value)
       queue <- ShipQueue.start(
@@ -340,7 +343,7 @@ class ShipQueueSpec extends CatsEffectSuite:
         publish,
         publish,
         maxInflight = 8,
-        segmentBytes = S3EventLog.segmentBytes
+        shipBytes = S3EventLog.segmentBytes
       )
     yield HeldFirst(queue, opened.complete(()).void, shipments.get, published.get)
 
@@ -490,8 +493,8 @@ class ShipQueueSpec extends CatsEffectSuite:
       yield assertEquals(waited, Left(refused))
     }
 
-  test("a group larger than one segment ships in several, in order"):
-    val heavy = "x" * (ShipQueue.MaxSegmentBytes / 2).toInt
+  test("a group larger than one ship leaves in several, in order"):
+    val heavy = "x" * (ShipQueue.MaxShipBytes / 2).toInt
     heldFirst().use { held =>
       for
         _ <- held.log("first", 1)

@@ -141,7 +141,12 @@ class AppAccessBootSpec extends CatsEffectSuite:
       clock = MovableClock(at)
       options = PeopleRuntime
         .options(path, access.copy(policy = policy.copy(entry = entry)), clock)
-        .copy(s3EventLog = Some(s3log), appId = Some(s3AppId))
+        .copy(
+          s3EventLog = Some(s3log),
+          appId = Some(s3AppId),
+          // A failed segment PUT must stop the commit and not the HEAD claim.
+          s3LeaseConfig = Some(S3EventLogConfig(headCapacity = NoHeadCapacity))
+        )
       people <- PeopleRuntime.started(options, clock, promotion)
     yield people
 

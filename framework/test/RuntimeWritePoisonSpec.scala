@@ -13,7 +13,7 @@ import marcel.policy.*
 import marcel.read.*
 import marcel.runtime.*
 import marcel.runtime.db.EntityTables
-import marcel.runtime.store.{EventStore, Shipper}
+import marcel.runtime.store.{EventStore, LoggedEvents, Shipper}
 import marcel.server.*
 import marcel.jobs.*
 import marcel.effects.CommandPortRegistry
@@ -144,8 +144,8 @@ class RuntimeWritePoisonSpec extends CatsEffectSuite:
       isWidening <- Ref.of[IO, Boolean](false)
       shippedNames <- Ref.of[IO, List[Json]](Nil)
       shipper = new Shipper:
-        def ship(firstSeq: Long, lastSeq: Long, events: List[Event]) =
-          shippedNames.update(_ ++ events.collect { case created: Event.EntityCreated =>
+        def ship(logged: LoggedEvents) =
+          shippedNames.update(_ ++ logged.events.collect { case created: Event.EntityCreated =>
             created.data("name")
           })
       writes <- EventStore.open(path).use { durableStore =>
@@ -202,7 +202,7 @@ class RuntimeWritePoisonSpec extends CatsEffectSuite:
   test("ship failure poisons before admission reopens and blocks a later local batch"):
     val boom = new RuntimeException("S3 fence lost")
     val shipper = new Shipper:
-      def ship(firstSeq: Long, lastSeq: Long, events: List[Event]) = IO.raiseError(boom)
+      def ship(logged: LoggedEvents) = IO.raiseError(boom)
     for
       path <- IO(JFiles.createTempFile("runtime-poison-ship-", ".db"))
       fatal <- Deferred[IO, Throwable]
@@ -232,7 +232,7 @@ class RuntimeWritePoisonSpec extends CatsEffectSuite:
       admissionCount <- Ref.of[IO, Int](0)
       path <- IO(JFiles.createTempFile("runtime-poison-admission-cancel-", ".db"))
       shipper = new Shipper:
-        def ship(firstSeq: Long, lastSeq: Long, events: List[Event]) =
+        def ship(logged: LoggedEvents) =
           shipCount.updateAndGet(_ + 1).flatMap {
             case 1 => shipStarted.complete(()).void *> releaseShip.get
             case _ => IO.unit
@@ -287,7 +287,7 @@ class RuntimeWritePoisonSpec extends CatsEffectSuite:
       rawAdmissionCount <- Ref.of[IO, Int](0)
       path <- IO(JFiles.createTempFile("runtime-poison-admission-handoff-cancel-", ".db"))
       shipper = new Shipper:
-        def ship(firstSeq: Long, lastSeq: Long, events: List[Event]) =
+        def ship(logged: LoggedEvents) =
           shipCount.updateAndGet(_ + 1).flatMap {
             case 1 => shipStarted.complete(()).void *> releaseShip.get
             case _ => IO.unit
@@ -342,7 +342,7 @@ class RuntimeWritePoisonSpec extends CatsEffectSuite:
       fatal <- Deferred[IO, Throwable]
       path <- IO(JFiles.createTempFile("runtime-poison-linearization-", ".db"))
       shipper = new Shipper:
-        def ship(firstSeq: Long, lastSeq: Long, events: List[Event]) =
+        def ship(logged: LoggedEvents) =
           shipStarted.complete(()).void *> failShip.get *> IO.raiseError(boom)
       admissionHook = admissionCount.updateAndGet(_ + 1).flatMap {
         case 2 => secondAdmitted.complete(()).void *> releaseSecond.get
@@ -389,7 +389,7 @@ class RuntimeWritePoisonSpec extends CatsEffectSuite:
       admissions <- Ref.of[IO, Int](0)
       path <- IO(JFiles.createTempFile("runtime-poison-ephemeral-", ".db"))
       shipper = new Shipper:
-        def ship(firstSeq: Long, lastSeq: Long, events: List[Event]) =
+        def ship(logged: LoggedEvents) =
           shipStarted.complete(()).void *> failShip.get *>
             IO.raiseError(new RuntimeException("ship failed before ephemeral writer lock"))
       hook = admissions.updateAndGet(_ + 1).flatMap {
@@ -455,7 +455,7 @@ class RuntimeWritePoisonSpec extends CatsEffectSuite:
       ships <- Ref.of[IO, Int](0)
       path <- IO(JFiles.createTempFile("runtime-poison-claim-", ".db"))
       shipper = new Shipper:
-        def ship(firstSeq: Long, lastSeq: Long, events: List[Event]) =
+        def ship(logged: LoggedEvents) =
           ships.updateAndGet(_ + 1).flatMap { n =>
             if n == 2 then IO.raiseError(new RuntimeException("canonical ship failed"))
             else IO.unit
@@ -498,7 +498,7 @@ class RuntimeWritePoisonSpec extends CatsEffectSuite:
       fatal <- Deferred[IO, Throwable]
       path <- IO(JFiles.createTempFile("runtime-poison-heartbeat-", ".db"))
       shipper = new Shipper:
-        def ship(firstSeq: Long, lastSeq: Long, events: List[Event]) =
+        def ship(logged: LoggedEvents) =
           shipCount.updateAndGet(_ + 1).flatMap { n =>
             if n == 3 then IO.raiseError(new RuntimeException("third ship fails")) else IO.unit
           }

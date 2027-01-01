@@ -13,7 +13,7 @@ import marcel.handlers.*
 import marcel.policy.*
 import marcel.read.*
 import marcel.runtime.*
-import marcel.runtime.store.{EventStore, Shipper}
+import marcel.runtime.store.{EventStore, LoggedEvents, Shipper}
 import marcel.server.*
 import marcel.webhooks.*
 import munit.CatsEffectSuite
@@ -143,8 +143,8 @@ class UnconfirmedCommandsSpec extends CatsEffectSuite:
       ended <- Deferred[IO, Either[Throwable, Unit]]
       segments <- CatsRef.of[IO, List[List[String]]](Nil)
       shipper = new Shipper:
-        def ship(firstSeq: Long, lastSeq: Long, events: List[Event]): IO[Unit] =
-          val people = events.collect {
+        def ship(logged: LoggedEvents): IO[Unit] =
+          val people = logged.events.collect {
             case invoked: Event.CommandInvoked => invoked.clientReqId.value
             case rejected: Event.CommandRejected => rejected.clientReqId.value
           }

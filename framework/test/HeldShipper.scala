@@ -2,8 +2,7 @@ package marcel.test
 
 import cats.effect.{Deferred, FiberIO, IO, Ref}
 import marcel.boot.RuntimeOptions
-import marcel.core.Event
-import marcel.runtime.store.Shipper
+import marcel.runtime.store.{LoggedEvents, Shipper}
 
 /** Confirms every upload at once until `pend`, whose upload stays open until `release` or `fail`.
   */
@@ -13,7 +12,7 @@ final class HeldShipper private (
     queued: Deferred[IO, Unit],
     ended: Deferred[IO, Either[Throwable, Unit]]
 ) extends Shipper:
-  def ship(firstSeq: Long, lastSeq: Long, events: List[Event]): IO[Unit] =
+  def ship(logged: LoggedEvents): IO[Unit] =
     isHolding.get.flatMap(IO.whenA(_)(reached.complete(()) *> ended.get.rethrow))
 
   /** Starts `write` and returns once its upload is open. */

@@ -147,7 +147,9 @@ class ReloadQuiesceSpec extends CatsEffectSuite:
           quiescedAfter <- rt.isQuiesced
           _ <- rt.append(member("B")) // the resumed writer's seq 2 — must ship under epoch 3
           tail <- s3log.readContiguousTail(uuid)
-          keys <- s3.list("").map(_.filter(_.contains("/seg-")))
+          head <- s3
+            .stored(s"$uuid/HEAD")
+            .map(_.map((bytes, _) => usableHead(bytes)))
           heldNow <- IO.realTime.map(_.toMillis)
           held <- s3log.acquireOrFail(uuid, "other", heldNow, 30000L)
         yield
@@ -155,10 +157,10 @@ class ReloadQuiesceSpec extends CatsEffectSuite:
           assert(!quiescedAfter, "runtime must not be quiesced after unquiesce")
           assert(deadLease.epoch >= 2L)
           assertEquals(tail.size, 2, s"canonical tail must be [A, B], got ${tail.size} events")
-          assert(
-            keys.exists(_.contains(s"/${deadLease.epoch + 1}/seg-2-2")),
-            s"the resumed writer's segment must be keyed by the re-acquired epoch " +
-              s"${deadLease.epoch + 1}, got keys: $keys"
+          assertEquals(
+            head.map(found => (found.epoch, found.lastSeq)),
+            Some((deadLease.epoch + 1, 2L)),
+            "the resumed writer must ship under the epoch it re-acquired"
           )
           held match
             case AcquireOutcome.Held(_) => ()
@@ -199,7 +201,7 @@ class ReloadQuiesceSpec extends CatsEffectSuite:
             case AcquireOutcome.Acquired(l) => IO.pure(l)
             case other => IO.raiseError(new RuntimeException(s"expected Acquired, got $other"))
           }
-          deadHead <- s3log.claimHead(uuid, deadLease.epoch, durableTailSeq = 1L).flatMap {
+          deadHead <- s3log.claimHeadAt(uuid, deadLease.epoch, durableTailSeq = 1L).flatMap {
             case Right(h) => IO.pure(h)
             case Left(f) => IO.raiseError(new RuntimeException(s"dead claimHead failed: $f"))
           }
