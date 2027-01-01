@@ -163,6 +163,6 @@ class TransportCodecSpec extends FunSuite:
       SyncCoverRequest(Set(latestTasks))
     )
     val literal =
-      """{"command":{"args":{"title":"created"},"causation":null,"clientReqId":"create"},"bootstrap":{"covers":[{"Latest":{"entity":"task","n":5}}],"cache":null}}"""
+      """{"command":{"args":{"title":"created"},"causation":null,"clientReqId":"create","seen":null},"bootstrap":{"covers":[{"Latest":{"entity":"task","n":5}}],"cache":null}}"""
     assertEquals(request.asJson.noSpaces, literal)
     assertEquals(decode[SyncCommandRequest](literal), Right(request))
