@@ -29,7 +29,6 @@ import munit.CatsEffectSuite
 import org.http4s.{Header, HttpApp, Method, Request, Response, Status, Uri}
 import org.http4s.circe.CirceEntityCodec.{circeEntityDecoder, circeEntityEncoder}
 import org.http4s.implicits.*
-import org.http4s.ember.server.EmberServerBuilder
 import org.http4s.server.websocket.WebSocketBuilder2
 
 import java.net.http.{HttpClient, WebSocket}
@@ -345,12 +344,7 @@ class AppAccessEnforcementSpec extends CatsEffectSuite:
   private def liveSocket[A](world: World, asPerson: Email)(use: LiveSocket => IO[A]): IO[A] =
     (for
       token <- Resource.eval(world.tokenFor(asPerson))
-      server <- EmberServerBuilder
-        .default[IO]
-        .withHost(ipv4"127.0.0.1")
-        .withPort(port"0")
-        .withHttpWebSocketApp(world.appFor)
-        .build
+      server <- NettyServer.serve(ipv4"127.0.0.1", port"0")(world.appFor)
       dispatcher <- Dispatcher.parallel[IO]
       frames <- Resource.eval(Queue.unbounded[IO, String])
       _ <- Resource.make(openSocket(server.baseUri, token, dispatcher, frames))(socket =>

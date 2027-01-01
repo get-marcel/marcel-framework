@@ -416,7 +416,15 @@ final class ContractValidatorSpec extends FunSuite:
         .pending(WorkspaceSourceSnapshot.read(workspace))
         .map(_.split("marcel-pending: ").last)
         .toSet,
-      Set("test:create-project", "test:update-project", "test:delete-project", "test:create-task")
+      Set(
+        "ProjectName",
+        "UpdateProjectCommand",
+        "UpdateProjectHandler",
+        "test:create-project",
+        "test:update-project",
+        "test:delete-project",
+        "test:create-task"
+      )
     )
 
     val entities = Files.readString(workspace.resolve("shared/Entities.scala"))
@@ -425,14 +433,7 @@ final class ContractValidatorSpec extends FunSuite:
     assert(entities.contains("def tasks(using db: Db): List[Task]"))
     val commandSource = Files.readString(workspace.resolve("shared/Commands.scala"))
     assert(commandSource.contains("object CreateProjectCommand extends Authed"))
-    assert(
-      commandSource.contains(
-        "case class ProjectName(\n    name: NonEmptyString\n) extends PatchShape[Project] derives PatchSchema"
-      ),
-      commandSource
-    )
-    assert(commandSource.contains("project: marcel.entity.Patch[ProjectName]"), commandSource)
-    assert(commandSource.contains("List(EventDraft.updateEntity(args.project))"))
+    assert(!commandSource.contains("UpdateProjectCommand"), commandSource)
     assert(!commandSource.contains("_.copy("))
     assert(commandSource.contains("map(_.delete).toList"))
     val handlers = Files.readString(workspace.resolve("jvm/Handlers.scala"))

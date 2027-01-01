@@ -58,8 +58,8 @@ MarcelCodec` (it round-trips to the browser).
 
 `run` is **synchronous** like `Handler.handle`: read `db` (contextual), call
 sync effect ports via `ports`, return `Right(result)` or
-`Left(OperationError)`. Blocking HTTP/SDK calls are fine (the runtime wraps
-the call in `IO.blocking` on the virtual-thread pool). A throw becomes a
+`Left(OperationError)`. Blocking HTTP/SDK calls are fine (the runtime makes
+the call on a thread that may block). A throw becomes a
 `QUERY_THREW` rejection. The failure sentence is a `Copy` definition
 (`searchUnavailable` here, see the `i18n` skill).
 

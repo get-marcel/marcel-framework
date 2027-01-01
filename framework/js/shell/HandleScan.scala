@@ -49,6 +49,7 @@ trait HandleScan[T]:
   def transform(t: T, e: HandleEvent): T
   def bindQuery(t: T, reqId: ClientReqId): Option[BoundQuery[T]]
   private[marcel] def commandOwnership(t: T, reqId: ClientReqId): Option[CommandOwnership] = None
+  private[marcel] def openEditConflicts(t: T): List[ClientReqId] = Nil
 
 private[marcel] trait BoundQuery[Page]:
   type Result
@@ -68,6 +69,9 @@ object HandleScan:
           reqId: ClientReqId
       ): Option[CommandOwnership] =
         caseScans(m.ordinal(page)).asInstanceOf[HandleScan[Page]].commandOwnership(page, reqId)
+
+      override private[marcel] def openEditConflicts(page: Page): List[ClientReqId] =
+        caseScans(m.ordinal(page)).asInstanceOf[HandleScan[Page]].openEditConflicts(page)
 
       def transform(page: Page, e: HandleEvent): Page =
         caseScans(m.ordinal(page)).asInstanceOf[HandleScan[Page]].transform(page, e)
@@ -99,6 +103,16 @@ object HandleScan:
               .commandOwnership(product.productElement(index), reqId)
           )
           .nextOption()
+
+      override private[marcel] def openEditConflicts(t: T): List[ClientReqId] =
+        val product = t.asInstanceOf[Product]
+        fieldScans.indices.iterator
+          .flatMap(index =>
+            fieldScans(index)
+              .asInstanceOf[HandleScan[Any]]
+              .openEditConflicts(product.productElement(index))
+          )
+          .toList
 
       def transform(t: T, e: HandleEvent): T =
         if fieldScans.isEmpty then t
@@ -152,6 +166,10 @@ object HandleScan:
     ): Option[CommandOwnership] =
       Option.when(h.lastReqId.contains(reqId))(CommandOwnership.Active)
 
+    override private[marcel] def openEditConflicts(
+        h: CommandFormHandle[Any, Any, Any]
+    ): List[ClientReqId] = h.openEditConflict.toList
+
     def transform(
         h: CommandFormHandle[Any, Any, Any],
         e: HandleEvent
@@ -169,6 +187,10 @@ object HandleScan:
     ): Option[CommandOwnership] =
       if h.lastReqId.contains(reqId) then Some(CommandOwnership.Active)
       else Option.when(h.retains(reqId))(CommandOwnership.Retained)
+
+    override private[marcel] def openEditConflicts(
+        h: ActionHandle[Any, Any, Any]
+    ): List[ClientReqId] = h.editConflict.map(_.reqId).toList
 
     def transform(h: ActionHandle[Any, Any, Any], e: HandleEvent): ActionHandle[Any, Any, Any] =
       HandleEvent.applyToAction(h, e)

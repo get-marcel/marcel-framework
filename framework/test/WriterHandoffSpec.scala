@@ -640,10 +640,8 @@ class WriterHandoffSpec extends CatsEffectSuite:
       for
         port <- freePort
         address = machineAt("old", port)
-        answers <- MarcelServer
-          .httpServer(host"127.0.0.1", port)
-          .withHttpApp(app)
-          .build
+        answers <- NettyServer
+          .serve(host"127.0.0.1", port)(_ => app)
           .surround(
             List(secret, Array.fill[Byte](32)(8)).traverse(OtherMachine(address, _).handoffStatus)
           )
@@ -903,7 +901,7 @@ class WriterHandoffSpec extends CatsEffectSuite:
       port <- freePort
       dbPath <- freshDatabase
       (waited, startingAgain) <- holder(dbPath, s3log, machineAt("old", port)).use { old =>
-        MarcelServer.httpServer(host"127.0.0.1", port).withHttpApp(old.app).build.surround {
+        NettyServer.serve(host"127.0.0.1", port)(_ => old.app).surround {
           for
             _ <- old.ask
             _ <- old.runtime.isQuiesced.iterateUntil(identity)

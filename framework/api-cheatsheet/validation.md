@@ -206,6 +206,7 @@ object FrameworkErrors:
   inline val RefsExist = "REFS_EXIST"
   inline val UniquenessViolation = "UNIQUENESS_VIOLATION"
   inline val InvalidArgs = "INVALID_ARGS"
+  inline val EditConflict = "EDIT_CONFLICT"
   inline val Rejected = "REJECTED"
   inline val Unknown = "UNKNOWN"
   inline val Offline = "OFFLINE"

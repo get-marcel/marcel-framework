@@ -182,6 +182,7 @@ object TaskName
         List("LeadStatus" -> List("New", "Qualified"))
       )
       assertEquals(actual.schemaEntities, List("Lead"))
+      assertEquals(actual.schemaLabels, List(ActualSchemaLabel("Lead", "leads")))
       assertEquals(
         actual.products.map(_.ref),
         List("CreateLeadCommand", "Lead", "ListLeadsArgs", "Schema")

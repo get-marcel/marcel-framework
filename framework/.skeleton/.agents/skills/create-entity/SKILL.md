@@ -283,7 +283,8 @@ Order:
    parent-creates-child pattern in a single command, see `tempids`.
    An edit of fields a person types takes a `Patch` of a shape declared
    here, `case class TaskDetails(...) extends PatchShape[Task] derives
-   PatchSchema`, named for what the edit screen shows
+   PatchSchema`, named for what the edit screen shows, and its command
+   declares `onConflict`: what happens when two people change the same field
    (`APP-CODER-AGENTS.md`, "Edits send per-field patches").
    `entity.update(_.copy(...))` is for values the command decides itself
    and for the whole value a create-or-update command writes, and
@@ -537,15 +538,9 @@ identifier change vs the legacy `Codec.AsObject`).
 
 ## Verification
 
-```bash
-scala-cli test . --platform jvm
-scala-cli test . --platform scala-js
-```
-
-Both must pass. (`test` already compiles first — don't run standalone
-`compile` before `test`.) If only jvm passes, you imported something
-JVM-only in a `shared/` file. Then finish the `app-contract` skill's
-"Workflow" (verify, translation).
+Finish the `app-contract` skill's "Workflow" (translation, `marcel build`).
+If only the server compiles, you imported something JVM-only in a `shared/`
+file.
 
 ## Closing
 

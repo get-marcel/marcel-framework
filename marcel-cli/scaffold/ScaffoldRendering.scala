@@ -78,20 +78,23 @@ ${fields.mkString(",\n")}
   /** A multi-line `optimisticHint` body starts on its own line. */
   def commandSpec(
       commandRef: String,
-      argumentLines: List[String],
+      arguments: List[Argument],
       access: Access,
       accessExpression: String,
       validation: String,
-      optimisticHint: String
+      optimisticHint: String,
+      scaffoldContext: ScaffoldContext
   ): String =
+    val hasPatch = arguments.exists(_.isInstanceOf[PatchArgument])
     val hintBody =
       if optimisticHint.contains('\n') then s"\n    $optimisticHint" else s" $optimisticHint"
+    val onConflict = if hasPatch then "\n  override def onConflict: OnConflict = ???" else ""
     s"""case class $commandRef(
-${argumentLines.mkString(",\n")}
+${argumentLines(arguments, commandRef, scaffoldContext).mkString(",\n")}
 ) derives MarcelCodec
 
 object $commandRef extends ${commandAlias(access)}[$commandRef]:
-  def access = $accessExpression
+  def access = $accessExpression$onConflict
   def validate(args: $commandRef, db: Db, clock: Clock): List[OperationError] = $validation
   def optimisticHint(args: $commandRef, db: Db): List[EventDraft] =$hintBody"""
 

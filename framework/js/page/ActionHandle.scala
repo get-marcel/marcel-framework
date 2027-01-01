@@ -13,10 +13,12 @@ final case class ActionHandle[S, AuthContext, A](
     lastReqId: Option[ClientReqId] = None,
     lastError: Option[String] = None,
     confirmed: Boolean = false,
-    private[marcel] val submissions: Map[Json, ActionHandle.Submission] = Map.empty
+    private[marcel] val submissions: Map[Json, ActionHandle.Submission] = Map.empty,
+    private[marcel] val editConflict: Option[EditConflict] = None
 ):
   /** Once retry is offered, the same arguments resend the original request. Different arguments
-    * start an independent request on this handle.
+    * start an independent request on this handle. After a refusal as an edit conflict, a run on the
+    * same row within a second is taken for a double click and emits nothing.
     */
   def run(
       args: A,
@@ -24,7 +26,7 @@ final case class ActionHandle[S, AuthContext, A](
       db: TypedDb[S],
       authContext: AuthContext
   ): (ActionHandle[S, AuthContext, A], PageEffect[Nothing, S, AuthContext]) =
-    if pending then (this, PageEffect.None)
+    if pending || editConflict.exists(_.isUnread(args)) then (this, PageEffect.None)
     else
       val encoded = spec.argsEncoder(args)
       submissions.get(encoded) match
@@ -41,7 +43,8 @@ final case class ActionHandle[S, AuthContext, A](
                 lastReqId = Some(submission.id),
                 pending = true,
                 lastError = None,
-                confirmed = false
+                confirmed = false,
+                editConflict = None
               )
               (recovery.fold(active)(phase => active.withRecoveryFeedback(phase)), PageEffect.None)
         case None =>
@@ -53,12 +56,17 @@ final case class ActionHandle[S, AuthContext, A](
                 copy(
                   lastReqId = None,
                   lastError = Some(t(OperationError.message(err))),
-                  confirmed = false
+                  confirmed = false,
+                  editConflict = None
                 ),
                 PageEffect.None
               )
             case None =>
-              dispatch(args, encoded, ActionHandle.Submission(ClientReqId.fresh()))
+              dispatch(
+                args,
+                encoded,
+                ActionHandle.Submission(ClientReqId.fresh(), EditConflict.rowsIn(args))
+              )
 
   private def dispatch(
       args: A,
@@ -71,47 +79,51 @@ final case class ActionHandle[S, AuthContext, A](
         lastReqId = Some(submission.id),
         lastError = None,
         confirmed = false,
-        submissions = submissions.updated(encoded, submission)
+        submissions = submissions.updated(encoded, submission),
+        editConflict = None
       ),
       PageEffect.Command(spec, args, reqId = Some(submission.id))
     )
 
   def confirm(clientReqId: ClientReqId): ActionHandle[S, AuthContext, A] =
-    settle(clientReqId, isConfirmed = true, None)
+    settle(clientReqId, ActionHandle.Outcome.Confirmed)
 
   def reject(
       clientReqId: ClientReqId,
       errors: List[OperationError]
   ): ActionHandle[S, AuthContext, A] =
-    settle(
-      clientReqId,
-      isConfirmed = false,
-      Some(
-        errors.headOption.fold(t(FrameworkCopy.actionRejected))(error =>
-          t(OperationError.message(error))
-        )
-      )
-    )
+    val message =
+      errors.headOption.fold(Message(FrameworkCopy.actionRejected))(OperationError.message)
+    val outcome =
+      if errors.exists(OperationError.code(_) == FrameworkErrors.EditConflict) then
+        ActionHandle.Outcome.EditConflicted(message)
+      else ActionHandle.Outcome.Failed(message)
+    settle(clientReqId, outcome)
 
   def fail(clientReqId: ClientReqId, message: Message): ActionHandle[S, AuthContext, A] =
-    settle(clientReqId, isConfirmed = false, Some(t(message)))
+    settle(clientReqId, ActionHandle.Outcome.Failed(message))
 
   private def settle(
       clientReqId: ClientReqId,
-      isConfirmed: Boolean,
-      error: => Option[String]
+      outcome: ActionHandle.Outcome
   ): ActionHandle[S, AuthContext, A] =
-    val remaining = submissions.filterNot((_, submission) => submission.id == clientReqId)
+    val (settled, remaining) =
+      submissions.partition((_, submission) => submission.id == clientReqId)
+    val conflict = outcome match
+      case ActionHandle.Outcome.EditConflicted(_) =>
+        settled.values.headOption.map(sent => EditConflict.refused(clientReqId, sent.rows))
+      case ActionHandle.Outcome.Confirmed | ActionHandle.Outcome.Failed(_) => None
     if lastReqId.contains(clientReqId) then
       copy(
         pending = false,
         lastReqId = None,
-        lastError = error,
-        confirmed = isConfirmed,
-        submissions = remaining
+        lastError = outcome.error.map(t(_)),
+        confirmed = outcome == ActionHandle.Outcome.Confirmed,
+        submissions = remaining,
+        editConflict = conflict
       )
-    else if remaining.size == submissions.size then this
-    else copy(submissions = remaining)
+    else if settled.isEmpty then this
+    else copy(submissions = remaining, editConflict = conflict.orElse(editConflict))
 
   private[marcel] def retains(clientReqId: ClientReqId): Boolean =
     submissions.valuesIterator.exists(_.id == clientReqId)
@@ -132,13 +144,24 @@ final case class ActionHandle[S, AuthContext, A](
       if phase.canRetry then Message(FrameworkCopy.actionRetryOriginal) else phase.message
     copy(pending = !phase.canRetry, lastError = Some(t(message)))
 
-  def clearError: ActionHandle[S, AuthContext, A] = copy(lastError = None)
+  def clearError: ActionHandle[S, AuthContext, A] = copy(lastError = None, editConflict = None)
 
   def clearConfirmed: ActionHandle[S, AuthContext, A] = copy(confirmed = false)
 
 object ActionHandle:
+  private enum Outcome:
+    case Confirmed
+    case Failed(message: Message)
+    case EditConflicted(message: Message)
+
+    def error: Option[Message] = this match
+      case Confirmed => None
+      case Failed(message) => Some(message)
+      case EditConflicted(message) => Some(message)
+
   private[marcel] final case class Submission(
       id: ClientReqId,
+      rows: Set[Ref],
       recovery: Option[CommandRecoveryPhase] = None
   )
 

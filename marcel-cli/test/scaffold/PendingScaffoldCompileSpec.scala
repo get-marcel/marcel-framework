@@ -175,9 +175,11 @@ final class PendingScaffoldCompileSpec extends FunSuite:
     assert(access.contains("ReadRule.sameUser[Schema, AuthContext, Note](_.authorId)"), access)
     assert(access.contains("WriteRule.ownedBy[Note]"), access)
     assert(!access.contains("import marcel.entity.ownedBy"), access)
-    List("CreateNoteCommand", "EditNoteCommand", "DeleteNoteCommand").foreach { ref =>
+    List("CreateNoteCommand", "DeleteNoteCommand").foreach { ref =>
       assert(commands.contains(s"object $ref extends Authed[$ref]:"), commands)
     }
+    val pending = Files.readString(root.resolve("shared/MarcelContractPending.scala"))
+    assert(pending.contains("override def onConflict: OnConflict = ???"), pending)
     assert(!commands.contains("authorId"), commands)
     val policies = Files.readString(root.resolve("shared/ContractPolicies.scala"))
     assert(!policies.contains("withPending"), policies)
@@ -285,8 +287,12 @@ final class PendingScaffoldCompileSpec extends FunSuite:
     scaffoldReferenceFixture(AppContractSnapshot()) { pending =>
       assert(!pending.contains("db.professionalServices"), pending)
     }
-    scaffoldReferenceFixture(AppContractSnapshot(schemaEntities = List("ProfessionalService"))) {
-      pending => assert(!pending.contains("db.professionalServices"), pending)
+    scaffoldReferenceFixture(
+      AppContractSnapshot(schemaLabels =
+        List(ActualSchemaLabel("ProfessionalService", "professionalServices"))
+      )
+    ) { pending =>
+      assert(!pending.contains("db.professionalServices"), pending)
     }
   }
 
@@ -397,6 +403,25 @@ final class PendingScaffoldCompileSpec extends FunSuite:
           expectedRepeated,
           clues(fixture.name, repeated.asJson.spaces2)
         )
+
+        if fixture.name == "keyword-reference" then
+          val entitiesPath = root.resolve("shared/Entities.scala")
+          val relabelled = Files
+            .readString(entitiesPath, StandardCharsets.UTF_8)
+            .replace("predictions", "forecasts")
+          assert(relabelled.contains("Schema(matchs: Match, forecasts: Prediction)"), relabelled)
+          Files.writeString(entitiesPath, relabelled): Unit
+          val afterRelabelling = AppScaffoldCommand.run(workspace)
+          assertEquals(
+            afterRelabelling.changes,
+            Nil,
+            clues("relabelled Schema", afterRelabelling.asJson.spaces2)
+          )
+          assertEquals(
+            afterRelabelling.status,
+            expectedRepeated,
+            clues("relabelled Schema", afterRelabelling.asJson.spaces2)
+          )
 
         if fixture.name == "datetime" then
           registerSlotNote(root)

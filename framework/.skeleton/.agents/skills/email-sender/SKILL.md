@@ -337,7 +337,7 @@ do not reuse that mode for an email provider that does not guarantee
 deduplication for the supplied key.
 
 Resend latencies are typically ~200–500ms inside the worker fiber, on
-the virtual-thread blocking pool — fine; the user is checking their
+a thread that may block — fine; the user is checking their
 email client, not staring at a spinner.
 
 ## Test with `FakeEmailSender`

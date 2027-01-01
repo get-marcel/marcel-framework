@@ -6,6 +6,7 @@ import marcel.entity.*
 import marcel.policy.DependencyPath
 import marcel.read.*
 import marcel.rules.InvariantSet
+import marcel.runtime.TrackingDb
 import marcel.runtime.db.*
 import marcel.runtime.store.EventStore
 import marcel.values.DateTimeInterval
@@ -233,6 +234,9 @@ class TableRowsSpec extends CatsEffectSuite:
     val differing = (expected.keySet ++ otherExpected.keySet)
       .filter(ref => expected.get(ref) != otherExpected.get(ref))
     assertEquals(EntityRows.differing(rows, otherRows).toSet, differing)
+    (expected.keySet ++ otherExpected.keySet + Ref("no such note")).foreach(ref =>
+      assertEquals(EntityRows.isDifferentAt(Set(ref), rows, otherRows), differing(ref), ref)
+    )
 
   (1 to 6).foreach { seed =>
     test(s"every version reads as it did when it was made, whatever the table holds: $seed"):
@@ -352,6 +356,8 @@ class TableRowsSpec extends CatsEffectSuite:
           val refs = numbers.map(refOf)
           assertEquals(EntityRows.differing(version, versions.last).toSet, refs)
           assertEquals(EntityRows.differing(versions.last, version).toSet, refs)
+          assert(refs.forall(ref => EntityRows.isDifferentAt(Set(ref), version, versions.last)))
+          assert(!EntityRows.isDifferentAt(Set(refOf(500), refOf(9_999)), version, versions.last))
         }
         assert(readCount.get < 100, readCount.get)
       for
@@ -371,6 +377,58 @@ class TableRowsSpec extends CatsEffectSuite:
         assertEquals(EntityRows.differing(versions.head, unrelated).toSet, Set(refOf(1_200)))
         assertEquals(EntityRows.differing(rows, versions(1)).toSet, Set(refOf(1)))
         assertEquals(EntityRows.differing(rows, rows + noteOf(3, "first")).toSet, Set.empty[Ref])
+    }
+
+  test("rows in memory differ only at the refs whose row differs"):
+    val (changed, first) = rowOf(Ref("changed"), "first", None, None)
+    val (same, unchanged) = rowOf(Ref("same"), "first", None, None)
+    val (_, second) = rowOf(changed, "second", None, None)
+    val before = Map(changed -> first, same -> unchanged)
+    val after = Map(changed -> second, same -> unchanged, Ref("added") -> first)
+    assert(EntityRows.isDifferentAt(Set(changed, same), before, after))
+    assert(EntityRows.isDifferentAt(Set(Ref("added")), before, after))
+    assert(!EntityRows.isDifferentAt(Set(same, Ref("missing")), before, after))
+    assert(!EntityRows.isDifferentAt(Set.empty, before, after))
+    assert(!EntityRows.isDifferentAt(Set(changed), before, before))
+
+  test("rows that a run tracks are read through their index"):
+    EventStore.open(Files.createTempFile("table-rows-", ".db")).use { store =>
+      val target = Ref("note-0000")
+      val rows = (0 until 1_200)
+        .map(i => rowOf(Ref(f"note-$i%04d"), s"text-$i", None, Option.when(i < 3)(target.value)))
+        .toMap
+      val first: RawDb = Map(note.name -> rows)
+      val readCount = AtomicInteger()
+      val countedReads = new TableReads:
+        def read[A](select: Connection => A): A =
+          val _ = readCount.incrementAndGet()
+          store.tableReads.read(select)
+      def view(db: RawDb) = TypedDb.detached[Schema](db).view[Note]
+      val emailKey = note.uniqueness.head
+      val reads = List[(String, RawDb => Any)](
+        "where" -> (view(_).where(_.text == "text-7").map(_.id)),
+        "referencing" -> (view(_).referencing(_.parentId, RefTo[Note](target.value)).size),
+        "count" -> (view(_).count),
+        "grouped" -> (db => totals(db(note.name), emailLengths, Set("text-7".asJson))),
+        "sharing" -> (db =>
+          EntityRows.sharing(db(note.name), emailKey)(Uniqueness.keyValues(note, emailKey, _))
+        ),
+        "settling" -> (db =>
+          EntityRows.settling(db(note.name))(_ => true).get(target).map(_("text"))
+        )
+      )
+      for _ <- fillTables(store.entityTables(tables), CommittedState(first, EventId("0"), None))
+      yield
+        def stored() = StoredEntities(tables, countedReads).reopen(first)
+        def answersAndReadCounts(rows: () => RawDb) = reads.map { (name, read) =>
+          val db = rows()
+          readCount.set(0)
+          (name, read(db), readCount.get)
+        }
+        assertEquals(
+          answersAndReadCounts(() => TrackingDb(TypedDb.detached(stored())).rawDb),
+          answersAndReadCounts(stored)
+        )
     }
 
   private val counted = Ref("note-1é")
@@ -500,9 +558,12 @@ class TableRowsSpec extends CatsEffectSuite:
       for _ <- fillTables(store.entityTables(tables), CommittedState(first, EventId("0"), None))
       yield
         val stored = StoredEntities(tables, store.tableReads).reopen(first)
-        val decoded = stored.all(note)
-        assertEquals(decoded.map(_.ref), List(counted))
-        assert(stored.all(note) eq decoded)
+        List(first, stored).foreach { db =>
+          val decoded = db.all(note)
+          assertEquals(decoded.map(_.ref), List(counted))
+          assert(db.all(note) eq decoded)
+          assert(TrackingDb(TypedDb.detached(db)).rawDb.all(note) eq decoded)
+        }
     }
 
   test("a commit whose rows left their table is refused by the name of its entity"):

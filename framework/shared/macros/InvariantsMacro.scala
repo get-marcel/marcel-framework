@@ -96,11 +96,11 @@ object InvariantsMacro:
 
   private def entryEntityType(using q: Quotes)(term: q.reflect.Term): q.reflect.TypeRepr =
     import q.reflect.*
-    term.tpe.widen.dealias match
+    term.tpe.widen.baseType(TypeRepr.of[InvariantEntry[?]].typeSymbol) match
       case AppliedType(_, List(entityTpe)) => entityTpe.dealias
-      case other =>
+      case _ =>
         report.errorAndAbort(
-          s"Invariants.exhaustive entries must have type InvariantEntry[A], got: ${other.show}"
+          s"Invariants.exhaustive entries must have type InvariantEntry[A], got: ${term.tpe.widen.show}"
         )
 
   private def entryTerms(using q: Quotes)(term: q.reflect.Term): List[q.reflect.Term] =

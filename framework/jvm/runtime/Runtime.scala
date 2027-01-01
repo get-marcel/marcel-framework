@@ -262,8 +262,8 @@ trait Runtime[F[_], AuthContext, CPorts, EPorts]:
   ): F[Commit]
 
   /** Invoke a read-only query by wire name. Resolves the [[ServerQueryHandler]], reads a consistent
-    * state snapshot (no lock), hydrates the actor, runs `prove → validate args → run` on the
-    * blocking pool, and returns the encoded result. `Right(json)` is the result; `Left(errors)` is
+    * state snapshot (no lock), hydrates the actor, runs `prove → validate args → run` on a thread
+    * that may block, and returns the encoded result. `Right(json)` is the result; `Left(errors)` is
     * a validation/authorization rejection. Raises [[UnknownQueryError]] when no query is registered
     * under `name`. Never appends events.
     */
@@ -2937,7 +2937,15 @@ object Runtime:
               argsMap = argsMap,
               callHandle = (db: TypedDb[Any], ports: CPorts, commandClock: Clock) =>
                 val (actorUser, authContext) = commandActor(db)
-                handler.handleOnErrors(db, args, actorUser, ports, commandClock, authContext)
+                handler.handleOn(
+                  db,
+                  args,
+                  actorUser,
+                  ports,
+                  commandClock,
+                  authContext,
+                  opts.readPolicy.rowReader(actorUser, db, authContext)
+                )
               ,
               actor = actor,
               causation = causation,
@@ -3012,13 +3020,14 @@ object Runtime:
                   argsMap = argsMap,
                   callHandle = (db: TypedDb[Any], ports: CPorts, commandClock: Clock) =>
                     val (actorUser, authContext) = commandActor(db)
-                    handler.handleFromJsonErrors(
+                    handler.handleFromJson(
                       db,
                       argsJson,
                       actorUser,
                       ports,
                       commandClock,
-                      authContext
+                      authContext,
+                      opts.readPolicy.rowReader(actorUser, db, authContext)
                     )
                   ,
                   actor = actor,
@@ -3111,9 +3120,7 @@ object Runtime:
           queriesMap.get(name) match
             case None => IO.raiseError(new UnknownQueryError(name))
             case Some(query) =>
-              // Read a single consistent snapshot (no writer lock — queries never append). Run the
-              // body on the blocking pool: like a command handler, a query may block on HTTP/SDKs.
-              // A throw becomes a QUERY_THREW rejection rather than a 500.
+              // One snapshot and no writer lock: queries never append.
               currentDb.flatMap { db =>
                 blockingAppCode {
                   val (actorUser, authContext) = actorContext(actor, db)

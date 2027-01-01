@@ -2543,6 +2543,73 @@ class MarcelTyrianAppSpec extends FunSuite:
     assertEquals(formOf(next.page).errorsOf("body").map(_.code.value), List("TOO_LONG"))
     assertEquals(next.error, None, "a handle owned the request, so no global banner")
 
+  test("an edit conflict's notice lasts until its form saves, drops the edit or leaves the page"):
+    val app = new TestApp()
+    val (form, reqId) = submittedForm
+    val changed = TestMessages.text("Someone else changed this note.")
+    val errors = List("title", "body").map(field =>
+      OperationError.Conflict(Some(field), FrameworkErrors.EditConflict, changed)
+    )
+    val before = model(page = Page.Home(HomeModel("hello", form)))
+    val (conflicted, _) =
+      app.update(withPending(before, reqId.value))(commandRejected(reqId.value, errors))
+    assertEquals(conflicted.toasts.map(_.title), List("Someone else changed this note."))
+    val refused = formOf(conflicted.page)
+    val readForm: CommandFormHandle[Any, Unit, AddNote] = refused.copy(editConflict =
+      refused.editConflict.map(conflict => conflict.copy(refusedAt = Instant.EPOCH))
+    )
+    val read = conflicted.copy(page = Page.Home(HomeModel("hello", readForm)))
+    val (saving, _) = app.update(read)(
+      Msg.Page(conflicted.pageEpoch, PageMsg.SubmitNote("again"))
+    )
+    assertEquals(saving.toasts, Nil)
+    val (dropped, _) = app.update(conflicted)(
+      Msg.Page(conflicted.pageEpoch, PageMsg.ReplaceNoteDraft("theirs"))
+    )
+    assertEquals(dropped.toasts, Nil)
+    val (moved, _) = app.update(conflicted)(Msg.RouteChanged("about"))
+    assertEquals(moved.toasts, Nil)
+    val (unrelated, effect) = app.update(conflicted)(
+      Msg.Page(conflicted.pageEpoch, PageMsg.RunRowAction("water the plants"))
+    )
+    assertNotEquals(effect, Cmd.None)
+    assertEquals(unrelated.toasts, conflicted.toasts)
+
+  test("an action refused as an edit conflict keeps its notice until it runs again"):
+    val app = new TestApp()
+    val rowAction: ActionHandle[Any, Unit, AddNote] = AddNoteCommand.action
+    val (action, _) = rowAction.run(AddNote("mine"), None, TypedDb.detached(Map.empty), ())
+    val reqId = action.lastReqId.get
+    val errors = List(
+      OperationError.Conflict(
+        Some("body"),
+        FrameworkErrors.EditConflict,
+        TestMessages.text("Someone else changed this note.")
+      )
+    )
+    val before =
+      model(page = Page.Home(HomeModel("hello", AddNoteCommand.form, rowAction = action)))
+    val (conflicted, _) =
+      app.update(withPending(before, reqId.value))(commandRejected(reqId.value, errors))
+    assertEquals(conflicted.toasts.map(_.title), List("Someone else changed this note."))
+    val (kept, _) = app.update(conflicted)(
+      Msg.Page(conflicted.pageEpoch, PageMsg.SetGreeting("later"))
+    )
+    assertEquals(kept.toasts, conflicted.toasts)
+    val refused = conflicted.page match
+      case Page.Home(home) => home.rowAction
+      case other => fail(s"expected Page.Home, got $other")
+    val readAction: ActionHandle[Any, Unit, AddNote] = refused.copy(editConflict =
+      refused.editConflict.map(conflict => conflict.copy(refusedAt = Instant.EPOCH))
+    )
+    val read = conflicted.copy(
+      page = Page.Home(HomeModel("hello", AddNoteCommand.form, rowAction = readAction))
+    )
+    val (again, _) = app.update(read)(
+      Msg.Page(conflicted.pageEpoch, PageMsg.RunRowAction("ours"))
+    )
+    assertEquals(again.toasts, Nil)
+
   test("a rejection no handle owns falls back to the global banner"):
     val app = new TestApp()
     val (form, _) = submittedForm

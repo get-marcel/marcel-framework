@@ -53,6 +53,7 @@ object Copy:
   val tableNeedsGuest = copy("a table must seat at least one guest")
   val dueAfterProjectStart = copy("dueAt must be after the project start")
   val tableIsFull = copy("Table is full")
+  val tableHoldsUpTo = copy("{table} seats {limit}, and this would make {count}")
   val boom = copy("boom")
   val createBranch = copy("create branch")
   val updateBranch = copy("update branch")
@@ -131,6 +132,7 @@ object Copy:
     tableNeedsGuest,
     dueAfterProjectStart,
     tableIsFull,
+    tableHoldsUpTo,
     boom,
     createBranch,
     updateBranch,

@@ -28,10 +28,13 @@ say who runs one, such as how approval arrives; follow them.
    interface edits. Register handlers, queries, entities, and routes deliberately; scaffolding never
    activates them automatically.
 5. Resolve differences between code and contract in favor of the validated contract. Never edit
-   managed `marcel-contract:start/end` comments.
-6. Run `marcel app verify`, then the JVM and Scala.js tests (`tests` skill), and fix what fails.
-7. Run `marcel i18n sync` and write the translations it lists (`i18n` skill): a text without one
+   managed `marcel-contract:start/end` comments. While you edit, the only check you need is
+   `marcel dev status`.
+6. Run `marcel i18n sync` and write the translations it lists (`i18n` skill): a text without one
    fails the app's build.
+7. Run `marcel build`, once, when the code and its tests are written. It checks the app against its
+   contract, runs all its tests and checks the translations, and one run reports what failed in
+   each. Fix that and run it again until it passes.
 
 A change that leaves the contract identical (bug fix, refactor, layout) needs no approval: leave the
 file untouched, implement directly, and finish with steps 6 and 7.
@@ -290,7 +293,8 @@ Use the same closed `type` union for entity fields, operation args, and query re
 - `json` only for an intentionally opaque payload.
 - `patch`, only as a command argument: an edit of one existing row,
   `{"kind":"patch","entity":"task","shape":"TaskDetails","fields":["title","description"]}`, which
-  becomes `task: Patch[TaskDetails]` over a case class of those entity fields.
+  becomes `task: Patch[TaskDetails]` over a case class of those entity fields. Its command also
+  declares `onConflict`, which the scaffold leaves as `???`.
 
 After a framework upgrade, if a change touches a command whose handler writes its arguments back
 onto the row it references, follow `UPGRADING-PER-FIELD-PATCHES.md` beside this skill.

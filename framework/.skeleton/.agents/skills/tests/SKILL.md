@@ -26,18 +26,19 @@ they ARE the templates.
 
 ## How to run
 
-From the app workspace (default cwd):
+`marcel build` runs every test, with the other checks, and prints only what
+failed. Run it when the work is ready, not after each edit. Page tests need Node:
+without it, the build skips them and says so.
+
+To repeat one platform's tests while you fix a failure, from the app workspace:
 
 ```bash
-scala-cli test . --platform jvm
-scala-cli test . --platform scala-js
+marcel scala-cli test . --platform jvm
+marcel scala-cli test . --platform scala-js
 ```
 
-With the Marcel SDK, `marcel scala-cli` runs the SDK's own scala-cli, with the
-framework's libraries.
-
-Page tests that render UI components need the framework's UI runtime
-preloaded in Node. A platform may supply it. Otherwise preload the SDK's:
+Run that way, page tests that render UI components need the framework's UI
+runtime preloaded in Node. A platform may supply it. Otherwise preload the SDK's:
 
 ```bash
 NODE_OPTIONS="--require=\"$(dirname "$(command -v marcel)")/framework/jvm/resources/marcel-ui/runtime.js\"" \
@@ -47,11 +48,9 @@ NODE_OPTIONS="--require=\"$(dirname "$(command -v marcel)")/framework/jvm/resour
 (`test` compiles first internally — don't run standalone `compile`
 before `test`, you'll wait through the same compile twice.)
 
-⚠️ **Never finish with a red test.** Both commands must pass before
-the work is done. The app's build runs the JVM suite again — scenario tests
-included — and stops on any failure. Treat it as a backstop: run both
-commands yourself and fix failures before finishing. If a test still fails after your best
-effort, say so explicitly instead of implying success.
+⚠️ **Never finish with a red test.** `marcel build` must pass before the work is
+done. If a test still fails after your best effort, or the page tests could not
+run, say so explicitly instead of implying success.
 
 ## Layer 0 — Scenario tests (`test/ScenarioSpec.scala`)
 
@@ -191,14 +190,62 @@ they read at that point, and its names are compile-checked exactly like
 `.expect`'s. `ref(...)` is neither available nor needed inside it — the world
 holds the real refs.
 
-⚠️ **Use it only for that.** Every other step that feeds the run is plain data;
-this one's payload is a closure, so it cannot be printed, shrunk or generated
-the way the rest can (`.expect` also holds a closure, but it only observes). `ref`
-and plain values wherever they suffice; `commandWith` only when a value the app
-computed must enter the payload. And the value comes from
+⚠️ **Use it only for that, and for a `Patch`** (next section). Every other step
+that feeds the run is plain data; this one's payload is a closure, so it cannot
+be printed, shrunk or generated the way the rest can (`.expect` also holds a
+closure, but it only observes). `ref` and plain values wherever they suffice;
+`commandWith` only when a value the app computed must enter the payload. And the
+value comes from
 `world.entityFor(...)` — persisted state. A value that never reaches the DB is
 reachable only through the port that received it (`world.ports.<port>`, see the
 scenario/unit split below), not through `world.entityFor`.
+
+### An edit through a `Patch` — two people, one field
+
+A `Patch` needs the row the person saw, so an edit is a `commandWith` whose
+payload is `Patch.fromRow`. When the command's `onConflict` is `Reject`, prove
+it with two people: `.capture` the row while both look at it, let one save, and
+send the other's edit from the captured row. It is refused with `EDIT_CONFLICT`.
+The same edit built from the row as it stands now is the second save, which
+confirms it:
+
+<!-- compile-check -->
+```scala
+// test/ThreadTitleConflictScenarioSpec.scala
+package app
+
+import marcel.core.FrameworkErrors
+import marcel.entity.Patch
+import marcel.simulator.*
+import munit.CatsEffectSuite
+
+class ThreadTitleConflictScenarioSpec extends CatsEffectSuite:
+
+  private def renamed(seen: ChatThread, title: String): RenameChatThreadCommand =
+    RenameChatThreadCommand(Patch.fromRow[ChatThreadTitle](seen).set(_.title, title))
+
+  private def twoRenames = Scenario
+    .of(AppMain, AppPorts.fakes)
+    .register("ana@example.com", as = "ana")
+    .register("bruno@example.com", as = "bruno")
+    .command("ana", StartChatThreadCommand("Support"), creates = "thread".as[ChatThread])
+    .capture("bothSee")(world => world.entityFor("thread"))
+    .commandWith("ana")(world => renamed(world.value("bothSee"), "Billing"))
+    .commandWithExpecting(
+      "bruno",
+      expecting = ExpectedOutcome.RejectedWith(FrameworkErrors.EditConflict)
+    )(world => renamed(world.value("bothSee"), "Refunds"))
+    .expect("the refused rename stored nothing")(world =>
+      assertEquals(world.entityFor("thread").title, "Billing")
+    )
+    .commandWith("bruno")(world => renamed(world.entityFor("thread"), "Refunds"))
+    .expect("saving again confirms it")(world =>
+      assertEquals(world.entityFor("thread").title, "Refunds")
+    )
+
+  test("a rename over someone else's newer title is refused until it is confirmed"):
+    twoRenames.run().map(trace => assertEquals(trace.rejections.size, 1))
+```
 
 ### Server queries — `.query`
 
@@ -1106,5 +1153,4 @@ as done:
 5. If the use case involves any access/read/write rule: the Layer-5
    deny-side tests for the rules it declares (see the mapping above).
 
-Then run `scala-cli test . --platform jvm` and
-`scala-cli test . --platform scala-js`. Both must pass.
+Then run `marcel build`, which must pass.

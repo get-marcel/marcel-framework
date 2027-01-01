@@ -33,9 +33,9 @@ Declares: EntityName, EnumName, Ref, RefTo, TempRef, RefTarget, EventId, TxnId, 
 
 ## `framework/api-cheatsheet/entities.md`
 Entity values: Entity.create, row update/delete, per-field patches, ref resolve, entity annotations
-Sources: `shared/entity/MarcelEntity.scala`, `shared/entity/entityExt.scala`, `shared/entity/Patch.scala`, `shared/entity/refResolve.scala`
+Sources: `shared/entity/MarcelEntity.scala`, `shared/entity/entityExt.scala`, `shared/entity/Patch.scala`, `shared/entity/OnConflict.scala`, `shared/entity/refResolve.scala`
 Import: `import marcel.entity.*`
-Declares: MarcelEntity, MarcelEntityCompanion, uniqueKeys, uniqueKeysNormalized, onDelete, ownedBy, systemEntity, unbounded, ephemeral, PatchShape, PatchSchema, Patch
+Declares: MarcelEntity, MarcelEntityCompanion, uniqueKeys, uniqueKeysNormalized, onDelete, ownedBy, systemEntity, unbounded, ephemeral, PatchShape, PatchSchema, Patch, OnConflict
 
 ## `framework/api-cheatsheet/primitives.md`
 Domain primitives: NonEmptyString, MoneyCents, BoundedInt, durations, YearWeek, Email, …
@@ -71,7 +71,7 @@ Declares: AccessCtx, CommandAccessCtx, AccessRule, RowKey, DbPatch, DependencyHo
 Writer rules: invariants, write constraints, workflows, temporal rules
 Sources: `shared/rules/Invariants.scala`, `shared/rules/WriteConstraints.scala`, `shared/rules/workflow.scala`, `shared/rules/WorkflowCommands.scala`, `shared/rules/TemporalRules.scala`
 Import: `import marcel.rules.*`
-Declares: GroupKey, CompiledInvariant, InvariantEntry, InvariantSet, Invariant, AggregateBuilder, NoOverlapBuilder, Invariants, MutationVerb, WriteConstraintMetadata, WriteConstraintContext, WriteConstraint, WriteConstraintSet, WriteConstraints, TransitionDef, WorkflowDef, EntityWorkflow, WorkflowTransition, Transitions, Workflow, TransitionArgs, WorkflowCommands, TemporalField, TemporalStep, Step, AlreadyPast, TemporalRule, AtBuilder, TemporalRuleBuilder, TemporalRuleTerminal, TemporalRuleGroup, TemporalRuleSet, TemporalRules
+Declares: GroupKey, CompiledInvariant, InvariantEntry, AggregateViolation, AggregateEntry, InvariantSet, Invariant, AggregateBuilder, NoOverlapBuilder, Invariants, MutationVerb, WriteConstraintMetadata, WriteConstraintContext, WriteConstraint, WriteConstraintSet, WriteConstraints, TransitionDef, WorkflowDef, EntityWorkflow, WorkflowTransition, Transitions, Workflow, TransitionArgs, WorkflowCommands, TemporalField, TemporalStep, Step, AlreadyPast, TemporalRule, AtBuilder, TemporalRuleBuilder, TemporalRuleTerminal, TemporalRuleGroup, TemporalRuleSet, TemporalRules
 
 ## `framework/api-cheatsheet/pages.md`
 Page wiring: MarcelTyrianApp, PageModel, PageEffect, routes and links, handles, UI messages

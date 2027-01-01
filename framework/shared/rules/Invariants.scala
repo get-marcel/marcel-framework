@@ -136,7 +136,7 @@ final class CompiledInvariant[A] private[marcel] (
     val rowDeps: List[DependencyHop[A]],
     /** Writes to any of these entities re-check every group (bounds reading global state). */
     val recheckAllOn: Set[EntityName],
-    /** User-supplied violation message replacing the generated one. */
+    /** User-supplied fixed message, replacing the one that the checks write. */
     val message: Option[Message]
 ):
   /** The key of the group that a row belongs to. `None` ⇒ the row doesn't participate. */
@@ -144,31 +144,25 @@ final class CompiledInvariant[A] private[marcel] (
     case Some(grouping) => grouping.membershipOf(row).map(_.group)
     case None => Some(Json.fromString(ref.value))
 
-  private[marcel] def withMessage(msg: Message): CompiledInvariant[A] =
-    new CompiledInvariant(
-      kind,
-      checkKeys,
-      checkAll,
-      grouping,
-      parentTrigger,
-      rowDeps,
-      recheckAllOn,
-      Some(msg)
-    )
+  private[marcel] def withMessage(msg: Message): CompiledInvariant[A] = copy(message = Some(msg))
+
+  /** Drops a fixed message, since the checks bring their own. */
+  private[marcel] def withChecks(checks: AggregateChecks): CompiledInvariant[A] =
+    copy(checkKeys = checks.ofKeys, checkAll = checks.ofAll, message = None)
 
   private[marcel] def withRowDep(dep: DependencyHop[A]): CompiledInvariant[A] =
-    new CompiledInvariant(
-      kind,
-      checkKeys,
-      checkAll,
-      grouping,
-      parentTrigger,
-      rowDeps :+ dep,
-      recheckAllOn,
-      message
-    )
+    copy(rowDeps = rowDeps :+ dep)
 
   private[marcel] def withRecheckAllOn(entity: EntityName): CompiledInvariant[A] =
+    copy(recheckAllOn = recheckAllOn + entity)
+
+  private def copy(
+      checkKeys: (Set[Json], TypedDb[Any]) => Option[OperationError] = this.checkKeys,
+      checkAll: TypedDb[Any] => Option[OperationError] = this.checkAll,
+      rowDeps: List[DependencyHop[A]] = this.rowDeps,
+      recheckAllOn: Set[EntityName] = this.recheckAllOn,
+      message: Option[Message] = this.message
+  ): CompiledInvariant[A] =
     new CompiledInvariant(
       kind,
       checkKeys,
@@ -176,7 +170,7 @@ final class CompiledInvariant[A] private[marcel] (
       grouping,
       parentTrigger,
       rowDeps,
-      recheckAllOn + entity,
+      recheckAllOn,
       message
     )
 
@@ -185,16 +179,22 @@ final class CompiledInvariant[A] private[marcel] (
   * `.dependsOn(...)` / `.dependsOnAll[T]` to declare re-check triggers beyond the entity's own
   * rows.
   */
-final class InvariantEntry[A] private[marcel] (
-    val entity: EntityDef[A],
-    val invariants: List[CompiledInvariant[A]]
-):
+sealed trait InvariantEntry[A]:
+  val entity: EntityDef[A]
+  val invariants: List[CompiledInvariant[A]]
+
+  /** What a chained call returns: an [[AggregateEntry]] stays one, so the calls take any order. */
+  type Self <: InvariantEntry[A]
+
+  protected def withInvariants(
+      change: CompiledInvariant[A] => CompiledInvariant[A]
+  ): Self
+
   /** Replace the generated violation message with a user-facing one (`Copy.tableIsFull`). */
-  def message(msg: CopyText[EmptyTuple]): InvariantEntry[A] = message(Message(msg))
+  def message(msg: CopyText[EmptyTuple]): Self = message(Message(msg))
 
   /** The same, for a sentence that carries arguments. */
-  def message(msg: Message): InvariantEntry[A] =
-    new InvariantEntry(entity, invariants.map(_.withMessage(msg)))
+  def message(msg: Message): Self = withInvariants(_.withMessage(msg))
 
   /** Drop compiled invariants whose DECLARED reads touch a `@unbounded` entity (row deps, parent
     * triggers, global rechecks). Same trust model as server-side staleness: undeclared reads inside
@@ -202,7 +202,7 @@ final class InvariantEntry[A] private[marcel] (
     * See `InvariantSet.clientSafe`.
     */
   private[marcel] def clientSafe(isPartial: EntityName => Boolean): InvariantEntry[A] =
-    new InvariantEntry(
+    InvariantEntry(
       entity,
       invariants.filterNot(inv =>
         inv.rowDeps.exists(d => isPartial(d.target)) ||
@@ -215,27 +215,26 @@ final class InvariantEntry[A] private[marcel] (
     * foreign row the check reads — an undeclared dependency means stale enforcement until the next
     * direct write (the boot backstop still catches it loudly).
     */
-  inline def dependsOn[T](inline ref: A => RefTo[T])(using t: EntityDef[T]): InvariantEntry[A] =
+  inline def dependsOn[T](inline ref: A => RefTo[T])(using t: EntityDef[T]): Self =
     dependsOnRefs(t.name, SelectedField.nameOf(ref), a => List(ref(a).toRef))
 
   inline def dependsOnOptional[T](inline ref: A => Option[RefTo[T]])(using
       t: EntityDef[T]
-  ): InvariantEntry[A] =
+  ): Self =
     dependsOnRefs(t.name, SelectedField.nameOf(ref), a => ref(a).toList.map(_.toRef))
 
   /** Re-check ALL groups of this invariant whenever any `T` row changes. For bounds that read
     * global state (a `Settings` singleton, a feature toggle row). Coarse but sound; keep `T` rare.
     */
-  def dependsOnAll[T](using t: EntityDef[T]): InvariantEntry[A] =
-    new InvariantEntry(entity, invariants.map(_.withRecheckAllOn(t.name)))
+  def dependsOnAll[T](using t: EntityDef[T]): Self = withInvariants(_.withRecheckAllOn(t.name))
 
   @publicInBinary private[marcel] def dependsOnRefs(
       target: EntityName,
       field: Option[String],
       refsOf: A => Iterable[Ref]
-  ): InvariantEntry[A] =
+  ): Self =
     val dependency = DependencyHop(entity, field, refsOf, target)
-    new InvariantEntry(entity, invariants.map(_.withRowDep(dependency)))
+    withInvariants(_.withRowDep(dependency))
 
   /** Evaluate this entry against a batch: collect the groups the batch touches (directly, via the
     * parent trigger, via declared deps) and re-check only those against the post-batch state.
@@ -303,6 +302,62 @@ final class InvariantEntry[A] private[marcel] (
         violation.map(Invariants.applyMessage(inv, _))
       }
       .nextOption()
+
+object InvariantEntry:
+  private[marcel] def apply[A](
+      entity: EntityDef[A],
+      invariants: List[CompiledInvariant[A]]
+  ): InvariantEntry[A] = new PlainEntry(entity, invariants)
+
+  private final class PlainEntry[A](
+      val entity: EntityDef[A],
+      val invariants: List[CompiledInvariant[A]]
+  ) extends InvariantEntry[A]:
+    type Self = InvariantEntry[A]
+    protected def withInvariants(
+        change: CompiledInvariant[A] => CompiledInvariant[A]
+    ): InvariantEntry[A] = new PlainEntry(entity, invariants.map(change))
+
+/** What a `count` or `sum` compared when it refused a write.
+  *
+  * @param group
+  *   the parent row as the refused write would leave it for a ref key, or the key itself for a
+  *   value key
+  * @param limit
+  *   the bound given to `atMost` or `atLeast`
+  * @param measured
+  *   the count or the sum with the refused change already in it
+  */
+final case class AggregateViolation[B](group: B, limit: Long, measured: Long)
+
+private[marcel] final case class AggregateChecks(
+    ofKeys: (Set[Json], TypedDb[Any]) => Option[OperationError],
+    ofAll: TypedDb[Any] => Option[OperationError]
+)
+
+/** A closed `count` or `sum`, whose message can use what the check measured. */
+final class AggregateEntry[A, B] private[marcel] (
+    val entity: EntityDef[A],
+    val invariants: List[CompiledInvariant[A]],
+    checksWith: Option[AggregateViolation[B] => Message] => AggregateChecks
+) extends InvariantEntry[A]:
+  type Self = AggregateEntry[A, B]
+
+  protected def withInvariants(
+      change: CompiledInvariant[A] => CompiledInvariant[A]
+  ): AggregateEntry[A, B] = new AggregateEntry(entity, invariants.map(change), checksWith)
+
+  // The generated checks come back so that a replaced function no longer runs.
+  override def message(msg: Message): AggregateEntry[A, B] =
+    withInvariants(_.withChecks(checksWith(None)).withMessage(msg))
+
+  /** Replace the generated message with one that carries the values of the violation:
+    * `.message(violation => Message(Copy.tableSeatsUpTo, "limit" -> violation.limit))`. The person
+    * who is refused reads it, so take from `group` only what they may see. If it throws, the write
+    * is refused with `INVARIANT_THREW`, like any throw in an invariant.
+    */
+  def message(messageOf: AggregateViolation[B] => Message): AggregateEntry[A, B] =
+    withInvariants(_.withChecks(checksWith(Some(messageOf))))
 
 /** Every entity's invariants, exhaustively. Build with `Invariants.exhaustive[Schema](...)` — the
   * macro errors at compile time when a schema entity is missing. `Invariant.none[E]` is the
@@ -402,7 +457,7 @@ object Invariant:
         message = message,
         detail = Some(s"entity=${ed.name.value} ref=${ref.value} kind=row")
       )
-    new InvariantEntry(
+    InvariantEntry(
       ed,
       List(
         new CompiledInvariant[E](
@@ -462,7 +517,7 @@ object Invariant:
     }.dependsOnRefs(pd.name, childField, child(_).toList.map(_.toRef))
 
   /** No invariants for this entity — the explicit opt-out `Invariants.exhaustive` requires. */
-  def none[E](using ed: EntityDef[E]): InvariantEntry[E] = new InvariantEntry(ed, Nil)
+  def none[E](using ed: EntityDef[E]): InvariantEntry[E] = InvariantEntry(ed, Nil)
 
   final class CountPartial[E] private[marcel] (ed: EntityDef[E]):
     def apply[K](groupBy: E => K)(using gk: GroupKey[K]): AggregateBuilder[E, gk.B] =
@@ -527,16 +582,16 @@ final class AggregateBuilder[E, B] private (
   def where(p: E => Boolean): AggregateBuilder[E, B] =
     new AggregateBuilder(ed, keyOf, hydrate, parent, kind, measure, p)
 
-  def atMost(limit: Long): InvariantEntry[E] =
+  def atMost(limit: Long): AggregateEntry[E, B] =
     close(AggregateBound.AtMost, (m, lim) => m > lim, (_, _) => Some(limit))
 
-  def atMost(limit: (B, TypedDb[Any]) => Long): InvariantEntry[E] =
+  def atMost(limit: (B, TypedDb[Any]) => Long): AggregateEntry[E, B] =
     close(AggregateBound.AtMost, (m, lim) => m > lim, dynamicLimit(limit))
 
-  def atLeast(limit: Long): InvariantEntry[E] =
+  def atLeast(limit: Long): AggregateEntry[E, B] =
     close(AggregateBound.AtLeast, (m, lim) => m < lim, (_, _) => Some(limit))
 
-  def atLeast(limit: (B, TypedDb[Any]) => Long): InvariantEntry[E] =
+  def atLeast(limit: (B, TypedDb[Any]) => Long): AggregateEntry[E, B] =
     close(AggregateBound.AtLeast, (m, lim) => m < lim, dynamicLimit(limit))
 
   private def dynamicLimit(
@@ -548,14 +603,19 @@ final class AggregateBuilder[E, B] private (
       bound: AggregateBound,
       violates: (Long, Long) => Boolean,
       limitFor: (Json, TypedDb[Any]) => Option[Long]
-  ): InvariantEntry[E] =
+  ): AggregateEntry[E, B] =
     val grouping = RowGrouping.Measured(
       ed.name,
       decodedMembership(ed, keyOf)(row => Option.when(pred(row))(measure(row)))
     )
     def isParentLive(key: Json, db: TypedDb[Any]) =
       parent.isEmpty || hydrate(key, db.rawDb).isDefined
-    def check(rows: GroupedRows[Long], keys: Set[Json], db: TypedDb[Any]) =
+    def check(
+        rows: GroupedRows[Long],
+        keys: Set[Json],
+        db: TypedDb[Any],
+        messageOf: Option[AggregateViolation[B] => Message]
+    ) =
       val measures = rows.contributions(keys)
       val violations =
         for
@@ -564,33 +624,42 @@ final class AggregateBuilder[E, B] private (
           total = measures(key).map(_.sum)
           if total.fold(_ => true, violates(_, limit)) && isParentLive(key, db)
           measured = total.get
+          // A key that does not decode still refuses, with the generated message.
+          ownMessage = messageOf.flatMap(message =>
+            hydrate(key, db.rawDb).map(group => message(AggregateViolation(group, limit, measured)))
+          )
         yield OperationError.Conflict(
           field = None,
           code = FrameworkErrors.InvariantViolation,
-          message = bound.message(ed.name, limit, parent, measured),
+          message = ownMessage.getOrElse(bound.message(ed.name, limit, parent, measured)),
           detail = Some(
             s"entity=${ed.name.value} key=${key.noSpaces} kind=$kind " +
               s"measured=$measured limit=$limit"
           )
         )
       violations.nextOption()
-    new InvariantEntry(
+    def checks(messageOf: Option[AggregateViolation[B] => Message]) = AggregateChecks(
+      ofKeys = (keys, db) => check(groupedRows(ed, db, grouping), keys, db, messageOf),
+      ofAll = db =>
+        val rows = groupedRows(ed, db, grouping)
+        check(rows, rows.groups, db, messageOf)
+    )
+    val generated = checks(None)
+    new AggregateEntry(
       ed,
       List(
         new CompiledInvariant[E](
           kind = kind,
-          checkKeys = (keys, db) => check(groupedRows(ed, db, grouping), keys, db),
-          checkAll = db =>
-            val rows = groupedRows(ed, db, grouping)
-            check(rows, rows.groups, db)
-          ,
+          checkKeys = generated.ofKeys,
+          checkAll = generated.ofAll,
           grouping = Some(grouping),
           parentTrigger = parent,
           rowDeps = Nil,
           recheckAllOn = Set.empty,
           message = None
         )
-      )
+      ),
+      checks
     )
 
 private def rowsOf(ed: EntityDef[?], db: TypedDb[Any]): Map[Ref, EntityInstance] =
@@ -667,7 +736,7 @@ final class NoOverlapBuilder[E] private[marcel] (
           )
         )
       overlaps.nextOption()
-    new InvariantEntry(
+    InvariantEntry(
       ed,
       List(
         new CompiledInvariant[E](

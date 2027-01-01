@@ -6,12 +6,11 @@ import cats.syntax.all.*
 import com.comcast.ip4s.*
 import fs2.Stream
 import marcel.boot.{Secret, Secrets}
-import marcel.server.HttpRequestLogging
+import marcel.server.{HttpRequestLogging, NettyServer}
 import marcel.webhooks.{WebhookRequest, WebhookVerifier}
 import munit.CatsEffectSuite
 import org.http4s.{Header, Headers, HttpApp, HttpRoutes, Method, Request, Response, Status, Uri}
 import org.http4s.dsl.io.*
-import org.http4s.ember.server.EmberServerBuilder
 import org.http4s.server.Server
 import org.http4s.websocket.WebSocketFrame
 import org.typelevel.ci.CIString
@@ -273,7 +272,7 @@ class HttpRequestLoggingSpec extends CatsEffectSuite:
       assertEquals(response.status, Status.Ok)
       assert(logged.exists(_.contains("path=/events status=200 duration_ms=")))
 
-  test("WebSocket classifier matches Ember's success and failure statuses"):
+  test("WebSocket classifier gives the handshake's success and failure statuses"):
     val base = Request[IO](Method.GET, Uri.unsafeFromString("/ws"))
       .putHeaders(
         Header.Raw(org.typelevel.ci.CIString("Connection"), "Upgrade"),
@@ -294,7 +293,7 @@ class HttpRequestLoggingSpec extends CatsEffectSuite:
       Status.UpgradeRequired
     )
 
-  test("real Ember WebSocket handshakes log wire statuses and return the request id"):
+  test("real WebSocket handshakes log wire statuses and return the request id"):
     Ref.of[IO, List[String]](Nil).flatMap { lines =>
       val requests = List(
         websocketRequest("13", includeVersion = true, includeKey = true),
@@ -382,27 +381,22 @@ class HttpRequestLoggingSpec extends CatsEffectSuite:
       lines: Ref[IO, List[String]],
       isLoggingEnabled: Boolean
   ): cats.effect.Resource[IO, Server] =
-    EmberServerBuilder
-      .default[IO]
-      .withHost(ipv4"127.0.0.1")
-      .withPort(port"0")
-      .withHttpWebSocketApp { builder =>
-        val routes = HttpRoutes.of[IO] { case request @ GET -> Root / "ws" =>
-          val build = (selectedBuilder: org.http4s.server.websocket.WebSocketBuilder2[IO]) =>
-            selectedBuilder.build(
-              send = Stream.never[IO],
-              receive = (_: Stream[IO, WebSocketFrame]).drain
-            )
-          if isLoggingEnabled then HttpRequestLogging.webSocketResponse(request, builder)(build)
-          else build(builder)
-        }
-        if isLoggingEnabled then
-          HttpRequestLogging(HttpRequestLogging.ServerName.App, line => lines.update(_ :+ line))(
-            routes.orNotFound
+    NettyServer.serve(ipv4"127.0.0.1", port"0") { builder =>
+      val routes = HttpRoutes.of[IO] { case request @ GET -> Root / "ws" =>
+        val build = (selectedBuilder: org.http4s.server.websocket.WebSocketBuilder2[IO]) =>
+          selectedBuilder.build(
+            send = Stream.never[IO],
+            receive = (_: Stream[IO, WebSocketFrame]).drain
           )
-        else routes.orNotFound
+        if isLoggingEnabled then HttpRequestLogging.webSocketResponse(request, builder)(build)
+        else build(builder)
       }
-      .build
+      if isLoggingEnabled then
+        HttpRequestLogging(HttpRequestLogging.ServerName.App, line => lines.update(_ :+ line))(
+          routes.orNotFound
+        )
+      else routes.orNotFound
+    }
 
   private def websocketRequest(
       version: String,

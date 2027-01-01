@@ -45,7 +45,7 @@ private[cli] object ContractInventory:
             builtCommandHandleRefs = pages.builtCommandHandleRefs,
             staticPageRoutes = pages.staticPageRoutes,
             registrations = operations.registrations,
-            schemaEntities = declarationSurface.schemaEntities,
+            schemaLabels = declarationSurface.schemaLabels,
             products = declarationSurface.products,
             lifecycles = lifecycles.lifecycles,
             lifecycleIssues = lifecycles.issues,

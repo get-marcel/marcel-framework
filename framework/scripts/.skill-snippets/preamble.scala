@@ -229,6 +229,17 @@ object StartChatThreadHandler extends Handler(StartChatThreadCommand):
   ): Either[OperationError, List[EventDraft]] =
     Right(List(ChatThread.create(NewChatThread(args.title)).draft))
 
+case class ChatThreadTitle(title: String) extends PatchShape[ChatThread] derives PatchSchema
+
+case class RenameChatThreadCommand(thread: Patch[ChatThreadTitle]) derives MarcelCodec
+
+object RenameChatThreadCommand extends Authed[RenameChatThreadCommand]:
+  def access = AccessRule.authenticated[Schema, RenameChatThreadCommand]
+  override def onConflict = OnConflict.Reject(Copy.threadChanged)
+  def validate(args: RenameChatThreadCommand, db: Db, clock: Clock) = Nil
+  def optimisticHint(args: RenameChatThreadCommand, db: Db) =
+    List(EventDraft.updateEntity(args.thread))
+
 // --- Invoice entity + command, consumed by the designated permissions-read-policy
 //     snippet (a read rule asserted in both directions through `world.viewedBy`) ---
 
@@ -603,6 +614,9 @@ object Copy:
   val assistantAnswerTooLong =
     copy("The assistant's answer was too long. Ask for less at once.")
 
+  val taskChanged = copy("Someone else changed this task. Check it and save again.")
+  val threadChanged = copy("Someone else changed this thread. Check it and save again.")
+
   val noStudyTopics = copy("Add a topic before generating exercises.")
 
   val orderConfirmed = copy("Order confirmed")
@@ -649,11 +663,11 @@ object Copy:
 
   val tooManyVouchers = copy("This person already has three unexpired vouchers.")
 
-  val tableIsFull = copy("This table is full.")
+  val tableIsFull = copy("This table seats {capacity} and would have {guests} confirmed guests.")
 
   val sprintAlreadyActive = copy("This project already has an active sprint.")
 
-  val notEnoughStock = copy("Not enough stock.")
+  val notEnoughStock = copy("Only {stock} in stock, and {needed} would be needed.")
 
   val roomAlreadyBooked = copy("This room is already booked for that time.")
 
@@ -705,6 +719,8 @@ object Copy:
     assistantRefusedRequest,
     assistantDeclinedRequest,
     assistantAnswerTooLong,
+    taskChanged,
+    threadChanged,
     noStudyTopics,
     orderConfirmed,
     helloName,
@@ -1146,6 +1162,7 @@ case class UpdateArticleCommand(article: Patch[ArticleTitle]) derives MarcelCode
 
 object UpdateArticleCommand extends Authed[UpdateArticleCommand]:
   def access = AccessRule.authenticated[Schema, UpdateArticleCommand]
+  override def onConflict = OnConflict.LastWins
   def validate(args: UpdateArticleCommand, db: Db, clock: Clock) = Nil
   def optimisticHint(args: UpdateArticleCommand, db: Db) = List(
     EventDraft.updateEntity(args.article)

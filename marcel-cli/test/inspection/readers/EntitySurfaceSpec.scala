@@ -121,7 +121,7 @@ case class Unlisted(id: String, createdAt: Instant, updatedAt: Instant, label: S
 
 type Schema = (
     tickets: Ticket,
-    messages: Message,
+    inbox: Message,
     notes: Note,
     boards: Board,
     audits: Audit,
@@ -209,6 +209,19 @@ val rules = List(
     assertEquals(
       actual.schemaEntities,
       List("Audit", "Board", "Digest", "Feed", "Message", "Note", "Ticket", "Unlisted")
+    )
+    assertEquals(
+      actual.schemaLabels.map(member => member.entityRef -> member.label),
+      List(
+        "Audit" -> "audits",
+        "Board" -> "boards",
+        "Digest" -> "digests",
+        "Feed" -> "feeds",
+        "Message" -> "inbox",
+        "Note" -> "notes",
+        "Ticket" -> "tickets",
+        "Unlisted" -> "unlisted"
+      )
     )
   }
 

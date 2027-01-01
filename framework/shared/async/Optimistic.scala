@@ -5,6 +5,7 @@ import marcel.core.*
 import marcel.effects.*
 import marcel.entity.*
 import marcel.jobs.*
+import marcel.policy.RowReader
 import marcel.read.*
 import marcel.rules.*
 import marcel.sync.*
@@ -313,11 +314,12 @@ object Optimistic:
       })
 
   /** Checks a command against the optimistic view (`state.displayDb`). It refuses args carrying a
-    * provisional `local:` ref, runs `validate`, expands the hint's deletes by their `OnDeleteRule`
-    * as the writer does, and checks the client-safe invariants over the expanded batch, which the
-    * returned `Pending` carries. A `Restrict` referrer means the hint may omit deletes its handler
-    * runs, so the final batch is unknown: the `Pending` carries only the hint's events, no
-    * invariant is checked, and the server decides.
+    * provisional `local:` ref, unless it is only what a `LastWins` patch saw, runs `validate`,
+    * expands the hint's deletes by their `OnDeleteRule` as the writer does, and checks the
+    * client-safe invariants over the expanded batch, which the returned `Pending` carries. A
+    * `Restrict` referrer means the hint may omit deletes its handler runs, so the final batch is
+    * unknown: the `Pending` carries only the hint's events, no invariant is checked, and the server
+    * decides.
     */
   def dispatch[S, A](
       state: State,
@@ -330,14 +332,26 @@ object Optimistic:
       invariants: InvariantSet = InvariantSet.empty
   ): Either[List[OperationError], (State, Pending)] =
     val argsJson = spec.argsEncoder(args)
+    // LastWins never reads what the person saw.
+    val ignoredRefs =
+      if spec.onConflict == OnConflict.LastWins then
+        PatchConflicts
+          .patchesIn(args)
+          .flatMap((_, patch) => patch.seen.values)
+          .flatMap(scanLocalRefs)
+      else Nil
     // The server cannot resolve a provisional local: ref.
-    val pendingRefs = scanLocalRefs(argsJson).distinct
+    val pendingRefs = scanLocalRefs(argsJson).diff(ignoredRefs).distinct
     if pendingRefs.nonEmpty then Left(pendingRefs.map(refError(_, state.pending)))
     else
       val view = state.displayDb(defs)
       val typedView = view.as[S]
-      val validationErrors = spec.validate(args, typedView, clock)
-      if validationErrors.nonEmpty then Left(validationErrors)
+      // The server records a defect; a client only knows the conflicts it can show.
+      val conflicts = PatchConflicts
+        .errors(args, spec.onConflict, view, RowReader.EveryRow)
+        .filterNot(_.isDefect)
+      val refusals = if conflicts.nonEmpty then conflicts else spec.validate(args, typedView, clock)
+      if refusals.nonEmpty then Left(refusals)
       else
         val drafts = spec.optimisticHint(args, typedView)
         val hintEvents = draftsToEvents(drafts, clientReqId, defs, actor, state = view.rawDb)

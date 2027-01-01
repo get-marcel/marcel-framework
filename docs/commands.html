@@ -101,12 +101,16 @@ object CreateBookingCommand extends Public[CreateBookingCommand]:
 <ul>
   <li><strong>Synchronous by design.</strong> <code>handle</code> returns
   <code>Either[OperationError, List[EventDraft]]</code> directly. Blocking SDK/HTTP calls are fine —
-  the runtime invokes handlers on a virtual-thread pool. No <code>Future</code>/<code>IO</code>
+  the runtime invokes handlers on threads that may block. No <code>Future</code>/<code>IO</code>
   ever propagates upward (the macro rejects async return types). A throw becomes a
   <code>HANDLER_THREW</code> rejection; nothing is persisted.</li>
   <li><strong>Handlers may run more than once per command.</strong> They execute <em>outside</em> the
   writer lock against a snapshot; if a concurrent commit touched something the handler read, the
-  runtime transparently re-evaluates against fresh state. The mental model is optimistic concurrency
+  runtime transparently re-evaluates against fresh state. A lookup by id reads that one row, even
+  when it finds none. Every other read of rows (<code>all</code>, <code>where</code>,
+  <code>count</code>, <code>latest</code>, rows by reference) reads the whole entity, so a commit
+  to any of its rows re-runs the handler. A handler that reads history re-runs after any commit.
+  The mental model is optimistic concurrency
   (STM-style): your handler ran against a snapshot, someone committed first, so it re-runs. Every
   external call is made again, and a discarded evaluation's calls still happened, so a command
   handler holds only <code>ReadEffect</code>: it reads, decides, and emits. Its calls carry no

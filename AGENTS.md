@@ -75,7 +75,7 @@ Stop and discuss any proposed change that conflicts with these rules.
    internal work is pure.
 7. Handlers are synchronous and perform I/O inline, with no callbacks or
    adapter indirection; command handlers only read. The runtime runs blocking
-   handler work on virtual threads. When a handler throws, none of its drafts
+   handler work on platform threads. When a handler throws, none of its drafts
    persist; the runtime may record the failure, such as a command rejection.
 
 ## Repository-wide code rules

@@ -23,10 +23,10 @@ import io.circe.Json
   * Apps go through the per-app `ServerQuery[A, P, R]` alias (in `jvm/Handlers.scala`) and the
   * `AuthedQuery[A, R]` / `PublicQuery[A, R]` spec aliases (in `shared/Entities.scala`).
   *
-  * `run` is synchronous: call blocking HTTP/SDKs inline; the runtime wraps the call in
-  * `IO.blocking` on the virtual-thread pool. A throw becomes an `OperationError` (`QUERY_THREW`)
-  * and the response is a rejection. Unlike a command handler, nothing is ever persisted, so there
-  * is no replay concern — a query is free to read non-deterministic external state.
+  * `run` is synchronous: call blocking HTTP/SDKs inline; the runtime makes the call on a thread
+  * that may block. A throw becomes an `OperationError` (`QUERY_THREW`) and the response is a
+  * rejection. Unlike a command handler, nothing is ever persisted, so there is no replay concern —
+  * a query is free to read non-deterministic external state.
   */
 abstract class ServerQueryHandler[-S, -AuthContext, -Ports, A, P, R](
     val spec: QuerySpec[S, AuthContext, A, P, R]
@@ -56,8 +56,7 @@ abstract class ServerQueryHandler[-S, -AuthContext, -Ports, A, P, R](
   ): Either[OperationError, R]
 
   /** Framework-internal: prove → validate args → run, then encode the result. Mirrors
-    * `CommandHandler.handleOnErrors`. Returns the result as `Json` so the runtime stays agnostic to
-    * `R`.
+    * `CommandHandler.handleOn`. Returns the result as `Json` so the runtime stays agnostic to `R`.
     */
   final def runOnErrors(
       db: TypedDb[Any],

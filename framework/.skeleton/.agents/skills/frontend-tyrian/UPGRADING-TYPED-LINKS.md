@@ -5,11 +5,10 @@ navigated with `PageEffect.Navigate(Page.X(...))` and linked with string
 `href`s. After a framework upgrade they fail to compile, and
 `marcel app verify` reports `FRONTEND_STRING_URL` for each string link.
 
-Done when the app compiles, `marcel app verify` passes, the Scala.js tests
-pass, every link opens the page it opened before, and every other control
-sends the message it sent before. Report each URL whose page changed (a route
-an earlier one used to shadow) and each page state you now derive from the URL
-or the `Db`.
+Done when `marcel build` passes, every link opens the page it opened before,
+and every other control sends the message it sent before. Report each URL whose
+page changed (a route an earlier one used to shadow) and each page state you
+now derive from the URL or the `Db`.
 
 1. Move the table from `App` to `js/AppRoutes.scala`, shaped like the
    skeleton's: `object AppRoutes` with `val table = Routes[Page[Any]](...)`

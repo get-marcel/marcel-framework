@@ -1,7 +1,7 @@
 package marcel.entity
 
 import marcel.codec.EpochMillis
-import marcel.core.{EntityDef, RefTo}
+import marcel.core.{Entity, EntityDef, RefTo, encodeAsMap}
 import marcel.forms.FormPath
 import marcel.macros.PatchShapeMacro
 
@@ -41,6 +41,9 @@ final class PatchSchema[S] @publicInBinary private[marcel] (
   private[marcel] def field[B](path: FormPath[S, B]): PatchSchema.Field[B] =
     fields(path.name).asInstanceOf[PatchSchema.Field[B]]
 
+  private[marcel] def valuesIn(row: Map[String, Json]): Map[String, Json] =
+    fields.map((name, field) => name -> field.valueIn(row, name))
+
   entityDef.workflow.foreach(workflow =>
     require(
       !fields.contains(workflow.field),
@@ -50,7 +53,15 @@ final class PatchSchema[S] @publicInBinary private[marcel] (
   )
 
 object PatchSchema:
-  private[marcel] final case class Field[B](codec: Codec[B], isOptional: Boolean)
+  private[marcel] final case class Field[B](codec: Codec[B], isOptional: Boolean):
+    def decodedIn(row: Map[String, Json], name: String): B =
+      codec.decodeJson(row.getOrElse(name, Json.Null)).fold(throw _, identity)
+
+    def valueIn(row: Map[String, Json], name: String): Json = codec(decodedIn(row, name))
+
+    // Compares decoded values: two orders of one `Set` are the same.
+    def isSame(left: Json, right: Json): Boolean =
+      left == right || codec.decodeJson(left) == codec.decodeJson(right)
 
   inline def derived[S](using shape: Mirror.ProductOf[S]): PatchSchema[S] =
     PatchSchema[S](
@@ -75,18 +86,25 @@ object PatchSchema:
       case _ => false
 
 /** One edit of one entity row: its ref and only the fields the edit changes. A field the patch
-  * leaves out keeps its latest stored value. On the wire it is `{"ref": "...", "fields": {...}}`,
-  * where an absent field is untouched and `null` clears an optional field.
+  * leaves out keeps its latest stored value. A patch built from the row on screen also carries the
+  * value each changed field had there, which [[OnConflict.Reject]] compares with the stored one.
+  *
+  * On the wire it is `{"ref": "...", "fields": {...}, "seen": {...}}`: a name absent from `fields`
+  * is untouched, `null` clears an optional field, and `seen` is left out when nothing was seen.
   *
   * {{{
-  * Patch.of[TaskDetails](task.id).set(_.title, title).clear(_.description)
+  * Patch.fromRow[TaskDetails](task).set(_.title, title).clear(_.description)
   * }}}
   */
 final class Patch[S] @publicInBinary private[marcel] (
     private[marcel] val schema: PatchSchema[S],
     private[marcel] val rowRef: RefTo[PatchShape.EntityOf[S]],
-    private[marcel] val fields: Map[String, Json]
+    private[marcel] val fields: Map[String, Json],
+    shown: Map[String, Json]
 ):
+  private[marcel] lazy val seen: Map[String, Json] =
+    shown.filter((name, _) => fields.contains(name))
+
   def ref: RefTo[PatchShape.EntityOf[S]] = rowRef
 
   def isEmpty: Boolean = fields.isEmpty
@@ -109,7 +127,7 @@ final class Patch[S] @publicInBinary private[marcel] (
     withJson(path.name, json)
 
   @publicInBinary private[marcel] def withJson(name: String, json: Json): Patch[S] =
-    Patch(schema, ref, fields.updated(name, json))
+    Patch(schema, ref, fields.updated(name, json), shown)
 
   @publicInBinary private[marcel] def valueOf[B](path: FormPath[S, B]): Option[B] =
     fields
@@ -119,21 +137,34 @@ final class Patch[S] @publicInBinary private[marcel] (
   override def equals(other: Any): Boolean = other match
     case that: Patch[?] =>
       that.schema.entityDef.name == schema.entityDef.name && that.ref == ref &&
-      that.fields == fields
+      that.fields == fields && that.seen == seen
     case _ => false
 
-  override def hashCode: Int = (schema.entityDef.name, ref, fields).hashCode
+  override def hashCode: Int = (schema.entityDef.name, ref, fields, seen).hashCode
 
-  override def toString: String = s"Patch(${schema.entityDef.name}, ${ref.value}, $fields)"
+  override def toString: String =
+    s"Patch(${schema.entityDef.name}, ${ref.value}, $fields, seen = $seen)"
 
 object Patch:
+  /** A patch that does not know what the person saw. A command that declares [[OnConflict.Reject]]
+    * refuses it; build that command's patch with [[fromRow]].
+    */
   def of[S](ref: RefTo[PatchShape.EntityOf[S]])(using schema: PatchSchema[S]): Patch[S] =
-    Patch(schema, ref, Map.empty)
+    Patch(schema, ref, Map.empty, Map.empty)
+
+  /** A patch of the row on screen, carrying the value each field it changes had there. */
+  def fromRow[S](row: PatchShape.EntityOf[S])(using
+      schema: PatchSchema[S],
+      isEntity: PatchShape.EntityOf[S] <:< Entity[?]
+  ): Patch[S] =
+    val entityDef = schema.entityDef.asInstanceOf[EntityDef[PatchShape.EntityOf[S]]]
+    val shown = schema.valuesIn(encodeAsMap(row)(using entityDef.encoder))
+    Patch(schema, RefTo(isEntity(row).id.value), Map.empty, shown)
 
   given encoder[S]: Encoder.AsObject[Patch[S]] = Encoder.AsObject.instance(patch =>
-    JsonObject(
-      "ref" -> patch.ref.value.asJson,
-      "fields" -> Json.fromJsonObject(JsonObject.fromMap(patch.fields))
+    JsonObject.fromIterable(
+      List("ref" -> patch.ref.value.asJson, "fields" -> Json.fromFields(patch.fields)) ++
+        Option.when(patch.seen.nonEmpty)("seen" -> Json.fromFields(patch.seen))
     )
   )
 
@@ -143,13 +174,22 @@ object Patch:
   given decoder[S](using schema: PatchSchema[S]): Decoder[Patch[S]] = Decoder.instance { cursor =>
     for
       ref <- cursor.get[RefTo[PatchShape.EntityOf[S]]]("ref")
-      names <- cursor.get[JsonObject]("fields").map(_.keys.toList)
-      fields <- names.traverse(canonicalField(schema, cursor.downField("fields"), _))
-    yield Patch(schema, ref, fields.toMap)
+      fields <- canonicalFields(schema, cursor.downField("fields"))
+      seen <- cursor.downField("seen").success.fold(Right(Map.empty))(canonicalFields(schema, _))
+    yield Patch(schema, ref, fields, seen)
   }
 
   private def requiredMessage(name: String): String =
     s"'$name' is required and cannot be cleared"
+
+  private def canonicalFields[S](
+      schema: PatchSchema[S],
+      fields: ACursor
+  ): Decoder.Result[Map[String, Json]] =
+    fields
+      .as[JsonObject]
+      .flatMap(_.keys.toList.traverse(canonicalField(schema, fields, _)))
+      .map(_.toMap)
 
   private def canonicalField[S](
       schema: PatchSchema[S],

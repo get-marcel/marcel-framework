@@ -11,7 +11,6 @@ import marcel.server.*
 import io.circe.Json
 import marcel.appaccess.FrameworkAsyncWork
 import marcel.effects.Clock
-import marcel.i18n.FrameworkCopy
 
 /** Marks a framework-built-in handler as a SYSTEM handler: writes to `@systemEntity` entities are
   * allowed and row-level write rules are off (`WriteRowGate.system`). `CommandHandler.system` is a
@@ -81,6 +80,7 @@ abstract class CommandHandler[-S, -AuthContext, -Ports, A, P](
   def optimisticHint(args: A, db: TypedDb[S]): List[EventDraft] = spec.optimisticHint(args, db)
   def access: AccessRule[S, AuthContext, A, P] = spec.access
   override def overridesWritePolicy: Boolean = spec.overridesWritePolicy
+  override def onConflict: OnConflict = spec.onConflict
   override def serializationKey(args: A): Option[String] = spec.serializationKey(args)
 
   /** Framework-internal: the by-name invocation path (`invokeByName`) holds JSON args and needs the
@@ -115,9 +115,8 @@ abstract class CommandHandler[-S, -AuthContext, -Ports, A, P](
   private[marcel] def actorRequirement: ActorRequirement = ActorRequirement.AdmittedMember
 
   /** App-author entry point. Synchronous — call blocking SDKs/HTTP libs inline through the
-    * `effects` registry; the runtime wraps the invocation in `IO.blocking` so it moves to the
-    * virtual-thread blocking pool. If the body throws, the runtime turns it into a `HANDLER_THREW`
-    * rejection.
+    * `effects` registry; the runtime invokes it on a thread that may block. If the body throws, the
+    * runtime turns it into a `HANDLER_THREW` rejection.
     *
     * `proof` is the value produced by the access rule: `User` for authenticated/requireScope rules,
     * `Unit` for public rules, or a custom domain type from `AccessRule.proving`. It is pre-verified
@@ -147,23 +146,14 @@ abstract class CommandHandler[-S, -AuthContext, -Ports, A, P](
   ): Either[OperationError, List[EventDraft]] = handle(args, proof, ports)
 
   /** Runs the command over `db` read through schema `S`. */
-  final def handleOn(
+  private[marcel] final def handleOn(
       db: TypedDb[Any],
       args: A,
       actor: Option[User],
       ports: Ports,
       clock: Clock,
-      authContext: AuthContext
-  ): Either[OperationError, List[EventDraft]] =
-    handleOnErrors(db, args, actor, ports, clock, authContext).left.map(firstError)
-
-  final def handleOnErrors(
-      db: TypedDb[Any],
-      args: A,
-      actor: Option[User],
-      ports: Ports,
-      clock: Clock,
-      authContext: AuthContext
+      authContext: AuthContext,
+      reader: RowReader
   ): Either[List[OperationError], List[EventDraft]] =
     given schemaDb: TypedDb[S] = db.as[S]
     argsValidator.validate(args) match
@@ -172,32 +162,29 @@ abstract class CommandHandler[-S, -AuthContext, -Ports, A, P](
         prove(args, actor, schemaDb, authContext) match
           case Left(accessErrors) => Left(accessErrors)
           case Right(proof) =>
-            // May re-run on a read-set conflict; keep it pure and repeatable.
-            validate(args, schemaDb, clock) match
-              case err :: rest => Left(err :: rest)
-              case Nil => handleAt(args, proof, ports, clock).left.map(List(_))
+            // A conflict must not reveal a row the actor may not read.
+            PatchConflicts.errors(args, onConflict, db, reader) match
+              case Nil => validated(args, proof, ports, clock)
+              case conflicts => Left(conflicts)
 
-  final def handleFromJson(
-      db: TypedDb[Any],
-      argsJson: Json,
-      actor: Option[User],
-      ports: Ports,
-      clock: Clock,
-      authContext: AuthContext
-  ): Either[OperationError, List[EventDraft]] =
-    handleFromJsonErrors(db, argsJson, actor, ports, clock, authContext).left.map(
-      firstError
-    )
-
-  final def handleFromJsonErrors(
-      db: TypedDb[Any],
-      argsJson: Json,
-      actor: Option[User],
-      ports: Ports,
-      clock: Clock,
-      authContext: AuthContext
+  // May re-run on a read-set conflict; keep it pure and repeatable.
+  private def validated(args: A, proof: P, ports: Ports, clock: Clock)(using
+      db: TypedDb[S]
   ): Either[List[OperationError], List[EventDraft]] =
-    decodeArgs(argsJson).flatMap(handleOnErrors(db, _, actor, ports, clock, authContext))
+    validate(args, db, clock) match
+      case err :: rest => Left(err :: rest)
+      case Nil => handleAt(args, proof, ports, clock).left.map(List(_))
+
+  private[marcel] final def handleFromJson(
+      db: TypedDb[Any],
+      argsJson: Json,
+      actor: Option[User],
+      ports: Ports,
+      clock: Clock,
+      authContext: AuthContext,
+      reader: RowReader
+  ): Either[List[OperationError], List[EventDraft]] =
+    decodeArgs(argsJson).flatMap(handleOn(db, _, actor, ports, clock, authContext, reader))
 
   private[marcel] final def proveFromJson(
       argsJson: Json,
@@ -209,11 +196,6 @@ abstract class CommandHandler[-S, -AuthContext, -Ports, A, P](
 
   private def decodeArgs(argsJson: Json): Either[List[OperationError], A] =
     argsDecoder.decodeJson(argsJson).left.map(err => List(OperationErrors.fromDecodingFailure(err)))
-
-  private def firstError(errors: List[OperationError]): OperationError =
-    errors.headOption.getOrElse(
-      OperationError.Form(FrameworkErrors.InvalidArgs, FrameworkCopy.invalidForm)
-    )
 
 /** Lift a `CommandSpec[S, A, Any]` into a schema-bound handler whose `handle` just replays
   * `optimisticHint` server-side. Used for commands where the optimistic events ARE the canonical

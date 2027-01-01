@@ -460,6 +460,39 @@ abstract class MarcelTyrianApp[Page[+_], PageMsg, AppState, AppMsg, S, AuthConte
         Cmd.Batch(command, logTechnical(s"page read unavailable: ${causes.mkString(", ")}"))
       )
 
+  private def editConflictNoticeId(clientReqId: ClientReqId): ToastId =
+    ToastId(s"marcel-edit-conflict-$clientReqId")
+
+  private def withEditConflictNotice(
+      model: Model[AppPage, AppState, AuthContext],
+      clientReqId: ClientReqId,
+      errors: List[OperationError]
+  ): Model[AppPage, AppState, AuthContext] =
+    errors
+      .find(OperationError.code(_) == FrameworkErrors.EditConflict)
+      .fold(model) { conflict =>
+        val title = t(OperationError.message(conflict))
+        val notice = ToastItem(editConflictNoticeId(clientReqId), title, None, ToastVariant.Error)
+        model.copy(
+          toasts = notice :: model.toasts,
+          editConflictNotices = model.editConflictNotices + clientReqId
+        )
+      }
+
+  private def dismissSettledEditConflicts(
+      model: Model[AppPage, AppState, AuthContext]
+  ): Model[AppPage, AppState, AuthContext] =
+    if model.editConflictNotices.isEmpty then model
+    else
+      val open =
+        if model.notFound.isDefined then Set.empty
+        else handleLifecycle.openEditConflicts(model.page).toSet
+      val settled = (model.editConflictNotices -- open).map(editConflictNoticeId)
+      model.copy(
+        toasts = model.toasts.filterNot(toast => settled(toast.id)),
+        editConflictNotices = model.editConflictNotices.intersect(open)
+      )
+
   private def interpretSyncEffect(
       current: Model[AppPage, AppState, AuthContext],
       effect: ClientSync.Effect
@@ -824,7 +857,7 @@ abstract class MarcelTyrianApp[Page[+_], PageMsg, AppState, AppMsg, S, AuthConte
     val rejected =
       handleLifecycle.transform(model.page, HandleEvent.Reject(clientReqId, errors))
     if rejected.asInstanceOf[AnyRef] ne model.page.asInstanceOf[AnyRef] then
-      model.copy(page = rejected, error = None)
+      withEditConflictNotice(model.copy(page = rejected, error = None), clientReqId, errors)
     else
       val reason = errors.headOption
         .map(error => t(OperationError.message(error)))
@@ -984,7 +1017,7 @@ abstract class MarcelTyrianApp[Page[+_], PageMsg, AppState, AppMsg, S, AuthConte
           case _ => ()
         val (modelWithTitle, titleCommand) = retitle(
           recordConnectionNotice(
-            discardAbandonedCommands(next),
+            dismissSettledEditConflicts(discardAbandonedCommands(next)),
             ConnectionObservation.ShellUpdated
           )
         )
@@ -2640,7 +2673,9 @@ object MarcelTyrianApp:
       socketCacheOffer: Option[(SocketAttempt, SyncCacheRecordV2[AuthContext])] = None,
       outbox: CommandOutbox = CommandOutbox.empty,
       /** The page's reads outlasted the time that the server's page may wait for them. */
-      isServerPageOverdue: Boolean = false
+      isServerPageOverdue: Boolean = false,
+      /** The refused requests whose edit-conflict notice is among `toasts`. */
+      editConflictNotices: Set[ClientReqId] = Set.empty
   ):
     def optimistic: Option[Optimistic.State] = sync.optimistic
     def hasConfirmedView: Boolean = sync.confirmed.isDefined

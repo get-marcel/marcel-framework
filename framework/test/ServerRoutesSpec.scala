@@ -58,7 +58,6 @@ import marcel.effects.Clock
 import munit.CatsEffectSuite
 import org.http4s.*
 import org.http4s.circe.CirceEntityCodec.{circeEntityDecoder, circeEntityEncoder}
-import org.http4s.ember.server.EmberServerBuilder
 import org.http4s.implicits.*
 import org.http4s.server.websocket.WebSocketBuilder2
 import org.typelevel.ci.CIString
@@ -72,8 +71,8 @@ import marcel.test.ProviderPhase.withConstantCompletion
 import marcel.i18n.TestMessages
 
 /** Covers `MarcelServer.routes` end-to-end via direct HttpRoutes invocation. The WebSocket route is
-  * exercised through a live Ember server for frame-level assertions. The non-WS routes are still
-  * driven directly through HttpRoutes.
+  * exercised through a live server for frame-level assertions. The non-WS routes are still driven
+  * directly through HttpRoutes.
   */
 class ServerRoutesSpec extends CatsEffectSuite:
   private case class RejectionError(code: String) derives Decoder
@@ -3973,28 +3972,23 @@ class ServerRoutesSpec extends CatsEffectSuite:
     (for
       runtime <- Runtime.create(opts)
       webDir <- Resource.eval(IO(JFiles.createTempDirectory("server-spec-live-web-")))
-      server <- EmberServerBuilder
-        .default[IO]
-        .withHost(ipv4"127.0.0.1")
-        .withPort(port"0")
-        .withHttpWebSocketApp(ws =>
-          AuthMiddleware(cfg, runtime.currentDb)(
-            MarcelServer.routes(
-              runtime,
-              schemaDoc,
-              opts.readPolicy,
-              io.circe.Encoder.encodeUnit,
-              (Runtime.systemEntities ++ opts.entities).map(e => e.name -> e).toMap,
-              access = DeclaredAccess.inviteOnly,
-              scopeRegistry = ScopeRegistry.empty,
-              adminJobsEnabled = opts.adminJobsEnabled,
-              webDir = fs2.io.file.Path.fromNioPath(webDir),
-              ws = ws,
-              servedIndex = TestServedIndex.of(webDir)
-            )
-          ).orNotFound
-        )
-        .build
+      server <- NettyServer.serve(ipv4"127.0.0.1", port"0")(ws =>
+        AuthMiddleware(cfg, runtime.currentDb)(
+          MarcelServer.routes(
+            runtime,
+            schemaDoc,
+            opts.readPolicy,
+            io.circe.Encoder.encodeUnit,
+            (Runtime.systemEntities ++ opts.entities).map(e => e.name -> e).toMap,
+            access = DeclaredAccess.inviteOnly,
+            scopeRegistry = ScopeRegistry.empty,
+            adminJobsEnabled = opts.adminJobsEnabled,
+            webDir = fs2.io.file.Path.fromNioPath(webDir),
+            ws = ws,
+            servedIndex = TestServedIndex.of(webDir)
+          )
+        ).orNotFound
+      )
       result <- Resource.eval(f(runtime, secret, server.baseUri))
     yield result).use(IO.pure)
 
@@ -4015,30 +4009,25 @@ class ServerRoutesSpec extends CatsEffectSuite:
         publish = presenceDeltas.offer,
         mutationLock = presenceLock
       )
-      server <- EmberServerBuilder
-        .default[IO]
-        .withHost(ipv4"127.0.0.1")
-        .withPort(port"0")
-        .withHttpWebSocketApp(ws =>
-          MarcelServer
-            .routes(
-              runtime,
-              schemaDoc,
-              opts.readPolicy,
-              io.circe.Encoder.encodeUnit,
-              (Runtime.systemEntities ++ opts.entities).map(e => e.name -> e).toMap,
-              access = DeclaredAccess.inviteOnly,
-              scopeRegistry = ScopeRegistry.empty,
-              adminJobsEnabled = opts.adminJobsEnabled,
-              webDir = fs2.io.file.Path.fromNioPath(webDir),
-              ws = ws,
-              presenceTimeout = 5.seconds,
-              presence = Some(presenceChannel),
-              servedIndex = TestServedIndex.of(webDir)
-            )
-            .orNotFound
-        )
-        .build
+      server <- NettyServer.serve(ipv4"127.0.0.1", port"0")(ws =>
+        MarcelServer
+          .routes(
+            runtime,
+            schemaDoc,
+            opts.readPolicy,
+            io.circe.Encoder.encodeUnit,
+            (Runtime.systemEntities ++ opts.entities).map(e => e.name -> e).toMap,
+            access = DeclaredAccess.inviteOnly,
+            scopeRegistry = ScopeRegistry.empty,
+            adminJobsEnabled = opts.adminJobsEnabled,
+            webDir = fs2.io.file.Path.fromNioPath(webDir),
+            ws = ws,
+            presenceTimeout = 5.seconds,
+            presence = Some(presenceChannel),
+            servedIndex = TestServedIndex.of(webDir)
+          )
+          .orNotFound
+      )
       result <- Resource.eval(f(runtime, server.baseUri))
     yield result).use(IO.pure)
 

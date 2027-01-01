@@ -3,7 +3,6 @@
 package app
 
 import marcel.core.*
-import marcel.entity.Patch
 import marcel.values.*
 import marcel.simulator.*
 import munit.CatsEffectSuite
@@ -19,20 +18,13 @@ class OwnedNoteScenarioSpec extends CatsEffectSuite:
       CreateNoteCommand(NonEmptyString.unsafe("Groceries"), "milk"),
       creates = "note".as[Note]
     )
-    .command("ana", EditNoteCommand(Patch.of[NoteBody](ref("note")).set(_.body, "milk, eggs")))
-    .commandExpecting(
-      "bia",
-      EditNoteCommand(Patch.of[NoteBody](ref("note")).set(_.body, "nothing")),
-      expecting = ExpectedOutcome.RejectedWith(FrameworkErrors.NotOwner)
-    )
     .commandExpecting(
       "bia",
       DeleteNoteCommand(ref("note")),
       expecting = ExpectedOutcome.RejectedWith(FrameworkErrors.NotOwner)
     )
-    .expect("the note belongs to its creator and only she changed it")(world =>
+    .expect("the note belongs to its creator alone")(world =>
       assertEquals(world.entityFor("note").authorId, world.value("ana"))
-      assertEquals(world.entityFor("note").body, "milk, eggs")
       assert(world.viewedBy("ana").canSee("note"))
       assert(!world.viewedBy("bia").canSee("note"))
     )

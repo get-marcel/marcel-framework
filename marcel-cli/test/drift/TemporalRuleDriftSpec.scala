@@ -57,7 +57,7 @@ final class TemporalRuleDriftSpec extends FunSuite:
         source
       )
     ),
-    schemaEntities = List("Task"),
+    schemaLabels = List(ActualSchemaLabel("Task", "tasks")),
     temporalRules = List(
       ActualTemporalRule(
         "Task",

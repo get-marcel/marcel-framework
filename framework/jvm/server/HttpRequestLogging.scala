@@ -3,10 +3,9 @@ package marcel.server
 import cats.data.Kleisli
 import cats.effect.{IO, Outcome, Ref, SyncIO}
 import cats.syntax.all.*
-import org.http4s.headers.{Connection, Upgrade, `Sec-WebSocket-Key`, `Sec-WebSocket-Version`}
 import org.http4s.server.websocket.WebSocketBuilder2
-import org.http4s.{Header, Headers, HttpApp, Protocol, Request, Response, Status}
-import org.typelevel.ci.{CIString, CIStringSyntax}
+import org.http4s.{Header, Headers, HttpApp, Request, Response, Status}
+import org.typelevel.ci.CIString
 import org.typelevel.vault.Key
 
 import java.util.UUID
@@ -29,10 +28,6 @@ object HttpRequestLogging:
     case Aborted extends TerminalOutcome("aborted")
     case Error extends TerminalOutcome("error")
 
-  private enum WebSocketHandshake:
-    case Accepted
-    case Rejected(status: Status)
-
   private final case class RequestId(value: String)
   private final case class RequestFields(
       serverName: ServerName,
@@ -44,8 +39,6 @@ object HttpRequestLogging:
       s"server=${serverName.value} request_id=${requestId.value} method=$method path=$path"
 
   private val WebSocketResponseKey: Key[Unit] = Key.newKey[SyncIO, Unit].unsafeRunSync()
-  private val WebSocketProtocol = Protocol(ci"websocket", None)
-  private val WebSocketVersion = 13L
 
   def apply(serverName: ServerName, log: String => IO[Unit])(app: HttpApp[IO]): HttpApp[IO] =
     Kleisli { request =>
@@ -105,30 +98,7 @@ object HttpRequestLogging:
       .map(_.withAttribute(WebSocketResponseKey, ()))
 
   private[marcel] def webSocketStatus(request: Request[IO]): Status =
-    webSocketHandshake(request) match
-      case WebSocketHandshake.Accepted => Status.SwitchingProtocols
-      case WebSocketHandshake.Rejected(status) => status
-
-  private def webSocketHandshake(request: Request[IO]): WebSocketHandshake =
-    // Keep this classification aligned with Ember's clientHandshake.
-    val hasConnectionUpgrade = request.headers.get[Connection].exists(_.hasUpgrade)
-    val hasWebSocketUpgrade = request.headers
-      .get[Upgrade]
-      .exists(_.values.contains_(WebSocketProtocol))
-    val version = request.headers.get[`Sec-WebSocket-Version`].map(_.version)
-    val hasKey = request.headers.get[`Sec-WebSocket-Key`].isDefined
-
-    if !hasConnectionUpgrade || !hasWebSocketUpgrade then
-      WebSocketHandshake.Rejected(Status.UpgradeRequired)
-    else
-      version match
-        case Some(WebSocketVersion) if hasKey => WebSocketHandshake.Accepted
-        case Some(WebSocketVersion) =>
-          WebSocketHandshake.Rejected(Status.BadRequest)
-        case Some(_) =>
-          WebSocketHandshake.Rejected(Status.UpgradeRequired)
-        case None =>
-          WebSocketHandshake.Rejected(Status.BadRequest)
+    WebSocketHandshake.accept(request).fold(_.status, _ => Status.SwitchingProtocols)
 
   private def requestIdOf(request: Request[IO]): RequestId =
     request.headers

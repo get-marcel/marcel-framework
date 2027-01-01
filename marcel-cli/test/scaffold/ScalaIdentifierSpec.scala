@@ -1,6 +1,7 @@
 package marcel.cli.scaffold
 
 import marcel.cli.contract.model.*
+import marcel.cli.inspection.inventory.{ActualSchemaLabel, AppContractSnapshot}
 import munit.FunSuite
 
 class ScalaIdentifierSpec extends FunSuite:
@@ -51,7 +52,7 @@ class ScalaIdentifierSpec extends FunSuite:
     assertEquals(ScalaIdentifier.lowercaseFirst(""), "")
   }
 
-  test("schemaLabel is the entity ref with a lower first letter, pluralised with an s") {
+  test("schemaLabel is the label the Schema gives the entity, or its ref with an s") {
     val professionalService = Entity(
       "professional-service",
       "Professional service",
@@ -59,7 +60,19 @@ class ScalaIdentifierSpec extends FunSuite:
       "A service assignment",
       visibility = Visibility.Authenticated
     )
-    assertEquals(ScalaIdentifier.schemaLabel(professionalService), "professionalServices")
+    assertEquals(
+      ScalaIdentifier.schemaLabel(professionalService, AppContractSnapshot()),
+      "professionalServices"
+    )
+    assertEquals(
+      ScalaIdentifier.schemaLabel(
+        professionalService,
+        AppContractSnapshot(schemaLabels =
+          List(ActualSchemaLabel("ProfessionalService", "assignments"))
+        )
+      ),
+      "assignments"
+    )
   }
 
   test("scopeCase accepts kebab identifiers and rejects invalid scopes") {

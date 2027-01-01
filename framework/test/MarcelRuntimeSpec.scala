@@ -1,7 +1,8 @@
 package marcel.test
 
 import marcel.boot.MarcelRuntime
-import marcel.server.MarcelServer
+import marcel.runtime.QueryThreads
+import marcel.server.NettyServer
 
 import cats.effect.unsafe.IORuntime
 import cats.effect.{Deferred, IO}
@@ -18,8 +19,10 @@ import scala.concurrent.duration.*
 import scala.jdk.CollectionConverters.*
 
 class MarcelRuntimeSpec extends munit.FunSuite:
-  private def withSingleCpu[A](use: IORuntime ?=> A): A =
-    val runtime = MarcelRuntime.forCpus(1)
+  private def withSingleCpu[A](use: IORuntime ?=> A): A = withCpus(1)(use)
+
+  private def withCpus[A](cpuCount: Int)(use: IORuntime ?=> A): A =
+    val runtime = MarcelRuntime.forCpus(cpuCount)
     try use(using runtime)
     finally runtime.shutdown()
 
@@ -78,20 +81,22 @@ class MarcelRuntimeSpec extends munit.FunSuite:
         reading.foreverM.parReplicateA_(4).background.surround(IO.blocking(awaitComputeThreads(3)))
       )
 
-  test("with one CPU, blocking calls that compute do not hold another one back"):
-    withSingleCpu:
-      val hasRun = AtomicBoolean()
-      val deadline = 10.seconds.fromNow
-      val computing = IO.blocking:
-        while !hasRun.get && deadline.hasTimeLeft() do Thread.onSpinWait()
-        hasRun.get
-      // Enough to fill any pool that has one thread per CPU.
-      val calls = Runtime.getRuntime.availableProcessors
-      val other = IO.sleep(200.millis) *> IO.blocking(hasRun.set(true))
-      assertEquals(
-        completes(computing.parReplicateA(calls).both(other))._1,
-        List.fill(calls)(true)
-      )
+  List(1, 2).foreach: cpuCount =>
+    test(s"blocking calls that compute do not hold another one back, with cpuCount=$cpuCount"):
+      withCpus(cpuCount):
+        val hasRun = AtomicBoolean()
+        val deadline = 10.seconds.fromNow
+        val computing = IO.blocking:
+          while !hasRun.get && deadline.hasTimeLeft() do Thread.onSpinWait()
+          hasRun.get
+        // Enough to fill any pool that has one thread per CPU.
+        val calls = Runtime.getRuntime.availableProcessors
+        val other = IO.sleep(200.millis) *> QueryThreads.serve(IO.blocking(hasRun.set(true)))
+        // Cats Effect's own compute threads would make the calls in place.
+        assertEquals(
+          completes(QueryThreads.serve(computing).parReplicateA(calls).both(other))._1,
+          List.fill(calls)(true)
+        )
 
   test("with one CPU, timers, blocking calls and fibers that yield all make progress"):
     withSingleCpu:
@@ -101,12 +106,11 @@ class MarcelRuntimeSpec extends munit.FunSuite:
 
   test("with one CPU, the HTTP server answers connections opened at once"):
     withSingleCpu:
-      val server = MarcelServer
-        .httpServer(ipv4"127.0.0.1", port"0")
-        .withHttpApp(HttpApp.pure(Response[IO]().withEntity("answer")))
+      val server = NettyServer
         // The client keeps its connections open.
-        .withShutdownTimeout(Duration.Zero)
-        .build
+        .serve(ipv4"127.0.0.1", port"0", NettyServer.Limits(shutdownTimeout = Duration.Zero))(_ =>
+          HttpApp.pure(Response[IO]().withEntity("answer"))
+        )
       val bodies = server.use: running =>
         val request = HttpRequest.newBuilder(URI(running.baseUri.renderString)).build()
         IO.blocking(

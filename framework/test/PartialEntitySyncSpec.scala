@@ -21,7 +21,6 @@ import marcel.auth.{AuthMiddleware, Session}
 import marcel.effects.CommandPortRegistry
 import munit.CatsEffectSuite
 import org.http4s.Uri
-import org.http4s.ember.server.EmberServerBuilder
 import org.http4s.server.websocket.WebSocketBuilder2
 import com.comcast.ip4s.{ipv4, port}
 
@@ -552,28 +551,23 @@ class PartialEntitySyncSpec extends CatsEffectSuite:
     (for
       runtime <- Runtime.create(opts)
       webDir <- Resource.eval(IO(JFiles.createTempDirectory("partial-spec-live-web-")))
-      server <- EmberServerBuilder
-        .default[IO]
-        .withHost(ipv4"127.0.0.1")
-        .withPort(port"0")
-        .withHttpWebSocketApp(ws =>
-          MarcelServer
-            .routes(
-              runtime,
-              schema,
-              opts.readPolicy,
-              io.circe.Encoder.encodeUnit,
-              appDefs,
-              access = DeclaredAccess.inviteOnly,
-              scopeRegistry = ScopeRegistry.empty,
-              adminJobsEnabled = false,
-              webDir = fs2.io.file.Path.fromNioPath(webDir),
-              ws = ws,
-              servedIndex = TestServedIndex.of(webDir)
-            )
-            .orNotFound
-        )
-        .build
+      server <- NettyServer.serve(ipv4"127.0.0.1", port"0")(ws =>
+        MarcelServer
+          .routes(
+            runtime,
+            schema,
+            opts.readPolicy,
+            io.circe.Encoder.encodeUnit,
+            appDefs,
+            access = DeclaredAccess.inviteOnly,
+            scopeRegistry = ScopeRegistry.empty,
+            adminJobsEnabled = false,
+            webDir = fs2.io.file.Path.fromNioPath(webDir),
+            ws = ws,
+            servedIndex = TestServedIndex.of(webDir)
+          )
+          .orNotFound
+      )
       result <- Resource.eval(f(runtime, server.baseUri))
     yield result).use(IO.pure)
 

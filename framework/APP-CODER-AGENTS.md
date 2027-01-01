@@ -748,6 +748,7 @@ case class RenameProjectCommand(project: Patch[ProjectName]) derives MarcelCodec
 object RenameProjectCommand extends Authed[RenameProjectCommand]:
   def access =
     AppAccess.memberOfProject[RenameProjectCommand](_.project.ref)
+  override def onConflict = OnConflict.LastWins
 
   def validate(args: RenameProjectCommand, db: Db, clock: Clock) = Nil
   def optimisticHint(args: RenameProjectCommand, db: Db) =
@@ -822,9 +823,10 @@ object Copy:
   val bookingCount = plural(one = "{n} booking", other = "{n} bookings")
   val slotTaken = copy("The {time} slot is already taken.")
   val moreHighChairsThanGuests = copy("A booking cannot need more high chairs than guests.")
-  val projectHasMaximumOpenTasks = copy("This project already has its maximum of open tasks.")
+  val projectHasMaximumOpenTasks = copy("{project} takes up to {limit} open tasks. This would make {count}.")
   val dueAfterProjectStart = copy("The due date must be after the project starts.")
   val emptyName = copy("Name cannot be empty.")
+  val taskChanged = copy("Someone else changed this task. Check the current value and save again.")
   val assistantCouldNotAnswer = copy("The assistant could not answer right now. Please try again.")
   val assistantNotConnected = copy("The assistant isn't connected yet. Ask an admin to check its API key.")
   val assistantRefusedRequest = copy("The assistant refused this request (code {code}). Contact support with this code.")
@@ -836,8 +838,9 @@ object Copy:
   // Always the final declaration in this object.
   val definitions = CopyCatalog.complete[Schema](
     bookARoom, helloName, bookingCount, slotTaken, moreHighChairsThanGuests,
-    projectHasMaximumOpenTasks, dueAfterProjectStart, emptyName, assistantCouldNotAnswer,
-    assistantNotConnected, assistantRefusedRequest, projectNotFound, bookingStatus, appScope
+    projectHasMaximumOpenTasks, dueAfterProjectStart, emptyName, taskChanged,
+    assistantCouldNotAnswer, assistantNotConnected, assistantRefusedRequest, projectNotFound,
+    bookingStatus, appScope
   )
 ```
 
@@ -952,8 +955,8 @@ what the person sees (`TaskDetails`, `ProjectName`), never for the verb
 fields fails with `PATCH_SHAPE_NAME_COLLISION`. The patch carries only the
 fields the person changed. A field it leaves out keeps its latest stored
 value, so two people editing different fields of one row both land, even
-from an offline browser; two writes to the same field land in commit order,
-and the later one wins.
+from an offline browser. When both edit the same field, the command's
+`onConflict` decides.
 
 <!-- compile-check -->
 ```scala
@@ -965,10 +968,43 @@ case class EditTaskCommand(task: Patch[TaskDetails], shouldNotifyProject: Boolea
 
 object EditTaskCommand extends Authed[EditTaskCommand]:
   def access = AccessRule.authenticated[Schema, EditTaskCommand]
+  override def onConflict = OnConflict.Reject(Copy.taskChanged)
   def validate(args: EditTaskCommand, db: Db, clock: Clock) = Nil
   def optimisticHint(args: EditTaskCommand, db: Db) =
     List(EventDraft.updateEntity(args.task))
 ```
+
+A command with a `Patch` argument declares `onConflict`, or it does not
+compile. It answers one question: this person changed the limit from 500 to
+800, but meanwhile someone else made it 600. What happens?
+
+- `OnConflict.Reject(Copy.x)` stores nothing. Choose it when overwriting would
+  lose a decision another person made: an amount, a limit, a date, a price, a
+  text several people write. The copy says what happened in the app's words
+  ("Someone else changed this budget. Check the current value and save
+  again."). The framework does the rest: it shows that message, marks each
+  field that changed with its current value, keeps what the person typed, and
+  takes a second save as their confirmation. The page adds nothing beyond
+  `FormUi.fieldErrorsPath` for each field, except for a reference or a JSON
+  field: there the framework only says that the value changed, and the page
+  names the current one from `form.conflictOf(field)`.
+- `OnConflict.LastWins` stores the edit over the newer value. Choose it when
+  only one person edits the row, or the latest answer is the right one: a
+  preference, a personal note, a display name.
+
+Only a field both people changed, to different values, is a conflict.
+
+`Reject` compares the stored value with the one the person saw. A form bound
+with `bind(db)` records it. Anywhere else, such as a button on a row or a
+test, build the patch from the row on screen:
+`Patch.fromRow[TaskDetails](task).set(_.dueAt, None)`. `Patch.of(taskId)` does
+not know what was seen, so `Reject` refuses it with `UNVERIFIABLE_EDIT`. It
+refuses an edit of a row the person's read rule hides with `FORBIDDEN`. Hold a
+`Patch` in a case class or a standard collection such as `List`: the compiler
+refuses one inside any other container.
+
+Prove a `Reject` with a scenario of two people editing one field: the `tests`
+skill, "An edit through a `Patch`".
 
 - Every command that edits an existing row takes a patch, even for one field.
   `row.update(_.copy(...))` stays for values the command decides itself
@@ -1440,17 +1476,27 @@ table", "one active sprint per project", "never oversell stock", "no
 double-booking", "task due date after project start" — declare it in
 `shared/Invariants.scala`, never in handler or `validate` code. Read
 the `invariants` skill before writing any capacity/quota/overlap rule.
-A violation message is a `Copy` definition, never a literal, and a count
-bound reads the hydrated parent row:
+A violation message is a `Copy` definition, never a literal. A count bound
+reads the hydrated parent row, and its message can carry that row (`group`),
+the `limit` and what the refused change would make (`measured`):
 
 <!-- compile-check -->
 ```scala
+import marcel.i18n.Message
+
 val AppInvariants: InvariantSet =
   Invariants.exhaustive[Schema](
     Invariant.count[Task](_.projectId)
       .where(task => !task.done)
       .atMost((project, _) => project.openTaskLimit)
-      .message(Copy.projectHasMaximumOpenTasks),
+      .message(violation =>
+        Message(
+          Copy.projectHasMaximumOpenTasks,
+          "project" -> violation.group.name,
+          "limit" -> violation.limit,
+          "count" -> violation.measured
+        )
+      ),
     Invariant.row[Task](Copy.dueAfterProjectStart)((task, db) =>
       task.dueAt.forall(due =>
         db.view[Project].find(task.projectId).forall(project => due.isAfter(project.startAt))
@@ -1508,7 +1554,7 @@ call SDKs / HTTP / disk / clock directly; they reach them via the
 fakes — via `appOptions.commandPorts.map(_.copy(...))` in a runtime test (`appOptions` from
 `AppStartup.optionsIO(AppMain)`), via `test/AppPorts.scala`'s
 `fakes` in a scenario. Blocking inside an `_!` body is fine — the runtime
-invokes handlers on a virtual-thread blocking pool. For
+invokes handlers on threads that may block. For
 `Future`-returning libs, `scala.concurrent.Await.result(f, timeout)`
 inline inside the port. **Never propagate `Future` / `IO` / `Task`
 upward** — the `Effect` macro rejects async return types. If the
@@ -1598,9 +1644,12 @@ the effect handler's events into the response patch.
 
 **Command handlers may run more than once per command.** Handlers
 execute outside the global writer lock against a state snapshot; if a
-concurrent commit touches an entity the handler read, the runtime
+concurrent commit touches what the handler read, the runtime
 re-evaluates it against fresh state (bounded, transparent — clients
-never see a conflict error). Every `_!` call made through the supplied
+never see a conflict error). A lookup by id reads that one row, even
+when it finds none; any other read of rows (`all`, `where`, `count`,
+`latest`, rows by reference) reads every row of the entity; a history
+read conflicts with any commit. Every `_!` call made through the supplied
 `ports` value runs again in each evaluation, and a discarded
 evaluation's calls still happened: that is why a command holds only
 `ReadEffect` and makes no write. The command's clock and random draws stay the same
@@ -1785,7 +1834,7 @@ exception message, upstream status, identifiers, payload snippet.
   it (`TaskDetails`), `extends PatchShape[<EntityName>] derives
   PatchSchema` ("Edits send per-field patches"). A patch
   built in code, such as a test's, is
-  `Patch.of[TaskDetails](taskId).set(_.title, title).clear(_.dueAt)`.
+  `Patch.fromRow[TaskDetails](task).set(_.title, title).clear(_.dueAt)`.
 - Reserved entity method names: `update` and `delete` are framework
   extensions; case classes cannot declare them (compile error).
 - Commands (args case class + companion spec): `<Verb><Subject>Command`
@@ -2019,12 +2068,12 @@ amending an approved contract. Your own instructions may add steps to it,
 such as how to ask questions or how approval arrives; follow them. In Phase 2,
 a decision only the user can make goes in your final reply.
 
-`marcel contract validate`, `marcel app verify`, a successful compile, and green
-tests each prove only their bounded structural or test assertions; none proves
-functional completeness by itself. If Phase 2 discovers a requested behavior
-missing from AppContract, do not silently omit it, add untracked behavior, or
-claim completion — amend the contract under that skill's rule, or report the
-gap.
+While you edit, `marcel dev status` is the only check you need; `marcel build`
+is the one to finish with. Both, like `marcel contract validate`, prove only
+their bounded structural or test assertions, not functional completeness. If
+Phase 2 discovers a requested behavior missing from AppContract, do not silently
+omit it, add untracked behavior, or claim completion — amend the contract under
+that skill's rule, or report the gap.
 
 The skills below describe **what to edit in `app-contract.json`** for each
 kind of change (Phase 1 proposal) and **what code to write in Phase 2**

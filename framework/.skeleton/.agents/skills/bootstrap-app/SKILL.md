@@ -182,7 +182,8 @@ Order:
 3. **`shared/Commands.scala`** — command spec case classes + companion
    objects extending `Authed[X]` (or `Public[X]`) with `validate(args, db: Db, clock: Clock)`
    and `optimisticHint(args, db: Db)`. An edit command takes the row as a
-   `Patch` (`APP-CODER-AGENTS.md`, "Edits send per-field patches"); its
+   `Patch` and declares `onConflict`, what happens when two people change the
+   same field (`APP-CODER-AGENTS.md`, "Edits send per-field patches"); its
    page binds the form to the row (`frontend-tyrian`, "Edit forms").
    Both methods see the typed `Db`
    (cross-compiled to JS too). Use primitives and `MarcelValidator`
@@ -286,18 +287,9 @@ For each new use case:
 ## 5. Verification (DO NOT SHIP WITHOUT RUNNING)
 
 ⚠️ **INVIOLABLE**: before declaring done, finish the `app-contract` skill's
-"Workflow": verify, tests, translation. The tests, from the app workspace:
-
-```bash
-scala-cli test . --platform jvm
-scala-cli test . --platform scala-js
-```
-
-(`test` compiles first internally — don't run standalone `compile`
-before `test`.)
-
-Both MUST PASS. If any fails, read the error, fix, run again until it
-passes. If you "forgot to run", the delivery is incomplete.
+"Workflow": translation, then `marcel build`, which MUST PASS. If it fails,
+read the errors, fix them all, and run it again until it passes. If you
+"forgot to run", the delivery is incomplete.
 
 Common failure causes:
 - JVM-only import (`java.nio`, `cats.effect`, `http4s`) in a `shared/`
@@ -318,7 +310,7 @@ Common failure causes:
 - Test not updated when a Msg changed (e.g. `Msg.NoOp` deleted but
   `HomePageSpec` still calls it).
 
-DO NOT ship without both passing.
+DO NOT ship without a passing `marcel build`.
 
 ## 6. Closing
 

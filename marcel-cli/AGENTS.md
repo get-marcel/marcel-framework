@@ -52,7 +52,8 @@ stubs, and the report carries a `SCAFFOLD_EDIT_UNSUPPORTED` warning naming the f
 Known limitation: the app then does not boot until the stubs are registered by hand. A
 re-run never registers a stub that already exists, so fixing the file only helps once those
 stubs are deleted; the warning says so. Both scaffolders render declarations through
-`ScaffoldRendering`, so an active and a pending entity or command read alike.
+`ScaffoldRendering`, so an active and a pending entity or command read alike. A command with a
+patch argument is always pending: its `onConflict` is a decision only the Coder can make.
 
 Every other edit is line-based text. `ScaffoldRendering.appendBlocks` appends declarations to
 the end of a target file; `ScaffoldSourceEditor` removes placeholders, materializes
@@ -133,8 +134,10 @@ Names the scaffolders DERIVE go through `scaffold/ScalaIdentifier.scala`: field 
 accessor names, `schemaLabel`, `camel(transition.id)`, `lowercaseFirst(enumRef)` and the
 lifecycle/owner/anchor field selectors. A contract may call a field `type`, and an entity
 `Match` derives the accessor `match` — both are reserved, and either stops the workspace
-parsing. They are backticked, never renamed, so the name stays the one the contract uses. A
-contract `ref` is PascalCase by schema and never needs this.
+parsing. They are backticked, never renamed, so the name stays the one the contract uses. Only
+`schemaLabel` can differ from the contract: it is the label the app's `Schema` gives the entity,
+and the ref plus `s` for an entity the `Schema` does not hold yet. A contract `ref` is PascalCase
+by schema and never needs this.
 
 The JSON Schema itself lives in `framework/contract/app-contract.schema.json`
 (`$id: .../app-contract-v13.json`), which the wrapper passes as `MARCEL_CONTRACT_SCHEMA`.
@@ -729,7 +732,7 @@ enclosing definition, and `FrameworkSymbols`, which resolves each `FrameworkMark
 types `FrameworkTypes` names) to its class symbol once per read. A marker the platform's classpath
 lacks matches nothing; it is found by walking package declarations, because a lookup by full name
 would stub the missing class and fail the read. It also resolves the standard tuple types once
-(`isNamedTuple`, `tupleElements`), so a tuple is recognised by symbol, never by a type's name.
+(`isNamedTuple`, `namedTupleElements`), so a tuple is recognised by symbol, never by a type's name.
 
 The inspection names each kind of job one way. A **Reader** reads one part of the app out of its
 compiled output into data, mostly from TASTy (`DeclarationReader` → `DeclarationSurface`,
