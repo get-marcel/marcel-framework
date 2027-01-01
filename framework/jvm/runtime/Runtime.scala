@@ -43,6 +43,7 @@ import marcel.runtime.files.{StoredFileSweep, StoredFileUploads}
 import marcel.runtime.store.{
   AcquireOutcome,
   AwsS3Ops,
+  BucketLocation,
   CandidateEventStore,
   CommitOutcome,
   DatabaseFile,
@@ -755,6 +756,31 @@ object Runtime:
         CanonicalLog(s3log, _, opts.s3LeaseConfig.getOrElse(S3EventLogConfig()), opts.machine)
       )
     )
+
+  private def requireStronglyConsistentBucket(
+      appName: Option[String],
+      s3log: S3EventLog
+  ): IO[Unit] =
+    s3log.bucketLocation.flatMap {
+      case Right(BucketLocation.StronglyConsistent) => IO.unit
+      case Right(BucketLocation.EventuallyConsistentAcrossRegions(location)) =>
+        IO.raiseError(
+          new IllegalStateException(
+            s"MARCEL_S3_EVENT_LOG_BUCKET names a bucket with the location $location, where a " +
+              "machine in another region can read an old log and lose confirmed events. Stop " +
+              "every machine of the app, give the bucket a single region with npx " +
+              "@tigrisdata/cli buckets set-locations BUCKET --locations REGION, and start the " +
+              "app in the region where it ran last"
+          )
+        )
+      case Left(failure) =>
+        MarcelLog.line(
+          appName,
+          "boot: starting without the check of the S3 bucket's location, because it is unknown " +
+            s"($failure). If it is a Global or dual-region Tigris bucket, the app can lose " +
+            "confirmed events"
+        )
+    }
 
   private def acquireS3Lease(
       appName: Option[String],
@@ -1683,6 +1709,9 @@ object Runtime:
           StoredEntities(tables, store.tableReads)
         )
       canonicalLog <- Resource.eval(canonicalLogOf(opts))
+      _ <- Resource.eval(
+        canonicalLog.traverse_(log => requireStronglyConsistentBucket(opts.name, log.s3log))
+      )
       // Without its own file, the store cannot be copied or replaced whole.
       copiedLog = canonicalLog.filter(_ => opts.eventStoreOverride.isEmpty)
       leaseRequest = opts.machine.map(LeaseRequest(opts.name, _, opts.authConfig.secret))

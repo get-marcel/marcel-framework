@@ -235,9 +235,10 @@ Application state has one canonical logical source: the append-only event histor
   PUTs one segment with those events and its own, then CASes a HEAD that covers it. The CAS is the
   only commit point: readers and compaction ignore whatever a segment holds past HEAD's
   `segmentsEnd`, and nothing else may rewrite or delete HEAD, whose recent events S3 has nowhere
-  else. See `docs/adr/0010-recent-events-in-head.md`. A writer repeats the same ship
-  for up to five minutes while S3 does not answer, then stops; it stops at once when HEAD belongs
-  to another writer or S3 refuses the request.
+  else. Boot refuses segments without a HEAD, and a Tigris bucket whose location lets another region
+  read an old HEAD (`BucketLocation`). See `docs/adr/0010-recent-events-in-head.md`. A writer
+  repeats the same ship for up to five minutes while S3 does not answer, then stops; it stops at
+  once when HEAD belongs to another writer or S3 refuses the request.
   While the app runs, the writer merges small segments into larger ones (`CompactionSchedule`): a
   reader beside it must accept that a listed segment is gone, or ends after the HEAD it read.
 - **Database copy:** the writer keeps a copy of its SQLite file in S3, a cache of the log up to one

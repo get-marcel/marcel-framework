@@ -36,6 +36,8 @@ private[test] final class InMemoryS3Ops private (
   def list(prefix: String): IO[List[String]] =
     objects.get.map(_.keys.filter(_.startsWith(prefix)).toList.sorted)
   def deleteAll(keys: List[String]): IO[Unit] = objects.update(_ -- keys)
+  def location: IO[Either[S3Failure, BucketLocation]] =
+    IO.pure(Right(BucketLocation.StronglyConsistent))
   def until(deadline: RetryDeadline): S3Ops = this
 
 private[test] object InMemoryS3Ops:
@@ -74,6 +76,7 @@ extension (log: S3EventLog)
       case claimed => IO.pure(claimed)
     }
 
+  // A claim refuses segments without a HEAD, so create one first.
   private[test] def seedSegment(
       uuid: String,
       epoch: Long,
@@ -83,7 +86,12 @@ extension (log: S3EventLog)
   ): IO[Either[S3Failure, Unit]] =
     val segment = SegmentBody.of(logged(firstSeq, events))
     require(segment.lastSeq == lastSeq, s"${events.size} events do not end at seq $lastSeq")
-    shipPath.flatMap(_.shipSegment(uuid, epoch, segment))
+    shipPath.flatMap(calls =>
+      calls.readHead(uuid).flatMap {
+        case Right(None) => log.claimHead(uuid, epoch = 0L).void
+        case _ => IO.unit
+      } *> calls.shipSegment(uuid, epoch, segment)
+    )
 
   private[test] def advanceHead(
       uuid: String,
@@ -137,6 +145,7 @@ private[test] final class FaultyS3Ops(
     })
   def list(prefix: String): IO[List[String]] = inner.list(prefix)
   def deleteAll(keys: List[String]): IO[Unit] = inner.deleteAll(keys)
+  def location: IO[Either[S3Failure, BucketLocation]] = inner.location
   def until(deadline: RetryDeadline): S3Ops =
     FaultyS3Ops(inner.until(deadline), fault, Some(deadline))
 

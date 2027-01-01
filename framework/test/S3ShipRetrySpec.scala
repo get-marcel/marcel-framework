@@ -806,6 +806,65 @@ class S3ShipRetrySpec extends CatsEffectSuite:
         assertEquals(members, List("A"))
     )
 
+  test("an app does not start on segments without a HEAD, and frees the lease"):
+    for
+      fixture <- newFixture
+      _ <- freshPath.flatMap(
+        writer(fixture, _, leaseConfig = S3EventLogConfig(headCapacity = NoHeadCapacity))
+          .use(addMember(_, "A", "request-a"))
+      )
+      segment <- fixture.segmentKeys.map(_.head)
+      _ <- fixture.s3.deleteAll(List(headKey))
+      boot <- freshPath.flatMap(writer(fixture, _).use_.attempt)
+      head <- fixture.s3.stored(headKey)
+      now <- IO.realTime.map(_.toMillis)
+      next <- fixture.canonical.acquireOrFail(uuid, "next", now, ttlMs = 1_000L)
+    yield
+      assertEquals(
+        boot.left.map(_.getMessage),
+        Left(
+          s"claimHead of $uuid under epoch 2 failed: " +
+            S3Failure.SegmentsWithoutHead(headKey, segment)
+        )
+      )
+      assertEquals(head, None)
+      next match
+        case AcquireOutcome.Acquired(lease) => assertEquals(lease.epoch, 3L)
+        case other => fail(s"the lease is not free: $other")
+
+  private def startedAt(
+      found: Either[S3Failure, BucketLocation]
+  ): IO[(Either[String, Unit], List[String])] =
+    for
+      fixture <- newFixture
+      bucket = new S3Ops:
+        export fixture.s3.{deleteAll, get, list, put}
+        def location = IO.pure(found)
+        def until(deadline: RetryDeadline) = this
+      path <- freshPath
+      boot <- writer(fixture.copy(seen = S3EventLog.over(bucket)), path).use_.attempt
+      keys <- fixture.s3.list("")
+    yield (boot.left.map(_.getMessage), keys)
+
+  test("an app does not start on a bucket that is not strongly consistent, and writes nothing"):
+    startedAt(Right(BucketLocation.EventuallyConsistentAcrossRegions("iad,sjc"))).map {
+      (boot, keys) =>
+        assertEquals(
+          boot,
+          Left(
+            "MARCEL_S3_EVENT_LOG_BUCKET names a bucket with the location iad,sjc, where a " +
+              "machine in another region can read an old log and lose confirmed events. Stop " +
+              "every machine of the app, give the bucket a single region with npx " +
+              "@tigrisdata/cli buckets set-locations BUCKET --locations REGION, and start the " +
+              "app in the region where it ran last"
+          )
+        )
+        assertEquals(keys, Nil)
+    }
+
+  test("an app starts when S3 does not tell the location of the bucket"):
+    startedAt(Left(accessDenied)).map((boot, _) => assertEquals(boot, Right(())))
+
   test("unquiesce raises when S3 refuses the HEAD claim"):
     TestControl.executeEmbed(
       for

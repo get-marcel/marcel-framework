@@ -212,10 +212,17 @@ keep them out of the repository.
 If Fly's remote builder refuses the build with `ensure depot builder failed
 (status 422)`, build with your own Docker: `fly deploy --ha=false --local-only`.
 
-Set the location before the first deploy, because it applies only to new
-objects. Tigris buckets start as Global, where reads and conditional writes are
-strongly consistent only within one region. A single-region bucket keeps them
+Set the location before the first deploy, because an app refuses to start on a Global
+or dual-region bucket. Tigris buckets start as Global, where reads and conditional
+writes are strongly consistent only within one region. A single-region bucket keeps them
 strong wherever the Machine runs, so two writers can never both win the lease.
+
+To move an app that already runs on a Global bucket, stop all its Machines, set the
+location, and start it in the region where it ran last. Tigris leaves stored objects
+where they are and puts only what is written from then on in the new location. That is
+enough for the two objects that decide what the log is, `LEASE` and `HEAD`, because the
+app writes both again when it starts. Before that, another region can still read an old
+`HEAD`. The other objects of the log never change.
 
 The first deploy that uses this framework over an older one needs the default `rolling`
 strategy. From then on, `fly deploy --ha=false --strategy bluegreen --wait-timeout 15m`

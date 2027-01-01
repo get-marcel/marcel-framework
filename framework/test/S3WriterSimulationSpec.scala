@@ -118,6 +118,7 @@ object S3WriterSimulationSpec:
             inner.deleteAll(List(key))
           )
         )
+      def location = inner.location
       def until(deadline: RetryDeadline) = this
 
   // TestControl reads its seed as the Base64 of a decimal number.

@@ -71,8 +71,9 @@ a writer that was replaced long ago could store one and take it for a commit.
 
 - S3 has the recent events only in HEAD, so deleting or rewriting that object
   destroys up to 32 confirmed events. Before, the segments still held them all.
-- A writer that finds no HEAD starts an empty log, even when there are segments. The
-  app then boots without any of its data and without an error, as before this change.
+- A writer that finds segments but no HEAD refuses to start, instead of starting an
+  empty log over the old one. An app whose only events were in HEAD has no segments,
+  so a lost HEAD still makes it start empty.
 - A single commit without an answer from S3 may have been stored, so it ends as
   unknown where a failed segment PUT ended as not committed. The writer stops in
   both cases, and the next boot reads what S3 has.
@@ -86,4 +87,7 @@ a writer that was replaced long ago could store one and take it for a commit.
   answers reads until the newer machine returns.
 - The bucket must give conditional writes and reads one order for every machine
   that can write. A Tigris bucket with the Global location does not across
-  regions, neither with this design nor with the one before.
+  regions, neither with this design nor with the one before: on December 31, 2026,
+  two regions that wrote to one lost 281 of 646 confirmed writes. An app refuses to
+  start on a Global or dual-region bucket, and starts when the storage does not
+  answer `GetBucketLocation`.

@@ -669,6 +669,7 @@ class SimulatorStorageIsolationSpec extends SalonScenarioSuite:
   import marcel.entity.StoredFileRef
   import marcel.runtime.db.{EntityTableRepo, EntityTables, TableReads}
   import marcel.runtime.store.{
+    BucketLocation,
     EventStore,
     FlyMachineId,
     LoggedEvents,
@@ -695,6 +696,7 @@ class SimulatorStorageIsolationSpec extends SalonScenarioSuite:
       reached("the canonical S3 event log")
     def list(prefix: String): IO[List[String]] = reached("the canonical S3 event log")
     def deleteAll(keys: List[String]): IO[Unit] = reached("the canonical S3 event log")
+    def location: IO[Either[S3Failure, BucketLocation]] = reached("the canonical S3 event log")
     def until(deadline: RetryDeadline): S3Ops = this
 
   private object ForbiddenEventStore extends EventStore:

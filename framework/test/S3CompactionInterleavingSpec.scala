@@ -106,6 +106,7 @@ object S3CompactionInterleavingSpec:
       def list(prefix: String) = inner.list(prefix) <* pause
       def deleteAll(keys: List[String]) =
         keys.traverse_(key => pause *> inner.deleteAll(List(key)))
+      def location = inner.location
       def until(deadline: RetryDeadline) = this
 
     private def start(ops: S3Ops, merge: S3Ops => IO[Unit]): IO[FiberIO[Unit]] =
@@ -276,6 +277,7 @@ object S3CompactionInterleavingSpec:
               after <- ops.list(prefix)
             yield firstPage ++ after.filter(_ > firstPage.last)
           def deleteAll(keys: List[String]) = ops.deleteAll(keys)
+          def location = ops.location
           def until(deadline: RetryDeadline) = this
         S3EventLog.over(paged).canonicalEvents(Uuid).compile.toList.attempt.flatMap {
           case Right(read) if read != acknowledged =>
