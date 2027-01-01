@@ -662,7 +662,7 @@ object Copy:
   val checklistAlreadyCompleted = copy("This checklist is already completed.")
 
   val tooManyVouchers = copy(
-    "The limit is {limit} unexpired vouchers per person, and this would make {count}."
+    "Too many unexpired vouchers. The limit is {limit} per person, and this would make {count}."
   )
 
   val tableIsFull = copy("This table seats {capacity} and would have {guests} confirmed guests.")

@@ -109,8 +109,8 @@ object WriteConstraint:
 
   /** Reject the batch when there is any violation, with a sentence filled from the first one in the
     * order given. Accept it when there is none. A violation is whatever the sentence needs, such as
-    * a limit and the amount over it. Whoever is refused reads the sentence, so take from it only
-    * what they may see.
+    * a limit and the amount over it. Whoever is refused reads the sentence, so take from the
+    * violation only what they may see.
     */
   def rejectFirst[V](violations: IterableOnce[V])(message: V => Message): Option[Message] =
     violations.iterator.nextOption().map(message)
