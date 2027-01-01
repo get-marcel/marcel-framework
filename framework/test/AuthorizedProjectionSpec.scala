@@ -717,7 +717,49 @@ class AuthorizedProjectionSpec extends FunSuite:
         AuthorizedUpdate.Snapshot(projection.snapshot(baseline(after)).held)
       )
       assertEquals(response.receipt.effects, effects)
-      assertEquals(response.receipt.compared, Some(keptNewer))
+      assertEquals(
+        response.receipt.compared,
+        Some(ComparedArguments(after.cursor, List("note"), keptNewer.newer))
+      )
+
+  test("a receipt names the arguments the command stored as they came"):
+    val sent = Map(
+      "title" -> Json.fromString("New"),
+      "note" -> Json.fromString("unused"),
+      "mode" -> Json.fromString("loud")
+    )
+    val command = Event.CommandInvoked(
+      envelope("command-1"),
+      CommandName("change"),
+      sent,
+      Some(user.id),
+      requestId
+    )
+    val stored = Event.FieldUpdated(
+      envelope("stored"),
+      activity.name,
+      activityRef,
+      Map("title" -> Json.fromString("New"), "mode" -> Json.fromString("quiet")),
+      Version(1)
+    )
+    def comparedBy(events: List[Event]): Option[ComparedArguments] =
+      val (before, after) = (state(1), state(2))
+      projection
+        .command(
+          after,
+          Some(user.id),
+          commit(before, after, events),
+          requestId,
+          Nil,
+          Set.empty
+        )
+        .receipt
+        .compared
+    assertEquals(
+      comparedBy(List(command, stored)),
+      Some(ComparedArguments(EventId("cursor-2"), List("title"), Map.empty))
+    )
+    assertEquals(comparedBy(List(command)), None)
 
   test("exact cache bootstrap omits durable rows and replaces live rows in one response"):
     val current = state(2)

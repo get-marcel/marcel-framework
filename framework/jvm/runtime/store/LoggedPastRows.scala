@@ -14,15 +14,16 @@ import cats.effect.std.Dispatcher
 
 import scala.collection.concurrent.TrieMap
 
-/** One command's view of the log, for all its runs. Blocks the calling thread. */
+/** One command's view of the log, for all its runs. Blocks its thread. */
 private[marcel] final class LoggedPastRows(
     seen: SeenForm,
     store: EventStore,
     migrations: MigrationRegistry,
     dispatcher: Dispatcher[IO]
 ) extends PastRows:
-  // Mutable: folding a long history is slow, and a past position never changes.
+  // Mutable: reading the log is slow, and what was found there never changes.
   private val rowsByPosition = TrieMap.empty[(RowKey, Long), Option[EntityInstance]]
+  private val ownTransactions = TrieMap.empty[ClientReqId, TxnId]
 
   def shownSince(
       entityDef: EntityDef[?],
@@ -42,7 +43,7 @@ private[marcel] final class LoggedPastRows(
         case later =>
           val known = rowsByPosition.get((row, seq))
           val earlier = if known.isDefined then Nil else writes(0L, seq)
-          val own = dispatcher.unsafeRunSync(store.transactionsOf(seen.recentOwnCommands))
+          val own = ownTransactionsNow()
           // Folding runs the app's migrations.
           AppCodeFailure.caught {
             val start =
@@ -64,6 +65,7 @@ private[marcel] final class LoggedPastRows(
   ): List[Ref] =
     seqOf(position).toList.flatMap { seq =>
       val current = migrations.currentVersionOf(entityDef.name)
+      val own = ownTransactionsNow()
       dispatcher
         .unsafeRunSync(
           store.writesToDeleted(entityDef.name, seq, LoggedPastRows.MaxDeletions)
@@ -71,12 +73,19 @@ private[marcel] final class LoggedPastRows(
         .groupBy((_, event) => event.refOf)
         .collect {
           case (ref, writes)
-              if writes
-                .exists(_._1 <= seq) && mayHoldKey(entityDef, row, writes.map(_._2), current) =>
+              if writes.exists((at, event) => at <= seq || own(event.envelope.txn)) &&
+                mayHoldKey(entityDef, row, writes.map(_._2), current) =>
             ref
         }
         .toList
     }
+
+  // An earlier command of the tab can still arrive between two runs.
+  private def ownTransactionsNow(): Set[TxnId] =
+    val missing = seen.recentOwnCommands.filterNot(ownTransactions.contains)
+    if missing.nonEmpty then
+      ownTransactions ++= dispatcher.unsafeRunSync(store.transactionsOf(missing))
+    ownTransactions.values.toSet
 
   // An event of an older version may have held the key under another name.
   private def mayHoldKey(

@@ -114,6 +114,42 @@ class EditConflictFormSpec extends FunSuite:
     assertEquals(settled.conflict.map(_.changed(limit)), Some(true))
     assertEquals(typed(settled, limit.name, "8").conflict, None)
 
+  test("the page reads the current value of a conflict from the row, as the next save does"):
+    val edited = typed(open(form, plan("A")), name.name, "mine")
+    val (saving, reqId, _) = sent(typed(edited, note.name, "n"), plan("A"))
+    val facts = ConflictFacts(
+      Conflict.Kind.Changed,
+      List(
+        ConflictFacts.Change(name.name, Some("A".asJson), "B".asJson),
+        ConflictFacts.Change(note.name, Some(Json.Null), "other".asJson)
+      ),
+      ComparedArguments(EventId("e9"), Nil, Map.empty)
+    )
+    val conflicted = saving.reject(reqId, facts.refusal(planChanged))
+    assertEquals(open(conflicted, plan("A")).conflict.flatMap(_.current(name)), Some("B"))
+    val now = open(conflicted, plan("C").copy(note = Some("newest")))
+    assertEquals(now.conflict.flatMap(_.current(name)), Some("C"))
+    assertEquals(now.conflict.flatMap(_.current(note)), Some(Some("newest")))
+    assertEquals(now.conflict.flatMap(_.seen(name)), Some("A"))
+    val (_, _, patch) = sent(deliberate(now), plan("C").copy(note = Some("newest")))
+    assertEquals(seenIn(patch), Json.obj("name" -> "C".asJson, "note" -> "newest".asJson))
+
+  test("beside a patch, a plain argument the page filled with its default is left alone"):
+    val mixed = CommandFormHandle
+      .from[Any, Unit, EditAndTell, Unit](EditAndTell)
+      .editing(_.plan, planId)
+      .setValue(_.message, None)
+      .setValue(_.copies, 1)
+      .shownAt(EventId("e1"))
+    val edited = mixed.setInput("plan/name", Input.Observation("mine"))
+    def leftAlone(form: CommandFormHandle[Any, Unit, EditAndTell]): Set[String] =
+      form.submit(None, dbWith(plan("A")), ())._2 match
+        case command @ PageEffect.Command(_, _, _) => command.seen.filter(_._2.wasLeftAlone).keySet
+        case other => fail(s"Expected a command, got $other")
+    assertEquals(leftAlone(edited), Set("message", "copies"))
+    val picked = edited.chooseValue(_.copies, 1)
+    assertEquals(leftAlone(picked), Set("message"))
+
   test("the second click of a double click confirms nothing, a later save does"):
     val edited = typed(open(form, plan("A")), name.name, "mine")
     val (saving, reqId, _) = sent(edited, plan("A"))
@@ -240,6 +276,19 @@ object EditConflictFormSpec:
       extends PatchShape[Plan] derives PatchSchema
 
   final case class EditPlanCommand(plan: Patch[PlanDetails]) derives MarcelCodec
+
+  final case class EditAndTell(
+      plan: Patch[PlanDetails],
+      message: Option[String],
+      copies: Int = 1
+  ) derives MarcelCodec
+
+  object EditAndTell extends CommandSpec[Any, Unit, EditAndTell, Unit]:
+    def access = AccessRule.public[Any, EditAndTell]
+    override def whenDataChangedSinceSeen(conflict: Conflict[EditAndTell]) = Reject(planChanged)
+    def validate(args: EditAndTell, db: TypedDb[Any], clock: Clock) = Nil
+    def optimisticHint(args: EditAndTell, db: TypedDb[Any]) =
+      List(EventDraft.updateEntity(args.plan))
 
   object EditPlan extends CommandSpec[Any, Unit, EditPlanCommand, Unit]:
     def access = AccessRule.public[Any, EditPlanCommand]

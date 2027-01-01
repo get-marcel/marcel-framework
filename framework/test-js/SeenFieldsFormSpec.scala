@@ -94,6 +94,23 @@ class SeenFieldsFormSpec extends FunSuite:
     assertEquals(leftAlone(blank), Set.empty)
     assertEquals(positions(blank), Map("limit" -> "e1", "mode" -> "e1", "days" -> "e1"))
 
+  test("a field the page never filled rests on when the person first edits or picks it"):
+    val blank = shown(SetBudget.form, "e1")
+    val edited = shown(typed(blank, "800"), "e5")
+    val form = shown(typed(edited.chooseValue(_.mode, "block"), "900"), "e7")
+    assertEquals(positions(form), Map("limit" -> "e5", "mode" -> "e7", "days" -> "e1"))
+    assertEquals(leftAlone(form), Set.empty)
+
+  test("a value filled and sent in one step is not compared with the rows of an older view"):
+    val form = opened(500, "e1").setValue(_.limit, 900)
+    assertEquals(positions(form), Map("mode" -> "e1", "days" -> "e1"))
+
+  test("a form filled and sent at once gets its own positions back when the save fails"):
+    val (saving, reqId, _) =
+      sent(SetBudget.form.clearOnConfirm.setValue(_.limit, 500).setValue(_.mode, "warn"))
+    val failed = shown(shown(saving, "e1").fail(reqId), "e5")
+    assertEquals(positions(failed)("limit"), "e1")
+
   test("choosing an option keeps when the field was filled, and the field is not left alone"):
     val form = opened(500, "e1")
     val chosen = List(
@@ -154,6 +171,9 @@ class SeenFieldsFormSpec extends FunSuite:
     val filled = shown(saving.setValue(_.limit, 900).confirm(reqId), "e7")
     assertEquals(leftAlone(filled), Set("limit", "mode", "days"))
     assertEquals(positions(filled)("limit"), "e7")
+    val stored = ComparedArguments(EventId("e9"), List("limit", "mode"), Map.empty)
+    val during = shown(saving.setValue(_.limit, 900), "e7").confirm(reqId, Some(stored))
+    assertEquals(positions(during), Map("limit" -> "e7", "mode" -> "e9", "days" -> "e1"))
 
   test("a form that clears on confirm gets its positions back when the save fails"):
     val (saving, reqId, _) = sent(opened(500, "e1").clearOnConfirm)

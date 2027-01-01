@@ -722,7 +722,7 @@ class SimulatorStorageIsolationSpec extends SalonScenarioSuite:
         afterSeq: Long,
         lastSeq: Long
     ): IO[List[Event]] = reached("an injected event store")
-    private[marcel] def transactionsOf(ids: List[ClientReqId]): IO[Set[TxnId]] =
+    private[marcel] def transactionsOf(ids: List[ClientReqId]): IO[Map[ClientReqId, TxnId]] =
       reached("an injected event store")
     private[marcel] def writesToDeleted(
         entity: EntityName,

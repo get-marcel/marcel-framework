@@ -185,7 +185,7 @@ class EventStoreSpec extends CatsEffectSuite:
         writes,
         List(List("a", "renamed"), List("a"), List("renamed"), Nil)
       )
-      assertEquals(transactions, Set(TxnId("txn-mine")))
+      assertEquals(transactions, Map(ClientReqId("mine") -> TxnId("txn-mine")))
   }
 
   test("readAll on a path with no database yet returns empty") {

@@ -137,7 +137,7 @@ private[marcel] object CandidateEventStore:
         lastSeq: Long
     ): IO[List[Event]] = withStore(_.rowWrites(row, afterSeq, lastSeq))
 
-    private[marcel] def transactionsOf(ids: List[ClientReqId]): IO[Set[TxnId]] =
+    private[marcel] def transactionsOf(ids: List[ClientReqId]): IO[Map[ClientReqId, TxnId]] =
       withStore(_.transactionsOf(ids))
 
     private[marcel] def writesToDeleted(

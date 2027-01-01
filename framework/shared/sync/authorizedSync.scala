@@ -198,7 +198,7 @@ private[marcel] final case class CommandReceipt(
     transaction: TxnId,
     patch: DbPatch,
     effects: List[AwaitedEffectReceipt],
-    // Some when the command stored a newer value than the form sent.
+    // The arguments whose stored value the sender knows once it reads this.
     compared: Option[ComparedArguments] = None
 ) derives MarcelCodec
 

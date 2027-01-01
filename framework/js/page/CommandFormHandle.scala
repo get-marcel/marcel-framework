@@ -117,8 +117,14 @@ final case class CommandFormHandle[S, AuthContext, A](
     */
   def conflict: Option[Conflict[A]] =
     openConflict.flatMap(_.facts).map { facts =>
+      val open = facts.changes.filter(change => handle.isInEditConflict(change.field))
+      // A `Patch` field rests on its row, which can change again.
       Conflict(
-        facts.copy(changes = facts.changes.filter(change => handle.isInEditConflict(change.field)))
+        facts.copy(changes =
+          open.map(change =>
+            change.copy(current = handle.newerValue(change.field).getOrElse(change.current))
+          )
+        )
       )
     }
 
@@ -1275,7 +1281,7 @@ final case class CommandFormHandle[S, AuthContext, A](
       handle = handle.copy(submitting = true),
       submission = Some(original.copy(recovery = Some(CommandRecoveryPhase.Retrying)))
     )
-    (retrying, PageEffect.Command(spec, original.args, Some(reqId), original.shown))
+    (retrying, PageEffect.Command(spec, original.args, Some(reqId), original.seen))
 
   private def dispatch(
       args: A
@@ -1284,13 +1290,13 @@ final case class CommandFormHandle[S, AuthContext, A](
   ): (CommandFormHandle[S, AuthContext, A], PageEffect[Nothing, S, AuthContext]) =
     val reqId = lastReqId.getOrElse(ClientReqId.fresh())
     // A `Patch` field carries the value it showed instead.
-    val shown = CommandFormHandle
+    val seen = CommandFormHandle
       .plainFields(formSchema)
-      .flatMap(field => handle.seenArgument(field.name).map(field.name -> _))
+      .flatMap(field => handle.seenArgument(field).map(field.name -> _))
       .toMap
-    val sent = CommandFormHandle.Submission(args, handle.edits, handle.seen, shown, formSchema)
+    val sent = CommandFormHandle.Submission(args, handle.edits, handle.seen, seen, formSchema)
     val submitted = submittedFormFor(reqId).copy(submission = Some(sent))
-    (submitted, PageEffect.Command(spec, args, Some(reqId), shown))
+    (submitted, PageEffect.Command(spec, args, Some(reqId), seen))
 
   private def submittedFormFor(reqId: ClientReqId): CommandFormHandle[S, AuthContext, A] =
     val cleared = clearErrors
@@ -1326,18 +1332,17 @@ final case class CommandFormHandle[S, AuthContext, A](
         else
           val saved = if handle.isEditForm then submission.fold(Map.empty)(_.edits) else Map.empty
           val newer = compared.fold(Set.empty)(_.newer.keySet)
-          // An edit form drops what it saved, so it shows no older value.
           val rebased = submission
-            .zip(compared.filterNot(_ => handle.isEditForm))
+            .zip(compared)
             .fold(restingOn(_.fields))((sent, compared) =>
-              restingOn(_.fields).showingNewer(sent, compared)
+              restingOn(_.fields).showingNewer(sent, shownAfterSave(sent, compared))
             )
           rebased.copy(
             handle = rebased.handle
               .copy(
                 submitting = false,
                 seen = submission.fold(rebased.handle.seen)(sent =>
-                  rebased.handle.seen.saved(sent.plainEdits -- newer, sent.seen)
+                  rebased.handle.seen.saved(sent.plainEdits -- newer, sent.seenFields)
                 )
               )
               .withoutSaved(saved),
@@ -1404,7 +1409,7 @@ final case class CommandFormHandle[S, AuthContext, A](
     val restored = pendingEdits.fold(this)(edits => restoreEdits(edits).restingOn(_.seen))
     submission
       .filter(_ => resetOnConfirm)
-      .fold(restored)(sent => restored.copy(handle = restored.handle.copy(seen = sent.seen)))
+      .fold(restored)(sent => restored.copy(handle = restored.handle.copy(seen = sent.seenFields)))
 
   private def restingOn(
       valuesOf: Patch[?] => Map[String, Json]
@@ -1441,7 +1446,16 @@ final case class CommandFormHandle[S, AuthContext, A](
         marked.showingNewer(sent, facts.compared).explaining(facts.changes, sent)
       )
 
-  /** Fills each field the person left alone with the newer value the server answered. */
+  private def shownAfterSave(
+      sent: CommandFormHandle.Submission[A],
+      compared: ComparedArguments
+  ): ComparedArguments =
+    val names = compared.names.filterNot(handle.seen.wasFilledSince(sent.seenFields, _))
+    // An edit form drops what it saved and shows no newer value of it.
+    if handle.isEditForm then
+      compared.copy(names = names.filterNot(compared.newer.contains), newer = Map.empty)
+    else compared.copy(names = names)
+
   private def showingNewer(
       sent: CommandFormHandle.Submission[A],
       compared: ComparedArguments
@@ -1479,7 +1493,10 @@ final case class CommandFormHandle[S, AuthContext, A](
 
   private[marcel] def shownAt(position: EventId): CommandFormHandle[S, AuthContext, A] =
     val seen = handle.seen.shownAt(position)
-    if seen eq handle.seen then this else copy(handle = handle.copy(seen = seen))
+    val sent = submission.map(sent => sent.copy(seenFields = sent.seenFields.shownAt(position)))
+    val isSame = (seen eq handle.seen) &&
+      submission.zip(sent).forall((before, after) => before.seenFields eq after.seenFields)
+    if isSame then this else copy(handle = handle.copy(seen = seen), submission = sent)
 
   private def openConflict: Option[EditConflict] = editConflict.filter(_ => handle.hasEditConflict)
 
@@ -1521,8 +1538,8 @@ object CommandFormHandle:
   private[marcel] final case class Submission[A](
       args: A,
       edits: Map[String, String],
-      seen: SeenFields,
-      shown: Map[String, SeenArgument],
+      seenFields: SeenFields,
+      seen: Map[String, SeenArgument],
       schema: FormSchema[A],
       recovery: Option[CommandRecoveryPhase] = None
   ):

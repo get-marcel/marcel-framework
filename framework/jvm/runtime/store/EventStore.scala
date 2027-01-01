@@ -103,11 +103,11 @@ trait EventStore:
     */
   private[marcel] def positionOf(cursor: EventId): IO[Option[Long]]
 
-  /** The events that wrote `row` after `afterSeq`, up to and including `lastSeq`, in log order. */
+  /** What wrote `row` after `afterSeq` and up to `lastSeq`, in log order. */
   private[marcel] def rowWrites(row: RowKey, afterSeq: Long, lastSeq: Long): IO[List[Event]]
 
-  /** The transactions that accepted any of the commands `ids`. */
-  private[marcel] def transactionsOf(ids: List[ClientReqId]): IO[Set[TxnId]]
+  /** The transaction of each of the commands `ids` that the log holds. */
+  private[marcel] def transactionsOf(ids: List[ClientReqId]): IO[Map[ClientReqId, TxnId]]
 
   /** The writes, by seq, to the first `limit` rows deleted after `afterSeq`. */
   private[marcel] def writesToDeleted(
@@ -209,11 +209,16 @@ object EventStore:
           )
         }
 
-      private[marcel] def transactionsOf(ids: List[ClientReqId]): IO[Set[TxnId]] =
+      private[marcel] def transactionsOf(ids: List[ClientReqId]): IO[Map[ClientReqId, TxnId]] =
         commandMutex.lock.surround {
           IO.blocking(
             commandReader.havingAny(ids = Nil, keys = ids.map(EventKey.ClientRequest(_)))(
-              _.map(eventOf(_).envelope.txn).toSet
+              _.map(eventOf)
+                .collect {
+                  case event: Event.CommandInvoked => event.clientReqId -> event.envelope.txn
+                  case event: Event.CommandRejected => event.clientReqId -> event.envelope.txn
+                }
+                .toMap
             )
           )
         }

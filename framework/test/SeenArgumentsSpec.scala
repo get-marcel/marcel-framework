@@ -5,6 +5,7 @@ import java.time.Instant
 import java.util.concurrent.atomic.AtomicInteger
 
 import cats.effect.{IO, Resource}
+import cats.syntax.all.*
 import io.circe.{Encoder, Json}
 import io.circe.syntax.*
 import marcel.boot.*
@@ -18,7 +19,7 @@ import marcel.effects.{
   PresenceStaging
 }
 import marcel.entity.*
-import marcel.forms.FileContent
+import marcel.forms.{FileContent, MarcelValidator, ValidationCode, ValidationError}
 import marcel.handlers.*
 import marcel.i18n.{Message, TestMessages}
 import marcel.policy.*
@@ -77,6 +78,8 @@ class SeenArgumentsSpec extends CatsEffectSuite:
           pureHandler(SetWatched),
           pureHandler(SetModeOfOne),
           pureHandler(SetKnownMode),
+          SetProvenHandler,
+          pureHandler(Recategorize),
           pureHandler(EditBudget),
           pureHandler(RemoveBudget)
         ),
@@ -224,6 +227,62 @@ class SeenArgumentsSpec extends CatsEffectSuite:
         assertEquals(gone, Nil)
         assertEquals(created, Nil)
         assertEquals(stored, List((600, "warn", 1)))
+    }
+
+  test("a row this tab created and someone else deleted refuses the save that recreates it"):
+    val own = ClientReqId.fresh()
+    runtime().use { rt =>
+      for
+        opened <- now(rt)
+        _ <- save(rt, opened, 500, id = own)
+        ref <- budgetRef(rt)
+        _ <- send(rt, RemoveBudget, RemoveArgs(ref))
+        refused <- save(rt, opened.copy(own = List(own)), 600)
+        gone <- rows(rt)
+      yield
+        assertEquals(factsOf(refused).kind, Conflict.Kind.Removed)
+        assertEquals(gone, Nil)
+    }
+
+  test("a deleted row counts under the key this tab gave it last"):
+    val rename = ClientReqId.fresh()
+    runtime().use { rt =>
+      for
+        _ <- save(rt, Opened.atLogStart, 500)
+        opened <- now(rt).map(_.copy(own = List(rename)))
+        ref <- budgetRef(rt)
+        _ <- send(rt, Recategorize, RecategorizeArgs(ref, "meals"), id = rename)
+        _ <- send(rt, RemoveBudget, RemoveArgs(ref))
+        refused <- save(rt, opened, 600, category = "meals")
+        another <- save(rt, opened, 600, category = "food")
+      yield
+        assertEquals(factsOf(refused).kind, Conflict.Kind.Removed)
+        assertEquals(another, Nil)
+    }
+
+  test("a text left alone keeps the newer value although the form strips what it sends"):
+    runtime().use { rt =>
+      for
+        _ <- save(rt, Opened.atLogStart, 500, " warn\n")
+        opened <- now(rt)
+        unchanged <- save(rt, opened, 600, "warn")
+        _ <- send(rt, SetQuietly, BudgetArgs("food", 600, " warn\n"))
+        padded <- now(rt)
+        _ <- save(rt, padded, 600, "block", typed = Set("mode"))
+        saved <- save(rt, padded, 700, "warn", typed = Set("limit"))
+        stored <- rows(rt)
+      yield
+        assertEquals((unchanged, saved), (Nil, Nil))
+        assertEquals(stored.map(row => (row._1, row._2)), List((700, "block")))
+    }
+
+  test("an access rule never reads arguments that their validator refuses"):
+    runtime().use { rt =>
+      for
+        opened <- now(rt)
+        seen = opened.showing("category", "limit")
+        refused <- send(rt, SetProven, ProvenArgs("food", 0), seen)
+      yield assertEquals(refused.map(_.code), List("MUST_BE_POSITIVE"))
     }
 
   test("the person's own saves since the form opened are no conflict"):
@@ -576,6 +635,36 @@ class SeenArgumentsSpec extends CatsEffectSuite:
       }
     yield assertEquals(counts, (0, 1))
 
+  test("one save over many changed rows reads this tab's commands once"):
+    val ownReads = AtomicInteger(0)
+    val own = ClientReqId.fresh()
+    for
+      path <- freshPath
+      saved <- EventStore.open(path).use { opened =>
+        val counting = new EventStore:
+          export opened.{transactionsOf as _, *}
+          private[marcel] def transactionsOf(ids: List[ClientReqId]) =
+            IO(ownReads.incrementAndGet()) *> opened.transactionsOf(ids)
+        runtimeAt(path, store = Some(counting)).use { rt =>
+          for
+            start <- now(rt)
+            _ <- List("a", "b", "c").traverse_(name => save(rt, start, 1, category = name))
+            form <- now(rt)
+            _ <- send(rt, SetEveryMode, ModeArgs("block"), id = own)
+            _ <- IO(ownReads.set(0))
+            saved <- send(
+              rt,
+              SetEveryMode,
+              ModeArgs("off"),
+              form.copy(own = List(own), typed = Set("mode")).showing("mode")
+            )
+          yield saved
+        }
+      }
+    yield
+      assertEquals(saved, Nil)
+      assertEquals(ownReads.get, 1)
+
   test("a past row the sender may not read counts as one they did not see"):
     runtime(OpenRowsRead).use { rt =>
       for
@@ -865,6 +954,36 @@ object SeenArgumentsSpec:
     def optimisticHint(args: EditArgs, db: TypedDb[Schema]) =
       EventDraft.updateEntity(args.budget) ::
         db.budgets.all.map(_.update(_.copy(mode = args.mode)).draft)
+
+  final case class ProvenArgs(category: String, limit: Int) derives MarcelCodec
+
+  object ProvenArgs:
+    given MarcelValidator[ProvenArgs] with
+      def validate(args: ProvenArgs): List[ValidationError] =
+        if args.limit > 0 then Nil
+        else List(ValidationError.Field("limit", ValidationCode.MustBePositive))
+
+  /** Its access rule relies on a validated limit. */
+  object SetProven extends CommandSpec[Schema, Unit, ProvenArgs, Unit]:
+    def access = AccessRule.proving((args, _) =>
+      require(args.limit > 0)
+      Right(())
+    )
+    override def whenDataChangedSinceSeen(conflict: Conflict[ProvenArgs]) = Reject(limitGone)
+    def validate(args: ProvenArgs, db: TypedDb[Schema], clock: Clock) = Nil
+    def optimisticHint(args: ProvenArgs, db: TypedDb[Schema]) = Nil
+
+  object SetProvenHandler extends PureHandler(SetProven)
+
+  final case class RecategorizeArgs(budgetId: RefTo[Budget], category: String) derives MarcelCodec
+
+  object Recategorize extends CommandSpec[Schema, Unit, RecategorizeArgs, Unit]:
+    def access = AccessRule.public[Schema, RecategorizeArgs]
+    def validate(args: RecategorizeArgs, db: TypedDb[Schema], clock: Clock) = Nil
+    def optimisticHint(args: RecategorizeArgs, db: TypedDb[Schema]) =
+      db.budgets.all
+        .filter(_.id == args.budgetId)
+        .map(_.update(_.copy(category = args.category)).draft)
 
   final case class RemoveArgs(budgetId: RefTo[Budget]) derives MarcelCodec
 

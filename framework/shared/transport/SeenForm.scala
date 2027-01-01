@@ -17,7 +17,7 @@ private[marcel] object SeenForm:
   /** No form sent the command, or its tab is older than this record. */
   val none: SeenForm = SeenForm(Map.empty, Nil)
 
-/** One argument's field, last filled from the rows committed up to `at`. */
+/** One argument's field, which showed the rows committed up to `at`. */
 private[marcel] final case class SeenArgument(
     at: EventId,
     // The page put a stored value in the field and it still holds that value.

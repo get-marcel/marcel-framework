@@ -314,14 +314,9 @@ object Optimistic:
         p.events.foldLeft(db)(Projection.applyEvent(_, _, defs))
       })
 
-  /** Checks a command against the optimistic view (`state.displayDb`). It refuses args carrying a
-    * provisional `local:` ref, unless it is only what a patch saw and the spec would overwrite,
-    * runs `validate`, expands the hint's deletes by their `OnDeleteRule` as the writer does, and
-    * checks the client-safe invariants over the expanded batch, which the returned `Pending`
-    * carries. A `Restrict` referrer means the hint may omit deletes its handler runs, so the final
-    * batch is unknown: the `Pending` carries only the hint's events, no invariant is checked, and
-    * the server decides. It also decides, with no preview, what this view would refuse while the
-    * form showed older rows in `seen`: only the server can compare them.
+  /** Checks a command against the optimistic view. `Left` refuses it before it is sent. The
+    * `Pending` holds what this view shows until the server answers: nothing when only the server
+    * can decide, because this view would refuse the command and `seen` is older than it.
     */
   def dispatch[S, A](
       state: State,

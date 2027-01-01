@@ -33,12 +33,10 @@ final class Conflict[A] private[marcel] (readFacts: => ConflictFacts):
 
   inline def changed[B](inline field: A => B): Boolean = changed(FormPath.select(field))
 
-  /** The value the person saw. */
   inline def seen[B](field: FormPath[A, B]): Option[B] = seenAs(field, Conflict.decoderOf[B])
 
   inline def seen[B](inline field: A => B): Option[B] = seen(FormPath.select(field))
 
-  /** The value stored now. */
   inline def current[B](field: FormPath[A, B]): Option[B] =
     currentAs(field, Conflict.decoderOf[B])
 

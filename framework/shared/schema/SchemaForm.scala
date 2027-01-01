@@ -683,8 +683,14 @@ final case class FormHandle[A](
 
   private[marcel] def isEditForm: Boolean = editedRows.nonEmpty
 
-  private[marcel] def seenArgument(field: String): Option[SeenArgument] =
-    seen.argument(field, FormHandle.editsOf(field, edits))
+  private[marcel] def seenArgument(field: SchemaFormField)(using
+      FormSchema[A]
+  ): Option[SeenArgument] =
+    // An edit that reads as the default may be dropped since.
+    val defaults = copy[A](edits = Map.empty)
+    def textOf(edits: Map[String, String]): List[String] =
+      field.draftKeys.map(_.toString).map(key => edits.getOrElse(key, defaults.draftOrDefault(key)))
+    seen.argument(field.name, filled => textOf(filled) == textOf(edits))
 
   /** The editing text under `field`. An interval field's ends are `<field>.start` and
     * `<field>.end`, or `<field>.last` when its type is an `Inclusive` interval.
@@ -936,7 +942,8 @@ final case class FormHandle[A](
       errors = errors - key.field,
       errorOrigins = errorOrigins - key.field,
       editConflicts = editConflicts - key.field,
-      formErrors = Nil
+      formErrors = Nil,
+      seen = seen.edited(key.field)
     )
 
   private[marcel] def presentNativeDraft(
