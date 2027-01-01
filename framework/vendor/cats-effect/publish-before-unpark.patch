@@ -1,0 +1,17 @@
+--- a/cats/effect/unsafe/WorkStealingThreadPool.scala
++++ b/cats/effect/unsafe/WorkStealingThreadPool.scala
+@@ -331,12 +331,13 @@
+         // impossible.
+         val worker = workerThreads.get(index)
+ 
++        // Publish first, so the woken thread never waits for this one.
++        signal.set(ParkedSignal.Unparked)
+         if (polling) {
+           system.interrupt(worker, pollers(index))
+         } else {
+           LockSupport.unpark(worker)
+         }
+-        signal.set(ParkedSignal.Unparked)
+ 
+         return true
+       }
