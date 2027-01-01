@@ -104,7 +104,7 @@ without a payment date.
   only when the app already has one. They skip data migrations, and the warning does
   not block ([source](../marcel-cli/inspection/rules/DomainWriteRule.scala)).
 - **Gap:** nothing checks repositories. The full rule is only guidance, in
-  [`APP-CODER-AGENTS.md`](APP-CODER-AGENTS.md).
+  the [`db-aggregates`](.skeleton/.agents/skills/db-aggregates/SKILL.md) skill.
 
 ## Frontend and backend
 

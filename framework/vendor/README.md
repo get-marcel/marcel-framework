@@ -1,10 +1,10 @@
 # Vendored artifacts
 
 Dependencies the framework needs that no public repository serves.
-`maven/` is a Maven repository; `ivy/` holds the `ivy.xml` each module's
-publisher wrote, for ivy-local. `project/FrameworkBuild.scala` resolves `maven/`
-directly, and `scripts/framework-version.sh publish` copies both into every
-repository it publishes the framework to.
+`maven/` is a Maven repository; `ivy/` holds the `ivy.xml` of each module, for
+ivy-local. `project/FrameworkBuild.scala` resolves `maven/` directly, and
+`scripts/framework-version.sh publish` copies both into every repository it
+publishes the framework to.
 
 ## io.github.felipehummel::scala-js-snabbdom::0.4.1-marcel.2
 
@@ -36,3 +36,22 @@ sbt -Dsbt.ivy.home=<ivy> 'set ThisBuild / version := "0.4.1-marcel.2"' \
 Then copy `<maven>/` into `maven/` and
 `<ivy>/local/io.github.felipehummel/scala-js-snabbdom_sjs1_3/0.4.1-marcel.2/ivys/ivy.xml`
 into the same path under `ivy/`.
+
+## org.typelevel::cats-effect::3.7.1.1-marcel
+
+Replaces `org.typelevel::cats-effect::3.7.1` on the JVM. The
+[patch](cats-effect/publish-before-unpark.patch) makes a compute thread publish
+that it has woken another before it wakes it. Upstream does it after, and the
+woken thread spins until then. When it takes the CPU of its waker it spins for a
+whole time slice: with two CPUs, a third of the CPU time of commands.
+
+Only `cats-effect_3` is rebuilt; its kernel and std modules, and Scala.js, stay on
+3.7.1. The version sorts above 3.7.1, so it also wins over the one that the other
+libraries ask for, and below 3.7.2.
+
+cats-effect 3.7.2 still has the problem and wakes more threads, so do not move to it
+without the patch. Drop this build once a release has the fix.
+
+`cats-effect/build.sh` rebuilds the jars and the pom from the published 3.7.1, after
+it checks that its compiler gives the published bytecode for the unpatched source.
+It needs JDK 25. The `ivy.xml` is written by hand.

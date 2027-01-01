@@ -347,13 +347,19 @@ class S3ShipRetrySpec extends CatsEffectSuite:
         assertEquals(
           below,
           CommitOutcome.NotCommitted(
-            ShipStop.HeadTakenOver(1L, Head(HeadBody.ofSegments(2L, 1L), "etag-3"))
+            ShipStop.HeadTakenOver(
+              1L,
+              Head(HeadBody.ofSegments(2L, 1L, SegmentEncoding.Gzip), "etag-3")
+            )
           )
         )
         assertEquals(
           atBatchEnd,
           CommitOutcome.Unknown(
-            ShipStop.HeadTakenOver(1L, Head(HeadBody.ofSegments(2L, 2L), "etag-3"))
+            ShipStop.HeadTakenOver(
+              1L,
+              Head(HeadBody.ofSegments(2L, 2L, SegmentEncoding.Gzip), "etag-3")
+            )
           )
         )
 

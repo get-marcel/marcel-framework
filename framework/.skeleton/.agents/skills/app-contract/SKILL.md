@@ -298,7 +298,7 @@ Use the same closed `type` union for entity fields, operation args, and query re
 A command with a `patch`, or with an `update` effect and an argument named like a field of that
 entity, declares `whenDataChangedSinceSeen`: what happens when someone else changed the same data.
 The scaffold leaves it as `???`, and `marcel build` reports `MISSING_CONFLICT_DECISION` without it
-(`APP-CODER-AGENTS.md`, "Edits send per-field patches").
+(`edit-patches` skill).
 
 After a framework upgrade, if a change touches a command whose handler writes its arguments back
 onto the row it references, follow `UPGRADING-PER-FIELD-PATCHES.md` beside this skill.

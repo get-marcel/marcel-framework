@@ -35,7 +35,7 @@ plain `emitAt`/`emitAfter` (the `scheduling` skill).
 | SLA warn/breach/escalate around a `slaDeadline`, disarmed when the ticket closes | **temporal rule** (`.escalate`) |
 | "keep the reminder armed only while status is Open" | **temporal rule** (`.onlyWhile`) |
 | A due handler that re-reads the row and skips unless `status == X` | **temporal rule** — that check is `.onlyWhile`, written in the wrong place |
-| An action allowed only inside a time window, the row's state unchanged | `validate` reading its `clock` (`APP-CODER-AGENTS.md`, command `validate`) |
+| An action allowed only inside a time window, the row's state unchanged | `validate` reading its `clock` (`domain-validation` skill) |
 | One-shot delay unrelated to any editable field ("email 10 min after signup") | `emitAfter` (scheduling skill) |
 | Recurring sweep with no per-row instant (nightly digest, reaper) | `AppCron` (scheduling skill) |
 

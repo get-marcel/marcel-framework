@@ -141,6 +141,9 @@ reaches `handle`, never gets a dedupe key, and never appends to the log.
 | Slack (Events API) | `WebhookChallenge.slackUrlVerification` | SIGNED `POST {"type":"url_verification","challenge":…}`; verified first (an unsigned one is 401), then echoed (a signed one with no challenge value is 400) |
 | Everyone else | `WebhookChallenge.none` (default) | nothing — the URL is saved without being called |
 
+`/__marcel/schema` reports each webhook's `handshake`, which tells you what the
+provider dashboard will do.
+
 The Meta verify token is a value the **user creates** — Meta does not
 issue it. In the setup steps, tell them to generate a long random
 string (32+ chars, e.g. `openssl rand -hex 32`), bind it under the app's

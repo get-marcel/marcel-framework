@@ -166,13 +166,18 @@ code. Apps import the app-facing packages they use (`import marcel.core.*`);
   in the rest of `js/` therefore compiles for both: ask `PageHost` before
   touching the document, and keep state that one render changes in a `PageLocal`.
 - `framework/APP-CODER-AGENTS.md` — reference + skill router for the Coder.
+  `marcel new` writes it into the app's `AGENTS.md`, which an agent loads by
+  itself. Keep there only what every change needs; a subject goes in its skill.
+  `scripts/check-guidance.py` refuses a document an agent would read cut.
   `framework/.skeleton/` — template copied to every new app, with
   `.agents/skills/` (auto-discovered skills).
 - **Guidance code compiles.** Every ```` ```scala ```` block in
-  `APP-CODER-AGENTS.md` takes `<!-- compile-check -->` and compiles against
+  `APP-CODER-AGENTS.md`, and in the skill documents listed in
+  `framework/scripts/.skill-snippets/guide-skill-documents.txt`, takes
+  `<!-- compile-check -->` and compiles against
   `framework/scripts/.skill-snippets/preambleAppCoder.scala`, the parts of
   its running app the guide never shows; an anti-example goes in a `text`
-  fence, since the check refuses skip markers in this guide. A new or edited
+  fence, since the check refuses skip markers in these documents. A new or edited
   ```` ```scala ```` block in any `*.md` under a skill directory (the
   generated `ui-kit/references/` aside) takes `<!-- compile-check -->`,
   `<!-- compile-check-js -->` or `<!-- compile-check-skip: reason -->` and
@@ -241,6 +246,10 @@ Application state has one canonical logical source: the append-only event histor
   once when HEAD belongs to another writer or S3 refuses the request.
   While the app runs, the writer merges small segments into larger ones (`CompactionSchedule`): a
   reader beside it must accept that a listed segment is gone, or ends after the HEAD it read.
+  New segments are gzipped; older logs hold plain ones, and a log can mix both. HEAD may cover a
+  segment that a released reader would miss only in a form that reader refuses. So a commit stores
+  such a segment before the HEAD that covers it, and a merge, which replaces covered segments,
+  stores one only once HEAD has that form. See `docs/adr/0011-compressed-segments.md`.
 - **Database copy:** the writer keeps a copy of its SQLite file in S3, a cache of the log up to one
   event, its anchor. Boot trusts a database file, the local one or the copy, only up to its anchor
   and only when the canonical log has that event at that seq; it reads the rest from the log, and
@@ -406,12 +415,13 @@ only when the app is rebuilt.
   JVM, Scala.js and views artifacts to ivy-local (`MARCEL_IVY2_HOME` moves its root), and
   `publish --release|--dev <dir>` to a Maven directory; both skip a publication that already has
   all three and end with the published version on the last line.
-- **Vendored dependencies.** `vendor/` holds the dependencies no public repository serves, such
-  as the snabbdom fork Tyrian renders through (`vendor/README.md`). `project/FrameworkBuild.scala`
-  resolves them from `vendor/maven`, and every `publish` first copies them into its destination,
-  so each consumer of a publication resolves them with no repository of its own. Published POMs
-  carry the exclusions that file declares; `app-project/js` repeats the one of Tyrian's own
-  snabbdom, and `check-app-project-resolution.sh` fails unless an app links the fork alone.
+- **Vendored dependencies.** `vendor/` holds the dependencies no public repository serves: the
+  snabbdom fork Tyrian renders through and a patched cats-effect (`vendor/README.md`).
+  `project/FrameworkBuild.scala` resolves them from `vendor/maven`, and every `publish` first
+  copies them into its destination, so each consumer of a publication resolves them with no
+  repository of its own. Published POMs carry the exclusions that file declares; `app-project/js`
+  repeats the one of Tyrian's own snabbdom, and `check-app-project-resolution.sh` fails unless an
+  app links the patched cats-effect on the JVM and the fork alone on Scala.js.
 - **Build scripts resolve the framework from one place.** `infra/build-app.sh`,
   `test-skeleton.sh` and `check-skill-snippets.sh` source `scripts/use-framework-repository.sh`:
   a `--dev` build uses ivy-local; otherwise (a `--release` build, or `MARCEL_FRAMEWORK_REPOSITORY`

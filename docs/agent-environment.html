@@ -332,7 +332,9 @@ Scala, where <code>-Werror</code> and the macros own it.</p>
 <h3>11.4 Skills: workflows load on demand</h3>
 <p>
 Specific workflows (bootstrap-app, create-entity, add-field, external-effect, invariants,
-frontend-tyrian, …) do <em>not</em> live in APP-CODER-AGENTS.md. Each app carries auto-discovered
+frontend-tyrian, …) and the rules of one subject (entity-refs, edit-patches, entity-history, …) do
+<em>not</em> live in APP-CODER-AGENTS.md, which <code>marcel new</code> writes into the app's
+<code>AGENTS.md</code> so that an agent loads it by itself. Each app carries auto-discovered
 skills under <code>.agents/skills/</code>; the agent reads a skill's body when the request matches
 its trigger. APP-CODER-AGENTS.md's router table maps request shapes to skills ("capacity/limit per
 parent → <code>invariants</code>"). Skills are framework-owned: they come from the framework

@@ -168,7 +168,7 @@ Register it in `AppMain.scala` with
 Keep the named `all` value, set literal, and metadata constant so `marcel app verify`
 can verify registration. Conditional registries are rejected. The `code` comes from
 `RuleErrors` and the sentence is a `Copy` definition, passed through `reject`,
-`rejectWhen` or `rejectUnless`.
+`rejectFirst`, `rejectWhen` or `rejectUnless`.
 
 ## Frontend use
 

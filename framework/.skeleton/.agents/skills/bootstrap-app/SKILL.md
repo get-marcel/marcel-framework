@@ -184,7 +184,7 @@ Order:
    and `optimisticHint(args, db: Db)`. An edit command takes the row as a
    `Patch`. A command that writes typed values to a row that may exist declares
    `whenDataChangedSinceSeen`, what happens when two people change the same
-   field (`APP-CODER-AGENTS.md`, "Edits send per-field patches"); its
+   field (`edit-patches` skill); its
    page binds the form to the row (`frontend-tyrian`, "Edit forms").
    Both methods see the typed `Db`
    (cross-compiled to JS too). Use primitives and `MarcelValidator`

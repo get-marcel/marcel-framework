@@ -57,7 +57,7 @@ and writes its arguments back onto that row (`_.copy(title = args.newTitle)`).
    ```
 
    `whenDataChangedSinceSeen` says what happens when someone else changed the
-   same field meanwhile (`APP-CODER-AGENTS.md`, "Edits send per-field patches").
+   same field meanwhile (`edit-patches` skill).
 
    A handler or access rule that read `args.taskId` reads `args.task.ref`.
    `args.task.get(_.title)` is the edit alone: `None` when the person left
