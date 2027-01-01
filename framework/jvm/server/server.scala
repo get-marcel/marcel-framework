@@ -1270,61 +1270,39 @@ object MarcelServer:
     val sender =
       if syncRequest.isDefined || body.signature.isDefined then ArgsSender.Page(body.signature)
       else ArgsSender.Program
-    // Subscribe before invoking so no terminal commit is missed.
-    runtime.subscribePublished(maxQueued = 256).use { commits =>
-      Queue.unbounded[IO, Option[PublishedCommit]].flatMap { buffer =>
-        commits
-          .evalMap(commit => buffer.offer(Some(commit)))
-          .onFinalize(buffer.offer(None))
-          .compile
-          .drain
-          .background
-          .use { _ =>
-            runtime
-              .invokeByNameCommit(
-                CommandName(commandName),
-                body.args,
-                actor,
-                body.causation.map(CausationId(_)),
-                ClientReqId(body.clientReqId),
-                sender
-              )
-              .attempt
-              .flatMap { result =>
-                val stream = Stream.fromQueueNoneTerminated(buffer)
-                (result, syncRequest) match
-                  case (Left(CommandRejectedError(errors)), _) =>
-                    operationRejectedResponse(
-                      errors,
-                      requestMessages(req, i18n),
-                      isOutdatedPage = runtime
-                        .commandByName(CommandName(commandName))
-                        .exists(sender.hasOutdatedSignature)
-                    )
-                  case (_, Some(request)) =>
-                    syncCommandOutcomeResponse(
-                      dependencies,
-                      req,
-                      request,
-                      body.clientReqId,
-                      stream,
-                      result
-                    )
-                  case (_, None) =>
-                    commandOutcomeResponse(
-                      runtime,
-                      requestMessages(req, i18n),
-                      readPolicy,
-                      appDefs,
-                      actor,
-                      body.clientReqId,
-                      stream,
-                      result
-                    )
-              }
-          }
+    runtime
+      .invokeByNameCommit(
+        CommandName(commandName),
+        body.args,
+        actor,
+        body.causation.map(CausationId(_)),
+        ClientReqId(body.clientReqId),
+        sender
+      )
+      .attempt
+      .flatMap { result =>
+        (result, syncRequest) match
+          case (Left(CommandRejectedError(errors)), _) =>
+            operationRejectedResponse(
+              errors,
+              requestMessages(req, i18n),
+              isOutdatedPage = runtime
+                .commandByName(CommandName(commandName))
+                .exists(sender.hasOutdatedSignature)
+            )
+          case (_, Some(request)) =>
+            syncCommandOutcomeResponse(dependencies, req, request, body.clientReqId, result)
+          case (_, None) =>
+            commandOutcomeResponse(
+              runtime,
+              requestMessages(req, i18n),
+              readPolicy,
+              appDefs,
+              actor,
+              body.clientReqId,
+              result
+            )
       }
-    }
 
   private def queryRoutes[A](dependencies: RouteDependencies[A]): HttpRoutes[IO] =
     import dependencies.*
@@ -2194,7 +2172,6 @@ object MarcelServer:
       req: Request[IO],
       request: SyncCoverRequest,
       clientReqId: String,
-      commits: Stream[IO, PublishedCommit],
       attempted: Either[Throwable, Commit]
   ): IO[Response[IO]] =
     import dependencies.*
@@ -2205,7 +2182,7 @@ object MarcelServer:
         val causal = awaited match
           case Nil => IO.pure((commit, List.empty[AwaitedEffectReceipt]))
           case awaited =>
-            awaitTrackedEffects(runtime, commits, commit, awaited, requestMessages(req, i18n))
+            awaitTrackedEffects(runtime, commit, awaited, requestMessages(req, i18n))
         for
           (causalCommit, effectReceipts) <- causal
           current <- runtime.publishedState
@@ -2227,7 +2204,6 @@ object MarcelServer:
           appDefs,
           AuthMiddleware.session(req).actor,
           clientReqId,
-          commits,
           attempted
         )
 
@@ -2629,7 +2605,6 @@ object MarcelServer:
       appDefs: Map[EntityName, EntityDef[?]],
       actor: Option[RefTo[User]],
       clientReqId: String,
-      commits: Stream[IO, PublishedCommit],
       attempted: Either[Throwable, Commit]
   ): IO[Response[IO]] =
     attempted match
@@ -2646,7 +2621,7 @@ object MarcelServer:
               effects = None
             )
           case awaited =>
-            awaitTrackedEffects(runtime, commits, commit, awaited, messages).flatMap {
+            awaitTrackedEffects(runtime, commit, awaited, messages).flatMap {
               case (combined, effects) =>
                 commandResponse(
                   runtime.name,
