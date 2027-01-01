@@ -17,6 +17,7 @@ import io.netty.channel.{
   ChannelOption,
   ServerChannelRecvByteBufAllocator
 }
+import io.netty.util.AttributeKey
 import io.netty.util.concurrent.{Future as NettyFuture, GlobalEventExecutor}
 import org.http4s.HttpApp
 import org.http4s.server.Server
@@ -24,8 +25,8 @@ import org.http4s.server.websocket.WebSocketBuilder2
 
 import java.net.InetSocketAddress
 import java.util.concurrent.TimeUnit.SECONDS
-import java.util.concurrent.atomic.AtomicBoolean
 import scala.concurrent.duration.*
+import scala.concurrent.{ExecutionContext, Future}
 
 /** An HTTP/1.1 and WebSocket server that runs an http4s app over Netty. */
 private[marcel] object NettyServer:
@@ -38,6 +39,9 @@ private[marcel] object NettyServer:
     * @param shutdownTimeout
     *   how long the release waits for open exchanges and WebSockets before it cancels them. It
     *   still waits for code in them that cannot be canceled.
+    * @param maxConnections
+    *   how many connections are served at once. One counts until its last request ends, even if its
+    *   client left before.
     */
   final case class Limits(
       headTimeout: FiniteDuration = 5.seconds,
@@ -59,24 +63,24 @@ private[marcel] object NettyServer:
       dispatcher <- Dispatcher.parallel[IO](await = false)
       httpApp = app(webSockets)
       channel <- listen(host, port, limits, loops) { connection =>
-        dispatcher.unsafeRunAndForget(HttpExchanges(connection, httpApp, webSockets).run)
+        dispatcher.unsafeToFuture(HttpExchanges(connection, httpApp, webSockets).run)
       }
     yield new Server:
       val address: InetSocketAddress = channel.localAddress.asInstanceOf[InetSocketAddress]
       val isSecure: Boolean = false
 
   private def listen(host: Host, port: Port, limits: Limits, loops: NioEventLoopGroup)(
-      onConnection: HttpConnection => Unit
+      startExchanges: HttpConnection => Future[Unit]
   ): Resource[IO, Channel] =
     Resource
       .make(
         IO.defer {
-          val isStopping = AtomicBoolean(false)
+          val openConnections = OpenConnections(limits.maxConnections)
           val connections = DefaultChannelGroup(GlobalEventExecutor.INSTANCE, true)
           val bound = ServerBootstrap()
             .group(loops)
             .channel(classOf[NioServerSocketChannel])
-            .handler(ConnectionLimit(limits.maxConnections))
+            .handler(openConnections)
             // Otherwise several connections pass the limit at once.
             .option(ChannelOption.RCVBUF_ALLOCATOR, ServerChannelRecvByteBufAllocator())
             // `HttpConnection` asks for each read.
@@ -92,21 +96,19 @@ private[marcel] object NettyServer:
             .childHandler(
               new ChannelInitializer[SocketChannel]:
                 def initChannel(channel: SocketChannel): Unit =
-                  val connection = HttpConnection.open(channel, limits, () => isStopping.get)
+                  val connection = HttpConnection.open(channel, limits)
                   connections.add(channel)
-                  onConnection(connection)
+                  channel.attr(Exchanges).set(startExchanges(connection))
             )
             .bind(host.toString, port.value)
-          completed(bound).as((bound.channel, connections, isStopping))
+          completed(bound).as((bound.channel, connections, openConnections))
         }
-      ) { (channel, connections, isStopping) =>
-        val connectionsClosed = completed(connections.newCloseFuture())
+      ) { (channel, connections, openConnections) =>
         completed(channel.close()) *>
-          IO(isStopping.set(true)) *>
           IO(
             connections.forEach(_.pipeline.fireUserEventTriggered(HttpConnection.Stopping): Unit)
           ) *>
-          connectionsClosed.timeoutTo(limits.shutdownTimeout, IO.unit) *>
+          completed(openConnections.allEnded).timeoutTo(limits.shutdownTimeout, IO.unit) *>
           completed(connections.close())
       }
       .map((channel, _, _) => channel)
@@ -122,21 +124,43 @@ private[marcel] object NettyServer:
       }
     }
 
-  /** Accepts no connection while `maximum` of them are open. */
-  private final class ConnectionLimit(maximum: Int) extends ChannelInboundHandlerAdapter:
+  // They may end long after the client closed the connection.
+  private val Exchanges: AttributeKey[Future[Unit]] =
+    AttributeKey.valueOf(classOf[HttpExchanges], "exchanges")
+
+  /** Takes up to `maximum` connections, each open until its exchanges end. */
+  private final class OpenConnections(maximum: Int) extends ChannelInboundHandlerAdapter:
+    private val ended = GlobalEventExecutor.INSTANCE.newPromise[Unit]()
     // Only the event loop of the listening channel reads or writes it.
-    private var openConnections = 0
+    private var count = 0
+
+    /** Completes when the server no longer listens and no connection is open. */
+    def allEnded: NettyFuture[Unit] = ended
 
     override def channelRead(context: ChannelHandlerContext, message: Any): Unit =
       message match
         case connection: Channel =>
-          openConnections += 1
-          if openConnections >= maximum then context.channel.config.setAutoRead(false): Unit
+          count += 1
+          if count >= maximum then context.channel.config.setAutoRead(false): Unit
           connection.closeFuture.addListener((_: NettyFuture[Any]) =>
-            context.executor.execute { () =>
-              openConnections -= 1
-              if openConnections < maximum then context.channel.config.setAutoRead(true): Unit
-            }
+            // A connection that could not be set up has none.
+            Option(connection.attr(Exchanges).get)
+              .getOrElse(Future.unit)
+              .onComplete(_ => context.executor.execute(() => release(context)))(using
+                ExecutionContext.parasitic
+              )
           ): Unit
         case _ => ()
       context.fireChannelRead(message): Unit
+
+    override def channelInactive(context: ChannelHandlerContext): Unit =
+      endIfLast(context)
+      context.fireChannelInactive(): Unit
+
+    private def release(context: ChannelHandlerContext): Unit =
+      count -= 1
+      if count < maximum then context.channel.config.setAutoRead(true): Unit
+      endIfLast(context)
+
+    private def endIfLast(context: ChannelHandlerContext): Unit =
+      if count == 0 && !context.channel.isOpen then ended.trySuccess(()): Unit

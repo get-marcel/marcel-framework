@@ -1,5 +1,6 @@
 package marcel.test
 
+import cats.effect.std.CountDownLatch
 import cats.effect.{Deferred, IO, Ref, Resource}
 import cats.syntax.all.*
 import com.comcast.ip4s.{ipv4, port}
@@ -11,12 +12,14 @@ import org.http4s.dsl.io.*
 import org.http4s.server.Server
 import org.http4s.server.websocket.WebSocketBuilder2
 import org.http4s.websocket.WebSocketFrame
-import org.http4s.{HttpApp, HttpRoutes, Response, Status}
+import org.http4s.{HttpApp, HttpRoutes, MalformedMessageBodyFailure, Response, Status}
 
 import java.io.InputStream
+import java.lang.management.ManagementFactory
 import java.lang.ref.WeakReference
 import java.net.Socket
 import java.nio.charset.StandardCharsets.ISO_8859_1
+import javax.management.ObjectName
 import scala.concurrent.duration.*
 
 /** Checks the bytes that [[NettyServer]] puts on raw sockets. */
@@ -87,6 +90,9 @@ class NettyServerSpec extends CatsEffectSuite:
 
     def close: IO[Unit] = IO.blocking(socket.close())
 
+    /** Closes with a reset, which the server sees at once. */
+    def reset: IO[Unit] = IO.blocking { socket.setSoLinger(true, 0); socket.close() }
+
     def endInput: IO[Unit] = IO.blocking(socket.shutdownOutput())
 
   private def connect(server: Server): Resource[IO, Client] =
@@ -124,6 +130,59 @@ class NettyServerSpec extends CatsEffectSuite:
         assert(later._1.contains("Connection: keep-alive\r\n"), later._1)
         assert(later._1.contains("Date: "), later._1)
     }
+
+  private val pipelinedCount = 800
+
+  test("many requests sent together are answered in order, also when the client ends its side"):
+    val requests = (1 to pipelinedCount).map(number => post("/echo", s"<$number>")).mkString
+    talking() { client =>
+      client.send(requests) *> client.readAnswer.replicateA(pipelinedCount) <*
+        client.send(get("/")) <* client.readAnswer
+    }.map(answers =>
+      assertEquals(answers.map(_._2), (1 to pipelinedCount).toList.map(n => s"<$n>"))
+    )
+      *> talking()(client => client.send(requests) *> client.endInput *> client.readToEnd)
+        .map { answers =>
+          val bodies = "<(\\d+)>".r.findAllMatchIn(answers).map(_.group(1).toInt).toList
+          assertEquals(bodies, (1 to pipelinedCount).toList)
+        }
+
+  /** How many objects of `className` are reachable in this JVM. */
+  private def liveCount(className: String): IO[Int] = IO.blocking {
+    val histogram = ManagementFactory.getPlatformMBeanServer.invoke(
+      ObjectName("com.sun.management:type=DiagnosticCommand"),
+      "gcClassHistogram",
+      Array[Object](Array.empty[String]),
+      Array(classOf[Array[String]].getName)
+    )
+    histogram.toString.linesIterator
+      .map(_.trim.split("\\s+"))
+      .collectFirst { case Array(_, instances, _, `className`, _*) => instances.toInt }
+      .getOrElse(0)
+  }
+
+  test("requests that wait for their turn stay bytes"):
+    val connections = 20
+    for
+      started <- CountDownLatch[IO](connections)
+      release <- Deferred[IO, Unit]
+      app = HttpApp[IO](_ => started.release *> release.get *> Ok("page"))
+      strings <- liveCount("java.lang.String")
+      (waiting, answers) <- serving(immediate, app).use { server =>
+        connect(server).replicateA(connections).use { clients =>
+          for
+            _ <- clients.traverse_(_.send(get("/") * pipelinedCount))
+            _ <- started.await
+            waiting <- liveCount("io.netty.handler.codec.http.DefaultHttpRequest")
+            _ <- release.complete(())
+            answers <- clients.parTraverse(_.readAnswer.replicateA(pipelinedCount))
+          yield (waiting, answers)
+        }
+      }
+    yield
+      assert(strings > 0)
+      assert(waiting < 100, s"$waiting requests are decoded")
+      assertEquals(answers.flatten.map(_._2).distinct, List("page"))
 
   test("the connection closes when the client or the app asks for it"):
     List(get("/", "Connection: close\r\n"), get("/closing")).traverse_ { request =>
@@ -303,6 +362,36 @@ class NettyServerSpec extends CatsEffectSuite:
       }
     }
 
+  test("a body that is not HTTP is answered as the client's mistake, and not logged"):
+    def answering(app: HttpApp[IO], parts: String*): IO[String] =
+      talking(app = app) { client =>
+        parts.traverse_(part => client.send(part) *> IO.sleep(50.millis)) *> client.readToEnd
+      }
+    val readsLater = HttpApp[IO](request => IO.sleep(200.millis) *> routes(request))
+    val refusesText = HttpApp[IO](_ => IO.raiseError(MalformedMessageBodyFailure("x" * 1000)))
+    for
+      answers <- IO.ref(List.empty[String])
+      refused <- IO.ref("")
+      printed <- printedDuring {
+        List(
+          answering(routes, chunkedPost + "-3\r\none\r\n" + get("/")),
+          answering(routes, chunkedPost, "3\r\none\r\n", "nonsense\r\n", get("/")),
+          answering(routes, chunkedPost + "3\r\none, and more\r\n"),
+          answering(readsLater, chunkedPost + "-3\r\n")
+        ).sequence.flatMap(answers.set) *>
+          answering(refusesText, get("/", "Connection: close\r\n")).flatMap(refused.set)
+      }
+      malformed <- answers.get
+      failure <- refused.get
+    yield
+      malformed.foreach { answer =>
+        assertStatus(answer, 400)
+        assert(answer.contains("Connection: close\r\n"), answer)
+        assert(answer.endsWith("\r\n\r\n"), answer)
+      }
+      assertStatus(failure, 500)
+      assertEquals(printed, "")
+
   test("the app may refuse a body that its client has announced but not sent"):
     val head = (path: String) =>
       s"POST $path HTTP/1.1\r\nHost: localhost\r\nExpect: 100-continue\r\nContent-Length: 4\r\n\r\n"
@@ -476,6 +565,44 @@ class NettyServerSpec extends CatsEffectSuite:
       }
     }
 
+  /** An app whose `/slow` says when it started, then waits for `release`. */
+  private final case class SlowApp(
+      started: Deferred[IO, Unit],
+      release: Deferred[IO, Unit],
+      hasEnded: Ref[IO, Boolean]
+  ):
+    val app: HttpApp[IO] = HttpApp[IO] {
+      case GET -> Root / "slow" =>
+        started.complete(()) *> release.get *> hasEnded.set(true) *> Ok("slow")
+      case _ => Ok("page")
+    }
+
+  private val slowApp: IO[SlowApp] =
+    (Deferred[IO, Unit], Deferred[IO, Unit], Ref.of[IO, Boolean](false)).mapN(SlowApp(_, _, _))
+
+  test("a request whose client left keeps its place under the limit until it ends"):
+    slowApp.flatMap { slow =>
+      serving(immediate.copy(maxConnections = 1), slow.app).use { server =>
+        for
+          _ <- connect(server).use(client =>
+            client.send(get("/slow")) *> slow.started.get *> client.reset
+          )
+          page <- connect(server).use { second =>
+            for
+              _ <- second.send(get("/"))
+              answer <- second.readAnswer.start
+              isWaiting <- answer.join.as(false).timeoutTo(500.millis, IO.pure(true))
+              _ <- slow.release.complete(())
+              page <- answer.joinWithNever
+            yield
+              assert(isWaiting)
+              page
+          }
+          later <- connect(server).use(client => client.send(get("/")) *> client.readAnswer)
+        yield assertEquals(List(page._2, later._2), List("page", "page"))
+      }
+    }
+
   test("the limit holds when many clients connect at once"):
     serving(immediate.copy(maxConnections = 1)).use { server =>
       connect(server).replicateA(30).use { clients =>
@@ -518,6 +645,38 @@ class NettyServerSpec extends CatsEffectSuite:
           assert(answer.endsWith("slow"), answer)
       }
     yield ()
+
+  test("the shutdown waits for a request whose client left"):
+    for
+      slow <- slowApp
+      allocated <- serving(Limits(), slow.app).allocated
+      (server, shutDown) = allocated
+      _ <- connect(server).use(client =>
+        client.send(get("/slow")) *> slow.started.get *> client.reset
+      )
+      _ <- IO.sleep(200.millis)
+      stopping <- shutDown.start
+      isWaiting <- stopping.join.as(false).timeoutTo(500.millis, IO.pure(true))
+      _ <- slow.release.complete(())
+      _ <- stopping.joinWithNever.timeout(5.seconds)
+      hasEnded <- slow.hasEnded.get
+    yield
+      assert(isWaiting)
+      assert(hasEnded)
+
+  test("the shutdown cancels a request whose client left once its timeout is over"):
+    for
+      slow <- slowApp
+      allocated <- serving(Limits(shutdownTimeout = 300.millis), slow.app).allocated
+      (server, shutDown) = allocated
+      _ <- connect(server).use(client =>
+        client.send(get("/slow")) *> slow.started.get *> client.reset
+      )
+      (duration, _) <- shutDown.timed.timeout(3.seconds)
+      hasEnded <- slow.hasEnded.get
+    yield
+      assert(duration >= 300.millis, duration.toString)
+      assert(!hasEnded)
 
   /** What a client still receives when its server shuts down. */
   private def shutDownDuring(app: WebSocketBuilder2[IO] => HttpApp[IO], request: String)(
@@ -614,6 +773,17 @@ class NettyServerSpec extends CatsEffectSuite:
         assertEquals(whole, message)
         assertEquals(pong, (10, "ping".getBytes.toList))
     }
+
+  test("frames that come right behind the handshake are not lost"):
+    val text = List("one\n", "two\r\n\r\n", "three")
+    NettyServer
+      .serve(ipv4"127.0.0.1", port"0", immediate)(builder => HttpApp[IO](_ => echo(builder)))
+      .flatMap(connect)
+      .use { client =>
+        client.sendBytes(upgrade.getBytes(ISO_8859_1) ++ text.flatMap(frame(1, _))) *>
+          client.readHead.map(assertStatus(_, 101)) *> text.traverse(_ => readFrame(client))
+      }
+      .assertEquals(text.map(line => (1, line.getBytes.toList)))
 
   test("the server answers the client's close, and then ends the connection"):
     for

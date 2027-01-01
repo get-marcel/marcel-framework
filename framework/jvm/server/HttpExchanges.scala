@@ -31,6 +31,7 @@ import org.http4s.{
   Headers,
   HttpApp,
   HttpVersion,
+  MessageFailure,
   Method,
   ParseResult,
   Request,
@@ -57,18 +58,18 @@ private[server] final class HttpExchanges(
   val run: IO[Unit] =
     connection.nextRequest.flatMap(serve).handleErrorWith(log).guarantee(connection.close)
 
-  private def serve(received: Option[Received]): IO[Unit] = received match
-    case Some(Received.Request(head, body)) =>
+  private def serve(received: Option[IncomingRequest]): IO[Unit] = received match
+    case Some(IncomingRequest.WellFormed(head, body)) =>
       requestOf(head, body).fold(_ => refuse(Status.BadRequest), exchange(_).flatMap(serve))
-    case Some(Received.Malformed(cause)) => refuse(refusalOf(cause))
+    case Some(IncomingRequest.Malformed(cause)) => refuse(refusalOf(cause))
     case None => IO.unit
 
   private def refuse(status: Status): IO[Unit] =
-    val headers = responseHeaders(Headers.empty, isKept = false).set("Content-Length", 0)
+    val headers = responseHeaders(Headers.empty, Framing.Sized(0), isKept = false)
     connection.write(wholeResponse(status, headers, Chunk.empty))
 
   /** Answers `request`, then waits for the next one if the connection stays. */
-  private def exchange(request: Request[IO]): IO[Option[Received]] =
+  private def exchange(request: Request[IO]): IO[Option[IncomingRequest]] =
     app.run(request).handleErrorWith(failed).flatMap { response =>
       AppWebSocket.of(webSockets, response) match
         case Some(webSocket) =>
@@ -84,13 +85,13 @@ private[server] final class HttpExchanges(
         case None => answer(request, response)
     }
 
-  private def answer(request: Request[IO], response: Response[IO]): IO[Option[Received]] =
+  private def answer(request: Request[IO], response: Response[IO]): IO[Option[IncomingRequest]] =
     val framing = Framing.of(request, response)
     val isKept = !connection.isStopping && framing != Framing.UntilClose &&
       asksToKeep(request) && !response.headers.get[Connection].exists(_.hasClose)
-    val headers = responseHeaders(response.headers, isKept)
+    val headers = responseHeaders(response.headers, framing, isKept)
     val next = if isKept then connection.nextRequest else IO.none
-    def answerWhole(body: Chunk[Byte]): IO[Option[Received]] =
+    def answerWhole(body: Chunk[Byte]): IO[Option[IncomingRequest]] =
       val message = wholeResponse(response.status, headers, body)
       if isKept then connection.answerThenNextRequest(message)
       else connection.write(message).as(None)
@@ -98,20 +99,15 @@ private[server] final class HttpExchanges(
       case Framing.NoBody => answerWhole(Chunk.empty)
       case Framing.Sized(length) if length <= HttpConnection.MaxWholeBytes =>
         ofLength(length, response.body).compile.to(Chunk).attempt.flatMap {
-          case Right(body) =>
-            headers.set("Content-Length", length): Unit
-            answerWhole(body)
+          case Right(body) => answerWhole(body)
           case Left(failure) => failed(failure).flatMap(answer(request, _))
         }
       case Framing.Sized(length) =>
-        headers.set("Content-Length", length): Unit
         val parts =
           ofLength(length, response.body).chunkMin(HttpConnection.MaxWholeBytes).unchunks
         stream(response.status, headers, parts) *> next
-      case Framing.Chunked =>
-        headers.set("Transfer-Encoding", "chunked").remove("Content-Length"): Unit
+      case Framing.Chunked | Framing.UntilClose =>
         stream(response.status, headers, response.body) *> next
-      case Framing.UntilClose => stream(response.status, headers, response.body) *> next
 
   private def stream(status: Status, headers: HttpHeaders, body: EntityBody[IO]): IO[Unit] =
     val head = DefaultHttpResponse(NettyVersion.HTTP_1_1, statusOf(status), headers)
@@ -199,10 +195,15 @@ private[server] object HttpExchanges:
     case _ => Status.BadRequest
 
   private def failed(failure: Throwable): IO[Response[IO]] =
-    log(failure).as(Response[IO](Status.InternalServerError))
+    failure match
+      case _: HttpConnection.MalformedBody =>
+        IO.pure(Response[IO](Status.BadRequest).putHeaders("Connection" -> "close"))
+      case _ => log(failure).as(Response[IO](Status.InternalServerError))
 
   private def log(failure: Throwable): IO[Unit] = failure match
-    case _: HttpConnection.ConnectionClosed => IO.unit
+    case _: (HttpConnection.ConnectionClosed | HttpConnection.MalformedBody) => IO.unit
+    // What the client sent is at fault, and the message may repeat all of it.
+    case _: MessageFailure => IO.unit
     case _ => MarcelLog.line(None, s"http: ${MarcelLog.describe(failure)}")
 
   private def wholeResponse(
@@ -218,11 +219,15 @@ private[server] object HttpExchanges:
       EmptyHttpHeaders.INSTANCE
     )
 
-  private def responseHeaders(headers: Headers, isKept: Boolean): HttpHeaders =
-    // The app's `Content-Length` stays, as the answer to a HEAD needs it.
-    nettyHeaders(headers)
+  private def responseHeaders(headers: Headers, framing: Framing, isKept: Boolean): HttpHeaders =
+    val converted = nettyHeaders(headers)
       .set("Connection", if isKept then "keep-alive" else "close")
       .remove("Transfer-Encoding")
+    framing match
+      case Framing.Sized(length) => converted.set("Content-Length", length)
+      case Framing.Chunked => converted.set("Transfer-Encoding", "chunked").remove("Content-Length")
+      // The app's `Content-Length` stays, as the answer to a HEAD needs it.
+      case Framing.NoBody | Framing.UntilClose => converted
 
   private def nettyHeaders(headers: Headers): HttpHeaders =
     // Each value is made safe below, so Netty need not check it again.
