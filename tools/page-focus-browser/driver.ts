@@ -408,6 +408,11 @@ const run = async (): Promise<void> => {
 
   await press("undo-power");
   await sent();
+  await answer(() => refused("link"));
+  check("a button refused for a field says so", shownNotices(), ["notSaved"]);
+
+  await press("undo-power");
+  await sent();
   check("a row's button keeps the focus while it works", focused(), "undo-power");
   await answer(accepted);
   check("the next row gets the focus", [document.getElementById("power"), focused()], [null, "water"]);

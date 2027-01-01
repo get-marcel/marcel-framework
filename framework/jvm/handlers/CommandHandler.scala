@@ -198,7 +198,7 @@ abstract class CommandHandler[-S, -AuthContext, -Ports, A, P](
       sender: ArgsSender
   ): Either[List[OperationError], P] =
     sender
-      .reread(argsJson, spec)
+      .readSaved(argsJson, spec)
       .left
       .map(List(_))
       .flatMap(prove(_, actor, db.as[S], authContext))

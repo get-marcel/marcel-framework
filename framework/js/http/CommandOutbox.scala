@@ -22,7 +22,7 @@ private[marcel] object CommandOutbox:
       id: ClientReqId,
       name: CommandName,
       args: Json,
-      signature: ArgsSignature
+      signature: Option[ArgsSignature]
   )
 
   enum AppliedOnServer:

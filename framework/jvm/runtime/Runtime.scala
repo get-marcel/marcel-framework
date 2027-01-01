@@ -3043,7 +3043,7 @@ object Runtime:
                 admittedOrRefused(
                   name,
                   redactSensitiveArgs(name, argsMap, handler.sensitiveArgFields, redactionKey).left
-                    .map(sender.explained(_, handler))
+                    .map(sender.refusalOfRawArgs(_, handler))
                 )
               ).flatMap { argsMap =>
                 def commandActor(db: TypedDb[Any]): (Option[User], AuthContext) =
@@ -3076,7 +3076,9 @@ object Runtime:
                     val (actorUser, authContext) = commandActor(db)
                     handler.proveFromJson(argsJson, actorUser, db, authContext, sender).void
                   )
-                )
+                ).adaptError { case CommandRejectedError(errors) =>
+                  CommandRejectedError(sender.refusalsOf(errors, argsJson, handler))
+                }
               }
         }
 
@@ -3129,7 +3131,8 @@ object Runtime:
       ): IO[A] = admission match
         case Right(admitted) => IO.pure(admitted)
         case Left(refusal) =>
-          recordDefects(name.value, List(refusal)) *>
+          log(s"cmd.refused name=${name.value} error='${refusal.diagnosticLine}'") *>
+            recordDefects(name.value, List(refusal)) *>
             IO.raiseError(new CommandRejectedError(List(refusal)))
 
       private[marcel] def recordQueryThrow(name: QueryName, error: Throwable): IO[Unit] =

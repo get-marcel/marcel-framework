@@ -2,9 +2,7 @@ package marcel.codec
 
 import io.circe.{Decoder, Encoder}
 
-/** Names the fields and types a command's arguments had when this side was compiled. Two sides
-  * built from the same command hold equal signatures.
-  */
+// The fields and types of a command's arguments when this side was compiled.
 private[marcel] opaque type ArgsSignature = String
 
 private[marcel] object ArgsSignature:

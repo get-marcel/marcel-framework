@@ -11,11 +11,20 @@ final case class ActionHandle[S, AuthContext, A](
     spec: CommandSpec[S, AuthContext, A, Any],
     pending: Boolean = false,
     lastReqId: Option[ClientReqId] = None,
-    lastError: Option[String] = None,
+    private[marcel] val errorText: Option[String] = None,
     confirmed: Boolean = false,
     private[marcel] val submissions: Map[Json, ActionHandle.Submission] = Map.empty,
-    private[marcel] val editConflict: Option[EditConflict] = None
+    private[marcel] val editConflict: Option[EditConflict] = None,
+    private[marcel] val fieldRefusal: Option[FieldRefusal] = None
 ):
+  /** Why the last run failed, in the user's language. */
+  def lastError: Option[String] =
+    for
+      _ <- errorText
+      refusal <- fieldRefusal
+    do FieldRefusals.show(refusal, refusal.fields)
+    errorText
+
   /** Once retry is offered, the same arguments resend the original request. Different arguments
     * start an independent request on this handle. After a refusal as an edit conflict, a run on the
     * same row within a second is taken for a double click and emits nothing.
@@ -42,9 +51,10 @@ final case class ActionHandle[S, AuthContext, A](
               val active = copy(
                 lastReqId = Some(submission.id),
                 pending = true,
-                lastError = None,
+                errorText = None,
                 confirmed = false,
-                editConflict = None
+                editConflict = None,
+                fieldRefusal = None
               )
               (recovery.fold(active)(phase => active.withRecoveryFeedback(phase)), PageEffect.None)
         case None =>
@@ -55,9 +65,10 @@ final case class ActionHandle[S, AuthContext, A](
               (
                 copy(
                   lastReqId = None,
-                  lastError = Some(t(OperationError.message(err))),
+                  errorText = Some(t(OperationError.message(err))),
                   confirmed = false,
-                  editConflict = None
+                  editConflict = None,
+                  fieldRefusal = refusalOf(errors)
                 ),
                 PageEffect.None
               )
@@ -77,10 +88,11 @@ final case class ActionHandle[S, AuthContext, A](
       copy(
         pending = true,
         lastReqId = Some(submission.id),
-        lastError = None,
+        errorText = None,
         confirmed = false,
         submissions = submissions.updated(encoded, submission),
-        editConflict = None
+        editConflict = None,
+        fieldRefusal = None
       ),
       PageEffect.Command(spec, args, reqId = Some(submission.id))
     )
@@ -97,11 +109,14 @@ final case class ActionHandle[S, AuthContext, A](
     val outcome =
       if errors.exists(OperationError.code(_) == FrameworkErrors.EditConflict) then
         ActionHandle.Outcome.EditConflicted(message)
-      else ActionHandle.Outcome.Failed(message)
+      else ActionHandle.Outcome.Failed(message, refusalOf(errors))
     settle(clientReqId, outcome)
 
+  private def refusalOf(errors: List[OperationError]): Option[FieldRefusal] =
+    FieldRefusal.of(spec.name, errors.flatMap(_.fieldName).toSet)
+
   def fail(clientReqId: ClientReqId, message: Message): ActionHandle[S, AuthContext, A] =
-    settle(clientReqId, ActionHandle.Outcome.Failed(message))
+    settle(clientReqId, ActionHandle.Outcome.Failed(message, refusal = None))
 
   private def settle(
       clientReqId: ClientReqId,
@@ -112,18 +127,27 @@ final case class ActionHandle[S, AuthContext, A](
     val conflict = outcome match
       case ActionHandle.Outcome.EditConflicted(_) =>
         settled.values.headOption.map(sent => EditConflict.refused(clientReqId, sent.rows))
-      case ActionHandle.Outcome.Confirmed | ActionHandle.Outcome.Failed(_) => None
+      case ActionHandle.Outcome.Confirmed | ActionHandle.Outcome.Failed(_, _) => None
+    val refusal = outcome match
+      case ActionHandle.Outcome.Failed(_, refusal) => refusal
+      case ActionHandle.Outcome.Confirmed | ActionHandle.Outcome.EditConflicted(_) => None
     if lastReqId.contains(clientReqId) then
       copy(
         pending = false,
         lastReqId = None,
-        lastError = outcome.error.map(t(_)),
+        errorText = outcome.error.map(t(_)),
         confirmed = outcome == ActionHandle.Outcome.Confirmed,
         submissions = remaining,
-        editConflict = conflict
+        editConflict = conflict,
+        fieldRefusal = refusal
       )
     else if settled.isEmpty then this
-    else copy(submissions = remaining, editConflict = conflict.orElse(editConflict))
+    else
+      copy(
+        submissions = remaining,
+        editConflict = conflict.orElse(editConflict),
+        fieldRefusal = refusal.orElse(fieldRefusal)
+      )
 
   private[marcel] def retains(clientReqId: ClientReqId): Boolean =
     submissions.valuesIterator.exists(_.id == clientReqId)
@@ -142,21 +166,22 @@ final case class ActionHandle[S, AuthContext, A](
   private def withRecoveryFeedback(phase: CommandRecoveryPhase): ActionHandle[S, AuthContext, A] =
     val message =
       if phase.canRetry then Message(FrameworkCopy.actionRetryOriginal) else phase.message
-    copy(pending = !phase.canRetry, lastError = Some(t(message)))
+    copy(pending = !phase.canRetry, errorText = Some(t(message)), fieldRefusal = None)
 
-  def clearError: ActionHandle[S, AuthContext, A] = copy(lastError = None, editConflict = None)
+  def clearError: ActionHandle[S, AuthContext, A] =
+    copy(errorText = None, editConflict = None, fieldRefusal = None)
 
   def clearConfirmed: ActionHandle[S, AuthContext, A] = copy(confirmed = false)
 
 object ActionHandle:
   private enum Outcome:
     case Confirmed
-    case Failed(message: Message)
+    case Failed(message: Message, refusal: Option[FieldRefusal])
     case EditConflicted(message: Message)
 
     def error: Option[Message] = this match
       case Confirmed => None
-      case Failed(message) => Some(message)
+      case Failed(message, _) => Some(message)
       case EditConflicted(message) => Some(message)
 
   private[marcel] final case class Submission(

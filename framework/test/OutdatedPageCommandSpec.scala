@@ -1,7 +1,7 @@
 package marcel.test
 
 import cats.effect.IO
-import io.circe.Json
+import io.circe.{Decoder, Encoder, Json}
 import io.circe.syntax.*
 import marcel.appaccess.DeclaredAccess
 import marcel.boot.*
@@ -9,6 +9,7 @@ import marcel.codec.*
 import marcel.core.*
 import marcel.effects.{Clock, CommandPortRegistry}
 import marcel.handlers.*
+import marcel.i18n.TestMessages
 import marcel.policy.*
 import marcel.read.*
 import marcel.runtime.*
@@ -22,10 +23,12 @@ import org.http4s.circe.CirceEntityCodec.{circeEntityDecoder, circeEntityEncoder
 import org.http4s.implicits.*
 import org.http4s.server.websocket.WebSocketBuilder2
 
+import java.io.PrintStream
 import java.nio.file.Files
+import java.util.concurrent.ConcurrentLinkedQueue
 import scala.concurrent.duration.*
+import scala.jdk.CollectionConverters.*
 
-/** What a command answers a page that was built before, or together with, the running app. */
 class OutdatedPageCommandSpec extends CatsEffectSuite:
   override val munitIOTimeout: Duration = 30.seconds
 
@@ -60,16 +63,26 @@ class OutdatedPageCommandSpec extends CatsEffectSuite:
   private object Rotate extends CommandHandler[Any, Unit, Any, RotateArgs, Unit](RotateSpec):
     def handle(args: RotateArgs, proof: Unit, ports: Any)(using db: TypedDb[Any]) = Right(Nil)
 
+  final case class PlanArgs(title: String, costCenter: Option[String]) derives MarcelCodec
+
+  private val plan = EntityDef[Json](
+    EntityName("plan"),
+    Map("title" -> FieldDef.Str(required = true), "costCenter" -> FieldDef.Str(required = true))
+  )
+
+  private object PlanSpec extends CommandSpec[Any, Unit, PlanArgs, Unit]:
+    override val name = CommandName("plan")
+    def access: AccessRule[Any, Unit, PlanArgs, Unit] = AccessRule.public[Any, PlanArgs]
+    def validate(args: PlanArgs, db: TypedDb[Any], clock: Clock): List[OperationError] = Nil
+    def optimisticHint(args: PlanArgs, db: TypedDb[Any]): List[EventDraft] = Nil
+  private object PlanHandler extends CommandHandler[Any, Unit, Any, PlanArgs, Unit](PlanSpec):
+    def handle(args: PlanArgs, proof: Unit, ports: Any)(using db: TypedDb[Any]) =
+      val columns = Map("title" -> args.title.asJson) ++
+        args.costCenter.map(costCenter => "costCenter" -> costCenter.asJson)
+      Right(List(EventDraft.EntityCreated(plan.name, columns)))
+
   private enum Sender:
-    /** A page built from the running command. */
-    case CurrentPage
-
-    /** A page built from an earlier version of the command. */
-    case OldPage
-
-    /** A page built before pages signed their commands. */
-    case UnsignedPage
-    case Script
+    case CurrentPage, OldPage, UnsignedPage, Script
 
   private final case class App(http: HttpApp[IO], savedTitles: IO[List[String]]):
     def send(
@@ -79,7 +92,7 @@ class OutdatedPageCommandSpec extends CatsEffectSuite:
         requestId: String = "request-1"
     ): IO[Answer] =
       val signature = sender match
-        case Sender.CurrentPage => Some(spec.sensitiveArgFields.signature)
+        case Sender.CurrentPage => spec.argsSignature
         case Sender.OldPage => Some(ArgsSignature("args-v1:earlier"))
         case Sender.UnsignedPage | Sender.Script => None
       val command = CommandRequest(args, clientReqId = requestId, signature = signature)
@@ -113,9 +126,9 @@ class OutdatedPageCommandSpec extends CatsEffectSuite:
         readPolicy = ReadPolicy.unsafeUnfiltered,
         authContextEncoder = io.circe.Encoder.encodeUnit,
         dbPath = database,
-        entities = List(expense),
+        entities = List(expense, plan),
         ports = (),
-        handlers = List(Save, Rotate)
+        handlers = List(Save, Rotate, PlanHandler)
       )
       result <- Runtime.create(options).use { runtime =>
         WebSocketBuilder2[IO].flatMap { sockets =>
@@ -124,7 +137,7 @@ class OutdatedPageCommandSpec extends CatsEffectSuite:
             MarcelServer.schemaDoc(options),
             ReadPolicy.unsafeUnfiltered,
             io.circe.Encoder.encodeUnit,
-            Runtime.entityDefsByName(List(expense)),
+            Runtime.entityDefsByName(List(expense, plan)),
             access = DeclaredAccess.inviteOnly,
             scopeRegistry = ScopeRegistry.empty,
             adminJobsEnabled = false,
@@ -178,7 +191,87 @@ class OutdatedPageCommandSpec extends CatsEffectSuite:
     test(s"$sender: a command with a secret asks to reload for a field that no longer exists"):
       withApp(_.send(sender, Json.obj("key" -> "k".asJson, "pin" -> "p".asJson), RotateSpec))
         .map(assertAsksToReload(_, "pin"))
+
+    test(s"$sender: a refusal for a field that it did not send asks to reload"):
+      withApp(_.send(sender, Json.obj("title" -> "Rent".asJson), PlanSpec))
+        .map(assertAsksToReload(_, "costCenter"))
+
+    test(s"$sender: a refusal for a field that it sent empty names the field"):
+      val args = Json.obj("title" -> "Rent".asJson, "costCenter" -> Json.Null)
+      withApp(_.send(sender, args, PlanSpec))
+        .map(answer => assertEquals(refusedFields(answer), List("costCenter")))
   }
+
+  private def refusedFields(answer: Answer): List[String] =
+    answer.errors.collect { case OperationError.Field(field, _, _, _) => field }
+
+  List(Sender.CurrentPage, Sender.Script).foreach { sender =>
+    test(s"$sender: a refusal for a field that it did not send names the field"):
+      withApp(_.send(sender, Json.obj("title" -> "Rent".asJson), PlanSpec))
+        .map(answer => assertEquals(refusedFields(answer), List("costCenter")))
+  }
+
+  private val oldPage = ArgsSender.Page(Some(ArgsSignature("args-v1:earlier")))
+
+  private def codesFor(sender: ArgsSender, spec: CommandSpec[?, ?, ?, ?])(
+      args: Json,
+      fields: String*
+  ): List[String] =
+    val errors = fields.toList.map(OperationError.Field(_, "REFUSED", TestMessages.text("No")))
+    sender.refusalsOf(errors, args, spec).map(OperationError.code)
+
+  test("an old page reads a refusal for a field that it sent at any depth"):
+    val limit = Json.obj("ref" -> "b1".asJson, "fields" -> Json.obj("limit" -> 5.asJson))
+    val edit = Json.obj("budget" -> limit)
+    val order = Json.obj("items" -> Json.arr(Json.obj("sku" -> 1.asJson)))
+    def codes(args: Json, field: String) = codesFor(oldPage, SaveSpec)(args, field)
+    assertEquals(codes(edit, "budget/limit"), List("REFUSED"))
+    assertEquals(codes(limit, "args/limit"), List("REFUSED"))
+    assertEquals(codes(order, "items[0].sku"), List("REFUSED"))
+    assertEquals(codes(edit, "budget/owner"), List("OUTDATED_PAGE"))
+    assertEquals(codes(order, "items[0].gift"), List("OUTDATED_PAGE"))
+
+  test("an old page is asked to reload once, and keeps the refusals that it can show"):
+    assertEquals(
+      codesFor(oldPage, SaveSpec)(whole, "title", "payee", "owner"),
+      List("OUTDATED_PAGE", "REFUSED")
+    )
+
+  test("a command without a signature keeps its refusals, since the page may be current"):
+    abstract class GenericSpec[A: Encoder: Decoder] extends CommandSpec[Any, Unit, A, Unit]:
+      def access: AccessRule[Any, Unit, A, Unit] = AccessRule.public[Any, A]
+      def validate(args: A, db: TypedDb[Any], clock: Clock): List[OperationError] = Nil
+      def optimisticHint(args: A, db: TypedDb[Any]): List[EventDraft] = Nil
+    object HiddenSave extends GenericSpec[SaveArgs]
+    assertEquals(codesFor(ArgsSender.Page(None), HiddenSave)(whole, "payee"), List("REFUSED"))
+    assertEquals(
+      ArgsSender
+        .Page(None)
+        .read(whole.deepMerge(Json.obj("payee" -> "Ada".asJson)), HiddenSave)
+        .left
+        .map(OperationError.code),
+      Left("OUTDATED_PAGE")
+    )
+
+  test("the log says why a command with a secret was refused"):
+    val terminal = System.out
+    val lines = ConcurrentLinkedQueue[String]()
+    val recording = new PrintStream(terminal, true):
+      override def println(line: String): Unit =
+        lines.add(line): Unit
+        super.println(line)
+    val args = Json.obj("key" -> "k".asJson, "pin" -> "1234".asJson)
+    IO(System.setOut(recording))
+      .bracket(_ => withApp(_.send(Sender.OldPage, args, RotateSpec)))(_ =>
+        IO(System.setOut(terminal))
+      )
+      .map { _ =>
+        val refusals = lines.asScala.toList.filter(_.contains("cmd.refused name=rotate"))
+        assertEquals(refusals.size, 1)
+        assert(refusals.head.contains("OUTDATED_PAGE"), refusals)
+        assert(refusals.head.contains("pin"), refusals)
+        assert(!refusals.head.contains("1234"), refusals)
+      }
 
   test(
     "a current page whose arguments cannot be read has a defect, and the answer hides the field"

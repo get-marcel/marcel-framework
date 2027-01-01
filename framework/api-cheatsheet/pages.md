@@ -468,11 +468,13 @@ final case class ActionHandle[S, AuthContext, A](
     spec: CommandSpec[S, AuthContext, A, Any],
     pending: Boolean = false,
     lastReqId: Option[ClientReqId] = None,
-    lastError: Option[String] = None,
+    private[marcel] val errorText: Option[String] = None,
     confirmed: Boolean = false,
     private[marcel] val submissions: Map[Json, ActionHandle.Submission] = Map.empty,
-    private[marcel] val editConflict: Option[EditConflict] = None
+    private[marcel] val editConflict: Option[EditConflict] = None,
+    private[marcel] val fieldRefusal: Option[FieldRefusal] = None
 ):
+  def lastError: Option[String]
   def run(
       args: A,
       actor: Option[User],

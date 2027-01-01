@@ -491,7 +491,7 @@ class MarcelTyrianAppSpec extends FunSuite:
           current,
           CommandOutbox.Event.Dispatched(
             CommandOutbox
-              .OutgoingCommand(id, command, io.circe.Json.obj(), ArgsSignature("fixture"))
+              .OutgoingCommand(id, command, io.circe.Json.obj(), Some(ArgsSignature("fixture")))
           ),
           enqueuedAt
         )
@@ -794,7 +794,12 @@ class MarcelTyrianAppSpec extends FunSuite:
             current.outbox,
             CommandOutbox.Event.Dispatched(
               CommandOutbox
-                .OutgoingCommand(requestId, command, io.circe.Json.obj(), ArgsSignature("fixture"))
+                .OutgoingCommand(
+                  requestId,
+                  command,
+                  io.circe.Json.obj(),
+                  Some(ArgsSignature("fixture"))
+                )
             ),
             Instant.ofEpochMilli(js.Date.now().toLong)
           )
@@ -811,7 +816,8 @@ class MarcelTyrianAppSpec extends FunSuite:
         .transition(
           CommandOutbox.empty,
           CommandOutbox.Event.Dispatched(
-            CommandOutbox.OutgoingCommand(id, AddNoteCommand.name, args, ArgsSignature("fixture"))
+            CommandOutbox
+              .OutgoingCommand(id, AddNoteCommand.name, args, Some(ArgsSignature("fixture")))
           ),
           Instant.ofEpochMilli(js.Date.now().toLong).minusSeconds(61)
         )
@@ -2620,9 +2626,9 @@ class MarcelTyrianAppSpec extends FunSuite:
   private def unshownFieldsAfter(
       app: TestApp,
       refused: ShellModel
-  ): List[FieldRefusals.Unshown] =
-    var reported = List.empty[FieldRefusals.Unshown]
-    val deliver: List[FieldRefusals.Unshown] => Unit = unshown => reported ++= unshown
+  ): List[FieldRefusals.UnshownFields] =
+    var reported = List.empty[FieldRefusals.UnshownFields]
+    val deliver: List[FieldRefusals.UnshownFields] => Unit = unshown => reported ++= unshown
     FieldRefusals.listen(deliver)
     try
       val _ = app.view(refused)
@@ -2641,10 +2647,47 @@ class MarcelTyrianAppSpec extends FunSuite:
     val unshown = unshownFieldsAfter(app, refused)
     assertEquals(
       unshown,
-      List(FieldRefusals.Unshown(AddNoteCommand.name, Set("personId"), isUnexplained = true))
+      List(FieldRefusals.UnshownFields(AddNoteCommand.name, Set("personId"), isUnexplained = true))
     )
     val (noticed, _) = app.update(refused)(Msg.FieldErrorsUnshown(unshown))
     assertEquals(noticed.toasts.map(_.title), List(couldNotSave))
+
+  test("a button refused for a field says that it could not save"):
+    val app = new TestApp()
+    val rowAction: ActionHandle[Any, Unit, AddNote] = AddNoteCommand.action
+    val (action, _) = rowAction.run(AddNote("mine"), None, TypedDb.detached(Map.empty), ())
+    val reqId = action.lastReqId.get
+    val before =
+      model(page = Page.Home(HomeModel("hello", AddNoteCommand.form, rowAction = action)))
+    val tooLong = OperationError.Field("body", "TOO_LONG", TestMessages.text("Note is too long"))
+    val (refused, _) = app.update(withPending(before, reqId.value))(
+      commandRejected(reqId.value, List(tooLong))
+    )
+    val (noticed, _) = app.update(refused)(Msg.FieldErrorsUnshown(unshownFieldsAfter(app, refused)))
+    assertEquals(noticed.toasts.map(_.title), List(couldNotSave))
+
+  test("the request to reload stays when a field refused with it is not shown"):
+    val app = new TestApp()
+    val (form, reqId) = submittedForm
+    val hidden = OperationError.Field("personId", "INVALID", TestMessages.text("Invalid value"))
+    val before = model(page = Page.Home(HomeModel("hello", form)))
+    val (refused, _) = app.update(withPending(before, reqId.value))(
+      commandRejected(reqId.value, List(outdatedPage, hidden))
+    )
+    val unshown = unshownFieldsAfter(app, refused)
+    assertEquals(unshown.map(_.fields), List(Set("personId")))
+    val (noticed, _) = app.update(refused)(Msg.FieldErrorsUnshown(unshown))
+    assertEquals(noticed.toasts.map(_.title), List(askToReload))
+
+  test("a query that fails says nothing about saving"):
+    val app = new TestApp()
+    val (find, _) = unrunNotesQuery.run(FindNotes("milk"), None, TypedDb.detached(Map.empty), ())
+    val before = model(page = Page.Home(HomeModel("hello", AddNoteCommand.form, find = find)))
+    val threw = OperationError.Defect(DefectCode.QueryThrew, None)
+    val (failed, _) =
+      app.update(before)(Msg.QueryRejected(find.lastReqId.get.value, List(threw)))
+    assertEquals(failed.toasts, Nil)
+    assertEquals(findOf(failed.page).lastError, Some(t(OperationError.message(threw))))
 
   test("a refusal for a field the page shows needs no other notice"):
     val app = new TestApp():

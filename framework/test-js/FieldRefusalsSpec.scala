@@ -21,21 +21,26 @@ class FieldRefusalsSpec extends FunSuite:
 
   private type Form = CommandFormHandle[Any, Unit, AddStop]
 
-  private def unshown(form: Form, drawings: Int = 1)(draw: Form => Any): List[
-    FieldRefusals.Unshown
-  ] =
-    var reported = List.empty[FieldRefusals.Unshown]
-    val deliver: List[FieldRefusals.Unshown] => Unit = found => reported ++= found
+  private def unshown(form: Form, drawings: Int = 1)(
+      draw: Form => Any
+  ): List[FieldRefusals.UnshownFields] =
+    unshownOf(form.fieldRefusal, drawings)(draw(form))
+
+  private def unshownOf(refusal: Option[FieldRefusal], drawings: Int = 1)(
+      draw: => Any
+  ): List[FieldRefusals.UnshownFields] =
+    var reported = List.empty[FieldRefusals.UnshownFields]
+    val deliver: List[FieldRefusals.UnshownFields] => Unit = found => reported ++= found
     FieldRefusals.listen(deliver)
     try
       (1 to drawings).foreach(_ =>
-        val _ = FieldRefusals.pass(form.fieldRefusal.toList)(draw(form))
+        val _ = FieldRefusals.pass(refusal.toList)(draw)
       )
     finally FieldRefusals.unlisten(deliver)
     reported
 
   private def expected(fields: Set[String], isUnexplained: Boolean) =
-    List(FieldRefusals.Unshown(AddStopCommand.name, fields, isUnexplained))
+    List(FieldRefusals.UnshownFields(AddStopCommand.name, fields, isUnexplained))
 
   private val empty: Form = AddStopCommand.form
   private def invalid: Form = empty.submit._1
@@ -78,3 +83,50 @@ class FieldRefusalsSpec extends FunSuite:
 
   test("a form nobody submitted has no refusal"):
     assertEquals(unshown(empty)(_ => ()), Nil)
+
+  object GuardedStopCommand extends CommandSpec[Any, Unit, AddStop, Unit]:
+    def access: AccessRule[Any, Unit, AddStop, Unit] =
+      AccessRule.proving((_, _) => Left(List(OperationError.Field("guide", "NO_GUIDE", noGuide))))
+    def validate(args: AddStop, db: TypedDb[Any], clock: Clock): List[OperationError] = Nil
+    def optimisticHint(args: AddStop, db: TypedDb[Any]): List[EventDraft] = Nil
+
+  private val noGuide = TestMessages.text("No guide")
+  private val db = TypedDb.detached[Any](Map.empty)
+
+  test("a form refused for a field by its access rule is told"):
+    val form: Form = GuardedStopCommand.form.setDraft("city", "Rome").setDraft("days", "2")
+    val (refused, effect) = form.submit(None, db, ())
+    assertEquals(effect, PageEffect.None)
+    assertEquals(
+      unshown(refused)(_ => ()),
+      List(FieldRefusals.UnshownFields(GuardedStopCommand.name, Set("guide"), isUnexplained = true))
+    )
+    assertEquals(unshown(refused)(_.errorsOf("guide")), Nil)
+
+  private type Action = ActionHandle[Any, Unit, AddStop]
+
+  private def refusedAction(errors: OperationError*): Action =
+    val action: Action = AddStopCommand.action
+    val (running, _) = action.run(AddStop("Rome", 2), None, db, ())
+    running.reject(running.lastReqId.get, errors.toList)
+
+  test("an action refused for a field is told, unless the page draws its error"):
+    val refused = refusedAction(OperationError.Field("days", "TOO_MANY", noGuide))
+    assertEquals(
+      unshownOf(refused.fieldRefusal)(()),
+      expected(Set("days"), isUnexplained = true)
+    )
+    assertEquals(unshownOf(refused.fieldRefusal)(refused.lastError), Nil)
+
+  test("an action refused for a field before it is sent is told"):
+    val action: Action = GuardedStopCommand.action
+    val (refused, effect) = action.run(AddStop("Rome", 2), None, db, ())
+    assertEquals(effect, PageEffect.None)
+    assertEquals(unshownOf(refused.fieldRefusal)(()).map(_.fields), List(Set("guide")))
+
+  test("an action that runs again or fails otherwise has no refusal for a field"):
+    val refused = refusedAction(OperationError.Field("days", "TOO_MANY", noGuide))
+    val (running, _) = refused.run(AddStop("Rome", 1), None, db, ())
+    assertEquals(running.fieldRefusal, None)
+    assertEquals(refused.clearError.fieldRefusal, None)
+    assertEquals(refusedAction(OperationError.Form("CLOSED", noGuide)).fieldRefusal, None)

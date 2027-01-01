@@ -3,9 +3,10 @@ package marcel.schema
 import marcel.core.RefTo
 
 import scala.quoted.*
+import scala.util.boundary
 import scala.util.hashing.MurmurHash3
 
-/** Compile-time structural fingerprints of persisted prepared payloads and of command arguments.
+/** Compile-time structural fingerprints.
   *
   * The canonical form uses stable symbol names plus product field names/shapes and sealed children;
   * it does not depend on `Type.show`, whose rendering can change across compiler releases.
@@ -15,9 +16,11 @@ private[marcel] object SchemaFingerprint:
   def ofPrepared[A: Type](using Quotes): String =
     fingerprint("prepared-v1", shape[A](shouldEnterRefs = true))
 
-  /** A `RefTo` counts by the name of its entity, so a change to the entity changes nothing here. */
-  def ofCommandArgs[A: Type](using Quotes): String =
-    fingerprint("args-v1", shape[A](shouldEnterRefs = false))
+  // An abstract type has one shape in every build, so it gives no fingerprint.
+  def ofCommandArgs[A: Type](using Quotes): Option[String] = boundary:
+    val canonical =
+      shape[A](shouldEnterRefs = false, atAbstractType = () => boundary.break(None))
+    Some(fingerprint("args-v1", canonical))
 
   private def fingerprint(version: String, canonical: String): String =
     val high = MurmurHash3.stringHash(canonical, 0x6d2b79f5)
@@ -30,13 +33,19 @@ private[marcel] object SchemaFingerprint:
     shape[A](shouldEnterRefs = true)
   )
 
-  private def shape[A: Type](shouldEnterRefs: Boolean)(using quotes: Quotes): String =
+  private def shape[A: Type](
+      shouldEnterRefs: Boolean,
+      atAbstractType: () => Unit = () => ()
+  )(using quotes: Quotes): String =
     import quotes.reflect.*
 
     val refTo = TypeRepr.of[RefTo].typeSymbol
 
     def symbolName(symbol: Symbol): String =
       if symbol == Symbol.noSymbol then "<anonymous>" else symbol.fullName
+
+    def isAbstract(symbol: Symbol): Boolean =
+      (symbol.isAbstractType || symbol.isTypeParam) && !symbol.flags.is(Flags.Opaque)
 
     def canonical(tpe: TypeRepr, visiting: Set[Symbol]): String =
       val current = tpe.dealias
@@ -75,6 +84,8 @@ private[marcel] object SchemaFingerprint:
               .sorted
               .mkString(",")
             s"sum:${symbol.fullName}[$children]"
-          case _ => s"type:${symbolName(symbol)}"
+          case _ =>
+            if isAbstract(symbol) then atAbstractType()
+            s"type:${symbolName(symbol)}"
 
     canonical(TypeRepr.of[A], Set.empty)

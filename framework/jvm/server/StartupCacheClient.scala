@@ -53,7 +53,7 @@ private[marcel] final class StartupCacheClient private (port: Int, client: HttpC
         CommandRequest(
           spec.argsEncoder(args),
           clientReqId = id,
-          signature = Some(spec.sensitiveArgFields.signature)
+          signature = spec.argsSignature
         ),
         SyncCoverRequest(covers = Set.empty)
       )

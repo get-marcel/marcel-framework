@@ -53,7 +53,7 @@ object SensitiveArgFieldsMacro:
     val nameExprs = Expr.ofList(names.map(Expr(_)))
     val declaredExprs = Expr.ofList(declared.map(Expr(_)))
     val fingerprint = Expr(SchemaFingerprint.ofCommandArgs[A])
-    val signature: Expr[ArgsSignature] = '{ ArgsSignature($fingerprint) }
+    val signature: Expr[Option[ArgsSignature]] = '{ $fingerprint.map(ArgsSignature(_)) }
     '{ new SensitiveArgFields[A]($nameExprs.toSet, $declaredExprs.toSet, $signature) }
 
   private def checkPatches(using q: Quotes)(args: q.reflect.TypeRepr): Unit =

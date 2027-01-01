@@ -1098,8 +1098,7 @@ final case class CommandFormHandle[S, AuthContext, A](
               case Nil => dispatch(args)
               case accessErrors =>
                 (
-                  withErrors(CommandFormHandle.toValidationErrors(accessErrors)).notSubmitting
-                    .copy(lastReqId = None, confirmed = false),
+                  withErrors(CommandFormHandle.toValidationErrors(accessErrors)).settleRefusal,
                   PageEffect.None
                 )
           case Left(_) => (failedSubmit, PageEffect.None)
@@ -1184,12 +1183,14 @@ final case class CommandFormHandle[S, AuthContext, A](
     }
 
   private def failedSubmit(using FormSchema[A]): CommandFormHandle[S, AuthContext, A] =
-    validate.notSubmitting.copy(lastReqId = None, confirmed = false).refusedForFields
+    validate.settleRefusal
 
-  // An edit conflict has its own notice.
-  private def refusedForFields: CommandFormHandle[S, AuthContext, A] =
-    val fields = visibleErrors.keySet -- handle.editConflicts.keySet
-    copy(fieldRefusal = Option.when(fields.nonEmpty)(FieldRefusal(spec.name, fields)))
+  private def settleRefusal: CommandFormHandle[S, AuthContext, A] =
+    val settled = notSubmitting
+      .copy(lastReqId = None, submission = None, pendingEdits = None, confirmed = false)
+    // An edit conflict has its own notice.
+    val fields = settled.visibleErrors.keySet -- handle.editConflicts.keySet
+    settled.copy(fieldRefusal = FieldRefusal.of(spec.name, fields))
 
   private def resubmit(
       original: CommandFormHandle.Submission[A]
@@ -1263,9 +1264,7 @@ final case class CommandFormHandle[S, AuthContext, A](
       restorePendingEdits
         .refusedAsConflict(clientReqId, conflicts)
         .withErrors(others)
-        .notSubmitting
-        .copy(lastReqId = None, submission = None, pendingEdits = None, confirmed = false)
-        .refusedForFields
+        .settleRefusal
 
   def fail(
       clientReqId: ClientReqId,
@@ -1276,8 +1275,7 @@ final case class CommandFormHandle[S, AuthContext, A](
     else
       restorePendingEdits
         .withErrors(List(ValidationError.Form(ValidationCode.fromServer(code), message)))
-        .notSubmitting
-        .copy(lastReqId = None, submission = None, pendingEdits = None, confirmed = false)
+        .settleRefusal
 
   private[marcel] def recovering(
       clientReqId: ClientReqId,

@@ -9,7 +9,7 @@ import marcel.policy.*
 import marcel.read.*
 import marcel.codec.Codecs.given
 
-/** A page sends the `signature` its command was built with, unless it is older than signatures. */
+// No `signature`: an older page, a script, or a command that has none.
 private[marcel] final case class CommandRequest(
     args: Json,
     causation: Option[String] = None,

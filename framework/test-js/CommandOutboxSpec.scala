@@ -25,14 +25,14 @@ class CommandOutboxSpec extends FunSuite:
       ClientReqId("save"),
       CommandName("saveTask"),
       Json.obj("title" -> Json.fromString("Bread")),
-      ArgsSignature("save-v1")
+      Some(ArgsSignature("save-v1"))
     )
   private val markDone =
     OutgoingCommand(
       ClientReqId("done"),
       CommandName("markDone"),
       Json.obj("task" -> Json.fromString("t1")),
-      ArgsSignature("done-v1")
+      Some(ArgsSignature("done-v1"))
     )
 
   private val refused = Answer.Refused

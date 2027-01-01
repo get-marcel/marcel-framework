@@ -481,7 +481,6 @@ abstract class MarcelTyrianApp[Page[+_], PageMsg, AppState, AppMsg, S, AuthConte
 
   private val notSavedNoticeId = ToastId("marcel-command-not-saved")
 
-  /** A page may have nowhere to show a refusal that no input explains, so the shell shows it. */
   private def withNotSavedNotice(
       model: Model[AppPage, AppState, AuthContext],
       errors: List[OperationError]
@@ -582,7 +581,7 @@ abstract class MarcelTyrianApp[Page[+_], PageMsg, AppState, AppMsg, S, AuthConte
         settleConfirmation(current, receipt, commandName, epoch, requiresOwner = true)
       case ClientSync.Effect.Reject(id, errors, epoch) =>
         val settled = discardDelivery(current, id)
-        if ownsCommand(current, id, epoch) then (rejectIntoHandles(settled, id, errors), Cmd.None)
+        if ownsCommand(current, id, epoch) then (rejectCommand(settled, id, errors), Cmd.None)
         else (settled, Cmd.None)
       case ClientSync.Effect.Unresolved(id, epoch) =>
         if ownsCommand(current, id, epoch) then
@@ -877,15 +876,21 @@ abstract class MarcelTyrianApp[Page[+_], PageMsg, AppState, AppMsg, S, AuthConte
     val rejected =
       handleLifecycle.transform(model.page, HandleEvent.Reject(clientReqId, errors))
     if rejected.asInstanceOf[AnyRef] ne model.page.asInstanceOf[AnyRef] then
-      withNotSavedNotice(
-        withEditConflictNotice(model.copy(page = rejected, error = None), clientReqId, errors),
-        errors
-      )
+      withEditConflictNotice(model.copy(page = rejected, error = None), clientReqId, errors)
     else
       val reason = errors.headOption
         .map(error => t(OperationError.message(error)))
         .getOrElse(t(FrameworkCopy.actionRejected))
       model.copy(error = Some(reason))
+
+  private def rejectCommand(
+      model: Model[AppPage, AppState, AuthContext],
+      clientReqId: ClientReqId,
+      errors: List[OperationError]
+  ): Model[AppPage, AppState, AuthContext] =
+    val rejected = rejectIntoHandles(model, clientReqId, errors)
+    // Without a handle to refuse, the shell already shows the error.
+    if rejected.error.isDefined then rejected else withNotSavedNotice(rejected, errors)
 
   private def applyEntityGuard(
       model: Model[AppPage, AppState, AuthContext],
@@ -1132,7 +1137,7 @@ abstract class MarcelTyrianApp[Page[+_], PageMsg, AppState, AppMsg, S, AuthConte
       case _ if !model.sync.isAwaitingResponse(clientReqId) => (model, Cmd.None)
       case CommandOutbox.Outcome.Decided(CommandResult.Rejected(errors)) =>
         val (rolledBack, recovery) = applySync(model, ClientSync.Event.Failed(clientReqId))
-        applyEntityGuard(rejectIntoHandles(rolledBack, clientReqId, errors), recovery)
+        applyEntityGuard(rejectCommand(rolledBack, clientReqId, errors), recovery)
       case CommandOutbox.Outcome.GaveUp(CommandOutbox.AppliedOnServer.No) =>
         val (failed, failure) =
           failCommand(model, clientReqId, Message(FrameworkCopy.commandNotSavedWhileUpdating))
@@ -1323,7 +1328,7 @@ abstract class MarcelTyrianApp[Page[+_], PageMsg, AppState, AppMsg, S, AuthConte
         )
       )
       val next =
-        if refusals.exists(_.isUnexplained) then
+        if refusals.exists(_.isUnexplained) && !model.toasts.exists(_.id == notSavedNoticeId) then
           withNotSavedNotice(model, Message(FrameworkCopy.saveFailed))
         else model
       (next, Cmd.None)
@@ -1564,7 +1569,7 @@ abstract class MarcelTyrianApp[Page[+_], PageMsg, AppState, AppMsg, S, AuthConte
             val waiting = showRecoveryPhase(model, reqId, CommandRecoveryPhase.WaitingForConnection)
             AppliedEffect(waiting, Cmd.None, shouldPushUrl = false, visitedPageUrls)
           case (Some(refusal), None) =>
-            val rejected = rejectIntoHandles(model, reqId, List(refusal))
+            val rejected = rejectCommand(model, reqId, List(refusal))
             AppliedEffect(rejected, Cmd.None, shouldPushUrl = false, visitedPageUrls)
           case (None, Some(original))
               if original.name == c.spec.name && original.args == c.spec.argsEncoder(c.args) =>
@@ -1586,7 +1591,7 @@ abstract class MarcelTyrianApp[Page[+_], PageMsg, AppState, AppMsg, S, AuthConte
 
             if accessErrors.nonEmpty then
               AppliedEffect(
-                rejectIntoHandles(model, reqId, accessErrors),
+                rejectCommand(model, reqId, accessErrors),
                 Cmd.None,
                 shouldPushUrl = false,
                 visitedPageUrls
@@ -1604,7 +1609,7 @@ abstract class MarcelTyrianApp[Page[+_], PageMsg, AppState, AppMsg, S, AuthConte
               ) match
                 case Left(errs) =>
                   AppliedEffect(
-                    rejectIntoHandles(model, reqId, errs),
+                    rejectCommand(model, reqId, errs),
                     Cmd.None,
                     shouldPushUrl = false,
                     visitedPageUrls
@@ -1624,7 +1629,7 @@ abstract class MarcelTyrianApp[Page[+_], PageMsg, AppState, AppMsg, S, AuthConte
                         reqId,
                         c.spec.name,
                         pending.argsJson,
-                        c.spec.sensitiveArgFields.signature
+                        c.spec.argsSignature
                       )
                     )
                   )
@@ -2148,11 +2153,11 @@ abstract class MarcelTyrianApp[Page[+_], PageMsg, AppState, AppMsg, S, AuthConte
         )
     val fieldRefusalSub: Sub[IO, Msg[PageMsg, AppMsg, AuthContext, AppPage]] =
       Sub
-        .make[IO, List[FieldRefusals.Unshown], List[FieldRefusals.Unshown] => Unit](
+        .make[IO, List[FieldRefusals.UnshownFields], List[FieldRefusals.UnshownFields] => Unit](
           "field-refusals"
         )(emit =>
           IO {
-            val deliver: List[FieldRefusals.Unshown] => Unit = unshown => emit(Right(unshown))
+            val deliver: List[FieldRefusals.UnshownFields] => Unit = unshown => emit(Right(unshown))
             FieldRefusals.listen(deliver)
             deliver
           }
@@ -2421,7 +2426,7 @@ abstract class MarcelTyrianApp[Page[+_], PageMsg, AppState, AppMsg, S, AuthConte
       CommandRequest(
         command.args,
         clientReqId = command.id.value,
-        signature = Some(command.signature)
+        signature = command.signature
       ),
       coverRequest(model, model.sync.desired)
     ).asJson.noSpaces
@@ -2661,7 +2666,7 @@ object MarcelTyrianApp:
     ) extends Msg[Nothing, Nothing, Nothing, P]
     case ServerPageOverdue[P]() extends Msg[Nothing, Nothing, Nothing, P]
     case ClearError[P]() extends Msg[Nothing, Nothing, Nothing, P]
-    private[marcel] case FieldErrorsUnshown[P](refusals: List[FieldRefusals.Unshown])
+    private[marcel] case FieldErrorsUnshown[P](refusals: List[FieldRefusals.UnshownFields])
         extends Msg[Nothing, Nothing, Nothing, P]
     case DismissToast[P](id: ToastId) extends Msg[Nothing, Nothing, Nothing, P]
     case Link[P](event: ServerLink.Event[WebSocket[IO]]) extends Msg[Nothing, Nothing, Nothing, P]

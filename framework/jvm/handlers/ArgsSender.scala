@@ -7,65 +7,80 @@ import marcel.core.{CommandSpec, DefectCode, FrameworkErrors, OperationError}
 import marcel.i18n.{FrameworkCopy, Message}
 import marcel.server.OperationErrors
 
-/** Who sent a command's arguments, which decides what it means when they cannot be read. */
 private[marcel] enum ArgsSender:
-  /** Code in this process, or an API client: whoever wrote it reads the error. */
+  // Code in this process or an API client, whose author reads the error.
   case Program
 
-  /** A page of this app, with no signature when it is older than signatures. */
+  // `None`: a page older than signatures, or a command that has none.
   case Page(signature: Option[ArgsSignature])
 
-  /** Reads the arguments of `spec`. A page built from other arguments than these is asked to reload
-    * when they cannot be read or when reading them would drop something it sent.
-    */
   def read[A](argsJson: Json, spec: CommandSpec[?, ?, A, ?]): Either[OperationError, A] =
-    reread(argsJson, spec).flatMap { args =>
-      val unread =
-        if isOutdatedFor(spec) then UnreadFields.of(argsJson, spec.argsEncoder(args)) else Nil
-      Either.cond(
-        unread.isEmpty,
-        args,
-        ArgsSender.outdated(s"no longer read: ${unread.mkString(", ")}")
-      )
+    readSaved(argsJson, spec).flatMap { args =>
+      val unreadField =
+        if isOutdatedFor(spec) then UnreadFields.firstIn(argsJson, spec.argsEncoder(args)) else None
+      unreadField
+        .map(field => ArgsSender.outdatedPageError(s"no longer read: $field"))
+        .toLeft(args)
     }
 
-  /** Reads arguments whose command is already saved, so nothing more can be dropped. */
-  def reread[A](argsJson: Json, spec: CommandSpec[?, ?, A, ?]): Either[OperationError, A] =
+  // The command is already saved, so a dropped field loses nothing more.
+  def readSaved[A](argsJson: Json, spec: CommandSpec[?, ?, A, ?]): Either[OperationError, A] =
     spec.argsDecoder
       .decodeJson(argsJson)
       .left
       .map(failure =>
         this match
           case Program => OperationErrors.fromDecodingFailure(failure)
-          case _ if isOutdatedFor(spec) => ArgsSender.outdated(ArgsSender.described(failure))
+          case _ if isOutdatedFor(spec) =>
+            ArgsSender.outdatedPageError(ArgsSender.unreadArgument(failure))
           case _ => ArgsSender.fromCurrentPage(failure)
       )
 
-  /** `refusal` of the raw arguments, or the request to reload when the page is outdated. */
-  def explained(refusal: OperationError, spec: CommandSpec[?, ?, ?, ?]): OperationError =
-    if isOutdatedFor(spec) then ArgsSender.outdated(refusal.diagnosticLine) else refusal
+  def refusalOfRawArgs(refusal: OperationError, spec: CommandSpec[?, ?, ?, ?]): OperationError =
+    if isOutdatedFor(spec) then ArgsSender.outdatedPageError(refusal.diagnosticLine) else refusal
+
+  // An outdated page may have no input for a field that it did not send.
+  def refusalsOf(
+      errors: List[OperationError],
+      argsJson: Json,
+      spec: CommandSpec[?, ?, ?, ?]
+  ): List[OperationError] =
+    // Without the command's signature, this may be a current page.
+    if spec.argsSignature.isEmpty || !isOutdatedFor(spec) then errors
+    else
+      val (unsentFieldErrors, otherErrors) =
+        errors.partition(_.fieldName.exists(!ArgsSender.isSent(argsJson, _)))
+      if unsentFieldErrors.isEmpty then errors
+      else
+        ArgsSender.outdatedPageError(
+          unsentFieldErrors.map(_.diagnosticLine).mkString("; ")
+        ) :: otherErrors
 
   private def isOutdatedFor(spec: CommandSpec[?, ?, ?, ?]): Boolean = this match
     case Program => false
-    case Page(signature) => !signature.contains(spec.sensitiveArgFields.signature)
+    case Page(signature) => signature.isEmpty || signature != spec.argsSignature
 
 private[marcel] object ArgsSender:
-  private def outdated(detail: String): OperationError =
+  private def outdatedPageError(detail: String): OperationError =
     OperationError.Form(
       FrameworkErrors.OutdatedPage,
       Message(FrameworkCopy.pageOutdated),
       Some(detail)
     )
 
-  // The page wrote these arguments with this very codec.
   private def fromCurrentPage(failure: DecodingFailure): OperationError =
     OperationErrors.fromDecodingFailure(failure) match
       case OperationError.Field(_, FrameworkErrors.InvalidArgs, _, _) =>
-        OperationError.defect(DefectCode.InvalidArgs, described(failure))
+        OperationError.defect(DefectCode.InvalidArgs, unreadArgument(failure))
       case refusal => refusal
 
+  // `field` may be a path, such as `task/title` or `items[0].sku`.
+  private def isSent(argsJson: Json, field: String): Boolean =
+    val names = field.split("[/.\\[\\]]").filterNot(part => part.forall(_.isDigit))
+    names.lastOption.forall(argsJson.findAllByKey(_).nonEmpty)
+
   // Leaves the value out: it may be a secret, and this line is logged.
-  private def described(failure: DecodingFailure): String =
+  private def unreadArgument(failure: DecodingFailure): String =
     val path = CursorOp.opsToPath(failure.history).stripPrefix(".")
     val problem = failure.reason match
       case Reason.MissingField => "missing"
