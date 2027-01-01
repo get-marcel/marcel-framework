@@ -39,6 +39,8 @@ object S3CompactionInterleavingSpec:
   // Keys sort as text, so "10/" is listed before "9/".
   private val FirstEpoch = 8L
 
+  private val UnreadableByLegacy = "0.2.0 cannot read this HEAD"
+
   enum Step:
     case Commit(eventCount: Int)
 
@@ -131,7 +133,9 @@ object S3CompactionInterleavingSpec:
 
     /** Whether the log changed under a reader, which then failed instead of misreading it. */
     def isAbandoned(error: Throwable): Boolean =
-      List("vanished segment", "kept changing during a read").exists(error.getMessage.contains)
+      List("vanished segment", "kept changing during a read", UnreadableByLegacy).exists(
+        error.getMessage.contains
+      )
 
     /** The merge, stopped before its first S3 call. */
     def started(ops: S3Ops)(merge: S3Ops => IO[Unit]): IO[SteppedMerge] =
@@ -165,13 +169,21 @@ object S3CompactionInterleavingSpec:
   private def legacyChain(ops: S3Ops): IO[List[SegMeta]] =
     def readHead: IO[HeadBody] = ops.get(s"$Uuid/HEAD").flatMap {
       case Right(Some((bytes, _))) =>
-        IO(usableHead(bytes))
+        val head = usableHead(bytes)
+        IO.raiseWhen(head.segmentEncoding != SegmentEncoding.Plain)(
+          IllegalStateException(UnreadableByLegacy)
+        ).as(head)
       case missing => IO.raiseError(AssertionError(s"HEAD: $missing"))
     }
     for
       head <- readHead
       keys <- ops.list(s"$Uuid/")
-      chain = legacyChoice(keys.flatMap(S3EventLog.parseSegKey).filter(_.lastSeq <= head.lastSeq))
+      chain = legacyChoice(
+        keys
+          .filter(_.endsWith(".ndjson"))
+          .flatMap(S3EventLog.parseSegKey)
+          .filter(_.lastSeq <= head.lastSeq)
+      )
       isWhole = chain.lastOption.exists(_.lastSeq == head.lastSeq)
       isSettled <- if isWhole then IO.pure(true) else readHead.map(_ == head)
       settled <- if isSettled then IO.pure(chain) else legacyChain(ops)
@@ -200,18 +212,27 @@ object S3CompactionInterleavingSpec:
     private def freshEvents(count: Int): List[Event] =
       List.tabulate(count)(index => event(eventsMade + index))
 
+    private val isLegacy: Boolean = head.epoch <= schedule.lastLegacyEpoch
+
     private def store(events: List[Event]): IO[Unit] =
-      log
-        .seedSegment(Uuid, head.epoch, head.lastSeq + 1, head.lastSeq + events.size, events)
-        .flatMap(S3Failure.orRaise("ship"))
-        .void
+      if isLegacy then ops.putPlainSegment(Uuid, head.epoch, head.lastSeq + 1, events)
+      else
+        log
+          .seedSegment(Uuid, head.epoch, head.lastSeq + 1, head.lastSeq + events.size, events)
+          .flatMap(S3Failure.orRaise("ship"))
+          .void
 
     def commit(eventCount: Int): IO[World] =
       val events = freshEvents(eventCount)
       for
         _ <- store(events)
         advanced <- log
-          .advanceHead(Uuid, head, head.lastSeq + eventCount)
+          .advanceHead(
+            Uuid,
+            head,
+            head.lastSeq + eventCount,
+            if isLegacy then SegmentEncoding.Plain else SegmentEncoding.Gzip
+          )
           .flatMap(S3Failure.orRaise("advance HEAD"))
       yield copy(
         head = advanced,
@@ -230,7 +251,6 @@ object S3CompactionInterleavingSpec:
       yield next
 
     def startMerge: IO[World] =
-      val isLegacy = head.epoch <= schedule.lastLegacyEpoch
       SteppedMerge
         .started(ops)(stepped =>
           if isLegacy then legacyCompaction(stepped, head.epoch, schedule.keepTail)

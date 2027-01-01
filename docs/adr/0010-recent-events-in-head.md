@@ -18,6 +18,8 @@ The first line of HEAD is `{"format":2,"epoch":…,"lastSeq":…,"recentEvents":
 After it come those events, one per line as in a segment, deflated together. The
 segments hold the log up to them, `segmentsEnd` in the code.
 
+[ADR 0011](0011-compressed-segments.md) adds format 3, for logs with gzipped segments.
+
 A commit stays in HEAD while HEAD has at most 32 events and 1,024 stored bytes
 (`HeadCapacity`). The commit that would pass either stores one segment with the
 events of HEAD and its own, then replaces HEAD with one that covers the segment and
@@ -80,8 +82,8 @@ a writer that was replaced long ago could store one and take it for a commit.
 - The first writer of this version rewrites an old HEAD in the new format when it
   claims it. Segments do not change. An older release still reads a HEAD without
   events, so a deploy that fails before its first commit gives the app back. After
-  that it can take the app only while HEAD holds no events, right after a commit
-  that stored a segment.
+  that commit it cannot take the app: HEAD holds events, or covers a gzipped
+  segment (ADR 0011).
 - An older release that cannot read HEAD refuses to start. One that is already
   running, after a handoff, tries to take the app back again and again, and only
   answers reads until the newer machine returns.
