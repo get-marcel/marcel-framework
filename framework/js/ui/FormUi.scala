@@ -1422,7 +1422,8 @@ object FormUi:
       elemId: String = "",
       cls: String = ""
   ): Html[M] =
-    errorsList(form.errorsOf(field), fieldErrorId(fieldId(field.name, elemId)), cls)
+    val (silent, spoken) = form.errorsOf(field).partition(form.isSilent)
+    errorsList(spoken, fieldErrorId(fieldId(field.name, elemId)), cls, silent = silent)
 
   inline def fieldErrors[M, A, B](
       form: CommandFormHandle[?, ?, A],
@@ -1532,18 +1533,23 @@ object FormUi:
       errors: List[ValidationError],
       elemId: String,
       cls: String,
-      slot: String = "field-errors"
+      slot: String = "field-errors",
+      silent: List[ValidationError] = Nil
   ): Html[M] =
+    // A silent message only describes its field; its alert is elsewhere.
+    val isAlert = errors.nonEmpty || silent.isEmpty
     val built =
       List(
         _class := ClassNames(s"mt-1 text-body text-destructive $cls"),
-        attribute("data-slot", slot),
-        attribute("role", "alert"),
-        attribute("aria-live", "assertive")
-      ) ++ nonEmptyAttr(elemId)(id := _)
+        attribute("data-slot", slot)
+      ) ++ nonEmptyAttr(elemId)(id := _) ++
+        (if isAlert then List(attribute("role", "alert"), attribute("aria-live", "assertive"))
+         else Nil)
 
-    if errors.isEmpty then div(built*)()
-    else div(built*)(errors.map(e => p(text(errorMessage(e))))*)
+    div(built*)(
+      errors.map(e => p(text(errorMessage(e)))) ++
+        silent.map(e => p(_class := "sr-only")(text(errorMessage(e))))*
+    )
 
   /** What the user reads under a field. The message the error CARRIES, not one rebuilt from the
     * code: a server rejection brings the app's own wording, and only the code is left to render

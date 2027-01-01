@@ -15,6 +15,8 @@ private[marcel] enum HandleEvent:
   // Consumers render this Message with their own catalog.
   case Fail(reqId: ClientReqId, message: Message)
   case Shown(position: EventId)
+  // The page drew `refusal` without showing `fields`.
+  case Unshown(refusal: FieldRefusal, fields: Set[String])
 
 private[marcel] object HandleEvent:
   def applyToForm[S, C, A](
@@ -27,6 +29,7 @@ private[marcel] object HandleEvent:
       h.refuse(reqId, errors, isOutdatedPage)
     case HandleEvent.Fail(reqId, message) => h.fail(reqId, message = message)
     case HandleEvent.Shown(position) => h.shownAt(position)
+    case HandleEvent.Unshown(refusal, fields) => h.unshown(refusal, fields)
 
   def applyToAction[S, C, A](
       h: ActionHandle[S, C, A],
@@ -37,7 +40,7 @@ private[marcel] object HandleEvent:
     case HandleEvent.Reject(reqId, errors, isOutdatedPage) =>
       h.refuse(reqId, errors, isOutdatedPage)
     case HandleEvent.Fail(reqId, message) => h.fail(reqId, message)
-    case HandleEvent.Shown(_) => h
+    case HandleEvent.Shown(_) | HandleEvent.Unshown(_, _) => h
 
   def applyToQuery[S, C, A, R](
       h: QueryHandle[S, C, A, R],
@@ -45,7 +48,9 @@ private[marcel] object HandleEvent:
   ): QueryHandle[S, C, A, R] = e match
     case HandleEvent.Reject(reqId, errors, _) => h.reject(reqId, errors)
     case HandleEvent.Fail(reqId, message) => h.fail(reqId, message)
-    case HandleEvent.Confirm(_, _) | HandleEvent.Recovering(_, _) | HandleEvent.Shown(_) => h
+    case HandleEvent.Confirm(_, _) | HandleEvent.Recovering(_, _) | HandleEvent.Shown(_) |
+        HandleEvent.Unshown(_, _) =>
+      h
 
 private[marcel] enum CommandOwnership:
   case Active, Retained

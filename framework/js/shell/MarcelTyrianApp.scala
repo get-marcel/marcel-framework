@@ -1345,20 +1345,26 @@ abstract class MarcelTyrianApp[Page[+_], PageMsg, AppState, AppMsg, S, AuthConte
     case Msg.ClearError() => (model.copy(error = None), Cmd.None)
 
     case Msg.FieldErrorsUnshown(refusals) =>
-      refusals.foreach(refusal =>
+      val page = refusals.foldLeft(model.page)((page, unshown) =>
+        handleLifecycle.transform(page, HandleEvent.Unshown(unshown.refusal, unshown.fields))
+      )
+      val open = handleLifecycle.fieldRefusals(page)
+      val unexplained = refusals.filter(unshown => open.exists(_ eq unshown.refusal))
+      unexplained.foreach(unshown =>
         reportClientError(
-          s"command ${refusal.command.value} was refused for fields the page does not show: " +
-            refusal.fields.toList.sorted.mkString(", "),
+          s"command ${unshown.refusal.command.value} was refused for fields the page does not " +
+            s"show: ${unshown.fields.toList.sorted.mkString(", ")}",
           ""
         )
       )
-      val unexplained = refusals.filter(_.isUnexplained)
+      val told = model.copy(page = page)
+      val untold = unexplained.filter(_.isUnexplained)
       val next =
-        if unexplained.exists(_.isOutdatedPage) then
-          withNotSavedNotice(model, Message(FrameworkCopy.pageOutdated))
-        else if unexplained.nonEmpty && !model.toasts.exists(_.id == notSavedNoticeId) then
-          withNotSavedNotice(model, Message(FrameworkCopy.saveFailed))
-        else model
+        if untold.exists(_.refusal.isOutdatedPage) then
+          withNotSavedNotice(told, Message(FrameworkCopy.pageOutdated))
+        else if untold.nonEmpty && !model.toasts.exists(_.id == notSavedNoticeId) then
+          withNotSavedNotice(told, Message(FrameworkCopy.saveFailed))
+        else told
       (next, Cmd.None)
 
     case Msg.DismissToast(id) =>

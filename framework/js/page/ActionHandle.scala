@@ -13,7 +13,7 @@ final case class ActionHandle[S, AuthContext, A](
     lastReqId: Option[ClientReqId] = None,
     private[marcel] val failure: Option[ActionHandle.Failure] = None,
     confirmed: Boolean = false,
-    private[marcel] val submissions: Map[Json, ActionHandle.Submission] = Map.empty,
+    private[marcel] val submissions: Map[Json, ActionHandle.Submission[A]] = Map.empty,
     private[marcel] val editConflict: Option[EditConflict] = None,
     // Of a run that is not the last one, so `lastError` does not tell it.
     private[marcel] val earlierRefusal: Option[FieldRefusal] = None
@@ -63,14 +63,14 @@ final case class ActionHandle[S, AuthContext, A](
         case None =>
           val errors =
             spec.validate(args, db, BrowserClock) ++ spec.authorize(args, actor, db, authContext)
-          errors.headOption match
-            case Some(err) =>
+          Rejection.shownBy(spec, args, errors).headOption match
+            case Some(rejection) =>
               (
                 copy(
                   lastReqId = None,
                   failure = Some(
                     ActionHandle.Failure(
-                      t(OperationError.message(err)),
+                      t(rejection.message),
                       refusalOf(errors, isOutdatedPage = false)
                     )
                   ),
@@ -84,13 +84,13 @@ final case class ActionHandle[S, AuthContext, A](
               dispatch(
                 args,
                 encoded,
-                ActionHandle.Submission(ClientReqId.fresh(), EditConflict.rowsIn(args))
+                ActionHandle.Submission(ClientReqId.fresh(), args)
               )
 
   private def dispatch(
       args: A,
       encoded: Json,
-      submission: ActionHandle.Submission
+      submission: ActionHandle.Submission[A]
   ): (ActionHandle[S, AuthContext, A], PageEffect[Nothing, S, AuthContext]) =
     (
       copy(
@@ -119,8 +119,11 @@ final case class ActionHandle[S, AuthContext, A](
       errors: List[OperationError],
       isOutdatedPage: Boolean
   ): ActionHandle[S, AuthContext, A] =
+    val rejections = submissions.valuesIterator
+      .find(_.id == clientReqId)
+      .fold(errors.map(Rejection.of[A](_)))(sent => Rejection.shownBy(spec, sent.args, errors))
     val message =
-      errors.headOption.fold(Message(FrameworkCopy.actionRejected))(OperationError.message)
+      rejections.headOption.fold(Message(FrameworkCopy.actionRejected))(_.message)
     val outcome =
       if errors.exists(OperationError.code(_) == FrameworkErrors.EditConflict) then
         ActionHandle.Outcome.EditConflicted(message)
@@ -145,7 +148,9 @@ final case class ActionHandle[S, AuthContext, A](
     val conflict = outcome match
       case ActionHandle.Outcome.EditConflicted(message) =>
         settled.values.headOption
-          .map(sent => EditConflict.refused(clientReqId, sent.rows, message, facts = None))
+          .map(sent =>
+            EditConflict.refused(clientReqId, EditConflict.rowsIn(sent.args), message, facts = None)
+          )
       case ActionHandle.Outcome.Confirmed | ActionHandle.Outcome.Failed(_, _) => None
     val refusal = outcome match
       case ActionHandle.Outcome.Failed(_, refusal) => refusal
@@ -207,9 +212,9 @@ object ActionHandle:
       case Failed(message, _) => Some(message)
       case EditConflicted(message) => Some(message)
 
-  private[marcel] final case class Submission(
+  private[marcel] final case class Submission[+A](
       id: ClientReqId,
-      rows: Set[Ref],
+      args: A,
       recovery: Option[CommandRecoveryPhase] = None
   )
 

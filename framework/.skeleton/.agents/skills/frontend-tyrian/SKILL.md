@@ -506,6 +506,8 @@ object CustomInputLayoutExample:
 ```
 
 `m.newItem.setInput(field, observation)` clears that field's error when its String changes.
+A rule of the writer names no field: the command says which to mark with
+`whenRejectedShows` (`db-aggregates` skill).
 For `ActionHandle`, surface `m.remove.lastError` near the button.
 Form-level rejections (conflict, permission, transport failure) land in
 `m.newItem.formErrors` — give them a visible home too. EVERY actionable

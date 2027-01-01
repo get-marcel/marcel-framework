@@ -2687,15 +2687,8 @@ class MarcelTyrianAppSpec extends FunSuite:
     assertEquals((refused.toasts, refused.error), (Nil, None))
     val unshown = unshownFieldsAfter(app, refused)
     assertEquals(
-      unshown,
-      List(
-        FieldRefusals.UnshownFields(
-          AddNoteCommand.name,
-          Set("personId"),
-          isUnexplained = true,
-          isOutdatedPage = false
-        )
-      )
+      unshown.map(found => (found.refusal.command, found.fields, found.isUnexplained)),
+      List((AddNoteCommand.name, Set("personId"), true))
     )
     val (noticed, _) = app.update(refused)(Msg.FieldErrorsUnshown(unshown))
     assertEquals(noticed.toasts.map(_.title), List(couldNotSave))

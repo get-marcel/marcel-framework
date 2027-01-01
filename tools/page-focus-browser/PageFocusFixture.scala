@@ -40,8 +40,22 @@ object PageFocusFixture
       Unit
     ](using new SchemaEntities[Any](Nil), Decoder[Unit], Encoder[Unit]):
 
-  final case class SaveEntryCommand(note: String, amount: String) derives MarcelCodec
-  object SaveEntryCommand extends PublicSpec[SaveEntryCommand]
+  final case class SaveEntryCommand(note: String, amount: String, reason: Option[String])
+      derives MarcelCodec
+  object SaveEntryCommand extends PublicSpec[SaveEntryCommand]:
+    override def validate(args: SaveEntryCommand, db: TypedDb[Any], clock: Clock) =
+      if args.note == "Local" then List(refusal("BLOCKED")) else Nil
+    override def whenRejectedShows(
+        args: SaveEntryCommand,
+        rejection: Rejection[SaveEntryCommand]
+    ) = rejection.code match
+      case "BLOCKED" => rejection.at(_.amount, _.note)
+      case "REASON_MISSING" => rejection.at(_.reason, _.note)
+      case "REASON_HIDDEN" => rejection.at(_.reason)
+      case _ => rejection
+
+  private def refusal(code: String): OperationError =
+    OperationError.Conflict(None, code, Message(FrameworkCopy.actionRejected))
 
   final case class AddTagCommand(tag: String) derives MarcelCodec
   object AddTagCommand extends PublicSpec[AddTagCommand]
@@ -282,6 +296,10 @@ object PageFocusFixture
       if field.isEmpty then OperationError.Form("REFUSED", message)
       else OperationError.Field(field, "REFUSED", message)
     OperationRejectedResponse(List(error), isOutdatedPage).asJson.noSpaces
+
+  @JSExport
+  def ruleJson(code: String): String =
+    OperationRejectedResponse(List(refusal(code))).asJson.noSpaces
 
   @JSExport
   def outdatedPageJson(): String =

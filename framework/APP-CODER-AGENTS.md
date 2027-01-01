@@ -219,7 +219,9 @@ entries.
 Design the refusal when you write the rule, not when you write its text. A
 refusal tells the person why, and gives them what they need to fix it: the
 values that decided it, the field to change, or who can help. If the rule
-computed a value the person needs and may see, the refusal carries it.
+computed a value the person needs and may see, the refusal carries it. When a
+rule outside the command refuses it, `whenRejectedShows` on the command says
+which fields to mark (`db-aggregates` skill).
 
 A code that already HAS a `val` is never retyped as a literal. A blocking
 contract rule's code is a `val` in `shared/RuleErrors.scala`, which
