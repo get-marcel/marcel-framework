@@ -1,6 +1,6 @@
 package marcel.test
 
-import io.circe.Json
+import io.circe.{Codec, Json}
 import marcel.async.*
 import marcel.codec.*
 import marcel.core.*
@@ -25,11 +25,22 @@ case class MaterializedCleanupJob(entityId: String) extends JobRequested derives
 case class LatestCleanupJob(entityId: String) extends JobRequested derives MarcelCodec
 case class PreparedCleanup(entityId: String, sourceVersion: Long) derives MarcelCodec
 
-enum PreparedChannel:
+enum PreparedChannel derives MarcelCodec:
   case Email(address: String)
   case Sms(number: String)
   case Disabled
 case class DeclarationOrderPrepared(zeta: String, alpha: Int)
+enum PreparedOutcome[+A]:
+  case Sent(value: A, attempts: Int)
+  case Skipped
+object PreparedOutcome:
+  given Codec[PreparedOutcome[String]] = Codec.AsObject.derived
+case class PreparedBatch(
+    source: RefTo[PreparedMailV1],
+    channel: PreparedChannel,
+    outcomes: List[PreparedOutcome[String]],
+    locale: Option[String]
+) derives MarcelCodec
 
 class AsyncDataSemanticsSpec extends FunSuite:
 
@@ -105,14 +116,21 @@ class AsyncDataSemanticsSpec extends FunSuite:
     assertEquals(stored, Json.obj("recipient" -> Json.fromString("a@example.com")))
 
   test("prepared schema shape recursively includes sealed child payloads"):
-    val shape = PreparedSchemaFingerprint.compileTimeShapeOf[PreparedChannel]
+    val shape = SchemaFingerprint.compileTimeShapeOf[PreparedChannel]
     assert(shape.contains("address:type:java.lang.String"), shape)
     assert(shape.contains("number:type:java.lang.String"), shape)
     assert(shape.contains("PreparedChannel$.Disabled"), shape)
 
   test("prepared schema shape canonicalizes product fields by wire key"):
-    val shape = PreparedSchemaFingerprint.compileTimeShapeOf[DeclarationOrderPrepared]
+    val shape = SchemaFingerprint.compileTimeShapeOf[DeclarationOrderPrepared]
     assert(shape.indexOf("alpha:") < shape.indexOf("zeta:"), shape)
+
+  test("a prepared type keeps the fingerprint that apps have in their logs"):
+    val batch = JobRequested.materialized[MaterializedCleanupJob, PreparedBatch]()
+    assertEquals(
+      batch.preparedCodec.map(_.schemaFingerprint),
+      Some("prepared-v1:f8018ae38cc986f4")
+    )
 
   test("raw async drafts are not constructible from app packages"):
     val errors = compileErrors("""

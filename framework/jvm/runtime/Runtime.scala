@@ -259,7 +259,8 @@ trait Runtime[F[_], AuthContext, CPorts, EPorts]:
       argsJson: Json,
       actor: Option[RefTo[User]] = None,
       causation: Option[CausationId] = None,
-      clientReqId: ClientReqId
+      clientReqId: ClientReqId,
+      sender: ArgsSender = ArgsSender.Program
   ): F[Commit]
 
   /** Invoke a read-only query by wire name. Resolves the [[ServerQueryHandler]], reads a consistent
@@ -304,6 +305,8 @@ trait Runtime[F[_], AuthContext, CPorts, EPorts]:
   private[marcel] def migrations: MigrationRegistry
 
   def isSystemCommand(name: CommandName): Boolean
+
+  private[marcel] def commandByName(name: CommandName): Option[CommandSpec[?, ?, ?, ?]]
 
   /** The registered inbound webhook under `name`, if any. The `POST /webhooks/<name>` route uses
     * this for the 404 check and the effects-free members (`verify`, `dedupeKey`,
@@ -2997,23 +3000,26 @@ object Runtime:
           causation: Option[CausationId] = None,
           clientReqId: ClientReqId
       ): IO[List[Event]] =
-        invokeNamed(name, argsJson, actor, causation, clientReqId).map(_.events)
+        invokeNamed(name, argsJson, actor, causation, clientReqId, ArgsSender.Program)
+          .map(_.events)
 
       def invokeByNameCommit(
           name: CommandName,
           argsJson: Json,
           actor: Option[RefTo[User]] = None,
           causation: Option[CausationId] = None,
-          clientReqId: ClientReqId
+          clientReqId: ClientReqId,
+          sender: ArgsSender = ArgsSender.Program
       ): IO[Commit] =
-        invokeNamed(name, argsJson, actor, causation, clientReqId).flatMap(wholeCommit)
+        invokeNamed(name, argsJson, actor, causation, clientReqId, sender).flatMap(wholeCommit)
 
       private def invokeNamed(
           name: CommandName,
           argsJson: Json,
           actor: Option[RefTo[User]],
           causation: Option[CausationId],
-          clientReqId: ClientReqId
+          clientReqId: ClientReqId,
+          sender: ArgsSender
       ): IO[InvokedCommand] =
         log(
           s"invokeByName name=${name.value} actor=${actor.map(_.value).getOrElse("-")} clientReqId=${clientReqId.value}"
@@ -3038,7 +3044,8 @@ object Runtime:
               ).flatMap(argsMap =>
                 admittedOrRefused(
                   name,
-                  redactSensitiveArgs(name, argsMap, handler.sensitiveArgFields, redactionKey)
+                  redactSensitiveArgs(name, argsMap, handler.sensitiveArgFields, redactionKey).left
+                    .map(sender.refusalOfRawArgs(_, handler))
                 )
               ).flatMap { argsMap =>
                 def commandActor(db: TypedDb[Any]): (Option[User], AuthContext) =
@@ -3056,7 +3063,8 @@ object Runtime:
                       ports,
                       commandClock,
                       authContext,
-                      opts.readPolicy.rowReader(actorUser, db, authContext)
+                      opts.readPolicy.rowReader(actorUser, db, authContext),
+                      sender
                     )
                   ,
                   actor = actor,
@@ -3068,7 +3076,7 @@ object Runtime:
                   asyncPrincipal = handler.asyncPrincipal(actor),
                   kind = InvocationKind.Command(db =>
                     val (actorUser, authContext) = commandActor(db)
-                    handler.proveFromJson(argsJson, actorUser, db, authContext).void
+                    handler.proveFromJson(argsJson, actorUser, db, authContext, sender).void
                   )
                 )
               }
@@ -3123,7 +3131,8 @@ object Runtime:
       ): IO[A] = admission match
         case Right(admitted) => IO.pure(admitted)
         case Left(refusal) =>
-          recordDefects(name.value, List(refusal)) *>
+          log(s"cmd.refused name=${name.value} error='${refusal.diagnosticLine}'") *>
+            recordDefects(name.value, List(refusal)) *>
             IO.raiseError(new CommandRejectedError(List(refusal)))
 
       private[marcel] def recordQueryThrow(name: QueryName, error: Throwable): IO[Unit] =
@@ -4078,6 +4087,9 @@ object Runtime:
 
       def isSystemCommand(name: CommandName): Boolean =
         handlersMap.get(name).exists(_.system)
+
+      private[marcel] def commandByName(name: CommandName): Option[CommandSpec[?, ?, ?, ?]] =
+        handlersMap.get(name)
 
       def webhookByName(name: WebhookName): Option[WebhookHandler[?, ?]] =
         webhooksMap.get(name)

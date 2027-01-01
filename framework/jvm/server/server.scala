@@ -8,6 +8,7 @@ import marcel.core.*
 import marcel.effects.*
 import marcel.entity.*
 import marcel.evolution.*
+import marcel.handlers.ArgsSender
 import marcel.jobs.*
 import marcel.native.*
 import marcel.policy.*
@@ -1265,6 +1266,10 @@ object MarcelServer:
   ): IO[Response[IO]] =
     import dependencies.*
     val actor = AuthMiddleware.session(req).actor
+    // Every page asks for a positioned sync; a script does not.
+    val sender =
+      if syncRequest.isDefined || body.signature.isDefined then ArgsSender.Page(body.signature)
+      else ArgsSender.Program
     // Subscribe before invoking so no terminal commit is missed.
     runtime.subscribePublished(maxQueued = 256).use { commits =>
       Queue.unbounded[IO, Option[PublishedCommit]].flatMap { buffer =>
@@ -1281,13 +1286,22 @@ object MarcelServer:
                 body.args,
                 actor,
                 body.causation.map(CausationId(_)),
-                ClientReqId(body.clientReqId)
+                ClientReqId(body.clientReqId),
+                sender
               )
               .attempt
               .flatMap { result =>
                 val stream = Stream.fromQueueNoneTerminated(buffer)
-                syncRequest match
-                  case Some(request) =>
+                (result, syncRequest) match
+                  case (Left(CommandRejectedError(errors)), _) =>
+                    operationRejectedResponse(
+                      errors,
+                      requestMessages(req, i18n),
+                      isOutdatedPage = runtime
+                        .commandByName(CommandName(commandName))
+                        .exists(sender.hasOutdatedSignature)
+                    )
+                  case (_, Some(request)) =>
                     syncCommandOutcomeResponse(
                       dependencies,
                       req,
@@ -1296,7 +1310,7 @@ object MarcelServer:
                       stream,
                       result
                     )
-                  case None =>
+                  case (_, None) =>
                     commandOutcomeResponse(
                       runtime,
                       requestMessages(req, i18n),
@@ -2431,7 +2445,6 @@ object MarcelServer:
 
   private def commandResponse(
       appName: Option[String],
-      messages: Messages,
       readPolicy: ReadPolicy[?],
       appDefs: Map[EntityName, EntityDef[?]],
       actor: Option[RefTo[User]],
@@ -2449,8 +2462,6 @@ object MarcelServer:
           "patch" -> patch.asJson
         )
         Ok(Json.obj(base ++ effects.map("effects" -> _).toList*))
-      case Left(err: CommandRejectedError) =>
-        operationRejectedResponse(err.errors, messages)
       case Left(err: UnknownCommandError) =>
         NotFound(err.asJson)
       case Left(err: WriterError) =>
@@ -2627,7 +2638,6 @@ object MarcelServer:
           case Nil =>
             commandResponse(
               runtime.name,
-              messages,
               readPolicy,
               appDefs,
               actor,
@@ -2640,7 +2650,6 @@ object MarcelServer:
               case (combined, effects) =>
                 commandResponse(
                   runtime.name,
-                  messages,
                   readPolicy,
                   appDefs,
                   actor,
@@ -2653,7 +2662,6 @@ object MarcelServer:
       case Left(err) =>
         commandResponse(
           runtime.name,
-          messages,
           readPolicy,
           appDefs,
           actor,
@@ -2664,7 +2672,8 @@ object MarcelServer:
 
   private def operationRejectedResponse(
       errors: List[OperationError],
-      messages: Messages
+      messages: Messages,
+      isOutdatedPage: Boolean = false
   ): IO[Response[IO]] =
     val body = OperationRejectedBody.of(errors, messages)
     val status =
@@ -2674,7 +2683,9 @@ object MarcelServer:
       else Status.UnprocessableContent
     IO.pure(
       Response[IO](status = status)
-        .withEntity(body)
+        .withEntity(
+          if isOutdatedPage then OutdatedPageRejectedBody(body.errors).asJson else body.asJson
+        )
         .withAttribute(OperationRejectedBody.errorsKey, errors)
     )
 

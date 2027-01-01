@@ -126,6 +126,8 @@
     "This action wasn't sent because the app was offline. Try again when you have a connection.": "Esta ação não foi enviada porque o app estava sem conexão. Tente novamente quando houver conexão.",
     "The server isn't responding — this action wasn't sent. Try again in a moment.": "O servidor não está respondendo — esta ação não foi enviada. Tente de novo em instantes.",
     "The action could not be completed.": "Não foi possível concluir a ação.",
+    "This page was updated. Reload to continue.": "Esta página foi atualizada. Recarregue para continuar.",
+    "This could not be saved. Try again later.": "Não foi possível salvar. Tente de novo mais tarde.",
     "Effect {ref} cannot change state: {reason}": "O efeito {ref} não pode mudar de estado: {reason}",
     "Job {ref} cannot change state: {reason}": "O job {ref} não pode mudar de estado: {reason}",
     "Reconciling an effect requires an explanation from the operator": "Reconciliar um efeito exige uma explicação do operador",

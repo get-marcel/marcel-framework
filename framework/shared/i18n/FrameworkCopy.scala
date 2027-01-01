@@ -175,6 +175,8 @@ object FrameworkCopy:
     "The server isn't responding — this action wasn't sent. Try again in a moment."
   )
   val commandHttpError = copy("The action could not be completed.")
+  val pageOutdated = copy("This page was updated. Reload to continue.")
+  val saveFailed = copy("This could not be saved. Try again later.")
 
   val effectLifecycleInvalid = copy("Effect {ref} cannot change state: {reason}")
   val jobLifecycleInvalid = copy("Job {ref} cannot change state: {reason}")
@@ -655,6 +657,8 @@ object FrameworkCopy:
     offlineActionNotSent,
     serverUnavailableActionNotSent,
     commandHttpError,
+    pageOutdated,
+    saveFailed,
     effectLifecycleInvalid,
     jobLifecycleInvalid,
     effectReconciliationExplanationEmpty,

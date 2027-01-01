@@ -1,8 +1,9 @@
 package marcel.macros
 
-import marcel.codec.SensitiveArgFields
+import marcel.codec.{ArgsSignature, SensitiveArgFields}
 import marcel.core.CommandSpec
 import marcel.entity.{Patch, StoredFileRef}
+import marcel.schema.SchemaFingerprint
 import marcel.values.SensitiveValue
 
 import scala.quoted.*
@@ -51,7 +52,9 @@ object SensitiveArgFieldsMacro:
 
     val nameExprs = Expr.ofList(names.map(Expr(_)))
     val declaredExprs = Expr.ofList(declared.map(Expr(_)))
-    '{ new SensitiveArgFields[A]($nameExprs.toSet, $declaredExprs.toSet) }
+    val fingerprint = Expr(SchemaFingerprint.ofCommandArgs[A])
+    val signature: Expr[Option[ArgsSignature]] = '{ $fingerprint.map(ArgsSignature(_)) }
+    '{ new SensitiveArgFields[A]($nameExprs.toSet, $declaredExprs.toSet, $signature) }
 
   private def checkPatches(using q: Quotes)(args: q.reflect.TypeRepr): Unit =
     import q.reflect.*
