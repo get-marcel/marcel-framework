@@ -138,8 +138,11 @@ class AuthorizedProjectionSpec extends FunSuite:
     CommandName("change"),
     Map.empty,
     Some(user.id),
-    requestId
+    requestId,
+    Some(keptNewer)
   )
+  private val keptNewer =
+    ComparedArguments(EventId("seen"), List("note"), Map("note" -> Json.fromString("newer")))
   private def baseline(
       state: PublishedState,
       covers: Set[CoveringKey] = Set.empty
@@ -714,6 +717,7 @@ class AuthorizedProjectionSpec extends FunSuite:
         AuthorizedUpdate.Snapshot(projection.snapshot(baseline(after)).held)
       )
       assertEquals(response.receipt.effects, effects)
+      assertEquals(response.receipt.compared, Some(keptNewer))
 
   test("exact cache bootstrap omits durable rows and replaces live rows in one response"):
     val current = state(2)

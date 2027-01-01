@@ -1,9 +1,16 @@
 package marcel.entity
 
-import marcel.core.{CommandSpec, DefectCode, EventId, FrameworkErrors, OperationError}
+import marcel.core.{
+  AppCodeFailure,
+  CommandSpec,
+  DefectCode,
+  EventId,
+  FrameworkErrors,
+  OperationError
+}
 import marcel.i18n.{FrameworkCopy, Message}
 
-import scala.util.control.{ControlThrowable, NonFatal}
+import scala.util.control.NoStackTrace
 
 /** What a command answers to the conflicts a save met; `Nil` stores it. */
 private[marcel] object ConflictRefusal:
@@ -12,9 +19,19 @@ private[marcel] object ConflictRefusal:
       patches: PatchConflicts,
       at: EventId
   ): List[OperationError] =
-    if patches.isRowHidden && !alwaysOverwrites(spec) then
-      List(OperationError.Permission(FrameworkErrors.Forbidden, Message(FrameworkCopy.forbidden)))
-    else of(spec, patches, ConflictFacts(Conflict.Kind.Changed, patches.changes, Nil, Nil, at))
+    ofHiddenRow(spec, patches) match
+      case Some(refusal) => List(refusal)
+      case None =>
+        val compared = ComparedArguments(at, Nil, Map.empty)
+        of(spec, patches, ConflictFacts(Conflict.Kind.Changed, patches.changes, compared))
+
+  def ofHiddenRow(
+      spec: CommandSpec[?, ?, ?, ?],
+      patches: PatchConflicts
+  ): Option[OperationError] =
+    Option.when(patches.isRowHidden && !alwaysOverwrites(spec))(
+      OperationError.Permission(FrameworkErrors.Forbidden, Message(FrameworkCopy.forbidden))
+    )
 
   /** `facts` holds the changes of `patches` too. */
   def of[A](
@@ -39,21 +56,10 @@ private[marcel] object ConflictRefusal:
             )
           )
 
-  /** Whether the command overwrites whatever the conflict holds. */
-  def alwaysOverwrites(spec: CommandSpec[?, ?, ?, ?]): Boolean =
-    unconditional(spec).contains(ConflictDecision.Overwrite)
+  /** Asks the command with a conflict it cannot read, so only a fixed answer counts. */
+  def alwaysOverwrites[A](spec: CommandSpec[?, ?, A, ?]): Boolean =
+    AppCodeFailure
+      .caught(spec.whenDataChangedSinceSeen(Conflict[A](throw UnreadableConflict)))
+      .contains(ConflictDecision.Overwrite)
 
-  /** Whether the command may refuse a save that has no [[Patch]]. */
-  def canRefuse(spec: CommandSpec[?, ?, ?, ?]): Boolean =
-    !unconditional(spec).exists(decision =>
-      decision == ConflictDecision.Overwrite || decision == ConflictDecision.Undeclared
-    )
-
-  // None when the answer depends on the conflict.
-  private def unconditional[A](spec: CommandSpec[?, ?, A, ?]): Option[ConflictDecision] =
-    try Some(spec.whenDataChangedSinceSeen(Conflict[A](throw ConflictRead)))
-    catch
-      case ConflictRead => None
-      case NonFatal(_) => None
-
-  private object ConflictRead extends ControlThrowable
+  private object UnreadableConflict extends IllegalStateException with NoStackTrace

@@ -11,6 +11,7 @@ import marcel.effects.{
   TrackedEffect
 }
 import marcel.entity.{
+  ComparedArguments,
   Conflict,
   ConflictDecision,
   ConflictFacts,
@@ -510,7 +511,8 @@ enum Event:
       name: CommandName,
       args: Map[String, Json],
       actor: Option[RefTo[User]],
-      clientReqId: ClientReqId
+      clientReqId: ClientReqId,
+      private[marcel] val compared: Option[ComparedArguments] = None
   )
   case CommandRejected(
       eventEnvelope: EventEnvelope,
@@ -784,7 +786,7 @@ object Event:
       case EntityCreated(eventEnvelope, _, _, _, _) => eventEnvelope
       case FieldUpdated(eventEnvelope, _, _, _, _, _) => eventEnvelope
       case EntityDeleted(eventEnvelope, _, _, _) => eventEnvelope
-      case CommandInvoked(eventEnvelope, _, _, _, _) => eventEnvelope
+      case CommandInvoked(eventEnvelope, _, _, _, _, _) => eventEnvelope
       case CommandRejected(eventEnvelope, _, _, _, _, _) => eventEnvelope
       case UserScopesGranted(eventEnvelope, _, _) => eventEnvelope
       case UserScopesRevoked(eventEnvelope, _, _) => eventEnvelope
@@ -814,7 +816,7 @@ object Event:
       case EntityCreated(_, _, r, _, _) => r
       case FieldUpdated(_, _, r, _, _, _) => r
       case EntityDeleted(_, _, r, _) => r
-      case CommandInvoked(eventEnvelope, _, _, _, _) => Ref(eventEnvelope.id.value)
+      case CommandInvoked(eventEnvelope, _, _, _, _, _) => Ref(eventEnvelope.id.value)
       case CommandRejected(eventEnvelope, _, _, _, _, _) => Ref(eventEnvelope.id.value)
       case UserScopesGranted(_, userId, _) => userId.toRef
       case UserScopesRevoked(_, userId, _) => userId.toRef
@@ -1880,8 +1882,11 @@ trait CommandSpec[-S, -AuthContext, A, +P](using
   def access: AccessRule[S, AuthContext, A, P]
 
   /** What to do when a field this save writes was changed by someone else since the person saw it,
-    * or its row was created or deleted meanwhile. Asked only when that happened, so most specs can
-    * ignore `conflict` and answer `Reject(Copy.x)` or `Overwrite`.
+    * or its row was created or deleted meanwhile. Most specs can ignore `conflict` and answer
+    * `Reject(Copy.x)` or `Overwrite`.
+    *
+    * It decides and does nothing else: besides a real conflict, the framework may call it with a
+    * `conflict` that throws when read, to learn whether it answers `Overwrite` whatever happened.
     *
     * A form knows what the person saw. It covers each [[marcel.entity.Patch]] field and each plain
     * argument that the command stores as it came in an entity field of the same name. An argument

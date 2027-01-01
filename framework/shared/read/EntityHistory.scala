@@ -283,7 +283,7 @@ private[marcel] object HistoryLog:
   val TrackedJobDef: EntityDef[TrackedJob] = MarcelEntity.of[TrackedJob]
 
   def causeOf(event: Event): Option[(CausationId, ChangeOrigin)] = event match
-    case Event.CommandInvoked(envelope, name, _, actor, _) =>
+    case Event.CommandInvoked(envelope, name, _, actor, _, _) =>
       Some(CausationId(envelope.id.value) -> ChangeOrigin.Command(name, actor))
     case job: Event.JobRequested =>
       Some(CausationId(job.trackedJobId.value) -> ChangeOrigin.Async(job.principal))

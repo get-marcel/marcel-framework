@@ -288,7 +288,7 @@ class CodecsSpec extends ScalaCheckSuite:
       assertEquals(decode[OperationError](raw), Right(expected), raw)
     }
 
-  test("a conflict travels with what changed, what was untouched and where it was read"):
+  test("a conflict travels with what changed and what was compared"):
     val error: OperationError = OperationError.Conflict(
       Some("limit"),
       "EDIT_CONFLICT",
@@ -300,9 +300,11 @@ class CodecsSpec extends ScalaCheckSuite:
             ConflictFacts.Change("limit", seen = Some(Json.fromInt(10)), current = Json.Null),
             ConflictFacts.Change("note", seen = None, current = Json.fromString("new"))
           ),
-          untouched = List(ConflictFacts.Untouched("color", Json.fromString("blue"))),
-          compared = List("color", "limit"),
-          at = EventId("e1")
+          ComparedArguments(
+            EventId("e1"),
+            names = List("color", "limit"),
+            newer = Map("color" -> Json.fromString("blue"))
+          )
         )
       )
     )

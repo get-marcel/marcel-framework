@@ -110,7 +110,10 @@ class MarcelTyrianAppSpec extends FunSuite:
 
   object AddNoteCommand extends CommandSpec[Any, Unit, AddNote, Unit]:
     def access: AccessRule[Any, Unit, AddNote, Unit] = AccessRule.public[Any, AddNote]
-    def validate(args: AddNote, db: TypedDb[Any], clock: Clock): List[OperationError] = Nil
+    def validate(args: AddNote, db: TypedDb[Any], clock: Clock): List[OperationError] =
+      if args.body == "taken" then
+        List(OperationError.Form("TAKEN", TestMessages.text("Already taken.")))
+      else Nil
     def optimisticHint(args: AddNote, db: TypedDb[Any]): List[EventDraft] = Nil
 
   final case class FindNotes(term: String) derives MarcelCodec
@@ -2069,6 +2072,18 @@ class MarcelTyrianAppSpec extends FunSuite:
       }
       .unsafeToFuture()
 
+  test("a save the browser would refuse goes to the server when its form showed older rows"):
+    def submitted(openedAt: String): Model[Page[Any], Int, Unit] =
+      val page = withForm(Page.Home(HomeModel.init))(
+        _.setDraft("body", "taken").shownAt(EventId(openedAt))
+      )
+      new TestApp().update(model(page = page))(Msg.Page(0, PageMsg.SubmitDraft))._1
+    val (latest, older) = (submitted(""), submitted("older"))
+    assertEquals(latest.sync.requests.size, 0)
+    assertEquals(formOf(latest.page).formErrors.map(_.code.value), List("TAKEN"))
+    assertEquals(older.sync.requests.size, 1)
+    assert(formOf(older.page).submitting)
+
   test("commands and queries are sent while reconnecting and refused once unreachable"):
     val app = new TestApp()
     val reconnecting = model().copy(link = opening(1, None))
@@ -2706,7 +2721,19 @@ class MarcelTyrianAppSpec extends FunSuite:
         _ = browser.replyToCommands(
           SyncCommandResponse[Unit](
             AuthorizedUpdate.Delta(update),
-            CommandReceipt(reqId, TxnId(reqId.value), DbPatch.empty(EventId("")), Nil)
+            CommandReceipt(
+              reqId,
+              TxnId(reqId.value),
+              DbPatch.empty(EventId("")),
+              Nil,
+              Some(
+                ComparedArguments(
+                  EventId(""),
+                  List("body"),
+                  Map("body" -> io.circe.Json.fromString("oats"))
+                )
+              )
+            )
           ).asJson.noSpaces
         )
         _ <- IO.sleep(300.millis)
@@ -2722,6 +2749,7 @@ class MarcelTyrianAppSpec extends FunSuite:
         assertEquals(commands.size, 2)
         assert(!formOf(saved.page).submitting)
         assert(formOf(saved.page).confirmed)
+        assertEquals(formOf(saved.page).valueOf("body"), "oats")
         assertEquals(saved.sync.requests.size, 0)
         assertEquals(CommandOutbox.wakeAt(saved.outbox), None)
 

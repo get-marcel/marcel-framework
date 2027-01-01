@@ -2972,15 +2972,17 @@ object Runtime:
               argsMap = argsMap,
               callHandle = (db, ports, commandClock, _) =>
                 val (actorUser, authContext) = commandActor(db)
-                CommandRun.Ended(
-                  handler.handleOn(
-                    db,
-                    args,
-                    actorUser,
-                    ports,
-                    commandClock,
-                    authContext,
-                    opts.readPolicy.rowReader(actorUser, db, authContext)
+                Right(
+                  CommandRun(
+                    handler.handleOn(
+                      db,
+                      args,
+                      actorUser,
+                      ports,
+                      commandClock,
+                      authContext,
+                      opts.readPolicy.rowReader(actorUser, db, authContext)
+                    )
                   )
                 )
               ,
@@ -3053,23 +3055,43 @@ object Runtime:
               ).flatMap { argsMap =>
                 def commandActor(db: TypedDb[Any]): (Option[User], AuthContext) =
                   actorContext(actor, db, handler.actorRequirement)
+                val comparison = Option.when(seen.arguments.nonEmpty)(
+                  ArgumentComparison(seen.arguments, defs, pastRows(seen))
+                )
 
                 invokeInternal(
                   name = name,
                   argsMap = argsMap,
-                  callHandle = (db, ports, commandClock, outdated) =>
+                  callHandle = (db, ports, commandClock, mode) =>
                     val (actorUser, authContext) = commandActor(db)
-                    handler.handleSeen(
-                      db,
-                      argsJson,
-                      actorUser,
-                      ports,
-                      commandClock,
-                      authContext,
-                      opts.readPolicy.rowReader(actorUser, db, authContext),
-                      SeenArguments(seen.arguments, defs, pastRows(seen)),
-                      outdated
-                    )
+                    val reader = opts.readPolicy.rowReader(actorUser, db, authContext)
+                    comparison match
+                      case None =>
+                        Right(
+                          CommandRun(
+                            handler.handleFromJson(
+                              db,
+                              argsJson,
+                              actorUser,
+                              ports,
+                              commandClock,
+                              authContext,
+                              reader
+                            )
+                          )
+                        )
+                      case Some(comparison) =>
+                        handler.handleCompared(
+                          db,
+                          argsJson,
+                          actorUser,
+                          ports,
+                          commandClock,
+                          authContext,
+                          reader,
+                          comparison,
+                          mode
+                        )
                   ,
                   actor = actor,
                   causation = causation,
@@ -3211,34 +3233,16 @@ object Runtime:
       private enum EvaluationOutcome:
         case Ended(end: InvocationEnd)
         case Stale
+        case Repeat(mode: CommandRunMode)
 
-        /** The commit refused drafts built from values the person has not seen. */
-        case NewerValuesRefused
-
-      private type HandlerCall = (TypedDb[Any], CPorts, Clock, OutdatedArguments) => CommandRun
+      private type HandlerCall =
+        (TypedDb[Any], CPorts, Clock, CommandRunMode) => Either[CommandRunMode, CommandRun]
 
       private case class HandlerResult(
           run: CommandRun,
           stagedPresence: List[(String, String)],
-          evaluation: JournalEvaluation,
-          outdated: OutdatedArguments
-      ):
-        def outcome: Either[List[OperationError], List[EventDraft]] = run match
-          case CommandRun.Ended(outcome) => outcome
-          case CommandRun.Outdated(_) => Right(Nil)
-
-        def usesNewerValues: Boolean = outdated match
-          case OutdatedArguments.Replace(_) => true
-          case OutdatedArguments.Report | OutdatedArguments.Ask => false
-
-        /** How to run the handler again, unless this run settled the command. */
-        def nextRun: Option[OutdatedArguments] = run match
-          case CommandRun.Outdated(values) => Some(OutdatedArguments.Replace(values))
-          case CommandRun.Ended(Left(errors))
-              if usesNewerValues &&
-                !errors.exists(OperationError.code(_) == FrameworkErrors.EditConflict) =>
-            Some(OutdatedArguments.Ask)
-          case CommandRun.Ended(_) => None
+          evaluation: JournalEvaluation
+      )
 
       private def invokeInternal(
           name: CommandName,
@@ -3271,7 +3275,7 @@ object Runtime:
             invocation: CommandInvocation[CPorts],
             uploads: StoredFileUploads.Ledger,
             heldIncidents: HeldIncidents,
-            outdated: OutdatedArguments = OutdatedArguments.Report
+            mode: CommandRunMode = CommandRunMode.AsSent
         ): IO[InvocationEnd] =
           acceptedCommand(clientReqId).flatMap { accepted =>
             accepted match
@@ -3291,7 +3295,7 @@ object Runtime:
                     convertThrows,
                     uploads,
                     heldIncidents,
-                    outdated
+                    mode
                   )
                   handlerResult <- uploadDeclaredFiles(
                     name,
@@ -3320,18 +3324,15 @@ object Runtime:
                                   clientReqId,
                                   isSystemHandler,
                                   overridesWritePolicy,
-                                  handlerResult.outcome,
+                                  handlerResult.run,
                                   current,
                                   handed,
                                   handlerResult.stagedPresence,
                                   asyncPrincipal,
                                   commit =>
-                                    IO(invocation.recordCommit(handlerResult.evaluation, commit)),
-                                  handlerResult.usesNewerValues
+                                    IO(invocation.recordCommit(handlerResult.evaluation, commit))
                                 ).map(
-                                  _.fold(EvaluationOutcome.NewerValuesRefused)(
-                                    EvaluationOutcome.Ended(_)
-                                  )
+                                  _.fold(EvaluationOutcome.Repeat(_), EvaluationOutcome.Ended(_))
                                 )
                             }
                       }
@@ -3340,15 +3341,15 @@ object Runtime:
                   _ <- opts.afterCommitAttempt
                   ended <- attempt match
                     case EvaluationOutcome.Ended(end) => IO.pure(end)
-                    case EvaluationOutcome.NewerValuesRefused =>
-                      logNewerValuesRefused(name, clientReqId) *>
-                        evaluate(n, invocation, uploads, heldIncidents, OutdatedArguments.Ask)
+                    case EvaluationOutcome.Repeat(mode) =>
+                      logRepeat(name, clientReqId) *>
+                        evaluate(n, invocation, uploads, heldIncidents, mode)
                     case EvaluationOutcome.Stale =>
                       if n < Runtime.MaxOptimisticRounds then
                         log(
                           s"cmd.conflict name=${name.value} clientReqId=${clientReqId.value} " +
                             s"evaluation=$n retrying"
-                        ) *> evaluate(n + 1, invocation, uploads, heldIncidents, outdated)
+                        ) *> evaluate(n + 1, invocation, uploads, heldIncidents)
                       else
                         log(
                           s"cmd.conflict name=${name.value} clientReqId=${clientReqId.value} " +
@@ -3377,8 +3378,7 @@ object Runtime:
                                           convertThrows,
                                           asyncPrincipal,
                                           uploads,
-                                          heldIncidents,
-                                          outdated
+                                          heldIncidents
                                         )
                                   }
                                 }
@@ -3631,27 +3631,29 @@ object Runtime:
           convertThrows: Boolean,
           uploads: StoredFileUploads.Ledger,
           heldIncidents: HeldIncidents,
-          outdated: OutdatedArguments
+          mode: CommandRunMode
       ): IO[HandlerResult] =
-        def runOnce(outdated: OutdatedArguments): IO[HandlerResult] =
+        mode.tailRecM { mode =>
+          def failed(error: OperationError): Either[CommandRunMode, CommandRun] =
+            mode.ifRefused.toLeft(CommandRun(Left(List(error))))
           IO(invocation.startEvaluation()).flatMap { (evaluation, ports) =>
-            def failed(error: OperationError) = CommandRun.Ended(Left(List(error)))
             blockingAppCode {
-              val (run, stagedPresence) = marcel.effects.PresenceStaging.scope(
+              val (ran, stagedPresence) = marcel.effects.PresenceStaging.scope(
                 uploads
-                  .evaluate(callHandle(db, ports, invocation.clock, outdated))(_.drafts)
+                  .evaluate(callHandle(db, ports, invocation.clock, mode))(
+                    _.toOption.flatMap(_.outcome.toOption).getOrElse(Nil)
+                  )
                   .fold(refusal => failed(refusal.toOperationError), identity)
               )
-              HandlerResult(run, stagedPresence, evaluation, outdated)
+              ran.map(HandlerResult(_, stagedPresence, evaluation))
             }.handleErrorWith { thrown =>
               reportHandlerThrow(name, thrown, heldIncidents.hold).flatMap { error =>
-                if convertThrows then
-                  IO.pure(HandlerResult(failed(error), Nil, evaluation, outdated))
+                if convertThrows then IO.pure(failed(error).map(HandlerResult(_, Nil, evaluation)))
                 else IO.raiseError(thrown)
               }
             }
           }
-        outdated.tailRecM(runOnce(_).map(result => result.nextRun.toLeft(result)))
+        }
 
       private def uploadDeclaredFiles(
           name: CommandName,
@@ -3660,11 +3662,12 @@ object Runtime:
           convertThrows: Boolean,
           heldIncidents: HeldIncidents
       ): IO[HandlerResult] =
-        evaluated.outcome match
+        evaluated.run.outcome match
           case Left(_) => IO.pure(evaluated)
           case Right(drafts) =>
             uploads.perform(drafts, opts.fileStorage).flatMap {
-              case Right(rest) => IO.pure(evaluated.copy(run = CommandRun.Ended(Right(rest))))
+              case Right(rest) =>
+                IO.pure(evaluated.copy(run = evaluated.run.copy(outcome = Right(rest))))
               case Left(failure) => uploadRefused(name, failure, convertThrows, heldIncidents)
             }
 
@@ -3698,7 +3701,7 @@ object Runtime:
           asyncPrincipal: JobPrincipal,
           uploads: StoredFileUploads.Ledger,
           heldIncidents: HeldIncidents,
-          outdated: OutdatedArguments
+          mode: CommandRunMode = CommandRunMode.AsSent
       ): IO[LockedRound[InvocationEnd]] =
         stateRef.get.flatMap { before =>
           runHandlerBody(
@@ -3709,14 +3712,14 @@ object Runtime:
             convertThrows,
             uploads,
             heldIncidents,
-            outdated
+            mode
           )
             .flatMap { evaluated =>
-              evaluated.outcome.traverse(uploads.committable) match
+              evaluated.run.outcome.traverse(uploads.committable) match
                 case None =>
                   IO.pure(
                     LockedRound.Unwritten(
-                      evaluated.outcome.getOrElse(Nil),
+                      evaluated.run.outcome.getOrElse(Nil),
                       uploadRefused(name, _, convertThrows, heldIncidents)
                     )
                   )
@@ -3729,17 +3732,16 @@ object Runtime:
                     clientReqId,
                     isSystemHandler,
                     overridesWritePolicy,
-                    outcome,
+                    evaluated.run.copy(outcome = outcome),
                     before,
                     handed,
                     evaluated.stagedPresence,
                     asyncPrincipal,
-                    commit => IO(invocation.recordCommit(evaluated.evaluation, commit)),
-                    evaluated.usesNewerValues
+                    commit => IO(invocation.recordCommit(evaluated.evaluation, commit))
                   ).flatMap {
-                    case Some(end) => IO.pure(LockedRound.Done(end))
-                    case None =>
-                      logNewerValuesRefused(name, clientReqId) *> runFullyLocked(
+                    case Right(end) => IO.pure(LockedRound.Done(end))
+                    case Left(mode) =>
+                      logRepeat(name, clientReqId) *> runFullyLocked(
                         name,
                         argsMap,
                         callHandle,
@@ -3754,13 +3756,16 @@ object Runtime:
                         asyncPrincipal,
                         uploads,
                         heldIncidents,
-                        OutdatedArguments.Ask
+                        mode
                       )
                   }
             }
         }
 
-      // Requires the writer lock; the caller awaits publication after release.
+      /** `Left` wrote nothing: the command has to run again that way.
+        *
+        * Requires the writer lock; the caller awaits publication after release.
+        */
       private def commitTail(
           name: CommandName,
           argsMap: Map[String, Json],
@@ -3769,14 +3774,13 @@ object Runtime:
           clientReqId: ClientReqId,
           isSystemHandler: Boolean,
           overridesWritePolicy: Boolean,
-          outcome: Either[List[OperationError], List[EventDraft]],
+          run: CommandRun,
           committed: CommittedState,
           handed: CatsRef[IO, Boolean],
           stagedPresence: List[(String, String)],
           asyncPrincipal: JobPrincipal,
-          onCommit: Commit => IO[Unit],
-          usesNewerValues: Boolean
-      ): IO[Option[InvocationEnd]] =
+          onCommit: Commit => IO[Unit]
+      ): IO[Either[CommandRunMode, InvocationEnd]] =
         for
           now <- transactionNow(opts.commandPorts.transactionClock)
           txn <- IO.delay(newTxnId())
@@ -3785,7 +3789,7 @@ object Runtime:
           // validation passed but a uniqueness constraint was violated. Uniqueness is enforced
           // *after* the structural check so that the rejected event we persist is well-formed
           // by every other rule.
-          finalOutcome <- outcome match
+          finalOutcome <- run.outcome match
             case Left(errors) =>
               val rejEv: Event = Event.CommandRejected(
                 EventEnvelope(cmdId, now, txn, causation),
@@ -3838,7 +3842,8 @@ object Runtime:
                       name,
                       argsMap,
                       actor,
-                      clientReqId
+                      clientReqId,
+                      run.compared
                     )
                     val scheduledErrors =
                       scheduledScopeGrantErrors(resolved) ++
@@ -3937,10 +3942,8 @@ object Runtime:
                   (List[Event](rejEv), Some(errors), Nil)
               }
           (events, finalErr, presenceToApply) = finalOutcome
-          // Nothing is written then: a refusal answers only the values the person sent.
-          mustRunAgain = usesNewerValues && outcome.isRight && finalErr.isDefined
           // Mask through dedup registration so resends find the handoff.
-          shipped <- Option.unless(mustRunAgain)(()).traverse { _ =>
+          shipped <- finalErr.flatMap(_ => run.ifRefused).toLeft(()).traverse { _ =>
             commitAndShip(events, committed, handed, onCommit).flatTap { (_, done) =>
               // Register presence before a duplicate can return.
               IO.whenA(presenceToApply.nonEmpty)(
@@ -3970,7 +3973,7 @@ object Runtime:
             log(s"cmd.invoked name=${name.value} actor=$actorId events=${events.size - 1}") *>
               logEvents(events.tail)
 
-      private def logNewerValuesRefused(name: CommandName, clientReqId: ClientReqId): IO[Unit] =
+      private def logRepeat(name: CommandName, clientReqId: ClientReqId): IO[Unit] =
         log(s"cmd.newer_values_refused name=${name.value} clientReqId=${clientReqId.value}")
 
       /** True when the event mutates a row of an `@ephemeral` entity — the events the durable log
@@ -4170,7 +4173,7 @@ object Runtime:
                 name = CommandName(s"__webhook.${name.value}"),
                 argsMap = argsMap,
                 callHandle =
-                  (db, ports, _, _) => CommandRun.Ended(webhook.handleOn(db, request, ports)),
+                  (db, ports, _, _) => Right(CommandRun(webhook.handleOn(db, request, ports))),
                 actor = None,
                 causation = None,
                 clientReqId = clientReqId,

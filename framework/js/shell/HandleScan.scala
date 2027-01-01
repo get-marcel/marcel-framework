@@ -1,6 +1,7 @@
 package marcel.shell
 
 import marcel.core.*
+import marcel.entity.ComparedArguments
 import marcel.page.*
 import marcel.i18n.Message
 import io.circe.Decoder
@@ -8,7 +9,7 @@ import io.circe.Decoder
 import scala.deriving.Mirror
 
 private[marcel] enum HandleEvent:
-  case Confirm(reqId: ClientReqId)
+  case Confirm(reqId: ClientReqId, compared: Option[ComparedArguments] = None)
   case Recovering(reqId: ClientReqId, phase: CommandRecoveryPhase)
   case Reject(reqId: ClientReqId, errors: List[OperationError])
   // Consumers render this Message with their own catalog.
@@ -20,7 +21,7 @@ private[marcel] object HandleEvent:
       h: CommandFormHandle[S, C, A],
       e: HandleEvent
   ): CommandFormHandle[S, C, A] = e match
-    case HandleEvent.Confirm(reqId) => h.confirm(reqId)
+    case HandleEvent.Confirm(reqId, compared) => h.confirm(reqId, compared)
     case HandleEvent.Recovering(reqId, phase) => h.recovering(reqId, phase)
     case HandleEvent.Reject(reqId, errors) => h.reject(reqId, errors)
     case HandleEvent.Fail(reqId, message) => h.fail(reqId, message = message)
@@ -30,7 +31,7 @@ private[marcel] object HandleEvent:
       h: ActionHandle[S, C, A],
       e: HandleEvent
   ): ActionHandle[S, C, A] = e match
-    case HandleEvent.Confirm(reqId) => h.confirm(reqId)
+    case HandleEvent.Confirm(reqId, _) => h.confirm(reqId)
     case HandleEvent.Recovering(reqId, phase) => h.recovering(reqId, phase)
     case HandleEvent.Reject(reqId, errors) => h.reject(reqId, errors)
     case HandleEvent.Fail(reqId, message) => h.fail(reqId, message)
@@ -42,7 +43,7 @@ private[marcel] object HandleEvent:
   ): QueryHandle[S, C, A, R] = e match
     case HandleEvent.Reject(reqId, errors) => h.reject(reqId, errors)
     case HandleEvent.Fail(reqId, message) => h.fail(reqId, message)
-    case HandleEvent.Confirm(_) | HandleEvent.Recovering(_, _) | HandleEvent.Shown(_) => h
+    case HandleEvent.Confirm(_, _) | HandleEvent.Recovering(_, _) | HandleEvent.Shown(_) => h
 
 private[marcel] enum CommandOwnership:
   case Active, Retained

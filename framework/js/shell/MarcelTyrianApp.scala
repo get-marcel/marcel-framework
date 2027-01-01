@@ -660,7 +660,10 @@ abstract class MarcelTyrianApp[Page[+_], PageMsg, AppState, AppMsg, S, AuthConte
     if epoch.value != model.pageEpoch then (settled, Cmd.None)
     else
       val unlocked = settled.copy(page =
-        handleLifecycle.transform(model.page, HandleEvent.Confirm(receipt.clientReqId))
+        handleLifecycle.transform(
+          model.page,
+          HandleEvent.Confirm(receipt.clientReqId, receipt.compared)
+        )
       )
       val canConfirm =
         !requiresOwner || handleLifecycle
@@ -1580,7 +1583,8 @@ abstract class MarcelTyrianApp[Page[+_], PageMsg, AppState, AppMsg, S, AuthConte
                 model.actor.map(_.id),
                 reqId,
                 BrowserClock,
-                invariants
+                invariants,
+                c.seen
               ) match
                 case Left(errs) =>
                   AppliedEffect(

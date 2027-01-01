@@ -11,6 +11,7 @@ import io.circe.parser.decode
 import io.circe.syntax.*
 import marcel.core.*
 import marcel.evolution.*
+import marcel.policy.RowKey
 import marcel.read.*
 import marcel.write.*
 import marcel.codec.Codecs.given
@@ -99,6 +100,12 @@ trait EventStore:
     */
   private[marcel] def positionOf(cursor: EventId): IO[Option[Long]]
 
+  /** The events that wrote `row` after `afterSeq`, up to and including `lastSeq`, in log order. */
+  private[marcel] def rowWrites(row: RowKey, afterSeq: Long, lastSeq: Long): IO[List[Event]]
+
+  /** The transactions that accepted any of the commands `ids`. */
+  private[marcel] def transactionsOf(ids: List[ClientReqId]): IO[Set[TxnId]]
+
   /** The writes, by seq, to the `limit` rows last deleted after `afterSeq`. */
   private[marcel] def writesToDeleted(
       entity: EntityName,
@@ -182,6 +189,26 @@ object EventStore:
       private[marcel] def positionOf(cursor: EventId): IO[Option[Long]] =
         if cursor == EventId.logStart then IO.pure(Some(0L))
         else readMutex.lock.surround(IO.blocking(seqOf(reader, cursor)))
+
+      private[marcel] def rowWrites(
+          row: RowKey,
+          afterSeq: Long,
+          lastSeq: Long
+      ): IO[List[Event]] =
+        historyMutex.lock.surround(
+          IO.blocking(rowsOf(historyReader, row, afterSeq, lastSeq).sortBy(_.seq).map(_.event))
+        )
+
+      private[marcel] def transactionsOf(ids: List[ClientReqId]): IO[Set[TxnId]] =
+        commandMutex.lock.surround(
+          IO.blocking {
+            Using.resource(commandReader.prepareStatement(TransactionsSql)) { statement =>
+              statement.setString(1, ids.map(_.value).asJson.noSpaces)
+              val rows = statement.executeQuery()
+              Iterator.continually(rows).takeWhile(_.next()).map(_.getString(1)).map(TxnId(_)).toSet
+            }
+          }
+        )
 
       private[marcel] def writesToDeleted(
           entity: EntityName,
@@ -306,13 +333,8 @@ object EventStore:
                   s"history cursor ${cursor.value} is not in the event store at $path"
                 )
               )
-              val userId = Option.when(entityDef.name == Projection.UserEntity)(ref.value)
-              val recordRows = selectRows(historyReader, RecordRowsSql) { statement =>
-                statement.setLong(1, cursorSeq)
-                statement.setString(2, entityDef.name.value)
-                statement.setString(3, ref.value)
-                statement.setString(4, userId.orNull)
-              }
+              val record = RowKey(entityDef.name, ref.toRef)
+              val recordRows = rowsOf(historyReader, record, afterSeq = 0L, cursorSeq)
               val selection = EntityHistory.rows(entityDef, ref, recordRows.map(_.event))
               val originRows = selectRows(historyReader, OriginRowsSql) { statement =>
                 statement.setLong(1, cursorSeq)
@@ -435,10 +457,24 @@ object EventStore:
       |  )""".stripMargin
 
   private[marcel] val RecordRowsSql =
-    """SELECT seq, payload FROM events WHERE seq <= ?1 AND (
-      |  (json_extract(payload, '$.entity') = ?2 AND json_extract(payload, '$.ref') = ?3)
-      |  OR json_extract(payload, '$.userId') = ?4
+    """SELECT seq, payload FROM events WHERE seq > ?1 AND seq <= ?2 AND (
+      |  (json_extract(payload, '$.entity') = ?3 AND json_extract(payload, '$.ref') = ?4)
+      |  OR json_extract(payload, '$.userId') = ?5
       |)""".stripMargin
+
+  private def rowsOf(
+      connection: Connection,
+      row: RowKey,
+      afterSeq: Long,
+      lastSeq: Long
+  ): List[StoredRow] =
+    selectRows(connection, RecordRowsSql) { statement =>
+      statement.setLong(1, afterSeq)
+      statement.setLong(2, lastSeq)
+      statement.setString(3, row.entity.value)
+      statement.setString(4, row.ref.value)
+      statement.setString(5, Option.when(row.entity == Projection.UserEntity)(row.ref.value).orNull)
+    }
 
   // INDEXED BY: unhinted, SQLite looks migration rows up by entity alone.
   private[marcel] val OriginRowsSql =
@@ -459,6 +495,10 @@ object EventStore:
       |  SELECT json_extract(payload, '$.txn') FROM events
       |  WHERE json_extract(payload, '$.clientReqId') = ?1 ORDER BY seq DESC LIMIT 1
       |) ORDER BY seq""".stripMargin
+
+  private[marcel] val TransactionsSql =
+    """SELECT DISTINCT json_extract(payload, '$.txn') FROM events
+      |WHERE json_extract(payload, '$.clientReqId') IN (SELECT value FROM json_each(?1))""".stripMargin
 
   private[store] def seqOf(connection: Connection, id: EventId): Option[Long] =
     val statement = connection.prepareStatement("SELECT seq FROM events WHERE id = ?")

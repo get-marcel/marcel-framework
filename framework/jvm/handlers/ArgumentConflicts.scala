@@ -1,7 +1,7 @@
 package marcel.handlers
 
 import marcel.core.EventId
-import marcel.entity.{Conflict, ConflictFacts}
+import marcel.entity.{ComparedArguments, Conflict, ConflictFacts}
 
 import io.circe.Json
 
@@ -11,6 +11,8 @@ private[marcel] final case class ArgumentConflicts(
     // Left alone by the person, with one newer value in every row they reach.
     outdated: List[ArgumentConflicts.Outdated],
     compared: Set[String],
+    // Written to at least one row that held another value.
+    stored: Set[String],
     wasRowRemoved: Boolean
 ):
   def newerValues: Map[String, Json] =
@@ -25,23 +27,18 @@ private[marcel] final case class ArgumentConflicts(
       outdated = Nil
     )
 
-  def isEmpty: Boolean = changes.isEmpty && outdated.isEmpty && !wasRowRemoved
-
   def factsWith(
       patchChanges: List[ConflictFacts.Change],
-      untouched: Map[String, Json],
+      newer: Map[String, Json],
       at: EventId
   ): ConflictFacts =
     ConflictFacts(
       kind =
-        if patchChanges.isEmpty && changes.isEmpty then Conflict.Kind.Removed
+        if patchChanges.isEmpty && changes.isEmpty && wasRowRemoved then Conflict.Kind.Removed
         else if patchChanges.isEmpty && changes.forall(_.seen.isEmpty) then Conflict.Kind.Created
         else Conflict.Kind.Changed,
       changes = patchChanges ++ changes.distinctBy(_.field),
-      untouched =
-        untouched.toList.sortBy(_._1).map((field, value) => ConflictFacts.Untouched(field, value)),
-      compared = compared.toList.sorted,
-      at = at
+      compared = ComparedArguments(at, compared.toList.sorted, newer)
     )
 
 private[marcel] object ArgumentConflicts:

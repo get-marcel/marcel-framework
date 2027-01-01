@@ -98,9 +98,7 @@ class EditConflictFormSpec extends FunSuite:
         ConflictFacts.Change(name.name, Some("A".asJson), "B".asJson),
         ConflictFacts.Change(limit.name, Some(1.asJson), 3.asJson)
       ),
-      untouched = Nil,
-      compared = Nil,
-      EventId("e9")
+      ComparedArguments(EventId("e9"), Nil, Map.empty)
     )
     val conflicted = open(saving.reject(reqId, facts.refusal(planChanged)), plan("B"))
     val conflict = conflicted.conflict.get

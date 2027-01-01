@@ -1,26 +1,31 @@
 package marcel.handlers
 
 import marcel.core.{EventDraft, OperationError}
+import marcel.entity.ComparedArguments
 
 import io.circe.Json
 
-/** What a run does with an argument left alone that has a newer value. */
-private[marcel] enum OutdatedArguments:
-  /** Nothing: the run answers [[CommandRun.Outdated]] when it meets one. */
-  case Report
+/** Which value a run gives an argument that the person left at an older one. */
+private[marcel] enum CommandRunMode:
+  case AsSent
+  case WithNewer(values: Map[String, Json])
 
-  /** The newer `values`. */
-  case Replace(values: Map[String, Json])
+  /** As sent, with each newer value a change the command decides on. */
+  case AskingAboutNewer
 
-  /** What the person sent, if the command decides to overwrite. */
-  case Ask
+  def newerValues: Map[String, Json] = this match
+    case WithNewer(values) => values
+    case AsSent | AskingAboutNewer => Map.empty
 
-private[marcel] enum CommandRun:
-  case Ended(outcome: Either[List[OperationError], List[EventDraft]])
+  /** How to run again when this run is refused. */
+  def ifRefused: Option[CommandRunMode] = this match
+    case WithNewer(_) => Some(AskingAboutNewer)
+    case AsSent | AskingAboutNewer => None
 
-  /** The run wrote arguments that have newer `values`; its drafts are void. */
-  case Outdated(values: Map[String, Json])
-
-  def drafts: List[EventDraft] = this match
-    case Ended(outcome) => outcome.getOrElse(Nil)
-    case Outdated(_) => Nil
+/** A run that settles the command, unless the commit refuses it and `ifRefused` says otherwise. */
+private[marcel] final case class CommandRun(
+    outcome: Either[List[OperationError], List[EventDraft]],
+    // Some when `outcome` stores a newer value than the form sent.
+    compared: Option[ComparedArguments] = None,
+    ifRefused: Option[CommandRunMode] = None
+)

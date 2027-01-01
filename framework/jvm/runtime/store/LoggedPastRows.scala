@@ -5,7 +5,6 @@ import marcel.entity.Uniqueness
 import marcel.evolution.MigrationRegistry
 import marcel.handlers.PastRows
 import marcel.policy.RowKey
-import marcel.read.{EntityChange, HistoryReadException}
 import marcel.transport.SeenForm
 import marcel.write.Projection
 
@@ -13,39 +12,49 @@ import cats.data.NonEmptyList
 import cats.effect.IO
 import cats.effect.std.Dispatcher
 
-/** Blocks the calling thread. */
+import scala.collection.concurrent.TrieMap
+
+/** One command's view of the log, for all its runs. Blocks the calling thread. */
 private[marcel] final class LoggedPastRows(
     seen: SeenForm,
     store: EventStore,
     migrations: MigrationRegistry,
     dispatcher: Dispatcher[IO]
 ) extends PastRows:
-  private val log = EventStoreLog(store, migrations, dispatcher)
-
-  private lazy val ownChanges: List[Event] =
-    seen.recentOwnCommands
-      .flatMap(id => dispatcher.unsafeRunSync(store.readCommand(id)).getOrElse(Nil))
-      .filter(Projection.changedRows(_).nonEmpty)
+  // Mutable: folding a long history is slow, and a past position never changes.
+  private val rowsByPosition = TrieMap.empty[(RowKey, Long), Option[EntityInstance]]
 
   def shownSince(
       entityDef: EntityDef[?],
       ref: Ref,
-      position: EventId
+      position: EventId,
+      current: Option[EntityInstance]
   ): Option[NonEmptyList[Option[EntityInstance]]] =
-    seqOf(position).map { seq =>
-      val key = RowKey(entityDef.name, ref)
-      val defs: Map[EntityName, EntityDef[?]] = Map(entityDef.name -> entityDef)
-      val row = committedAt(entityDef, ref, position)
-      val states = ownChanges
-        .filter(Projection.changedRows(_).contains(key))
-        .flatMap(event => seqOf(event.envelope.id).map(_ -> event))
-        .filter((eventSeq, _) => eventSeq > seq)
-        .sortBy(_._1)
-        .map(_._2)
-        .scanLeft[RawDb](Map(entityDef.name -> row.map(ref -> _).toMap))(
-          Projection.applyEvent(_, _, defs, migrations)
-        )
-      NonEmptyList(row, states.drop(1).map(_.get(entityDef.name).flatMap(_.get(ref))))
+    val row = RowKey(entityDef.name, ref)
+    val defs: Map[EntityName, EntityDef[?]] = Map(entityDef.name -> entityDef)
+    def writes(afterSeq: Long, lastSeq: Long): List[Event] =
+      dispatcher.unsafeRunSync(store.rowWrites(row, afterSeq, lastSeq))
+    def rowIn(rows: RawDb): Option[EntityInstance] =
+      rows.get(entityDef.name).flatMap(_.get(ref))
+    seqOf(position).flatMap { seq =>
+      writes(seq, Long.MaxValue) match
+        case Nil => Some(NonEmptyList.one(current))
+        case later =>
+          val known = rowsByPosition.get((row, seq))
+          val earlier = if known.isDefined then Nil else writes(0L, seq)
+          val own = dispatcher.unsafeRunSync(store.transactionsOf(seen.recentOwnCommands))
+          // Folding runs the app's migrations.
+          AppCodeFailure.caught {
+            val start =
+              known.getOrElse(rowIn(Projection.projectAll(earlier, defs, migrations)))
+            rowsByPosition.update((row, seq), start)
+            val states = later
+              .filter(event => own(event.envelope.txn))
+              .scanLeft[RawDb](Map(entityDef.name -> start.map(ref -> _).toMap))(
+                Projection.applyEvent(_, _, defs, migrations)
+              )
+            NonEmptyList(start, states.tail.map(rowIn))
+          }.toOption
     }
 
   def deletedLike(
@@ -85,21 +94,6 @@ private[marcel] final class LoggedPastRows(
 
   // None for a position of another log, such as one a recreated app lost.
   private def seqOf(id: EventId): Option[Long] = dispatcher.unsafeRunSync(store.positionOf(id))
-
-  private def committedAt[E](
-      entityDef: EntityDef[E],
-      ref: Ref,
-      at: EventId
-  ): Option[EntityInstance] =
-    log
-      .history(entityDef, RefTo[E](ref.value), at)
-      .fold(failure => throw HistoryReadException(failure), identity)
-      .lastOption
-      .flatMap(_.change match
-        case EntityChange.Created(after) => Some(after)
-        case EntityChange.Updated(_, after) => Some(after)
-        case EntityChange.Deleted(_) => None)
-      .map(encodeAsMap(_)(using entityDef.encoder))
 
 private[marcel] object LoggedPastRows:
   /** An older deletion is not noticed, which bounds what one save reads. */

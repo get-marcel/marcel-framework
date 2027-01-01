@@ -612,7 +612,8 @@ private[marcel] final class AuthorizedProjection[A](
       requestId,
       causal.events.head.envelope.txn,
       causalPatch.copy(upserts = receiptRows),
-      effects
+      effects,
+      causal.events.collectFirst { case invoked: Event.CommandInvoked => invoked.compared }.flatten
     )
     val outputCovers = outputRows.iterator
       .filter((entity, _) => defs.get(entity).exists(_.unbounded))

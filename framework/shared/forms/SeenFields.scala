@@ -29,6 +29,10 @@ private[marcel] final case class SeenFields(
   def restingAt(position: EventId, fields: Iterable[String]): SeenFields =
     copy(byField = byField ++ fields.map(name => name -> of(name).copy(at = Some(position))))
 
+  /** The person picked what `field` holds, even if the page showed the same value. */
+  def chosen(field: String): SeenFields =
+    copy(byField = byField.updated(field, of(field).copy(filledWith = None)))
+
   /** Shows what was `sent`, except in a field the page filled since `atSend`. */
   def saved(sent: Map[String, Map[String, String]], atSend: SeenFields): SeenFields =
     copy(byField = byField ++ sent.collect {

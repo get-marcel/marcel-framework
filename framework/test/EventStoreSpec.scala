@@ -7,6 +7,7 @@ import cats.syntax.all.*
 import fs2.Stream
 import io.circe.Json
 import marcel.core.*
+import marcel.policy.RowKey
 import marcel.runtime.*
 import marcel.runtime.store.EventStore
 import munit.CatsEffectSuite
@@ -156,6 +157,53 @@ class EventStoreSpec extends CatsEffectSuite:
       assertEquals(rows, ((1L -> "a") :: ofB, ofB, ofB, Nil))
       assert(plan.exists(_.contains("idx_events_deleted_entity")), plan)
       assert(plan.exists(_.contains("idx_events_entity_ref")), plan)
+  }
+
+  test("rowWrites reads one row's events of a range, and transactionsOf what commands wrote") {
+    val task = EntityName("user")
+    def invoked(id: String): Event =
+      val envelope = eventEnvelope(id).copy(txn = TxnId(s"txn-$id"))
+      Event.CommandInvoked(envelope, CommandName("save"), Map.empty, None, ClientReqId(id))
+    val renamed = Event.FieldUpdated(
+      eventEnvelope("renamed"),
+      task,
+      Ref("a"),
+      Map("name" -> Json.fromString("A")),
+      Version(1)
+    )
+    for
+      p <- freshPath
+      reads <- EventStore.open(p).use { store =>
+        def writes(afterSeq: Long, lastSeq: Long): IO[List[String]] =
+          store
+            .rowWrites(RowKey(task, Ref("a")), afterSeq, lastSeq)
+            .map(_.map(_.envelope.id.value))
+        for
+          _ <- store.append(List(created("a"), created("b"), invoked("mine"), renamed))
+          _ <- store.append(List(invoked("theirs")))
+          all <- writes(0, Long.MaxValue)
+          earlier <- writes(0, 3)
+          later <- writes(1, Long.MaxValue)
+          none <- writes(4, Long.MaxValue)
+          transactions <- store.transactionsOf(List("mine", "unknown").map(ClientReqId(_)))
+        yield (List(all, earlier, later, none), transactions)
+      }
+      plan <- IO.blocking {
+        Using.resource(DriverManager.getConnection(s"jdbc:sqlite:$p")) { connection =>
+          val answer = connection
+            .createStatement()
+            .executeQuery(s"EXPLAIN QUERY PLAN ${EventStore.TransactionsSql}")
+          Iterator.continually(answer).takeWhile(_.next()).map(_.getString("detail")).toList
+        }
+      }
+    yield
+      val (writes, transactions) = reads
+      assertEquals(
+        writes,
+        List(List("a", "renamed"), List("a"), List("renamed"), Nil)
+      )
+      assertEquals(transactions, Set(TxnId("txn-mine")))
+      assert(plan.exists(_.startsWith("SEARCH events USING INDEX")), plan)
   }
 
   test("readAll on a path with no database yet returns empty") {

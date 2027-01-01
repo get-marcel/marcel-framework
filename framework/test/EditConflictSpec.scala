@@ -21,6 +21,7 @@ import marcel.read.*
 import marcel.runtime.*
 import marcel.server.*
 import marcel.testkit.row
+import marcel.transport.SeenArgument
 import munit.CatsEffectSuite
 
 import scala.compiletime.testing.typeCheckErrors
@@ -185,8 +186,9 @@ class EditConflictSpec extends CatsEffectSuite:
 
   private def dispatched(
       args: EditBudgetCommand,
-      spec: CommandSpec[Any, Unit, EditBudgetCommand, Unit] = EditBudgetCommand
-  ): Either[List[OperationError], ?] =
+      spec: CommandSpec[Any, Unit, EditBudgetCommand, Unit] = EditBudgetCommand,
+      seen: Map[String, SeenArgument] = Map.empty
+  ): Either[List[OperationError], (Optimistic.State, Optimistic.Pending)] =
     val defs = List(MarcelEntity.of[Budget], MarcelEntity.of[Memo]).map(d => d.name -> d).toMap
     Optimistic.dispatch(
       Optimistic.State(rowsOf(budgetOf(800)), Nil),
@@ -195,8 +197,22 @@ class EditConflictSpec extends CatsEffectSuite:
       args,
       None,
       ClientReqId.fresh(),
-      SystemClock
+      SystemClock,
+      seen = seen
     )
+
+  test("the browser leaves to the server what it would refuse a form that showed older rows"):
+    val edit = limitOf(budgetOf(500), 600)
+    val (older, latest) = (EventId("older"), EventId.logStart)
+    def note(at: EventId, wasLeftAlone: Boolean) = Map("note" -> SeenArgument(at, wasLeftAlone))
+    val sent = dispatched(edit, seen = note(older, wasLeftAlone = false))
+    assertEquals(sent.map(_._2.events), Right(Nil))
+    assert(dispatched(edit, seen = note(latest, wasLeftAlone = true)).isLeft)
+    val invalid = limitOf(budgetOf(800), 600)
+    def checked(seen: Map[String, SeenArgument]) = dispatched(invalid, RefusedEdit, seen)
+    assertEquals(checked(note(older, wasLeftAlone = true)).map(_._2.events), Right(Nil))
+    assert(checked(note(older, wasLeftAlone = false)).isLeft)
+    assert(checked(note(latest, wasLeftAlone = true)).isLeft)
 
   test("the browser refuses a conflict it already knows and leaves a defect to the server"):
     assertEquals(
@@ -265,7 +281,11 @@ class EditConflictSpec extends CatsEffectSuite:
     def conflictOver(stored: Budget, edit: Patch[BudgetDetails]): Conflict[EditBudgetCommand] =
       val changes = PatchConflicts.in(EditBudgetCommand(edit), rowsOf(stored), RowReader.EveryRow)
       Conflict(
-        ConflictFacts(Conflict.Kind.Changed, changes.changes, Nil, Nil, EventId.logStart)
+        ConflictFacts(
+          Conflict.Kind.Changed,
+          changes.changes,
+          ComparedArguments(EventId.logStart, Nil, Map.empty)
+        )
       )
     val limit = Patch.fromRow[BudgetDetails](budgetOf(500)).set(_.limit, 600)
     val note = Patch.fromRow[BudgetDetails](budgetOf(500)).set(_.note, Some("x"))
@@ -518,6 +538,13 @@ object EditConflictSpec:
   object HiddenEdit extends PureHandler[Any, Unit, EditBudgetCommand](HiddenEditCommand)
   object EditUnlessRemoved
       extends PureHandler[Any, Unit, EditUnlessRemovedCommand](EditUnlessRemovedCommand)
+
+  object RefusedEdit extends GenericSpec[EditBudgetCommand]:
+    override def whenDataChangedSinceSeen(conflict: Conflict[EditBudgetCommand]) =
+      Reject(budgetChanged)
+    override def validate(args: EditBudgetCommand, db: TypedDb[Any], clock: Clock) =
+      List(OperationError.Form("LOW_LIMIT", budgetChanged))
+    def optimisticHint(args: EditBudgetCommand, db: TypedDb[Any]) = Nil
 
   object UnreachableEditCommand extends GenericSpec[EditBudgetCommand]:
     override def whenDataChangedSinceSeen(conflict: Conflict[EditBudgetCommand]) =

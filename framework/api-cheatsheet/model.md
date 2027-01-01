@@ -127,7 +127,8 @@ enum Event:
       name: CommandName,
       args: Map[String, Json],
       actor: Option[RefTo[User]],
-      clientReqId: ClientReqId
+      clientReqId: ClientReqId,
+      private[marcel] val compared: Option[ComparedArguments] = None
   )
   case CommandRejected(
       eventEnvelope: EventEnvelope,

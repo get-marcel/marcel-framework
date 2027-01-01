@@ -1,7 +1,7 @@
 package marcel.entity
 
 import marcel.codec.{EnumCodec, EpochMillis, MarcelCodec}
-import marcel.core.{EventId, FrameworkErrors, OperationError}
+import marcel.core.{FrameworkErrors, OperationError}
 import marcel.forms.FormPath
 import marcel.i18n.Message
 
@@ -83,17 +83,12 @@ object Conflict:
     import EpochMillis.given
     summonInline[Decoder[B]]
 
-/** A [[Conflict]] as it travels, read at the log position `at`. */
+/** A [[Conflict]] as it travels. */
 private[marcel] final case class ConflictFacts(
     kind: Conflict.Kind,
     changes: List[ConflictFacts.Change],
-    // The newer value of each argument the person left as they saw it.
-    untouched: List[ConflictFacts.Untouched],
-    // The plain arguments checked against a row, in conflict or not.
-    compared: List[String],
-    at: EventId
+    compared: ComparedArguments
 ) derives MarcelCodec:
-  /** One error per changed field; the first alone carries these facts. */
   def refusal(message: Message): List[OperationError] =
     def errorAt(field: Option[String], facts: Option[ConflictFacts]) =
       OperationError.Conflict(field, FrameworkErrors.EditConflict, message, facts = facts)
@@ -106,5 +101,3 @@ private[marcel] object ConflictFacts:
 
   object Change:
     given MarcelCodec[Change] = MarcelCodec.derived
-
-  final case class Untouched(field: String, current: Json) derives MarcelCodec

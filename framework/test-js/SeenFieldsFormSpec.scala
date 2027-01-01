@@ -1,5 +1,6 @@
 package marcel.test
 
+import io.circe.Json
 import io.circe.syntax.*
 import marcel.codec.*
 import marcel.core.*
@@ -61,12 +62,12 @@ class SeenFieldsFormSpec extends FunSuite:
       form: Form,
       kind: Conflict.Kind,
       changes: List[ConflictFacts.Change],
-      untouched: List[ConflictFacts.Untouched] = Nil,
+      newer: Map[String, Json] = Map.empty,
       compared: List[String] = List("days", "limit", "mode"),
       duringTheSave: Form => Form = identity
   ): Form =
     val (saving, reqId, _) = sent(form)
-    val facts = ConflictFacts(kind, changes, untouched, compared, EventId("e9"))
+    val facts = ConflictFacts(kind, changes, ComparedArguments(EventId("e9"), compared, newer))
     shown(duringTheSave(saving).reject(reqId, facts.refusal(limitChanged)), "e10")
 
   private val limitOver800 =
@@ -114,6 +115,40 @@ class SeenFieldsFormSpec extends FunSuite:
     assertEquals(edited.valueOf(_.limit), "650")
     assertEquals(leftAlone(edited), Set("mode", "days"))
 
+  test("a save that kept a newer value shows it, and picking the old one again is a change"):
+    val (saving, reqId, _) = sent(typed(opened(500, "e1"), "600"))
+    val kept = ComparedArguments(
+      EventId("e9"),
+      List("limit", "mode"),
+      Map("mode" -> "block".asJson)
+    )
+    val form = scan.transform(
+      AppPage.Budget(Model(saving)),
+      HandleEvent.Confirm(reqId, Some(kept))
+    ) match
+      case AppPage.Budget(model) => shown(model.save, "e10")
+    assertEquals(form.valueOf(_.mode), "block")
+    assertEquals(form.valueOf(_.limit), "600")
+    assertEquals(leftAlone(form), Set("limit", "mode", "days"))
+    assertEquals(positions(form), Map("limit" -> "e9", "mode" -> "e9", "days" -> "e1"))
+    val picked = form.chooseValue(_.mode, "warn")
+    assertEquals(picked.valueOf(_.mode), "warn")
+    assertEquals(leftAlone(picked), Set("limit", "days"))
+
+  test("picking the value a field already shows counts as choosing it"):
+    val form = opened(500, "e1").chooseValue(_.mode, "warn")
+    assertEquals(leftAlone(form), Set("limit"))
+    assertEquals(positions(form)("mode"), "e1")
+
+  test("a newer value kept during an edit of its field stays hidden and the edit is a change"):
+    val (saving, reqId, _) = sent(typed(opened(500, "e1"), "600"))
+    val kept =
+      ComparedArguments(EventId("e9"), List("limit", "mode"), Map("mode" -> "block".asJson))
+    val form = saving.chooseValue(_.mode, "ignore").confirm(reqId, Some(kept))
+    assertEquals(form.valueOf(_.mode), "ignore")
+    assertEquals(positions(form)("mode"), "e1")
+    assertEquals(leftAlone(form), Set("limit", "days"))
+
   test("a field the page filled during the save is left alone at its new value"):
     val (saving, reqId, _) = sent(typed(opened(500, "e1"), "600"))
     val filled = shown(saving.setValue(_.limit, 900).confirm(reqId), "e7")
@@ -155,10 +190,7 @@ class SeenFieldsFormSpec extends FunSuite:
       typed(opened(500, "e1"), "600"),
       Conflict.Kind.Changed,
       limitOver800,
-      List(
-        ConflictFacts.Untouched("mode", "block".asJson),
-        ConflictFacts.Untouched("days", week.asJson)
-      )
+      Map("mode" -> "block".asJson, "days" -> week.asJson)
     )
     assertEquals(form.valueOf(_.mode), "block")
     assertEquals(form.valueOf("days.start"), "2027-01-04")
@@ -169,12 +201,11 @@ class SeenFieldsFormSpec extends FunSuite:
     )
 
   test("a refusal renews what was compared, except a field edited during the save"):
-    val newerMode = List(ConflictFacts.Untouched("mode", "block".asJson))
     val form = refused(
       typed(opened(500, "e1"), "600"),
       Conflict.Kind.Changed,
       limitOver800,
-      newerMode,
+      Map("mode" -> "block".asJson),
       compared = List("limit", "mode"),
       duringTheSave = _.chooseValue(_.mode, "ignore")
     )

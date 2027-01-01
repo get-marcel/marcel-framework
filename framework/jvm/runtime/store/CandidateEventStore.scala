@@ -131,6 +131,15 @@ private[marcel] object CandidateEventStore:
         cursor: EventId
     ): IO[List[Event]] = withStore(_.readRecordHistory(entityDef, ref, cursor))
 
+    private[marcel] def rowWrites(
+        row: RowKey,
+        afterSeq: Long,
+        lastSeq: Long
+    ): IO[List[Event]] = withStore(_.rowWrites(row, afterSeq, lastSeq))
+
+    private[marcel] def transactionsOf(ids: List[ClientReqId]): IO[Set[TxnId]] =
+      withStore(_.transactionsOf(ids))
+
     private[marcel] def writesToDeleted(
         entity: EntityName,
         afterSeq: Long,

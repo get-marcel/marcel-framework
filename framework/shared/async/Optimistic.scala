@@ -9,6 +9,7 @@ import marcel.policy.RowReader
 import marcel.read.*
 import marcel.rules.*
 import marcel.sync.*
+import marcel.transport.SeenArgument
 import marcel.write.*
 
 import java.time.Instant
@@ -319,7 +320,8 @@ object Optimistic:
     * checks the client-safe invariants over the expanded batch, which the returned `Pending`
     * carries. A `Restrict` referrer means the hint may omit deletes its handler runs, so the final
     * batch is unknown: the `Pending` carries only the hint's events, no invariant is checked, and
-    * the server decides.
+    * the server decides. It also decides, with no preview, what this view would refuse while the
+    * form showed older rows in `seen`: only the server can compare them.
     */
   def dispatch[S, A](
       state: State,
@@ -329,17 +331,17 @@ object Optimistic:
       actor: Option[RefTo[User]],
       clientReqId: ClientReqId,
       clock: Clock,
-      invariants: InvariantSet = InvariantSet.empty
+      invariants: InvariantSet = InvariantSet.empty,
+      seen: Map[String, SeenArgument] = Map.empty
   ): Either[List[OperationError], (State, Pending)] =
     val argsJson = spec.argsEncoder(args)
+    val seenRefs = PatchConflicts
+      .patchesIn(args)
+      .flatMap((_, patch) => patch.seen.values)
+      .flatMap(scanLocalRefs)
     // A command that always overwrites never reads what the person saw.
     val ignoredRefs =
-      if ConflictRefusal.alwaysOverwrites(spec) then
-        PatchConflicts
-          .patchesIn(args)
-          .flatMap((_, patch) => patch.seen.values)
-          .flatMap(scanLocalRefs)
-      else Nil
+      if seenRefs.nonEmpty && ConflictRefusal.alwaysOverwrites(spec) then seenRefs else Nil
     // The server cannot resolve a provisional local: ref.
     val pendingRefs = scanLocalRefs(argsJson).diff(ignoredRefs).distinct
     if pendingRefs.nonEmpty then Left(pendingRefs.map(refError(_, state.pending)))
@@ -351,27 +353,44 @@ object Optimistic:
       val conflicts = ConflictRefusal
         .ofPatches(spec, patches, view.basis.cursorOrStart)
         .filterNot(_.isDefect)
-      val refusals = if conflicts.nonEmpty then conflicts else spec.validate(args, typedView, clock)
-      if refusals.nonEmpty then Left(refusals)
-      else
-        val drafts = spec.optimisticHint(args, typedView)
-        val hintEvents = draftsToEvents(drafts, clientReqId, defs, actor, state = view.rawDb)
-        // Keep in step with the writer: expansion runs before the invariant check.
-        val expansion = Cascade.expand(defs, Cascade.buildIndex(defs), view.rawDb, hintEvents) {
-          (write, index) =>
-            write.toEvent(provisionalEnvelope(clientReqId, drafts.size + index), Version(1))
-        }
-        val checked = expansion match
-          case Right(events) =>
-            Invariants
-              .validate(InvariantSet.clientSafe(invariants, defs), defs, view, events)
-              .map(_ => events)
-          case Left(_: Cascade.RestrictHit) => Right(hintEvents)
-        checked match
-          case Left(err) => Left(List(err))
-          case Right(events) =>
-            val p = Pending(clientReqId, spec.name, argsJson, events)
-            Right((state.copy(pending = state.pending :+ p), p))
+      val refusalsOrEvents =
+        if conflicts.nonEmpty then Left(conflicts)
+        else
+          spec.validate(args, typedView, clock) match
+            case Nil =>
+              val drafts = spec.optimisticHint(args, typedView)
+              previewed(drafts, clientReqId, defs, actor, view, invariants).left.map(List(_))
+            case refusals => Left(refusals)
+      val older = seen.values.filter(_.at != view.basis.cursorOrStart)
+      val isServerBetterInformed =
+        if conflicts.nonEmpty then older.nonEmpty else older.exists(_.wasLeftAlone)
+      val events =
+        if isServerBetterInformed then Right(refusalsOrEvents.getOrElse(Nil)) else refusalsOrEvents
+      events.map { events =>
+        val p = Pending(clientReqId, spec.name, argsJson, events)
+        (state.copy(pending = state.pending :+ p), p)
+      }
+
+  private def previewed(
+      drafts: List[EventDraft],
+      clientReqId: ClientReqId,
+      defs: Map[EntityName, EntityDef[?]],
+      actor: Option[RefTo[User]],
+      view: TypedDb[Any],
+      invariants: InvariantSet
+  ): Either[OperationError, List[Event]] =
+    val hintEvents = draftsToEvents(drafts, clientReqId, defs, actor, state = view.rawDb)
+    // Keep in step with the writer: expansion runs before the invariant check.
+    val expansion = Cascade.expand(defs, Cascade.buildIndex(defs), view.rawDb, hintEvents) {
+      (write, index) =>
+        write.toEvent(provisionalEnvelope(clientReqId, drafts.size + index), Version(1))
+    }
+    expansion match
+      case Right(events) =>
+        Invariants
+          .validate(InvariantSet.clientSafe(invariants, defs), defs, view, events)
+          .map(_ => events)
+      case Left(_: Cascade.RestrictHit) => Right(hintEvents)
 
   /** Full shape of every provisional identifier this file mints: `local:` + the UUID-shaped
     * `ClientReqId` (always `ClientReqId.fresh()` in the real client — lowercase hex), optionally

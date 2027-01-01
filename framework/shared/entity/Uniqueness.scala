@@ -179,7 +179,7 @@ object Uniqueness:
       data: EntityInstance
   ): Option[List[Json]] = valuesIn(key, comparable(ed, data))
 
-  /** Whether two records agree on every field of `key`, empty fields included. */
+  /** Whether two records hold the same key; a wholly empty key matches none. */
   private[marcel] def holdSameKey(
       ed: EntityDef[?],
       key: UniqueKey,

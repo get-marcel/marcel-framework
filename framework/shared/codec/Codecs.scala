@@ -874,8 +874,8 @@ object Codecs:
         "ref" -> ref.asJson,
         "version" -> version.asJson
       )
-    case Event.CommandInvoked(eventEnvelope, name, args, actor, clientReqId) =>
-      obj(
+    case Event.CommandInvoked(eventEnvelope, name, args, actor, clientReqId, compared) =>
+      val base = obj(
         "command.invoked",
         eventEnvelope,
         "name" -> name.asJson,
@@ -883,6 +883,7 @@ object Codecs:
         "actor" -> actor.asJson,
         "clientReqId" -> clientReqId.asJson
       )
+      compared.fold(base)(facts => base.add("compared", facts.asJson))
     case Event.CommandRejected(eventEnvelope, name, args, actor, errors, clientReqId) =>
       obj(
         "command.rejected",
@@ -1277,7 +1278,8 @@ object Codecs:
             args <- c.get[Map[String, Json]]("args")
             actor <- c.get[Option[RefTo[User]]]("actor")
             clientReqId <- c.get[ClientReqId]("clientReqId")
-          yield Event.CommandInvoked(eventEnvelope, name, args, actor, clientReqId)
+            compared <- c.get[Option[ComparedArguments]]("compared")
+          yield Event.CommandInvoked(eventEnvelope, name, args, actor, clientReqId, compared)
         case "command.rejected" =>
           for
             name <- c.get[CommandName]("name")

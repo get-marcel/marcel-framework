@@ -84,6 +84,9 @@ class RuntimeWritePoisonSpec extends CatsEffectSuite:
       ) = durableStore.readRecordHistory(entityDef, ref, cursor)
       private[marcel] def readCommand(id: ClientReqId) = durableStore.readCommand(id)
       private[marcel] def positionOf(cursor: EventId) = durableStore.positionOf(cursor)
+      private[marcel] def rowWrites(row: RowKey, afterSeq: Long, lastSeq: Long) =
+        durableStore.rowWrites(row, afterSeq, lastSeq)
+      private[marcel] def transactionsOf(ids: List[ClientReqId]) = durableStore.transactionsOf(ids)
       private[marcel] def writesToDeleted(entity: EntityName, afterSeq: Long, limit: Int) =
         durableStore.writesToDeleted(entity, afterSeq, limit)
       private[marcel] def eventCount = durableStore.eventCount

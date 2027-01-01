@@ -16,7 +16,9 @@ sealed trait ConflictDecision
 object ConflictDecision:
   private[marcel] case object Undeclared extends ConflictDecision
 
-  /** Store what the person sent over whatever is there. */
+  /** Store what the person changed over whatever is there; a field left alone keeps the newer
+    * value.
+    */
   case object Overwrite extends ConflictDecision
 
   /** Store nothing and tell the person `message`. The shell shows it, and the form marks each field

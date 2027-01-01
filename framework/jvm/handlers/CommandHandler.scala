@@ -187,7 +187,10 @@ abstract class CommandHandler[-S, -AuthContext, -Ports, A, P](
   ): Either[List[OperationError], List[EventDraft]] =
     decodeArgs(argsJson).flatMap(handleOn(db, _, actor, ports, clock, authContext, reader))
 
-  private[marcel] final def handleSeen(
+  /** Runs a command that a form sent, and asks it once about every conflict of the run. `Left` says
+    * how to run it again, and nothing of this run counts.
+    */
+  private[marcel] final def handleCompared(
       db: TypedDb[Any],
       argsJson: Json,
       actor: Option[User],
@@ -195,46 +198,42 @@ abstract class CommandHandler[-S, -AuthContext, -Ports, A, P](
       clock: Clock,
       authContext: AuthContext,
       reader: RowReader,
-      seen: SeenArguments,
-      outdated: OutdatedArguments
-  ): CommandRun =
-    val newer = outdated match
-      case OutdatedArguments.Replace(values) => values
-      case OutdatedArguments.Report | OutdatedArguments.Ask => Map.empty
-    val run =
-      for
-        args <- decodeArgs(argsJson.mapObject(sent => JsonObject.fromMap(sent.toMap ++ newer)))
-        drafts <- handleOn(db, args, actor, ports, clock, authContext, reader)
-      yield
-        val found = seen.conflictsIn(
-          argsEncoder(args),
-          drafts,
-          db,
-          actor,
-          reader,
-          sensitiveArgNames,
-          ConflictRefusal.canRefuse(spec)
-        )
-        if outdated == OutdatedArguments.Report && found.outdated.nonEmpty then
-          CommandRun.Outdated(found.newerValues)
-        else
-          refusalOf(args, found.askingAboutOutdated, newer, db, reader) match
-            case Nil => CommandRun.Ended(Right(drafts))
-            case refusal => CommandRun.Ended(Left(refusal))
-    run.fold(errors => CommandRun.Ended(Left(errors)), identity)
-
-  private def refusalOf(
-      args: A,
-      found: ArgumentConflicts,
-      untouched: Map[String, Json],
-      db: TypedDb[Any],
-      reader: RowReader
-  ): List[OperationError] =
-    if found.isEmpty then Nil
-    else
-      val patches = PatchConflicts.in(args, db, reader)
-      val facts = found.factsWith(patches.changes, untouched, db.basis.cursorOrStart)
-      ConflictRefusal.of(spec, patches, facts)
+      comparison: ArgumentComparison,
+      mode: CommandRunMode
+  ): Either[CommandRunMode, CommandRun] =
+    given schemaDb: TypedDb[S] = db.as[S]
+    val sent = argsJson.mapObject(args => JsonObject.fromMap(args.toMap ++ mode.newerValues))
+    val admitted = for
+      args <- decodeArgs(sent)
+      invalid = argsValidator.validate(args).map(_.toOperationError)
+      proof <- prove(args, actor, schemaDb, authContext).left
+        .map(errors => if invalid.isEmpty then errors else invalid)
+      patches = PatchConflicts.in(args, db, reader)
+      // A conflict must not reveal a row the actor may not read.
+      _ <- ConflictRefusal.ofHiddenRow(spec, patches).map(List(_)).toLeft(())
+    yield
+      val outcome = if invalid.isEmpty then validated(args, proof, ports, clock) else Left(invalid)
+      // The hint alone tells which rows a refused run would write.
+      val drafts =
+        outcome.getOrElse(AppCodeFailure.caught(optimisticHint(args, schemaDb)).getOrElse(Nil))
+      val met =
+        comparison.conflictsIn(argsEncoder(args), drafts, db, actor, reader, sensitiveArgNames)
+      def settled =
+        val facts = met.askingAboutOutdated
+          .factsWith(patches.changes, mode.newerValues, db.basis.cursorOrStart)
+        ConflictRefusal.of(spec, patches, facts) match
+          case Nil =>
+            val kept = Option.when(mode.newerValues.nonEmpty)(facts.compared)
+            CommandRun(outcome, kept, mode.ifRefused)
+          case refusal => CommandRun(Left(refusal))
+      mode match
+        case CommandRunMode.AsSent if met.outdated.nonEmpty =>
+          Left(CommandRunMode.WithNewer(met.newerValues))
+        case CommandRunMode.WithNewer(values)
+            if outcome.isLeft || values.keySet.exists(met.stored) =>
+          Left(CommandRunMode.AskingAboutNewer)
+        case _ => Right(settled)
+    admitted.fold(errors => Right(CommandRun(Left(errors))), identity)
 
   private[marcel] final def proveFromJson(
       argsJson: Json,

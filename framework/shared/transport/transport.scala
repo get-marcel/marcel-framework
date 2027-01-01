@@ -13,7 +13,7 @@ private[marcel] final case class CommandRequest(
     args: Json,
     causation: Option[String] = None,
     clientReqId: String,
-    // Absent from tabs opened before it existed.
+    // None when the command came from no form.
     seen: Option[SeenForm] = None
 ) derives MarcelCodec
 

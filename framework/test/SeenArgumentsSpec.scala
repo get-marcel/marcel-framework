@@ -1,7 +1,8 @@
 package marcel.test
 
-import java.nio.file.Files as JFiles
+import java.nio.file.{Files as JFiles, Path}
 import java.time.Instant
+import java.util.concurrent.atomic.AtomicInteger
 
 import cats.effect.{IO, Resource}
 import io.circe.{Encoder, Json}
@@ -24,6 +25,7 @@ import marcel.policy.*
 import marcel.read.*
 import marcel.rules.*
 import marcel.runtime.*
+import marcel.runtime.store.EventStore
 import marcel.server.*
 import marcel.transport.{SeenArgument, SeenForm}
 import munit.CatsEffectSuite
@@ -37,38 +39,49 @@ class SeenArgumentsSpec extends CatsEffectSuite:
       policy: ReadPolicy.Aux[Schema, Unit] = EveryoneReads,
       invariants: InvariantSet = InvariantSet.empty
   ): Resource[IO, App] =
-    Resource
-      .eval(IO(JFiles.createTempDirectory("seen-arguments-").resolve("app.db")))
-      .flatMap(path =>
-        Runtime.create(
-          RuntimeOptions[Unit, Unit, Unit](
-            appPublicUrl = AppPublicUrl.forScenarios,
-            commandPorts = CommandPortRegistry(()),
-            readPolicy = policy,
-            authContextEncoder = Encoder.encodeUnit,
-            dbPath = path,
-            entities = List(
-              MarcelEntity.of[Budget],
-              MarcelEntity.of[Memo],
-              MarcelEntity.of[Receipt]
-            ),
-            ports = (),
-            invariants = invariants,
-            fileStorage = Some(new InMemoryFileStorage),
-            handlers = List(
-              ReplaceReceipt,
-              pureHandler(SetBudget),
-              pureHandler(SetCarefully),
-              pureHandler(SetEveryMode),
-              pureHandler(SetLabels),
-              pureHandler(SetTwo),
-              pureHandler(SetQuietly),
-              pureHandler(SetPicky),
-              pureHandler(RemoveBudget)
-            )
-          )
-        )
+    Resource.eval(freshPath).flatMap(runtimeAt(_, policy, invariants))
+
+  private def freshPath: IO[Path] =
+    IO(JFiles.createTempDirectory("seen-arguments-").resolve("app.db"))
+
+  private def runtimeAt(
+      path: Path,
+      policy: ReadPolicy.Aux[Schema, Unit] = EveryoneReads,
+      invariants: InvariantSet = InvariantSet.empty,
+      store: Option[EventStore] = None
+  ): Resource[IO, App] =
+    Runtime.create(
+      RuntimeOptions[Unit, Unit, Unit](
+        appPublicUrl = AppPublicUrl.forScenarios,
+        commandPorts = CommandPortRegistry(()),
+        readPolicy = policy,
+        authContextEncoder = Encoder.encodeUnit,
+        dbPath = path,
+        entities = List(
+          MarcelEntity.of[Budget],
+          MarcelEntity.of[Memo],
+          MarcelEntity.of[Receipt]
+        ),
+        ports = (),
+        invariants = invariants,
+        fileStorage = Some(new InMemoryFileStorage),
+        handlers = List(
+          ReplaceReceipt,
+          pureHandler(SetBudget),
+          pureHandler(SetCarefully),
+          pureHandler(SetEveryMode),
+          pureHandler(SetLabels),
+          pureHandler(SetTwo),
+          pureHandler(SetQuietly),
+          pureHandler(SetPicky),
+          pureHandler(SetWatched),
+          pureHandler(SetModeOfOne),
+          pureHandler(EditBudget),
+          pureHandler(RemoveBudget)
+        ),
+        eventStoreOverride = store
       )
+    )
 
   private def now(rt: App): IO[Opened] =
     rt.currentDb.map(db => Opened(db.basis.cursorOrStart))
@@ -123,7 +136,7 @@ class SeenArgumentsSpec extends CatsEffectSuite:
         _ <- save(rt, opened, 800)
         refused <- save(rt, opened, 600)
         kept <- rows(rt)
-        confirmed <- save(rt, Opened(factsOf(refused).at), 600)
+        confirmed <- save(rt, Opened(factsOf(refused).compared.at), 600)
         stored <- rows(rt)
       yield
         assertEquals(
@@ -170,8 +183,8 @@ class SeenArgumentsSpec extends CatsEffectSuite:
       yield
         assertEquals(factsOf(refused).changes.map(_.field), List("limit"))
         assertEquals(
-          factsOf(refused).untouched,
-          List(ConflictFacts.Untouched("mode", "block".asJson))
+          factsOf(refused).compared.newer,
+          Map("mode" -> "block".asJson)
         )
         assertEquals(stored, List((800, "block", 2)))
     }
@@ -199,7 +212,7 @@ class SeenArgumentsSpec extends CatsEffectSuite:
         _ <- send(rt, RemoveBudget, RemoveArgs(ref))
         refused <- save(rt, opened, 600)
         gone <- rows(rt)
-        created <- save(rt, Opened(factsOf(refused).at), 600)
+        created <- save(rt, Opened(factsOf(refused).compared.at), 600)
         stored <- rows(rt)
       yield
         assertEquals(factsOf(refused).kind, Conflict.Kind.Removed)
@@ -353,7 +366,7 @@ class SeenArgumentsSpec extends CatsEffectSuite:
           opened <- now(rt)
           _ <- save(rt, opened, 800, "block")
           refused <- save(rt, opened, 600, spec = spec)
-          confirmed <- save(rt, Opened(factsOf(refused).at), 600, spec = spec)
+          confirmed <- save(rt, Opened(factsOf(refused).compared.at), 600, spec = spec)
           stored <- rows(rt)
         yield
           assertEquals(
@@ -364,6 +377,188 @@ class SeenArgumentsSpec extends CatsEffectSuite:
           assertEquals(stored.map(row => (row._1, row._2)), List((600, "warn")))
       }
   }
+
+  test("a value left alone is not refused for what it was when a newer one makes the save valid"):
+    runtime().use { rt =>
+      for
+        start <- now(rt)
+        _ <- save(rt, start, 500)
+        opened <- now(rt)
+        _ <- save(rt, opened, 800)
+        saved <- save(rt, opened, 500, "block", SetCarefully, typed = Set("mode"))
+        stored <- rows(rt)
+      yield
+        assertEquals(saved, Nil)
+        assertEquals(stored.map(row => (row._1, row._2)), List((800, "block")))
+    }
+
+  test("a save invalid with either value answers the newer one"):
+    runtime().use { rt =>
+      for
+        start <- now(rt)
+        _ <- save(rt, start, 500)
+        opened <- now(rt)
+        _ <- save(rt, opened, 600)
+        refused <- save(rt, opened, 500, "block", SetCarefully, typed = Set("mode"))
+        stored <- rows(rt)
+      yield
+        assertEquals(
+          factsOf(refused).changes,
+          List(ConflictFacts.Change("limit", Some(500.asJson), 600.asJson))
+        )
+        assertEquals(stored.map(row => (row._1, row._2)), List((600, "warn")))
+    }
+
+  test("an accepted save says which newer values it kept, also to a retry after a restart"):
+    val id = ClientReqId.fresh()
+    def keptBy(rt: App, opened: Opened): IO[Option[ComparedArguments]] =
+      val seen = opened.copy(typed = Set("limit")).showing("category", "limit", "mode")
+      rt.invokeByNameCommit(
+        SetBudget.name,
+        BudgetArgs("food", 600, "warn").asJson,
+        clientReqId = id,
+        seen = seen
+      ).map(
+        _.events.collectFirst { case invoked: Event.CommandInvoked => invoked.compared }.flatten
+      )
+    for
+      path <- freshPath
+      answers <- runtimeAt(path).use { rt =>
+        for
+          start <- now(rt)
+          _ <- save(rt, start, 500)
+          opened <- now(rt)
+          _ <- save(rt, opened, 500, "block")
+          before <- now(rt)
+          kept <- keptBy(rt, opened)
+        yield (opened, before, kept)
+      }
+      (opened, before, kept) = answers
+      retried <- runtimeAt(path).use(keptBy(_, opened))
+    yield
+      val newer = Map("mode" -> "block".asJson)
+      assertEquals(
+        kept,
+        Some(ComparedArguments(before.at, List("category", "limit", "mode"), newer))
+      )
+      assertEquals(retried, kept)
+
+  test("a patch and a plain argument are decided together, and a hidden row before either"):
+    def refusal(policy: ReadPolicy.Aux[Schema, Unit]): IO[List[OperationError]] =
+      runtime(policy).use { rt =>
+        for
+          start <- now(rt)
+          _ <- save(rt, start, 500)
+          opened <- now(rt)
+          budget <- rt.currentDb.map(_.view[Budget].all.head)
+          _ <- save(rt, opened, 800, "block", SetQuietly)
+          edit = EditArgs(Patch.fromRow[BudgetLimit](budget).set(_.limit, 600), "off")
+          refused <- send(rt, EditBudget, edit, opened.copy(typed = Set("mode")).showing("mode"))
+        yield refused
+      }
+    for
+      refused <- refusal(EveryoneReads)
+      hidden <- refusal(NobodyReads)
+    yield
+      assertEquals(
+        factsOf(refused).changes,
+        List(
+          ConflictFacts.Change("budget/limit", Some(500.asJson), 800.asJson),
+          ConflictFacts.Change("mode", Some("warn".asJson), "block".asJson)
+        )
+      )
+      assertEquals(hidden.map(OperationError.code), List(FrameworkErrors.Forbidden))
+
+  test("a save that met no conflict does not ask the command"):
+    runtime().use { rt =>
+      for
+        start <- now(rt)
+        first <- save(rt, start, 500, spec = SetWatched)
+        opened <- now(rt)
+        second <- save(rt, opened, 600, spec = SetWatched)
+      yield
+        assertEquals((first, second), (Nil, Nil))
+        assertEquals(SetWatched.timesAsked.get, 0)
+    }
+
+  test("a row that holds the value already does not stop a newer one from staying in another"):
+    runtime().use { rt =>
+      for
+        start <- now(rt)
+        _ <- save(rt, start, 1, "warn", category = "a")
+        _ <- save(rt, start, 1, "warn", category = "b")
+        opened <- now(rt)
+        _ <- save(rt, opened, 1, "block", category = "a")
+        saved <- send(rt, SetModeOfOne, ModeArgs("warn"), opened.showing("mode"))
+        stored <- modes(rt)
+      yield
+        assertEquals(saved, Nil)
+        assertEquals(stored, Map("a" -> "block", "b" -> "warn"))
+    }
+
+  // What an app that still had the case wrote.
+  private def storeStage(path: Path, stage: String): IO[EventId] =
+    EventStore.open(path).use { store =>
+      for
+        events <- store.readAll
+        created = events.collectFirst { case event: Event.EntityCreated => event }.get
+        id = EventId(s"stage-$stage")
+        _ <- store.append(
+          List(
+            Event.FieldUpdated(
+              created.envelope.copy(id = id, txn = TxnId(id.value)),
+              created.entity,
+              created.ref,
+              Map("stage" -> stage.asJson),
+              created.version
+            )
+          )
+        )
+      yield id
+    }
+
+  test("an older version that no longer decodes leaves later ones comparable, itself not"):
+    for
+      path <- freshPath
+      _ <- runtimeAt(path).use(save(_, Opened.atLogStart, 500))
+      retired <- storeStage(path, "Retired")
+      reopened <- storeStage(path, "Open")
+      answers <- runtimeAt(path).use { rt =>
+        for
+          _ <- save(rt, Opened(reopened), 800)
+          refused <- save(rt, Opened(reopened), 600)
+          saved <- save(rt, Opened(retired), 700)
+          stored <- rows(rt)
+        yield (refused, saved, stored)
+      }
+      (refused, saved, stored) = answers
+    yield
+      assertEquals(factsOf(refused).changes.map(_.field), List("limit"))
+      assertEquals(saved, Nil)
+      assertEquals(stored.map(_._1), List(700))
+
+  test("one save reads the history of a row once, and not at all when the row did not change"):
+    val pastReads = AtomicInteger(0)
+    def reads(save: IO[List[OperationError]]): IO[Int] =
+      IO(pastReads.set(0)) *> save *> IO(pastReads.get)
+    for
+      path <- freshPath
+      counts <- EventStore.open(path).use { opened =>
+        val counting = new EventStore:
+          export opened.{rowWrites as _, *}
+          private[marcel] def rowWrites(row: RowKey, afterSeq: Long, lastSeq: Long) =
+            IO(pastReads.updateAndGet(reads => if afterSeq == 0L then reads + 1 else reads)) *>
+              opened.rowWrites(row, afterSeq, lastSeq)
+        runtimeAt(path, store = Some(counting)).use { rt =>
+          for
+            _ <- save(rt, Opened.atLogStart, 500)
+            form <- now(rt)
+            unchanged <- reads(save(rt, form, 600))
+            changed <- reads(save(rt, form, 700, "block"))
+          yield (unchanged, changed)
+        }
+      }
+    yield assertEquals(counts, (0, 1))
 
   test("a past row the sender may not read counts as one they did not see"):
     runtime(OpenRowsRead).use { rt =>
@@ -463,11 +658,11 @@ class SeenArgumentsSpec extends CatsEffectSuite:
       yield
         val carried = refused.collect { case error: OperationError.Conflict => error.facts }
         assertEquals(carried.map(_.isDefined), List(true, false))
-        assertEquals(factsOf(refused).compared, List("category", "limit", "mode"))
+        assertEquals(factsOf(refused).compared.names, List("category", "limit", "mode"))
     }
 
 object SeenArgumentsSpec:
-  /** A form that filled every field at `position`, except those `typed`. */
+  /** A form that filled every field at the event `at`, except those `typed`. */
   final case class Opened(
       at: EventId,
       own: List[ClientReqId] = Nil,
@@ -486,6 +681,9 @@ object SeenArgumentsSpec:
 
   val limitGone: Message = TestMessages.text("Someone else removed this limit.")
 
+  enum Stage derives EnumCodec:
+    case Open
+
   @uniqueKeys("category")
   final case class Budget(
       id: RefTo[Budget],
@@ -495,7 +693,8 @@ object SeenArgumentsSpec:
       limit: Int,
       mode: String,
       saves: Int,
-      labels: Set[String]
+      labels: Set[String],
+      stage: Stage
   ) extends Entity[Budget] derives MarcelCodec, MarcelEntity
 
   object Budget extends MarcelEntityCompanion[Budget]
@@ -505,7 +704,8 @@ object SeenArgumentsSpec:
       limit: Int,
       mode: String,
       saves: Int,
-      labels: Set[String] = Set.empty
+      labels: Set[String] = Set.empty,
+      stage: Stage = Stage.Open
   ) derives MarcelCodec
 
   final case class Memo(id: RefTo[Memo], createdAt: Instant, updatedAt: Instant, body: String)
@@ -608,6 +808,35 @@ object SeenArgumentsSpec:
         case Some(row) => row.update(_.copy(mode = args.mode, image = upload.file)).draft
         case None => Receipt.create(NewReceipt(args.category, args.mode, upload.file)).draft
       Right(List(upload.draft, stored))
+
+  object SetWatched extends CreateOrUpdate:
+    val timesAsked: AtomicInteger = AtomicInteger(0)
+    override def whenDataChangedSinceSeen(conflict: Conflict[BudgetArgs]) =
+      timesAsked.incrementAndGet(): Unit
+      Overwrite
+
+  /** Sets the mode of budget "a" and only counts a save of the others. */
+  object SetModeOfOne extends CommandSpec[Schema, Unit, ModeArgs, Unit]:
+    def access = AccessRule.public[Schema, ModeArgs]
+    override def whenDataChangedSinceSeen(conflict: Conflict[ModeArgs]) = Reject(limitGone)
+    def validate(args: ModeArgs, db: TypedDb[Schema], clock: Clock) = Nil
+    def optimisticHint(args: ModeArgs, db: TypedDb[Schema]) =
+      db.budgets.all.map(row =>
+        if row.category == "a" then row.update(_.copy(mode = args.mode)).draft
+        else row.update(_.copy(saves = row.saves + 1)).draft
+      )
+
+  final case class BudgetLimit(limit: Int) extends PatchShape[Budget] derives PatchSchema
+
+  final case class EditArgs(budget: Patch[BudgetLimit], mode: String) derives MarcelCodec
+
+  object EditBudget extends CommandSpec[Schema, Unit, EditArgs, Unit]:
+    def access = AccessRule.public[Schema, EditArgs]
+    override def whenDataChangedSinceSeen(conflict: Conflict[EditArgs]) = Reject(limitGone)
+    def validate(args: EditArgs, db: TypedDb[Schema], clock: Clock) = Nil
+    def optimisticHint(args: EditArgs, db: TypedDb[Schema]) =
+      EventDraft.updateEntity(args.budget) ::
+        db.budgets.all.map(_.update(_.copy(mode = args.mode)).draft)
 
   final case class RemoveArgs(budgetId: RefTo[Budget]) derives MarcelCodec
 
