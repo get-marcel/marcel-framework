@@ -95,6 +95,14 @@ trait EventStore:
     */
   private[marcel] def readCommand(id: ClientReqId): IO[Option[List[Event]]]
 
+  /** The first `limit` command ids that sort after `previous`, or after the empty id. Reads only an
+    * index.
+    */
+  private[marcel] def commandIdsAfter(
+      previous: Option[ClientReqId],
+      limit: Int
+  ): IO[List[ClientReqId]]
+
   /** The seq of the event `cursor`, 0 for the start of the log, or None for one it does not hold.
     */
   private[marcel] def positionOf(cursor: EventId): IO[Option[Long]]
@@ -313,6 +321,23 @@ object EventStore:
           }
         }
 
+      private[marcel] def commandIdsAfter(
+          previous: Option[ClientReqId],
+          limit: Int
+      ): IO[List[ClientReqId]] =
+        commandMutex.lock.surround {
+          IO.blocking {
+            Using.resource(commandReader.prepareStatement(CommandIdsSql)) { statement =>
+              statement.setString(1, previous.fold("")(_.value))
+              statement.setInt(2, limit)
+              val rows = statement.executeQuery()
+              val ids = List.newBuilder[ClientReqId]
+              while rows.next() do ids += ClientReqId(rows.getString(1))
+              ids.result()
+            }
+          }
+        }
+
       private[marcel] def readPage(afterSeq: Long, limit: Int): IO[List[(Long, Event)]] =
         historyMutex.lock.surround {
           IO.blocking {
@@ -425,6 +450,12 @@ object EventStore:
       |  SELECT json_extract(payload, '$.txn') FROM events
       |  WHERE json_extract(payload, '$.clientReqId') = ?1 ORDER BY seq DESC LIMIT 1
       |) ORDER BY seq""".stripMargin
+
+  // The same expression as its index, so that no payload is read.
+  private[marcel] val CommandIdsSql =
+    """SELECT json_extract(payload, '$.clientReqId') FROM events
+      |WHERE json_extract(payload, '$.clientReqId') > ?1
+      |ORDER BY json_extract(payload, '$.clientReqId') LIMIT ?2""".stripMargin
 
   private[store] def seqOf(connection: Connection, id: EventId): Option[Long] =
     val statement = connection.prepareStatement("SELECT seq FROM events WHERE id = ?")

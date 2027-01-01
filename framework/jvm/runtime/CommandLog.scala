@@ -8,8 +8,8 @@ import marcel.runtime.store.EventStore
 import marcel.write.Projection
 
 import cats.data.NonEmptyList
-import cats.effect.IO
 import cats.effect.std.Mutex
+import cats.effect.{IO, Ref}
 import cats.syntax.all.*
 
 /** Finds accepted commands in the event log and rebuilds their commits. */
@@ -17,14 +17,31 @@ private[marcel] final class CommandLog private (
     store: EventStore,
     defs: Map[EntityName, EntityDef[?]],
     migrations: MigrationRegistry,
-    rebuildMutex: Mutex[IO]
+    rebuildMutex: Mutex[IO],
+    acceptedIds: CommandIdFilter,
+    hasLoggedIds: Ref[IO, Boolean]
 ):
   import CommandLog.*
 
   private val ephemeral: Set[EntityName] = defs.values.filter(_.ephemeral).map(_.name).toSet
 
   /** The events of the transaction that accepted `id`, in log order, even if not yet published. */
-  def find(id: ClientReqId): IO[Option[List[Event]]] = store.readCommand(id)
+  def find(id: ClientReqId): IO[Option[List[Event]]] =
+    hasLoggedIds.get.flatMap { isComplete =>
+      if isComplete && !acceptedIds.mayHold(id) then IO.none else store.readCommand(id)
+    }
+
+  /** Call it before appending the command `id`, or [[find]] may miss it. */
+  def expect(id: ClientReqId): IO[Unit] = IO(acceptedIds.add(id))
+
+  /** Reads the ids in the log. Once it completes, [[find]] answers for most new ids from memory. */
+  def loadIds: IO[Unit] =
+    def loadAfter(previous: Option[ClientReqId]): IO[Unit] =
+      store.commandIdsAfter(previous, IdPageSize).flatMap { ids =>
+        ids.traverse_(expect) *> ids.lastOption.traverse_(last => loadAfter(Some(last)))
+      }
+    // An empty id sorts before the first page.
+    expect(ClientReqId("")) *> loadAfter(None) *> hasLoggedIds.set(true)
 
   /** Each command's commit, with the whole state before and after it, in no particular order.
     * `current` is a published state that includes them all.
@@ -110,6 +127,8 @@ private[marcel] final class CommandLog private (
     state.advance(Projection.projectFrom(state.rows, events, defs, migrations), events)
 
 private[marcel] object CommandLog:
+  private val IdPageSize = 1_000
+
   /** `missing` commands by the id of their first event. */
   private final case class Replay(
       state: CommittedState,
@@ -125,4 +144,6 @@ private[marcel] object CommandLog:
       defs: Map[EntityName, EntityDef[?]],
       migrations: MigrationRegistry
   ): IO[CommandLog] =
-    Mutex[IO].map(new CommandLog(store, defs, migrations, _))
+    (Mutex[IO], Ref.of[IO, Boolean](false)).mapN(
+      new CommandLog(store, defs, migrations, _, CommandIdFilter(), _)
+    )

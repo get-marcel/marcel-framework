@@ -1935,6 +1935,11 @@ object Runtime:
         CatsRef.of[IO, RecentCommands](RecentCommands.empty(opts.recentCommandCapacity))
       )
       commandLog <- Resource.eval(CommandLog.create(writer, defs, registry))
+      _ <- commandLog.loadIds
+        .handleErrorWith(error =>
+          MarcelLog.line(opts.name, s"command ids not loaded: ${MarcelLog.describe(error)}")
+        )
+        .background
       lock <- Resource.eval(Semaphore[IO](1))
       topic <- Resource.eval(Topic[IO, PublishedCommit])
       publishedRef <- Resource.eval(
@@ -3889,6 +3894,7 @@ object Runtime:
                   (List[Event](rejEv), Some(errors), Nil)
               }
           (events, finalErr, presenceToApply) = finalOutcome
+          _ <- commandLog.expect(clientReqId)
           // Mask through dedup registration so resends find the handoff.
           shipped <- commitAndShip(events, committed, handed, onCommit).flatTap { (_, done) =>
             // Register presence before a duplicate can return.

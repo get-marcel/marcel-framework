@@ -152,20 +152,81 @@ class CommandLogSpec extends CatsEffectSuite, ScalaCheckSuite:
 
   test("a command lookup reads through indexes"):
     withStoreAt { (store, path) =>
-      store.append(things(1)) *> IO.blocking {
-        val connection = DriverManager.getConnection(s"jdbc:sqlite:$path")
-        try
-          val rows = connection
-            .createStatement()
-            .executeQuery(s"EXPLAIN QUERY PLAN ${EventStore.CommandRowsSql}")
-          val details = List.newBuilder[String]
-          while rows.next() do details += rows.getString("detail")
-          val scans = details.result().filter(_.contains(" events "))
-          assertEquals(scans.size, 2)
-          assert(scans.exists(_.contains("idx_events_txn")), scans)
-          assert(scans.exists(_.contains("idx_events_client_req_id")), scans)
-        finally connection.close()
-      }
+      for
+        _ <- store.append(things(1))
+        plan <- planOf(path, EventStore.CommandRowsSql)
+      yield
+        val scans = plan.filter(_.contains(" events "))
+        assertEquals(scans.size, 2)
+        assert(scans.exists(_.contains("idx_events_txn")), scans)
+        assert(scans.exists(_.contains("idx_events_client_req_id")), scans)
+    }
+
+  private def planOf(path: Path, sql: String): IO[List[String]] = IO.blocking {
+    val connection = DriverManager.getConnection(s"jdbc:sqlite:$path")
+    try
+      val rows = connection.createStatement().executeQuery(s"EXPLAIN QUERY PLAN $sql")
+      val details = List.newBuilder[String]
+      while rows.next() do details += rows.getString("detail")
+      details.result()
+    finally connection.close()
+  }
+
+  private def accepted(number: Int): Event =
+    Event.CommandInvoked(
+      EventEnvelope(EventId(f"command-$number%05d"), Instant.EPOCH, TxnId(s"txn-$number"), None),
+      CommandName("create_thing"),
+      Map.empty,
+      None,
+      ClientReqId(s"request-$number")
+    )
+
+  test("command ids are read in pages, from an index alone"):
+    withStoreAt { (store, path) =>
+      for
+        _ <- store.append((1 to 5).toList.map(accepted))
+        first <- store.commandIdsAfter(None, 3)
+        rest <- store.commandIdsAfter(first.lastOption, 3)
+        end <- store.commandIdsAfter(rest.lastOption, 3)
+        plan <- planOf(path, EventStore.CommandIdsSql)
+      yield
+        assertEquals(first.map(_.value), List("request-1", "request-2", "request-3"))
+        assertEquals(rest.map(_.value), List("request-4", "request-5"))
+        assertEquals(end, Nil)
+        assert(plan.exists(_.contains("COVERING INDEX idx_events_client_req_id")), plan)
+    }
+
+  test("find answers the same before and after the ids are loaded"):
+    withStore { store =>
+      val logged = (1 to 2_500).toList.map(accepted)
+      for
+        _ <- store.append(logged)
+        log <- CommandLog.create(store, Map.empty, MigrationRegistry.empty)
+        before <- log.find(ClientReqId("request-7"))
+        _ <- log.loadIds
+        after <- logged.indices.toList.traverse(index =>
+          log.find(ClientReqId(s"request-${index + 1}"))
+        )
+        unknown <- log.find(ClientReqId("request-9000"))
+        _ <- log.expect(ClientReqId("request-9000"))
+        _ <- store.append(List(accepted(9_000)))
+        appended <- log.find(ClientReqId("request-9000"))
+      yield
+        assertEquals(before, Some(List(accepted(7))))
+        assertEquals(after, logged.map(event => Some(List(event))))
+        assertEquals(unknown, None)
+        assertEquals(appended, Some(List(accepted(9_000))))
+    }
+
+  test("once the ids are loaded, a new command does not read the log"):
+    withStore { store =>
+      for
+        log <- CommandLog.create(store, Map.empty, MigrationRegistry.empty)
+        _ <- log.loadIds
+        // An id that was not expected shows whether the log was read.
+        _ <- store.append(List(accepted(1)))
+        found <- log.find(ClientReqId("request-1"))
+      yield assertEquals(found, None)
     }
 
   test("rebuild replays across pages and restores the state around each command"):
