@@ -179,20 +179,27 @@ case class Voucher(
   def holder(using db: Db): Option[User] = holderId.resolve
 
 object VoucherWriteConstraints:
+  private val maxUnexpired = 3
+
   val all: WriteConstraintSet = WriteConstraintSet(
     WriteConstraint.on[Voucher](
       ruleId = "three-unexpired-vouchers-per-person",
       code = RuleErrors.TooManyVouchers,
       verbs = Set(MutationVerb.Create, MutationVerb.Update)
     ) { ctx =>
-      val isOverLimit = ctx.touchedAfter[Voucher]().exists { voucher =>
-        ctx.after
-          .view[Voucher]
-          .count(row =>
-            (row.holderId == voucher.holderId) && row.expiresAt.isAfter(ctx.instant)
-          ) > 3
-      }
-      WriteConstraint.rejectWhen(isOverLimit)(Message(Copy.tooManyVouchers))
+      val countsOverLimit = ctx
+        .touchedAfter[Voucher]()
+        .map { voucher =>
+          ctx.after
+            .view[Voucher]
+            .count(row =>
+              (row.holderId == voucher.holderId) && row.expiresAt.isAfter(ctx.instant)
+            )
+        }
+        .filter(_ > maxUnexpired)
+      WriteConstraint.rejectFirst(countsOverLimit)(count =>
+        Message(Copy.tooManyVouchers, "limit" -> maxUnexpired, "count" -> count)
+      )
     }
   )
 ```
