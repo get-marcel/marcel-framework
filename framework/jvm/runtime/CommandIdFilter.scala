@@ -2,14 +2,12 @@ package marcel.runtime
 
 import marcel.core.ClientReqId
 
+import java.nio.charset.StandardCharsets.UTF_8
 import java.util.concurrent.atomic.AtomicLongArray
 import scala.util.hashing.MurmurHash3
 
-/** Says which `clientReqId`s were never added, in about 10 to 40 bits of memory each.
-  *
-  * A Bloom filter: [[mayHold]] is true for every added id and, for about one in a hundred, for an
-  * id that was not added. It grows by adding a larger section, so `add` never rewrites a bit that a
-  * concurrent reader relies on.
+/** A growing set of `clientReqId`s that can mistake an id for one it holds. Ids whose UTF-8 is the
+  * same are one id, as they are in the log. Safe for concurrent use.
   */
 private[marcel] final class CommandIdFilter(firstCapacity: Int = 1 << 14):
   import CommandIdFilter.*
@@ -30,7 +28,7 @@ private[marcel] final class CommandIdFilter(firstCapacity: Int = 1 << 14):
       addedToNewest += 1
     }
 
-  /** False only for an id that was never added. */
+  /** True for every id added before, and for a few percent of all others. */
   def mayHold(id: ClientReqId): Boolean =
     val hash = hashOf(id)
     sections.exists(_.mayHold(hash))
@@ -45,8 +43,9 @@ private[marcel] object CommandIdFilter:
     (capacity.toLong * Growth).min(MaxCapacity).toInt.max(capacity)
 
   private def hashOf(id: ClientReqId): Long =
-    val low = MurmurHash3.stringHash(id.value)
-    val high = MurmurHash3.stringHash(id.value, low)
+    val stored = id.value.getBytes(UTF_8)
+    val low = MurmurHash3.bytesHash(stored)
+    val high = MurmurHash3.bytesHash(stored, low)
     (high.toLong << 32) | (low & 0xffffffffL)
 
   private final class Section(val capacity: Int):

@@ -22,11 +22,17 @@ class CommandIdFilterSpec extends FunSuite:
     added.foreach(filter.add)
     assertEquals(added.filterNot(filter.mayHold), Nil)
 
-  test("few ids that were not added seem held"):
+  test("fewer than 3% of ids that were not added seem held, among 300,000"):
     val filter = CommandIdFilter()
-    ids(100_000).foreach(filter.add)
+    ids(300_000).foreach(filter.add)
     val mistaken = ids(20_000).count(filter.mayHold)
-    assert(mistaken < 1_000, s"$mistaken of 20000")
+    assert(mistaken < 600, s"$mistaken of 20000")
+
+  test("an id is held as the log stores it, in UTF-8"):
+    val filter = CommandIdFilter()
+    filter.add(ClientReqId("a?"))
+    assert(filter.mayHold(ClientReqId("a\ud800")))
+    assert(!filter.mayHold(ClientReqId("a\u00e9")))
 
   test("ids added from several threads are all held"):
     val filter = CommandIdFilter(firstCapacity = 10)
