@@ -239,7 +239,7 @@ private[marcel] final class EntityTable(
   val analyze: String = s"ANALYZE ${quoted(name)}"
 
 private[marcel] object EntityTable:
-  // Keeps an entity named "events" apart from the log's own table.
+  // Keeps the name of an entity apart from the log's own tables.
   val NamePrefix = "entity_"
 
   private val UndeclaredRef = "_ref"
