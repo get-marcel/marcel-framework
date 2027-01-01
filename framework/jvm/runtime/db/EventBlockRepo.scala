@@ -70,9 +70,7 @@ private[marcel] final class EventBlockRepo(connection: Connection) extends AutoC
     Using.Manager { use =>
       val insertBlock = use(connection.prepareStatement("INSERT INTO event_blocks VALUES (?, ?)"))
       val insertId = use(connection.prepareStatement("INSERT INTO event_ids VALUES (?, ?)"))
-      // Two keys can become the same UTF-8.
-      val insertKey =
-        use(connection.prepareStatement("INSERT OR IGNORE INTO event_keys VALUES (?, ?, ?)"))
+      val insertKey = use(connection.prepareStatement(InsertKeySql))
       blocksOf(events).foreach { stored =>
         val last = stored.last.seq
         execute(insertBlock, last, encoded(stored))
@@ -80,6 +78,16 @@ private[marcel] final class EventBlockRepo(connection: Connection) extends AutoC
         keysOf(stored).foreach(each => execute(insertKey, each.kind, storedKey(each.text), last))
       }
     }.get
+
+  /** Adds the keys that an earlier format did not keep. */
+  def addMissingKeys(): Unit =
+    lockLog()
+    Using.resource(connection.prepareStatement(InsertKeySql))(insertKey =>
+      select(connection, "SELECT last_seq, body FROM event_blocks")(_.foreach { row =>
+        val last = row.getLong(1)
+        keysOf(decoded(row)).foreach(key => execute(insertKey, key.kind, storedKey(key.text), last))
+      })
+    )
 
   def truncateAfter(seq: Long): Unit =
     if seq <= 0L then
@@ -133,7 +141,7 @@ private[marcel] final class EventBlockRepo(connection: Connection) extends AutoC
       read(rows.flatMap(decoded(_).reverseIterator).dropWhile(_.seq > seq))
     )
 
-  /** Hands `read` the events with `key` after `seq`, in log order, decoded as it asks for them. */
+  /** Hands `read` the events with `key` after `seq`, in log order, as it asks. */
   def having[A](key: EventKey, seq: Long = 0L)(read: Iterator[StoredEvent] => A): A =
     select(connection, BlocksOfKeySql, key.kind, storedKey(key.text), seq)(rows =>
       read(rows.flatMap(packed).filter(_.seq > seq).filter(carries(key)).map(_.event))
@@ -242,6 +250,9 @@ private[marcel] object EventBlockRepo:
   val MaxEventsPerBlock = 32
 
   private val EventSizeGuess = 256
+
+  // Two keys can become the same UTF-8.
+  private val InsertKeySql = "INSERT OR IGNORE INTO event_keys VALUES (?, ?, ?)"
 
   private val BlocksOfKeySql =
     """SELECT last_seq, body FROM event_keys JOIN event_blocks USING (last_seq)

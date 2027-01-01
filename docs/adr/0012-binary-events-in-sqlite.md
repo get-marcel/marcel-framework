@@ -70,6 +70,10 @@ every event, and its seq, with the old row. If one differs, or anything fails, t
 file stays as it was and the app does not start. This matters most for an app
 without S3, whose file is its only copy.
 
+A file that `main` wrote before the rows that delete a record had a key is at
+version 2. It keeps its rows: the first boot adds the missing keys in one
+transaction and makes it version 3. No release wrote version 2.
+
 An app with S3 takes neither its old file nor its old database copy: its first boot
 reads the whole log. A release before this one refuses a converted file, and with
 S3 reads the log again.
