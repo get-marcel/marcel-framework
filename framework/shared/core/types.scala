@@ -1846,20 +1846,12 @@ trait CommandSpec[-S, -AuthContext, A, +P](using
     val argsEncoder: io.circe.Encoder[A],
     val argsDecoder: io.circe.Decoder[A]
 )(using sensitiveArgFieldsEv: SensitiveArgFields[A]):
-  /** The compile-derived metadata of the arg fields, see [[SensitiveArgFields]]. Kept as a `def`
-    * reading a NON-`val` using param (rather than a `val` param) on purpose: the canonical command
-    * shape is `case class FooCommand(...) derives MarcelCodec` + `object FooCommand extends
-    * CommandSpec[…, FooCommand, …]`, where the args type IS the spec object's companion. A `val`
-    * trait param whose inline-derived argument gets memoized into that same (still-initializing)
-    * companion reads back `null` during super-init — a self-reference trap that silently disables
-    * redaction for exactly the app-idiomatic pattern. The non-`val` + `def` form dodges the
-    * memoized forward-reference.
-    */
-  def sensitiveArgFields: SensitiveArgFields[A] = sensitiveArgFieldsEv
+  /** What the compiler derived from the argument fields, see [[SensitiveArgFields]]. */
+  def sensitiveArgFields: SensitiveArgFields[A] =
+    // A `val` parameter reads null when the args' companion is the spec.
+    sensitiveArgFieldsEv
 
-  /** Equal on two sides compiled from the same arguments. `None` where a generic base class hides
-    * the args type from the compiler.
-    */
+  // `None` where a generic base class hides the arguments.
   private[marcel] final def argsSignature: Option[ArgsSignature] = sensitiveArgFields.signature
 
   /** Field names of `A` whose type has [[SensitiveValue]] evidence (e.g. `PresenceSecret`). The

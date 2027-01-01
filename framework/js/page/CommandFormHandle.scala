@@ -294,6 +294,9 @@ final case class CommandFormHandle[S, AuthContext, A](
   def edits: Map[String, String] =
     handle.edits
 
+  /** The errors of every field. Reading them while the page is drawn counts as showing them all, so
+    * the shell gives no other notice of a refusal: read them here only to draw them.
+    */
   def errors: Map[String, List[ValidationError]] =
     fieldRefusal.foreach(refusal => FieldRefusals.show(refusal, refusal.fields))
     visibleErrors
@@ -335,6 +338,9 @@ final case class CommandFormHandle[S, AuthContext, A](
   inline def valueOf[B](inline selector: A => B)(using SingleDraft[B]): String =
     handle.valueOf(selector)
 
+  /** The errors of `field`. Reading them while the page is drawn counts as showing them, as for
+    * [[errors]].
+    */
   def errorsOf(field: String): List[ValidationError] =
     fieldRefusal.foreach(FieldRefusals.show(_, Set(field)))
     visibleErrorsOf(field)
@@ -945,12 +951,13 @@ final case class CommandFormHandle[S, AuthContext, A](
     setNumberInput(FormPath.select(selector), event)
 
   def withErrors(errors: List[ValidationError]): CommandFormHandle[S, AuthContext, A] =
-    copy(handle = handle.withErrors(errors))
+    copy(handle = handle.withErrors(errors), fieldRefusal = None)
 
   def clearErrors: CommandFormHandle[S, AuthContext, A] =
     copy(
       handle = handle.clearErrors,
-      fileInputs = fileInputs.view.mapValues(_.clearFeedback).toMap
+      fileInputs = fileInputs.view.mapValues(_.clearFeedback).toMap,
+      fieldRefusal = None
     )
 
   def reset: CommandFormHandle[S, AuthContext, A] =
@@ -959,7 +966,8 @@ final case class CommandFormHandle[S, AuthContext, A](
       lastReqId = None,
       submission = None,
       pendingEdits = None,
-      confirmed = false
+      confirmed = false,
+      fieldRefusal = None
     )
 
     fileInputs.keys.foldLeft(next)((current, field) => current.synchronizeFileInput(field))
@@ -1098,7 +1106,8 @@ final case class CommandFormHandle[S, AuthContext, A](
               case Nil => dispatch(args)
               case accessErrors =>
                 (
-                  withErrors(CommandFormHandle.toValidationErrors(accessErrors)).settleRefusal,
+                  withErrors(CommandFormHandle.toValidationErrors(accessErrors))
+                    .settleRefusal(isOutdatedPage = false),
                   PageEffect.None
                 )
           case Left(_) => (failedSubmit, PageEffect.None)
@@ -1183,14 +1192,14 @@ final case class CommandFormHandle[S, AuthContext, A](
     }
 
   private def failedSubmit(using FormSchema[A]): CommandFormHandle[S, AuthContext, A] =
-    validate.settleRefusal
+    validate.settleRefusal(isOutdatedPage = false)
 
-  private def settleRefusal: CommandFormHandle[S, AuthContext, A] =
+  private def settleRefusal(isOutdatedPage: Boolean): CommandFormHandle[S, AuthContext, A] =
     val settled = notSubmitting
       .copy(lastReqId = None, submission = None, pendingEdits = None, confirmed = false)
     // An edit conflict has its own notice.
     val fields = settled.visibleErrors.keySet -- handle.editConflicts.keySet
-    settled.copy(fieldRefusal = FieldRefusal.of(spec.name, fields))
+    settled.copy(fieldRefusal = FieldRefusal.of(spec.name, fields, isOutdatedPage))
 
   private def resubmit(
       original: CommandFormHandle.Submission[A]
@@ -1254,6 +1263,13 @@ final case class CommandFormHandle[S, AuthContext, A](
       clientReqId: ClientReqId,
       errors: List[OperationError]
   ): CommandFormHandle[S, AuthContext, A] =
+    refuse(clientReqId, errors, isOutdatedPage = false)
+
+  private[marcel] def refuse(
+      clientReqId: ClientReqId,
+      errors: List[OperationError],
+      isOutdatedPage: Boolean
+  ): CommandFormHandle[S, AuthContext, A] =
     if !lastReqId.contains(clientReqId) then this
     else
       val (conflicts, others) = CommandFormHandle.toValidationErrors(errors).partitionMap {
@@ -1264,7 +1280,7 @@ final case class CommandFormHandle[S, AuthContext, A](
       restorePendingEdits
         .refusedAsConflict(clientReqId, conflicts)
         .withErrors(others)
-        .settleRefusal
+        .settleRefusal(isOutdatedPage)
 
   def fail(
       clientReqId: ClientReqId,
@@ -1275,7 +1291,7 @@ final case class CommandFormHandle[S, AuthContext, A](
     else
       restorePendingEdits
         .withErrors(List(ValidationError.Form(ValidationCode.fromServer(code), message)))
-        .settleRefusal
+        .settleRefusal(isOutdatedPage = false)
 
   private[marcel] def recovering(
       clientReqId: ClientReqId,

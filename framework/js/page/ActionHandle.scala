@@ -11,19 +11,22 @@ final case class ActionHandle[S, AuthContext, A](
     spec: CommandSpec[S, AuthContext, A, Any],
     pending: Boolean = false,
     lastReqId: Option[ClientReqId] = None,
-    private[marcel] val errorText: Option[String] = None,
+    private[marcel] val failure: Option[ActionHandle.Failure] = None,
     confirmed: Boolean = false,
     private[marcel] val submissions: Map[Json, ActionHandle.Submission] = Map.empty,
     private[marcel] val editConflict: Option[EditConflict] = None,
-    private[marcel] val fieldRefusal: Option[FieldRefusal] = None
+    // Of a run that is not the last one, so `lastError` does not tell it.
+    private[marcel] val earlierRefusal: Option[FieldRefusal] = None
 ):
-  /** Why the last run failed, in the user's language. */
+  /** Why the last run failed, in the user's language. Reading it while the page is drawn counts as
+    * showing it, so the shell gives no other notice of a refusal: read it only to draw it.
+    */
   def lastError: Option[String] =
-    for
-      _ <- errorText
-      refusal <- fieldRefusal
-    do FieldRefusals.show(refusal, refusal.fields)
-    errorText
+    failure.flatMap(_.refusal).foreach(refusal => FieldRefusals.show(refusal, refusal.fields))
+    failure.map(_.text)
+
+  private[marcel] def fieldRefusals: List[FieldRefusal] =
+    failure.flatMap(_.refusal).toList ++ earlierRefusal
 
   /** Once retry is offered, the same arguments resend the original request. Different arguments
     * start an independent request on this handle. After a refusal as an edit conflict, a run on the
@@ -51,10 +54,10 @@ final case class ActionHandle[S, AuthContext, A](
               val active = copy(
                 lastReqId = Some(submission.id),
                 pending = true,
-                errorText = None,
+                failure = None,
                 confirmed = false,
                 editConflict = None,
-                fieldRefusal = None
+                earlierRefusal = None
               )
               (recovery.fold(active)(phase => active.withRecoveryFeedback(phase)), PageEffect.None)
         case None =>
@@ -65,10 +68,15 @@ final case class ActionHandle[S, AuthContext, A](
               (
                 copy(
                   lastReqId = None,
-                  errorText = Some(t(OperationError.message(err))),
+                  failure = Some(
+                    ActionHandle.Failure(
+                      t(OperationError.message(err)),
+                      refusalOf(errors, isOutdatedPage = false)
+                    )
+                  ),
                   confirmed = false,
                   editConflict = None,
-                  fieldRefusal = refusalOf(errors)
+                  earlierRefusal = None
                 ),
                 PageEffect.None
               )
@@ -88,11 +96,11 @@ final case class ActionHandle[S, AuthContext, A](
       copy(
         pending = true,
         lastReqId = Some(submission.id),
-        errorText = None,
+        failure = None,
         confirmed = false,
         submissions = submissions.updated(encoded, submission),
         editConflict = None,
-        fieldRefusal = None
+        earlierRefusal = None
       ),
       PageEffect.Command(spec, args, reqId = Some(submission.id))
     )
@@ -104,16 +112,26 @@ final case class ActionHandle[S, AuthContext, A](
       clientReqId: ClientReqId,
       errors: List[OperationError]
   ): ActionHandle[S, AuthContext, A] =
+    refuse(clientReqId, errors, isOutdatedPage = false)
+
+  private[marcel] def refuse(
+      clientReqId: ClientReqId,
+      errors: List[OperationError],
+      isOutdatedPage: Boolean
+  ): ActionHandle[S, AuthContext, A] =
     val message =
       errors.headOption.fold(Message(FrameworkCopy.actionRejected))(OperationError.message)
     val outcome =
       if errors.exists(OperationError.code(_) == FrameworkErrors.EditConflict) then
         ActionHandle.Outcome.EditConflicted(message)
-      else ActionHandle.Outcome.Failed(message, refusalOf(errors))
+      else ActionHandle.Outcome.Failed(message, refusalOf(errors, isOutdatedPage))
     settle(clientReqId, outcome)
 
-  private def refusalOf(errors: List[OperationError]): Option[FieldRefusal] =
-    FieldRefusal.of(spec.name, errors.flatMap(_.fieldName).toSet)
+  private def refusalOf(
+      errors: List[OperationError],
+      isOutdatedPage: Boolean
+  ): Option[FieldRefusal] =
+    FieldRefusal.of(spec.name, errors.flatMap(_.fieldName).toSet, isOutdatedPage)
 
   def fail(clientReqId: ClientReqId, message: Message): ActionHandle[S, AuthContext, A] =
     settle(clientReqId, ActionHandle.Outcome.Failed(message, refusal = None))
@@ -135,18 +153,17 @@ final case class ActionHandle[S, AuthContext, A](
       copy(
         pending = false,
         lastReqId = None,
-        errorText = outcome.error.map(t(_)),
+        failure = outcome.error.map(message => ActionHandle.Failure(t(message), refusal)),
         confirmed = outcome == ActionHandle.Outcome.Confirmed,
         submissions = remaining,
-        editConflict = conflict,
-        fieldRefusal = refusal
+        editConflict = conflict
       )
     else if settled.isEmpty then this
     else
       copy(
         submissions = remaining,
         editConflict = conflict.orElse(editConflict),
-        fieldRefusal = refusal.orElse(fieldRefusal)
+        earlierRefusal = refusal.orElse(earlierRefusal)
       )
 
   private[marcel] def retains(clientReqId: ClientReqId): Boolean =
@@ -166,14 +183,19 @@ final case class ActionHandle[S, AuthContext, A](
   private def withRecoveryFeedback(phase: CommandRecoveryPhase): ActionHandle[S, AuthContext, A] =
     val message =
       if phase.canRetry then Message(FrameworkCopy.actionRetryOriginal) else phase.message
-    copy(pending = !phase.canRetry, errorText = Some(t(message)), fieldRefusal = None)
+    copy(
+      pending = !phase.canRetry,
+      failure = Some(ActionHandle.Failure(t(message), refusal = None))
+    )
 
   def clearError: ActionHandle[S, AuthContext, A] =
-    copy(errorText = None, editConflict = None, fieldRefusal = None)
+    copy(failure = None, editConflict = None, earlierRefusal = None)
 
   def clearConfirmed: ActionHandle[S, AuthContext, A] = copy(confirmed = false)
 
 object ActionHandle:
+  private[marcel] final case class Failure(text: String, refusal: Option[FieldRefusal])
+
   private enum Outcome:
     case Confirmed
     case Failed(message: Message, refusal: Option[FieldRefusal])
@@ -191,7 +213,7 @@ object ActionHandle:
   )
 
   def unapply[S, AuthContext, A](handle: ActionHandle[S, AuthContext, A]) =
-    (handle.spec, handle.pending, handle.lastReqId, handle.lastError, handle.confirmed)
+    (handle.spec, handle.pending, handle.lastReqId, handle.failure.map(_.text), handle.confirmed)
 
 extension [S, AuthContext, A, P](spec: CommandSpec[S, AuthContext, A, P])
   def action: ActionHandle[S, AuthContext, A] = ActionHandle(spec)

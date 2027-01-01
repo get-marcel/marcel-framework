@@ -10,7 +10,7 @@ import scala.deriving.Mirror
 private[marcel] enum HandleEvent:
   case Confirm(reqId: ClientReqId)
   case Recovering(reqId: ClientReqId, phase: CommandRecoveryPhase)
-  case Reject(reqId: ClientReqId, errors: List[OperationError])
+  case Reject(reqId: ClientReqId, errors: List[OperationError], isOutdatedPage: Boolean = false)
   // Consumers render this Message with their own catalog.
   case Fail(reqId: ClientReqId, message: Message)
 
@@ -21,7 +21,8 @@ private[marcel] object HandleEvent:
   ): CommandFormHandle[S, C, A] = e match
     case HandleEvent.Confirm(reqId) => h.confirm(reqId)
     case HandleEvent.Recovering(reqId, phase) => h.recovering(reqId, phase)
-    case HandleEvent.Reject(reqId, errors) => h.reject(reqId, errors)
+    case HandleEvent.Reject(reqId, errors, isOutdatedPage) =>
+      h.refuse(reqId, errors, isOutdatedPage)
     case HandleEvent.Fail(reqId, message) => h.fail(reqId, message = message)
 
   def applyToAction[S, C, A](
@@ -30,14 +31,15 @@ private[marcel] object HandleEvent:
   ): ActionHandle[S, C, A] = e match
     case HandleEvent.Confirm(reqId) => h.confirm(reqId)
     case HandleEvent.Recovering(reqId, phase) => h.recovering(reqId, phase)
-    case HandleEvent.Reject(reqId, errors) => h.reject(reqId, errors)
+    case HandleEvent.Reject(reqId, errors, isOutdatedPage) =>
+      h.refuse(reqId, errors, isOutdatedPage)
     case HandleEvent.Fail(reqId, message) => h.fail(reqId, message)
 
   def applyToQuery[S, C, A, R](
       h: QueryHandle[S, C, A, R],
       e: HandleEvent
   ): QueryHandle[S, C, A, R] = e match
-    case HandleEvent.Reject(reqId, errors) => h.reject(reqId, errors)
+    case HandleEvent.Reject(reqId, errors, _) => h.reject(reqId, errors)
     case HandleEvent.Fail(reqId, message) => h.fail(reqId, message)
     case HandleEvent.Confirm(_) | HandleEvent.Recovering(_, _) => h
 
@@ -46,7 +48,7 @@ private[marcel] enum CommandOwnership:
 
 private[marcel] final case class OpenRefusals(
     editConflict: Option[ClientReqId],
-    fieldRefusal: Option[FieldRefusal]
+    fieldRefusals: List[FieldRefusal]
 )
 
 /** Applies lifecycle events to handles in a page model. */
@@ -58,7 +60,7 @@ trait HandleScan[T]:
   private[marcel] final def openEditConflicts(t: T): List[ClientReqId] =
     openRefusals(t).flatMap(_.editConflict)
   private[marcel] final def fieldRefusals(t: T): List[FieldRefusal] =
-    openRefusals(t).flatMap(_.fieldRefusal)
+    openRefusals(t).flatMap(_.fieldRefusals)
 
 private[marcel] trait BoundQuery[Page]:
   type Result
@@ -177,7 +179,7 @@ object HandleScan:
 
     override private[marcel] def openRefusals(
         h: CommandFormHandle[Any, Any, Any]
-    ): List[OpenRefusals] = List(OpenRefusals(h.openEditConflict, h.fieldRefusal))
+    ): List[OpenRefusals] = List(OpenRefusals(h.openEditConflict, h.fieldRefusal.toList))
 
     def transform(
         h: CommandFormHandle[Any, Any, Any],
@@ -199,7 +201,7 @@ object HandleScan:
 
     override private[marcel] def openRefusals(
         h: ActionHandle[Any, Any, Any]
-    ): List[OpenRefusals] = List(OpenRefusals(h.editConflict.map(_.reqId), h.fieldRefusal))
+    ): List[OpenRefusals] = List(OpenRefusals(h.editConflict.map(_.reqId), h.fieldRefusals))
 
     def transform(h: ActionHandle[Any, Any, Any], e: HandleEvent): ActionHandle[Any, Any, Any] =
       HandleEvent.applyToAction(h, e)

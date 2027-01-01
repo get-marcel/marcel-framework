@@ -830,8 +830,13 @@ class MarcelTyrianAppSpec extends FunSuite:
   ): ShellMsg =
     Msg.CommandAnswered(ClientReqId(id), answer)
 
-  private def commandRejected(id: String, errors: List[OperationError]): ShellMsg =
-    commandAnswered(id, CommandOutbox.Answer.Decided(CommandResult.Rejected(errors)))
+  private def commandRejected(
+      id: String,
+      errors: List[OperationError],
+      isOutdatedPage: Boolean = false
+  ): ShellMsg =
+    val response = OperationRejectedResponse(errors, isOutdatedPage)
+    commandAnswered(id, CommandOutbox.Answer.Decided(CommandResult.Rejected(response)))
 
   private def complete(
       app: TestApp,
@@ -2647,24 +2652,45 @@ class MarcelTyrianAppSpec extends FunSuite:
     val unshown = unshownFieldsAfter(app, refused)
     assertEquals(
       unshown,
-      List(FieldRefusals.UnshownFields(AddNoteCommand.name, Set("personId"), isUnexplained = true))
+      List(
+        FieldRefusals.UnshownFields(
+          AddNoteCommand.name,
+          Set("personId"),
+          isUnexplained = true,
+          isOutdatedPage = false
+        )
+      )
     )
     val (noticed, _) = app.update(refused)(Msg.FieldErrorsUnshown(unshown))
     assertEquals(noticed.toasts.map(_.title), List(couldNotSave))
 
-  test("a button refused for a field says that it could not save"):
+  test("an outdated page refused for a field it does not show asks to reload"):
     val app = new TestApp()
-    val rowAction: ActionHandle[Any, Unit, AddNote] = AddNoteCommand.action
-    val (action, _) = rowAction.run(AddNote("mine"), None, TypedDb.detached(Map.empty), ())
-    val reqId = action.lastReqId.get
-    val before =
-      model(page = Page.Home(HomeModel("hello", AddNoteCommand.form, rowAction = action)))
-    val tooLong = OperationError.Field("body", "TOO_LONG", TestMessages.text("Note is too long"))
+    val (form, reqId) = submittedForm
+    val hidden = OperationError.Field("personId", "REQUIRED", TestMessages.text("Required"))
+    val before = model(page = Page.Home(HomeModel("hello", form)))
     val (refused, _) = app.update(withPending(before, reqId.value))(
-      commandRejected(reqId.value, List(tooLong))
+      commandRejected(reqId.value, List(hidden), isOutdatedPage = true)
     )
     val (noticed, _) = app.update(refused)(Msg.FieldErrorsUnshown(unshownFieldsAfter(app, refused)))
-    assertEquals(noticed.toasts.map(_.title), List(couldNotSave))
+    assertEquals(noticed.toasts.map(_.title), List(askToReload))
+
+  List(true -> askToReload, false -> couldNotSave).foreach { (isOutdatedPage, notice) =>
+    test(s"a button refused for a field says: $notice"):
+      val app = new TestApp()
+      val rowAction: ActionHandle[Any, Unit, AddNote] = AddNoteCommand.action
+      val (action, _) = rowAction.run(AddNote("mine"), None, TypedDb.detached(Map.empty), ())
+      val reqId = action.lastReqId.get
+      val before =
+        model(page = Page.Home(HomeModel("hello", AddNoteCommand.form, rowAction = action)))
+      val tooLong = OperationError.Field("body", "TOO_LONG", TestMessages.text("Note is too long"))
+      val (refused, _) = app.update(withPending(before, reqId.value))(
+        commandRejected(reqId.value, List(tooLong), isOutdatedPage)
+      )
+      val (noticed, _) =
+        app.update(refused)(Msg.FieldErrorsUnshown(unshownFieldsAfter(app, refused)))
+      assertEquals(noticed.toasts.map(_.title), List(notice))
+  }
 
   test("the request to reload stays when a field refused with it is not shown"):
     val app = new TestApp()
@@ -2689,7 +2715,7 @@ class MarcelTyrianAppSpec extends FunSuite:
     assertEquals(failed.toasts, Nil)
     assertEquals(findOf(failed.page).lastError, Some(t(OperationError.message(threw))))
 
-  test("a refusal for a field the page shows needs no other notice"):
+  test("a refusal of an outdated page for a field it shows needs no other notice"):
     val app = new TestApp():
       override def viewPublic[M](
           page: Page[M] & PublicPage,
@@ -2702,8 +2728,9 @@ class MarcelTyrianAppSpec extends FunSuite:
     val (form, reqId) = submittedForm
     val shown = OperationError.Field("body", "TOO_LONG", TestMessages.text("Note is too long"))
     val before = model(page = Page.Home(HomeModel("hello", form)))
-    val (refused, _) =
-      app.update(withPending(before, reqId.value))(commandRejected(reqId.value, List(shown)))
+    val (refused, _) = app.update(withPending(before, reqId.value))(
+      commandRejected(reqId.value, List(shown), isOutdatedPage = true)
+    )
     assertEquals(unshownFieldsAfter(app, refused), Nil)
 
   test("an action refused as an edit conflict keeps its notice until it runs again"):
@@ -4377,7 +4404,7 @@ class MarcelTyrianAppSpec extends FunSuite:
       """{"errors":[{"kind":"field","field":"body","code":"TOO_LONG",""" +
         """"message":{"kind":"text","source":"Note is too long"}}]}"""
     assertEquals(
-      MarcelTyrianApp.decodeOperationErrors(body, 422),
+      MarcelTyrianApp.decodeRejection(body, 422).errors,
       List(
         OperationError.Field(
           "body",
@@ -4387,12 +4414,20 @@ class MarcelTyrianAppSpec extends FunSuite:
       )
     )
 
+  test("a refusal body tells an outdated page, and one without the fact does not"):
+    def isOutdatedPage(fact: String) =
+      MarcelTyrianApp
+        .decodeRejection(s"""{"errors":[{"kind":"defect","code":"INVALID_ARGS"}]$fact}""", 422)
+        .isOutdatedPage
+    assert(isOutdatedPage(""","isOutdatedPage":true"""))
+    assert(!isOutdatedPage(""))
+
   test("a refusal body with nothing readable falls back to the status as a Message, not text"):
     // The fallback must be a locale-independent value: a string rendered here would freeze the
     // shell's locale into the error and hand the presentation boundary a source no catalog knows.
-    val fallback = MarcelTyrianApp.decodeOperationErrors("<html>502 Bad Gateway</html>", 502)
+    val fallback = MarcelTyrianApp.decodeRejection("<html>502 Bad Gateway</html>", 502)
     assertEquals(
-      fallback,
+      fallback.errors,
       List(
         OperationError.Form(
           "HTTP_502",
@@ -4403,7 +4438,7 @@ class MarcelTyrianAppSpec extends FunSuite:
 
   test("an empty errors array is not a usable refusal — it falls back to the status too"):
     assertEquals(
-      MarcelTyrianApp.decodeOperationErrors("""{"errors":[]}""", 503).map(_.code),
+      MarcelTyrianApp.decodeRejection("""{"errors":[]}""", 503).errors.map(_.code),
       List("HTTP_503")
     )
 
@@ -4416,7 +4451,7 @@ class MarcelTyrianAppSpec extends FunSuite:
         Map.empty
       )
     )
-    val fallback = MarcelTyrianApp.decodeOperationErrors("not json", 500).head
+    val fallback = MarcelTyrianApp.decodeRejection("not json", 500).errors.head
     assertEquals(messages.render(fallback.message), "HTTP 500")
 
   test("an unreadable query result carries the decoder's reason as an argument"):

@@ -306,6 +306,8 @@ trait Runtime[F[_], AuthContext, CPorts, EPorts]:
 
   def isSystemCommand(name: CommandName): Boolean
 
+  private[marcel] def commandByName(name: CommandName): Option[CommandSpec[?, ?, ?, ?]]
+
   /** The registered inbound webhook under `name`, if any. The `POST /webhooks/<name>` route uses
     * this for the 404 check and the effects-free members (`verify`, `dedupeKey`,
     * `accepted`/`rejected` mapping); the handler body itself runs through [[invokeWebhook]] so the
@@ -3076,9 +3078,7 @@ object Runtime:
                     val (actorUser, authContext) = commandActor(db)
                     handler.proveFromJson(argsJson, actorUser, db, authContext, sender).void
                   )
-                ).adaptError { case CommandRejectedError(errors) =>
-                  CommandRejectedError(sender.refusalsOf(errors, argsJson, handler))
-                }
+                )
               }
         }
 
@@ -4087,6 +4087,9 @@ object Runtime:
 
       def isSystemCommand(name: CommandName): Boolean =
         handlersMap.get(name).exists(_.system)
+
+      private[marcel] def commandByName(name: CommandName): Option[CommandSpec[?, ?, ?, ?]] =
+        handlersMap.get(name)
 
       def webhookByName(name: WebhookName): Option[WebhookHandler[?, ?]] =
         webhooksMap.get(name)

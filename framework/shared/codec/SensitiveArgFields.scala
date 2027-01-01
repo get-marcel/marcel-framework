@@ -13,8 +13,6 @@ import marcel.macros.SensitiveArgFieldsMacro
   *     map contains any key outside `declared`, the runtime rejects the command loudly instead of
   *     persisting a possibly-unredacted secret. Commands with no sensitive field skip the check
   *     entirely (zero cost, any codec allowed).
-  *   - `signature` — what `CommandSpec.argsSignature` returns; `None` when `A` holds an abstract
-  *     type.
   *
   * Derive it where `A` is concrete: derived at an abstract `A`, it finds no field.
   */

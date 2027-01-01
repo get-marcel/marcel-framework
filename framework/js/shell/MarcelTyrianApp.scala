@@ -871,10 +871,11 @@ abstract class MarcelTyrianApp[Page[+_], PageMsg, AppState, AppMsg, S, AuthConte
   private def rejectIntoHandles(
       model: Model[AppPage, AppState, AuthContext],
       clientReqId: ClientReqId,
-      errors: List[OperationError]
+      errors: List[OperationError],
+      isOutdatedPage: Boolean = false
   ): Model[AppPage, AppState, AuthContext] =
     val rejected =
-      handleLifecycle.transform(model.page, HandleEvent.Reject(clientReqId, errors))
+      handleLifecycle.transform(model.page, HandleEvent.Reject(clientReqId, errors, isOutdatedPage))
     if rejected.asInstanceOf[AnyRef] ne model.page.asInstanceOf[AnyRef] then
       withEditConflictNotice(model.copy(page = rejected, error = None), clientReqId, errors)
     else
@@ -886,9 +887,10 @@ abstract class MarcelTyrianApp[Page[+_], PageMsg, AppState, AppMsg, S, AuthConte
   private def rejectCommand(
       model: Model[AppPage, AppState, AuthContext],
       clientReqId: ClientReqId,
-      errors: List[OperationError]
+      errors: List[OperationError],
+      isOutdatedPage: Boolean = false
   ): Model[AppPage, AppState, AuthContext] =
-    val rejected = rejectIntoHandles(model, clientReqId, errors)
+    val rejected = rejectIntoHandles(model, clientReqId, errors, isOutdatedPage)
     // Without a handle to refuse, the shell already shows the error.
     if rejected.error.isDefined then rejected else withNotSavedNotice(rejected, errors)
 
@@ -1135,9 +1137,12 @@ abstract class MarcelTyrianApp[Page[+_], PageMsg, AppState, AppMsg, S, AuthConte
       case CommandOutbox.Outcome.Decided(CommandResult.Applied(response)) =>
         applySync(model, ClientSync.Event.Succeeded(response))
       case _ if !model.sync.isAwaitingResponse(clientReqId) => (model, Cmd.None)
-      case CommandOutbox.Outcome.Decided(CommandResult.Rejected(errors)) =>
+      case CommandOutbox.Outcome.Decided(CommandResult.Rejected(response)) =>
         val (rolledBack, recovery) = applySync(model, ClientSync.Event.Failed(clientReqId))
-        applyEntityGuard(rejectCommand(rolledBack, clientReqId, errors), recovery)
+        applyEntityGuard(
+          rejectCommand(rolledBack, clientReqId, response.errors, response.isOutdatedPage),
+          recovery
+        )
       case CommandOutbox.Outcome.GaveUp(CommandOutbox.AppliedOnServer.No) =>
         val (failed, failure) =
           failCommand(model, clientReqId, Message(FrameworkCopy.commandNotSavedWhileUpdating))
@@ -1327,8 +1332,11 @@ abstract class MarcelTyrianApp[Page[+_], PageMsg, AppState, AppMsg, S, AuthConte
           ""
         )
       )
+      val unexplained = refusals.filter(_.isUnexplained)
       val next =
-        if refusals.exists(_.isUnexplained) && !model.toasts.exists(_.id == notSavedNoticeId) then
+        if unexplained.exists(_.isOutdatedPage) then
+          withNotSavedNotice(model, Message(FrameworkCopy.pageOutdated))
+        else if unexplained.nonEmpty && !model.toasts.exists(_.id == notSavedNoticeId) then
           withNotSavedNotice(model, Message(FrameworkCopy.saveFailed))
         else model
       (next, Cmd.None)
@@ -2467,9 +2475,7 @@ abstract class MarcelTyrianApp[Page[+_], PageMsg, AppState, AppMsg, S, AuthConte
             case HttpOutcome.Answered =>
               answered(
                 CommandOutbox.Answer.Decided(
-                  CommandResult.Rejected(
-                    MarcelTyrianApp.decodeOperationErrors(responseBody, status)
-                  )
+                  CommandResult.Rejected(MarcelTyrianApp.decodeRejection(responseBody, status))
                 )
               )
           Msg.Session(model.sync.session, message)
@@ -2537,7 +2543,7 @@ abstract class MarcelTyrianApp[Page[+_], PageMsg, AppState, AppMsg, S, AuthConte
               case HttpOutcome.Answered =>
                 Msg.QueryRejected(
                   clientReqId.value,
-                  MarcelTyrianApp.decodeOperationErrors(resp.body, resp.status.code)
+                  MarcelTyrianApp.decodeRejection(resp.body, resp.status.code).errors
                 )
           ,
           onError = err =>
@@ -2593,15 +2599,16 @@ abstract class MarcelTyrianApp[Page[+_], PageMsg, AppState, AppMsg, S, AuthConte
 object MarcelTyrianApp:
   import ClientSync.SocketAttempt
 
-  private[marcel] def decodeOperationErrors(text: String, statusCode: Int): List[OperationError] =
+  private[marcel] def decodeRejection(text: String, statusCode: Int): OperationRejectedResponse =
     decode[OperationRejectedResponse](text).toOption
-      .map(_.errors)
-      .filter(_.nonEmpty)
+      .filter(_.errors.nonEmpty)
       .getOrElse(
-        List(
-          OperationError.Form(
-            s"HTTP_$statusCode",
-            Message(FrameworkCopy.httpStatus, "status" -> statusCode)
+        OperationRejectedResponse(
+          List(
+            OperationError.Form(
+              s"HTTP_$statusCode",
+              Message(FrameworkCopy.httpStatus, "status" -> statusCode)
+            )
           )
         )
       )
@@ -2686,7 +2693,7 @@ object MarcelTyrianApp:
 
   private[marcel] enum CommandResult[+AC]:
     case Applied(response: SyncCommandResponse[AC])
-    case Rejected(errors: List[OperationError])
+    case Rejected(response: OperationRejectedResponse)
 
   private[marcel] enum SessionLifecycle:
     case Active(notice: ConnectionNotice = ConnectionNotice.Starting)

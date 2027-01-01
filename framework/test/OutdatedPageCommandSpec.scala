@@ -9,7 +9,6 @@ import marcel.codec.*
 import marcel.core.*
 import marcel.effects.{Clock, CommandPortRegistry}
 import marcel.handlers.*
-import marcel.i18n.TestMessages
 import marcel.policy.*
 import marcel.read.*
 import marcel.runtime.*
@@ -107,14 +106,17 @@ class OutdatedPageCommandSpec extends CatsEffectSuite:
         response <- http.run(request)
         body <- response.as[Json]
         titles <- savedTitles
-      yield Answer(
-        if response.status.isSuccess then Nil
-        else body.as[OperationRejectedResponse].fold(throw _, _.errors),
-        body.noSpaces,
-        titles
-      )
+        rejection =
+          if response.status.isSuccess then OperationRejectedResponse(Nil)
+          else body.as[OperationRejectedResponse].fold(throw _, identity)
+      yield Answer(rejection.errors, rejection.isOutdatedPage, body.noSpaces, titles)
 
-  private final case class Answer(errors: List[OperationError], body: String, saved: List[String])
+  private final case class Answer(
+      errors: List[OperationError],
+      isOutdatedPage: Boolean,
+      body: String,
+      saved: List[String]
+  )
 
   private def withApp[A](use: App => IO[A]): IO[A] =
     for
@@ -191,59 +193,39 @@ class OutdatedPageCommandSpec extends CatsEffectSuite:
     test(s"$sender: a command with a secret asks to reload for a field that no longer exists"):
       withApp(_.send(sender, Json.obj("key" -> "k".asJson, "pin" -> "p".asJson), RotateSpec))
         .map(assertAsksToReload(_, "pin"))
-
-    test(s"$sender: a refusal for a field that it did not send asks to reload"):
-      withApp(_.send(sender, Json.obj("title" -> "Rent".asJson), PlanSpec))
-        .map(assertAsksToReload(_, "costCenter"))
-
-    test(s"$sender: a refusal for a field that it sent empty names the field"):
-      val args = Json.obj("title" -> "Rent".asJson, "costCenter" -> Json.Null)
-      withApp(_.send(sender, args, PlanSpec))
-        .map(answer => assertEquals(refusedFields(answer), List("costCenter")))
   }
 
   private def refusedFields(answer: Answer): List[String] =
     answer.errors.collect { case OperationError.Field(field, _, _, _) => field }
 
-  List(Sender.CurrentPage, Sender.Script).foreach { sender =>
-    test(s"$sender: a refusal for a field that it did not send names the field"):
-      withApp(_.send(sender, Json.obj("title" -> "Rent".asJson), PlanSpec))
-        .map(answer => assertEquals(refusedFields(answer), List("costCenter")))
+  List(
+    Sender.OldPage -> true,
+    Sender.UnsignedPage -> false,
+    Sender.CurrentPage -> false,
+    Sender.Script -> false
+  ).foreach { (sender, isOutdatedPage) =>
+    test(s"$sender: a refusal of whole arguments names its field, outdated page = $isOutdatedPage"):
+      withApp(_.send(sender, Json.obj("title" -> "Rent".asJson), PlanSpec)).map { answer =>
+        assertEquals(refusedFields(answer), List("costCenter"))
+        assertEquals(answer.isOutdatedPage, isOutdatedPage)
+        assertEquals(answer.body.contains("isOutdatedPage"), isOutdatedPage)
+      }
   }
 
-  private val oldPage = ArgsSender.Page(Some(ArgsSignature("args-v1:earlier")))
+  test("only another signature than the command's own shows an outdated page"):
+    def isOutdated(sender: ArgsSender) = sender.hasOutdatedSignature(SaveSpec)
+    assert(isOutdated(ArgsSender.Page(Some(ArgsSignature("args-v1:earlier")))))
+    assert(!isOutdated(ArgsSender.Page(SaveSpec.argsSignature)))
+    assert(!isOutdated(ArgsSender.Page(None)))
+    assert(!isOutdated(ArgsSender.Program))
 
-  private def codesFor(sender: ArgsSender, spec: CommandSpec[?, ?, ?, ?])(
-      args: Json,
-      fields: String*
-  ): List[String] =
-    val errors = fields.toList.map(OperationError.Field(_, "REFUSED", TestMessages.text("No")))
-    sender.refusalsOf(errors, args, spec).map(OperationError.code)
+  abstract class GenericSpec[A: Encoder: Decoder] extends CommandSpec[Any, Unit, A, Unit]:
+    def access: AccessRule[Any, Unit, A, Unit] = AccessRule.public[Any, A]
+    def validate(args: A, db: TypedDb[Any], clock: Clock): List[OperationError] = Nil
+    def optimisticHint(args: A, db: TypedDb[Any]): List[EventDraft] = Nil
 
-  test("an old page reads a refusal for a field that it sent at any depth"):
-    val limit = Json.obj("ref" -> "b1".asJson, "fields" -> Json.obj("limit" -> 5.asJson))
-    val edit = Json.obj("budget" -> limit)
-    val order = Json.obj("items" -> Json.arr(Json.obj("sku" -> 1.asJson)))
-    def codes(args: Json, field: String) = codesFor(oldPage, SaveSpec)(args, field)
-    assertEquals(codes(edit, "budget/limit"), List("REFUSED"))
-    assertEquals(codes(limit, "args/limit"), List("REFUSED"))
-    assertEquals(codes(order, "items[0].sku"), List("REFUSED"))
-    assertEquals(codes(edit, "budget/owner"), List("OUTDATED_PAGE"))
-    assertEquals(codes(order, "items[0].gift"), List("OUTDATED_PAGE"))
-
-  test("an old page is asked to reload once, and keeps the refusals that it can show"):
-    assertEquals(
-      codesFor(oldPage, SaveSpec)(whole, "title", "payee", "owner"),
-      List("OUTDATED_PAGE", "REFUSED")
-    )
-
-  test("a command without a signature keeps its refusals, since the page may be current"):
-    abstract class GenericSpec[A: Encoder: Decoder] extends CommandSpec[Any, Unit, A, Unit]:
-      def access: AccessRule[Any, Unit, A, Unit] = AccessRule.public[Any, A]
-      def validate(args: A, db: TypedDb[Any], clock: Clock): List[OperationError] = Nil
-      def optimisticHint(args: A, db: TypedDb[Any]): List[EventDraft] = Nil
+  test("a command without a signature refuses to lose a value, and asks to reload"):
     object HiddenSave extends GenericSpec[SaveArgs]
-    assertEquals(codesFor(ArgsSender.Page(None), HiddenSave)(whole, "payee"), List("REFUSED"))
     assertEquals(
       ArgsSender
         .Page(None)
@@ -252,6 +234,13 @@ class OutdatedPageCommandSpec extends CatsEffectSuite:
         .map(OperationError.code),
       Left("OUTDATED_PAGE")
     )
+
+  test("a command without a signature may send a field that its decoder ignores"):
+    val args = SaveArgs("Rent", 10, None)
+    val labeled: Encoder[SaveArgs] =
+      Encoder[SaveArgs].mapJson(_.deepMerge(Json.obj("label" -> "Rent, 10".asJson)))
+    object LabeledSave extends GenericSpec[SaveArgs](using labeled)
+    assertEquals(ArgsSender.Page(None).read(labeled(args), LabeledSave), Right(args))
 
   test("the log says why a command with a secret was refused"):
     val terminal = System.out

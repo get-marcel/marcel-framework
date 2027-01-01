@@ -1,6 +1,6 @@
 declare const PageFocusFixture: {
   launch(root: Element): void;
-  rejectionJson(field: string): string;
+  rejectionJson(field: string, isOutdatedPage: boolean): string;
   outdatedPageJson(): string;
 };
 
@@ -56,8 +56,8 @@ const accepted = (clientReqId: string): Response =>
     }),
     { status: 200 },
   );
-const refused = (field: string): Response =>
-  new Response(PageFocusFixture.rejectionJson(field), { status: 422 });
+const refused = (field: string, isOutdatedPage = false): Response =>
+  new Response(PageFocusFixture.rejectionJson(field, isOutdatedPage), { status: 422 });
 const outdated = (): Response =>
   new Response(PageFocusFixture.outdatedPageJson(), { status: 422 });
 const notices = {
@@ -200,6 +200,13 @@ const run = async (): Promise<void> => {
     "an outdated page asks to reload and keeps what was typed",
     [shownNotices(), input("note").value, input("amount").value],
     [["outdated"], "Lunch", "2"],
+  );
+  await save();
+  await answer(() => refused("unknown", true));
+  check(
+    "an outdated page refused for a field it does not show asks to reload too",
+    shownNotices(),
+    ["outdated"],
   );
 
   await save();
