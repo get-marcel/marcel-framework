@@ -44,6 +44,7 @@ import scala.concurrent.duration.*
 import com.comcast.ip4s.*
 import fs2.Stream
 import fs2.concurrent.Signal
+import org.typelevel.ci.CIString
 import io.circe.{Decoder, DecodingFailure, Encoder, Error as JsonError, Json}
 import io.circe.syntax.*
 import marcel.appaccess.{AppAccessOverview, DeclaredAccess, ManagedPeople, SignedInAccess}
@@ -770,8 +771,8 @@ object MarcelServer:
       val dest = assetsRoot.resolve(decodedPath).normalize()
       if !dest.startsWith(assetsRoot) then NotFound()
       else
-        StaticFile
-          .fromPath(fs2.io.file.Path.fromNioPath(dest), Some(req))
+        (if Exp.on(Exp.Files) then StaticBytes.response(fs2.io.file.Path.fromNioPath(dest), req)
+         else StaticFile.fromPath(fs2.io.file.Path.fromNioPath(dest), Some(req)))
           .map(response =>
             if req.params.get("v").exists(staticPages.assetVersions.get(decodedPath).contains) then
               response.putHeaders("Cache-Control" -> ImmutableAsset)
@@ -806,6 +807,7 @@ object MarcelServer:
         Response[IO](Status.Ok)
           .withEntity(revised.body)(using EntityEncoder.stringEncoder[IO])
           .withContentType(contentType)
+          .withAttribute(ResponseCompression.Prepared, revised)
     IO.pure(base.putHeaders(ETag(tag)).putHeaders("Cache-Control" -> "no-cache"))
 
   /** The renderer for one request. Today the resolution chain has a single active link (the app
@@ -867,7 +869,7 @@ object MarcelServer:
       WebhookGetHandshake(runtime),
       shouldScreensReconnect
     )
-    contractRoutes(dependencies) <+>
+    val all = contractRoutes(dependencies) <+>
       staticPageRoutes(dependencies) <+>
       shellRoutes(dependencies) <+>
       synchronizedRoutes(dependencies) <+>
@@ -881,6 +883,44 @@ object MarcelServer:
       adminJobActionRoutes(dependencies) <+>
       publicSiteRoutes(dependencies) <+>
       pageNavigationRoutes(dependencies)
+    val commands = synchronizedRoutes(dependencies)
+    val queries = queryRoutes(dependencies)
+    val files = staticPageRoutes(dependencies) <+> shellRoutes(dependencies)
+    Kleisli(req =>
+      if !Exp.on(Exp.Routes) then all(req)
+      else
+        areaOf(req) match
+          case RouteArea.Commands => commands(req)
+          case RouteArea.Queries => queries(req)
+          case RouteArea.Files => files(req)
+          case RouteArea.Other => all(req)
+    )
+
+  private enum RouteArea derives CanEqual:
+    case Commands, Queries, Files, Other
+
+  // Each area holds every route that can answer its addresses.
+  private def areaOf(req: Request[IO]): RouteArea =
+    val segments = req.pathInfo.segments
+    if segments.isEmpty then if req.method == Method.GET then RouteArea.Files else RouteArea.Other
+    else
+      segments(0).encoded match
+        case "assets" if req.method == Method.GET => RouteArea.Files
+        case "__marcel" if segments.sizeIs == 2 && req.method == Method.GET =>
+          if ShellAsset.Served.unapply(segments(1).encoded).isDefined then RouteArea.Files
+          else RouteArea.Other
+        case "__marcel" if segments.sizeIs == 3 && req.method == Method.POST =>
+          segments(1).encoded match
+            case "commands" => RouteArea.Commands
+            case "queries" => RouteArea.Queries
+            case _ => RouteArea.Other
+        case _ => RouteArea.Other
+
+  private def skippingAuthRoutes(auth: HttpRoutes[IO], rest: HttpRoutes[IO]): HttpRoutes[IO] =
+    val both = auth <+> rest
+    Kleisli(req =>
+      if Exp.on(Exp.Routes) && areaOf(req) != RouteArea.Other then rest(req) else both(req)
+    )
 
   private final case class RouteDependencies[A](
       runtime: Runtime[IO, ?, ?, ?],
@@ -3066,24 +3106,25 @@ object MarcelServer:
           security = httpSecurity,
           inner = OriginGuard(httpSecurity.allowedOrigins, runtime.name)(
             AuthMiddleware(opts.authConfig, runtime.currentDb)(
-              marcel.auth.AuthRoutes.routes(
-                runtime,
-                opts.authConfig,
-                webDir,
-                opts.readPolicy,
-                opts.authContextEncoder,
-                opts.scopeRegistry,
-                opts.hasAuthenticatedCommands,
-                opts.firstAdminScopes,
-                failureBudget,
-                httpSecurity.trustedProxyHops,
-                passwordResets,
-                invitationAcceptance,
-                signedInAccess,
-                managedPeople,
-                i18nCatalogs,
-                staticPages.signedInPath
-              ) <+>
+              skippingAuthRoutes(
+                marcel.auth.AuthRoutes.routes(
+                  runtime,
+                  opts.authConfig,
+                  webDir,
+                  opts.readPolicy,
+                  opts.authContextEncoder,
+                  opts.scopeRegistry,
+                  opts.hasAuthenticatedCommands,
+                  opts.firstAdminScopes,
+                  failureBudget,
+                  httpSecurity.trustedProxyHops,
+                  passwordResets,
+                  invitationAcceptance,
+                  signedInAccess,
+                  managedPeople,
+                  i18nCatalogs,
+                  staticPages.signedInPath
+                ),
                 routes(
                   runtime,
                   schema,
@@ -3104,6 +3145,7 @@ object MarcelServer:
                   staticPages,
                   handoff.fold(Signal.constant[IO, Boolean](false))(_.shouldScreensReconnect)
                 )
+              )
             )
           )
         )
@@ -3121,8 +3163,21 @@ object MarcelServer:
           WebSocketBuilder2[IO].flatMap(ws => check.requireServing(appFor(ws)))
         ) *> timedPhase(opts.name, "promotion")(Runtime.promoteOrRaise(runtime))
       })
+      _ <- Resource.eval(IO(ExpSwitch.start()))
       bindT0 <- Resource.eval(IO.monotonic)
-      server <- NettyServer.serve(host, port) { ws =>
+      server <- NettyServer.serve(
+        host,
+        port,
+        direct = directAnswers(
+          runtime,
+          opts,
+          httpSecurity,
+          servedIndex,
+          i18nCatalogs,
+          visibilityDefs,
+          webDir
+        )
+      ) { ws =>
         val logged: HttpApp[IO] => HttpApp[IO] = HttpRequestLogging(
           HttpRequestLogging.ServerName.App,
           message => MarcelLog.line(None, message)
@@ -3139,6 +3194,203 @@ object MarcelServer:
         )
       )
     yield server
+
+  /** Measurement only: the least each request can cost without http4s. `None` leaves it to http4s.
+    */
+  private def directAnswers[AuthContext, CPorts, EPorts](
+      runtime: Runtime[IO, AuthContext, CPorts, EPorts],
+      opts: RuntimeOptions[AuthContext, CPorts, EPorts],
+      security: HttpSecurityEnv,
+      index: ServedIndex,
+      i18n: I18nCatalogs,
+      appDefs: Map[EntityName, EntityDef[?]],
+      webDir: fs2.io.file.Path
+  ): HttpExchanges.Direct =
+    import io.netty.handler.codec.http.{
+      DefaultFullHttpResponse,
+      EmptyHttpHeaders,
+      FullHttpResponse,
+      HttpHeaders,
+      HttpResponseStatus,
+      HttpVersion as NettyVersion
+    }
+    val assets = webDir.toNioPath.resolve("assets").normalize()
+
+    def text(headers: HttpHeaders, name: String): Option[String] =
+      Option(headers.get(name)).map(_.trim).filter(_.nonEmpty)
+    def first(list: String): String = list.split(',').headOption.map(_.trim).getOrElse(list)
+
+    def isAllowed(headers: HttpHeaders): Boolean =
+      val scheme = text(headers, "X-Forwarded-Proto").map(first).getOrElse("http")
+      OriginPolicy.decide(
+        OriginCheck(
+          isStateChanging = true,
+          RequestCredential.SessionCookie,
+          text(headers, "Origin"),
+          text(headers, "Referer"),
+          text(headers, "X-Forwarded-Host")
+            .map(first)
+            .orElse(text(headers, "Host"))
+            .flatMap(WebOrigin.of(scheme, _))
+        ),
+        security.allowedOrigins
+      ) == OriginDecision.Allow
+
+    def response(
+        id: String,
+        bytes: Array[Byte],
+        contentType: String,
+        more: (String, String)*
+    ): FullHttpResponse =
+      val headers = FastHttp.freshHeaders()
+      more.foreach((name, value) => headers.add(name, value): Unit)
+      headers
+        .add("Content-Type", contentType)
+        .add("Content-Security-Policy", security.contentSecurityPolicy)
+        .add("X-Content-Type-Options", "nosniff")
+        .add("Referrer-Policy", "no-referrer")
+        .add("X-Marcel-Request-Id", id)
+        .add("Connection", "keep-alive")
+        .add("Content-Length", bytes.length): Unit
+      DefaultFullHttpResponse(
+        NettyVersion.HTTP_1_1,
+        HttpResponseStatus.OK,
+        io.netty.buffer.Unpooled.wrappedBuffer(bytes),
+        headers,
+        EmptyHttpHeaders.INSTANCE
+      )
+
+    def logged(method: String, path: String)(
+        run: String => IO[FullHttpResponse]
+    ): IO[FullHttpResponse] = IO.defer {
+      val id = HttpRequestLogging.randomId.toString
+      val fields = s"server=app request_id=$id method=$method path=$path"
+      val startedAt = System.nanoTime()
+      def line(end: String) =
+        MarcelLog.line(
+          None,
+          s"in-response $fields $end duration_ms=${(System.nanoTime() - startedAt) / 1000000}"
+        )
+      MarcelLog.line(None, s"in-request $fields") *>
+        run(id)
+          .onCancel(line("outcome=aborted"))
+          .redeemWith(
+            error => line("outcome=error") *> IO.raiseError(error),
+            answer => line(s"status=${answer.status.code}").as(answer)
+          )
+    }
+
+    def json(value: Json): Array[Byte] = value.noSpaces.getBytes("UTF-8")
+    val JsonType = "application/json"
+
+    HttpExchanges.Direct { (head, body) =>
+      val path = head.uri
+      val headers = head.headers
+      val method = head.method.name
+      val cookies = headers.getAll("Cookie")
+      val token: Option[String] | Null =
+        if headers.contains("Authorization") || cookies.size > 1 then null
+        else if cookies.isEmpty then None
+        else AuthMiddleware.simpleCookie(cookies.get(0))
+      if token == null then None
+      else if method == "GET" then
+        if path == "/" then
+          Some(logged(method, path) { id =>
+            index.page(i18n.locales.default).map { found =>
+              val page = found.get
+              val isGzip = text(headers, "Accept-Encoding").exists(_.contains("gzip"))
+              val bytes = if isGzip then page.gzipped else page.bytes
+              response(
+                id,
+                bytes.toArraySlice.values,
+                "text/html; charset=UTF-8",
+                (List(
+                  "Cache-Control" -> "no-cache",
+                  "Vary" -> "Accept-Encoding",
+                  "ETag" -> s"W/\"${page.revision.value}\""
+                ) ++ Option.when(isGzip)("Content-Encoding" -> "gzip"))*
+              )
+            }
+          })
+        else
+          val file =
+            if path.startsWith("/assets/") && FastHttp.plainTarget(path) != null then
+              Some(assets.resolve(path.stripPrefix("/assets/")).normalize())
+                .filter(_.startsWith(assets))
+            else if path.startsWith("/__marcel/app.js") then
+              Some(webDir.toNioPath.resolve("app.js.br"))
+            else None
+          file.map(found =>
+            logged(method, path)(id =>
+              IO.blocking {
+                val attributes = java.nio.file.Files
+                  .readAttributes(found, classOf[java.nio.file.attribute.BasicFileAttributes])
+                response(
+                  id,
+                  java.nio.file.Files.readAllBytes(found),
+                  "application/octet-stream",
+                  "Cache-Control" -> "no-cache",
+                  "ETag" -> s"\"${attributes.lastModifiedTime.toMillis}-${attributes.size}\""
+                )
+              }
+            )
+          )
+      else if method != "POST" || (token.isDefined && !isAllowed(headers)) then None
+      else if path.startsWith("/__marcel/queries/") then
+        val name = path.stripPrefix("/__marcel/queries/")
+        io.circe.jawn.parseByteBuffer(body.toByteBuffer).flatMap(_.as[QueryRequest]).toOption.map {
+          input =>
+            QueryThreads.serve(logged(method, path) { id =>
+              MarcelLog.line(runtime.name, s"POST $path") *>
+                runtime.currentDb.flatMap { db =>
+                  val actor = AuthMiddleware.sessionFor(opts.authConfig, db, token).actor
+                  runtime.invokeQueryByName(QueryName(name), input.args, actor).map {
+                    case Right(result) => response(id, json(QueryResponse(result).asJson), JsonType)
+                    case Left(errors) => throw IllegalStateException(errors.toString)
+                  }
+                }
+            })
+        }
+      else if path.startsWith("/__marcel/commands/") then
+        val name = path.stripPrefix("/__marcel/commands/")
+        io.circe.jawn
+          .parseByteBuffer(body.toByteBuffer)
+          .flatMap(_.as[CommandRequest])
+          .toOption
+          .filterNot(_ => runtime.isSystemCommand(CommandName(name)))
+          .map { input =>
+            logged(method, path) { id =>
+              (MarcelLog.line(runtime.name, s"POST $path") *>
+                runtime.currentDb.flatMap { db =>
+                  val actor = AuthMiddleware.sessionFor(opts.authConfig, db, token).actor
+                  runtime
+                    .invokeByNameCommit(
+                      CommandName(name),
+                      input.args,
+                      actor,
+                      input.causation.map(CausationId(_)),
+                      ClientReqId(input.clientReqId),
+                      ArgsSender.Program
+                    )
+                    .map { commit =>
+                      val patch = opts.readPolicy.patchForCommit(actor, commit, appDefs)
+                      response(
+                        id,
+                        json(
+                          Json.obj(
+                            "txn" -> Json.fromString(commit.events.head.envelope.txn.value),
+                            "clientReqId" -> Json.fromString(input.clientReqId),
+                            "patch" -> patch.asJson
+                          )
+                        ),
+                        JsonType
+                      )
+                    }
+                }).attempt.timeoutAndForget(InteractiveWrite.Deadline).rethrow
+            }
+          }
+      else None
+    }
 
   // Queries only: commands and static files cost more CPU when moved.
   private[marcel] def onQueryThreads(app: HttpApp[IO]): HttpApp[IO] = Kleisli { request =>
@@ -3168,10 +3420,17 @@ object MarcelServer:
         case error => IO.raiseError(error)
       }
     }
-    ConnectionReuse(ResponseCompression(base)).map(
-      _.putHeaders(
-        "Content-Security-Policy" -> csp,
-        "X-Content-Type-Options" -> "nosniff",
-        "Referrer-Policy" -> "no-referrer"
-      )
+    val fixed = List(
+      Header.Raw(CIString("Content-Security-Policy"), csp),
+      Header.Raw(CIString("X-Content-Type-Options"), "nosniff"),
+      Header.Raw(CIString("Referrer-Policy"), "no-referrer")
+    )
+    ConnectionReuse(ResponseCompression(base)).map(response =>
+      if Exp.on(Exp.Convert) then response.withHeaders(FastHttp.put(response.headers, fixed))
+      else
+        response.putHeaders(
+          "Content-Security-Policy" -> csp,
+          "X-Content-Type-Options" -> "nosniff",
+          "Referrer-Policy" -> "no-referrer"
+        )
     )

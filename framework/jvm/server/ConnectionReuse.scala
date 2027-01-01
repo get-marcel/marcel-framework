@@ -3,6 +3,8 @@ package marcel.server
 import cats.data.Kleisli
 import cats.effect.{IO, Ref}
 import fs2.Stream
+import fs2.marcelbridge.StrictBody
+import marcel.core.Exp
 import org.http4s.{HttpApp, Request, Response}
 
 /** Answers `Connection: close` when the app responds without reading a request body to its end, so
@@ -11,7 +13,11 @@ import org.http4s.{HttpApp, Request, Response}
   */
 private[marcel] object ConnectionReuse:
   def apply(app: HttpApp[IO]): HttpApp[IO] =
-    Kleisli(request => if hasBody(request) then closeIfUnread(app, request) else app.run(request))
+    Kleisli(request =>
+      if !(Exp.on(Exp.Body) && StrictBody.of(request.body).isDefined) && hasBody(request) then
+        closeIfUnread(app, request)
+      else app.run(request)
+    )
 
   private def hasBody(request: Request[IO]): Boolean =
     request.isChunked || request.contentLength.exists(_ > 0)

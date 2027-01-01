@@ -1,6 +1,7 @@
 package marcel.server
 
 import marcel.codec.*
+import marcel.core.Exp
 import marcel.runtime.*
 
 import cats.data.{Kleisli, OptionT}
@@ -18,7 +19,22 @@ final case class WebOrigin(scheme: Uri.Scheme, host: Uri.Host, port: Option[Int]
     s"${scheme.value}://${authority.renderString}"
 
 object WebOrigin:
+  private val parsed = java.util.concurrent.ConcurrentHashMap[String, Option[WebOrigin]]()
+
   def parse(raw: String): Option[WebOrigin] =
+    if !Exp.on(Exp.Origin) then parseAgain(raw)
+    else
+      val known = parsed.get(raw)
+      if known != null then known
+      else
+        val origin = parseAgain(raw)
+        // Clients choose the text, so the map must not grow with it.
+        if raw.length < 200 then
+          if parsed.size >= 500 then parsed.clear()
+          parsed.put(raw, origin): Unit
+        origin
+
+  private def parseAgain(raw: String): Option[WebOrigin] =
     Uri.fromString(raw.trim).toOption.flatMap(fromUri)
 
   def of(scheme: String, hostPort: String): Option[WebOrigin] =
@@ -196,9 +212,14 @@ object OriginGuard:
       routes: HttpRoutes[IO]
   ): HttpRoutes[IO] =
     Kleisli { (req: Request[IO]) =>
-      OriginPolicy.decide(RequestOrigin.check(req), allowed) match
-        case OriginDecision.Allow => routes(req)
-        case OriginDecision.Deny(reason) => OptionT.liftF(rejected(req, reason, appName))
+      if Exp.on(Exp.Origin) &&
+        (!RequestOrigin.isStateChanging(req) ||
+          RequestOrigin.credential(req) != RequestCredential.SessionCookie)
+      then routes(req)
+      else
+        OriginPolicy.decide(RequestOrigin.check(req), allowed) match
+          case OriginDecision.Allow => routes(req)
+          case OriginDecision.Deny(reason) => OptionT.liftF(rejected(req, reason, appName))
     }
 
   private def rejected(
