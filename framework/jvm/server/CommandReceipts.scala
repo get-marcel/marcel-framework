@@ -299,7 +299,7 @@ private[marcel] object CommandReceipts:
         yield effectReceipt(runtime, command, awaited, messages, progress)
       }
 
-  /** What `runtime` publishes from now on, buffered so that a slow reader never delays it. */
+  // Buffered so that a slow reader never holds up publishing.
   private def laterPublications(
       runtime: Runtime[IO, ?, ?, ?]
   ): Resource[IO, Stream[IO, PublishedCommit]] =
