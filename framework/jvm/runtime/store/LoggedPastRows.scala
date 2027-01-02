@@ -25,6 +25,18 @@ private[marcel] final class LoggedPastRows(
   private val rowsByPosition = TrieMap.empty[(RowKey, Long), Option[EntityInstance]]
   private val ownTransactions = TrieMap.empty[ClientReqId, TxnId]
 
+  def rowAt(
+      entityDef: EntityDef[?],
+      ref: Ref,
+      position: EventId,
+      current: EntityInstance
+  ): Option[EntityInstance] =
+    val row = RowKey(entityDef.name, ref)
+    seqOf(position).flatMap { seq =>
+      if writes(row, seq, Long.MaxValue).isEmpty then Some(current)
+      else stateAt(entityDef, row, seq).flatten
+    }
+
   def shownSince(
       entityDef: EntityDef[?],
       ref: Ref,
@@ -32,30 +44,43 @@ private[marcel] final class LoggedPastRows(
       current: Option[EntityInstance]
   ): Option[NonEmptyList[Option[EntityInstance]]] =
     val row = RowKey(entityDef.name, ref)
-    val defs: Map[EntityName, EntityDef[?]] = Map(entityDef.name -> entityDef)
-    def writes(afterSeq: Long, lastSeq: Long): List[Event] =
-      dispatcher.unsafeRunSync(store.rowWrites(row, afterSeq, lastSeq))
-    def rowIn(rows: RawDb): Option[EntityInstance] =
-      rows.get(entityDef.name).flatMap(_.get(ref))
     seqOf(position).flatMap { seq =>
-      writes(seq, Long.MaxValue) match
+      writes(row, seq, Long.MaxValue) match
         case Nil => Some(NonEmptyList.one(current))
         case later =>
-          val known = rowsByPosition.get((row, seq))
-          val earlier = if known.isDefined then Nil else writes(0L, seq)
           val own = ownTransactionsNow()
-          // Folding runs the app's migrations.
-          AppCodeFailure.caught {
-            val start =
-              known.getOrElse(rowIn(Projection.projectAll(earlier, defs, migrations)))
-            rowsByPosition.update((row, seq), start)
-            val states = later
-              .filter(event => own(event.envelope.txn))
-              .scanLeft[RawDb](Map(entityDef.name -> start.map(ref -> _).toMap))(
-                Projection.applyEvent(_, _, defs, migrations)
-              )
-            NonEmptyList(start, states.tail.map(rowIn))
-          }.toOption
+          stateAt(entityDef, row, seq).flatMap { start =>
+            AppCodeFailure.caught {
+              val states = later
+                .filter(event => own(event.envelope.txn))
+                .scanLeft[RawDb](Map(entityDef.name -> start.map(ref -> _).toMap))(
+                  Projection.applyEvent(_, _, Map(entityDef.name -> entityDef), migrations)
+                )
+              NonEmptyList(start, states.tail.map(rowIn(_, row)))
+            }.toOption
+          }
+    }
+
+  private def writes(row: RowKey, afterSeq: Long, lastSeq: Long): List[Event] =
+    dispatcher.unsafeRunSync(store.rowWrites(row, afterSeq, lastSeq))
+
+  private def rowIn(rows: RawDb, row: RowKey): Option[EntityInstance] =
+    rows.get(row.entity).flatMap(_.get(row.ref))
+
+  // None when folding, which runs the app's migrations, fails.
+  private def stateAt(
+      entityDef: EntityDef[?],
+      row: RowKey,
+      seq: Long
+  ): Option[Option[EntityInstance]] =
+    rowsByPosition.get((row, seq)).orElse {
+      val earlier = writes(row, 0L, seq)
+      val state = AppCodeFailure
+        .caught(Projection.projectAll(earlier, Map(entityDef.name -> entityDef), migrations))
+        .toOption
+        .map(rowIn(_, row))
+      state.foreach(rowsByPosition.update((row, seq), _))
+      state
     }
 
   def deletedLike(

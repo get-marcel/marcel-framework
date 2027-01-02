@@ -78,7 +78,7 @@ class EditConflictSpec extends CatsEffectSuite:
     }
 
   private def changedIn(args: Any, db: TypedDb[?]): List[String] =
-    PatchConflicts.in(args, db, RowReader.EveryRow).changes.map(_.field)
+    PatchConflicts.in(args, db, RowReader.EveryRow, ShownRows.Unplaced).changes.map(_.field)
 
   private val conflict =
     List(OperationError.Conflict(Some("budget/limit"), "EDIT_CONFLICT", budgetChanged))
@@ -173,7 +173,8 @@ class EditConflictSpec extends CatsEffectSuite:
       (),
       SystemClock,
       (),
-      RowReader.EveryRow
+      RowReader.EveryRow,
+      ShownRows.Unplaced
     )
     assertEquals(refused.left.toOption.map(withoutFacts), Some(conflict))
 
@@ -213,6 +214,21 @@ class EditConflictSpec extends CatsEffectSuite:
     assertEquals(checked(note(older, wasLeftAlone = true)).map(_._2.events), Right(Nil))
     assert(checked(note(older, wasLeftAlone = false)).isLeft)
     assert(checked(note(latest, wasLeftAlone = true)).isLeft)
+
+  test("the browser sends the position of a patched field instead of the value it showed"):
+    def edit(seen: Int) =
+      val row = Patch.fromRow[BudgetDetails](budgetOf(seen))
+      EditBudgetCommand(row.set(_.limit, 600).set(_.note, Some("n")))
+    def sent(seen: Int, placed: String*): Either[List[OperationError], Option[Json]] =
+      val positions = placed.map(_ -> SeenArgument(EventId("older"), wasLeftAlone = false)).toMap
+      dispatched(edit(seen), seen = positions).map((_, pending) =>
+        pending.argsJson.hcursor.downField("budget").downField("seen").focus
+      )
+    val noteAlone = Json.obj("note" -> Json.Null)
+    assertEquals(sent(800), Right(Some(noteAlone.deepMerge(Json.obj("limit" -> 800.asJson)))))
+    assertEquals(sent(800, "budget/limit"), Right(Some(noteAlone)))
+    assertEquals(sent(800, "budget/limit", "budget/note"), Right(None))
+    assertEquals(sent(500, "budget/limit", "budget/note").left.map(withoutFacts), Left(conflict))
 
   test("the browser refuses a conflict it already knows and leaves a defect to the server"):
     assertEquals(
@@ -266,7 +282,8 @@ class EditConflictSpec extends CatsEffectSuite:
       (),
       SystemClock,
       (),
-      RowReader.EveryRow
+      RowReader.EveryRow,
+      ShownRows.Unplaced
     )
     assert(sentOver(budgetOf(500)).isRight)
     sentOver(budgetOf(800)) match
@@ -279,7 +296,13 @@ class EditConflictSpec extends CatsEffectSuite:
   test("a patch and the decision over it see the same conflict"):
     val decided = PickyEdit.whenDataChangedSinceSeen
     def conflictOver(stored: Budget, edit: Patch[BudgetDetails]): Conflict[EditBudgetCommand] =
-      val changes = PatchConflicts.in(EditBudgetCommand(edit), rowsOf(stored), RowReader.EveryRow)
+      val changes =
+        PatchConflicts.in(
+          EditBudgetCommand(edit),
+          rowsOf(stored),
+          RowReader.EveryRow,
+          ShownRows.Unplaced
+        )
       Conflict(
         ConflictFacts(
           Conflict.Kind.Changed,

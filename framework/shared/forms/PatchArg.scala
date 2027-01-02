@@ -1,10 +1,10 @@
 package marcel.forms
 
 import marcel.async.Optimistic
-import marcel.core.{Ref, RefTo, encodeAsMap}
+import marcel.core.{EventId, Ref, RefTo, encodeAsMap}
 import marcel.entity.{Patch, PatchSchema, PatchShape}
 import marcel.i18n.Locale
-import marcel.read.{SliceOne, TypedDb}
+import marcel.read.{DbBasis, SliceOne, TypedDb}
 import marcel.schema.{FormField, SchemaFormField}
 
 import io.circe.Json
@@ -17,11 +17,19 @@ private[marcel] final case class PatchArg(
 ):
   def bind(db: TypedDb[?], ref: Ref, locale: Locale): SliceOne[BoundRow] =
     PatchArg.rowOf(db, schema, ref).map { shown =>
-      val confirmed = PatchArg.rowOf(db.confirmed, schema, ref).toOption
+      val confirmed = PatchArg
+        .rowOf(db.confirmed, schema, ref)
+        .toOption
+        .fold(Map.empty[String, Json])(valuesIn)
+      val position = db.basis match
+        case DbBasis.At(cursor) if !schema.entityDef.ephemeral => Some(cursor)
+        case DbBasis.At(_) | DbBasis.Detached => None
       BoundRow(
         drafts = fields.flatMap(_.drafts(shown, locale)).toMap,
-        shown = valuesIn(shown),
-        confirmed = confirmed.fold(Map.empty)(valuesIn)
+        shown = valuesIn(shown).map((path, value) =>
+          path -> SeenValue(value, position.filter(_ => confirmed.get(path).contains(value)))
+        ),
+        confirmed = confirmed
       )
     }
 
@@ -92,20 +100,25 @@ private[marcel] object PatchArg:
 // `drafts` is keyed by draft key, the other maps by form path.
 private[marcel] final case class BoundRow(
     drafts: Map[String, String],
-    shown: Map[String, Json],
+    shown: Map[String, SeenValue],
     confirmed: Map[String, Json]
 )
+
+// `at` is a position only when the log holds `value` there.
+private[marcel] final case class SeenValue(value: Json, at: Option[EventId])
 
 private[marcel] final case class EditedRow(
     ref: Ref,
     bound: Option[BoundRow] = None,
-    seen: Map[String, Json] = Map.empty
+    seen: Map[String, SeenValue] = Map.empty
 ):
   def boundTo(row: BoundRow, isHeld: String => Boolean): EditedRow =
     // The server never knows a provisional ref, so none is held.
     val held =
-      seen.filter((path, value) => isHeld(path) && Optimistic.scanLocalRefs(value).isEmpty)
+      seen.filter((path, seen) => isHeld(path) && Optimistic.scanLocalRefs(seen.value).isEmpty)
     copy(bound = Some(row), seen = row.shown ++ held)
+
+  def seenValues: Map[String, Json] = seen.view.mapValues(_.value).toMap
 
 // `refusedOver` is what the refused save took for the stored value.
 private[marcel] final case class OpenConflict(

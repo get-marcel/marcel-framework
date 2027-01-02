@@ -4,6 +4,7 @@ import io.circe.{Encoder, Json}
 import java.nio.file.{Files, Path}
 import marcel.codec.*
 import marcel.core.*
+import marcel.entity.ShownRows
 import marcel.forms.*
 import marcel.handlers.*
 import marcel.policy.*
@@ -48,7 +49,8 @@ class YearWeekOperationSpec extends FunSuite:
         (),
         SystemClock,
         (),
-        RowReader.EveryRow
+        RowReader.EveryRow,
+        ShownRows.Unplaced
       ),
       Right(Nil)
     )
@@ -78,7 +80,8 @@ class YearWeekOperationSpec extends FunSuite:
             (),
             SystemClock,
             (),
-            RowReader.EveryRow
+            RowReader.EveryRow,
+            ShownRows.Unplaced
           ),
         Left(expected)
       )

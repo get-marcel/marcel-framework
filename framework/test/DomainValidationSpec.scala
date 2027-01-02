@@ -625,7 +625,8 @@ class DomainValidationSpec extends FunSuite:
       ports = (),
       clock = SystemClock,
       authContext = (),
-      reader = RowReader.EveryRow
+      reader = RowReader.EveryRow,
+      shown = ShownRows.Unplaced
     )
     result match
       case Left(List(OperationError.Field("name", NonEmptyString.Code, _, _))) => ()
@@ -639,7 +640,8 @@ class DomainValidationSpec extends FunSuite:
       ports = (),
       clock = SystemClock,
       authContext = (),
-      reader = RowReader.EveryRow
+      reader = RowReader.EveryRow,
+      shown = ShownRows.Unplaced
     )
     result match
       case Left(List(OperationError.Field("end", "MUST_BE_AFTER_START", _, _))) => ()
@@ -653,7 +655,8 @@ class DomainValidationSpec extends FunSuite:
       ports = (),
       clock = SystemClock,
       authContext = (),
-      reader = RowReader.EveryRow
+      reader = RowReader.EveryRow,
+      shown = ShownRows.Unplaced
     )
     result match
       case Left(errors) =>

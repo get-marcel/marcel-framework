@@ -4,6 +4,7 @@ import io.circe.{Decoder, Json}
 import io.circe.syntax.*
 import marcel.codec.*
 import marcel.core.*
+import marcel.entity.ShownRows
 import marcel.forms.*
 import marcel.handlers.*
 import marcel.policy.*
@@ -47,7 +48,8 @@ class PhoneOperationValidationSpec extends FunSuite:
       (),
       SystemClock,
       (),
-      RowReader.EveryRow
+      RowReader.EveryRow,
+      ShownRows.Unplaced
     )
 
   private def query(raw: Json): Either[List[OperationError], Json] =

@@ -5,6 +5,7 @@ import java.time.Instant
 import io.circe.{Codec, Encoder, Json}
 import io.circe.syntax.*
 import marcel.core.*
+import marcel.entity.ShownRows
 import marcel.forms.*
 import marcel.handlers.*
 import marcel.policy.*
@@ -74,7 +75,8 @@ class TypesAndEncodeAsMapSpec extends FunSuite:
         (),
         SystemClock,
         (),
-        RowReader.EveryRow
+        RowReader.EveryRow,
+        ShownRows.Unplaced
       )
     res match
       case Right(drafts) => assertEquals(drafts.size, 1)
@@ -91,7 +93,8 @@ class TypesAndEncodeAsMapSpec extends FunSuite:
         (),
         SystemClock,
         (),
-        RowReader.EveryRow
+        RowReader.EveryRow,
+        ShownRows.Unplaced
       )
     res match
       case Left(errors) =>

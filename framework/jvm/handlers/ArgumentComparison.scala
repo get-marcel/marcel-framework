@@ -3,8 +3,8 @@ package marcel.handlers
 import marcel.core.*
 import marcel.entity.*
 import marcel.policy.RowReader
-import marcel.read.{TypedDb, decodeInstance}
-import marcel.transport.SeenArgument
+import marcel.read.{QueryDecodeFailure, TypedDb, decodeInstance}
+import marcel.transport.{SeenArgument, SeenForm}
 
 import cats.data.NonEmptyList
 import cats.syntax.all.*
@@ -12,11 +12,29 @@ import io.circe.Json
 
 /** Compares what the form showed with the rows that a command writes. */
 private[marcel] final case class ArgumentComparison(
-    seen: Map[String, SeenArgument],
+    arguments: Map[String, SeenArgument],
+    patchPositions: Map[String, EventId],
     entityDefs: Map[EntityName, EntityDef[?]],
     past: PastRows
-):
+) extends ShownRows:
   import ArgumentComparison.*
+
+  def rowsAtPositions[E](
+      paths: Set[String],
+      entityDef: EntityDef[E],
+      ref: Ref,
+      current: EntityInstance,
+      reader: RowReader
+  ): Map[String, Option[EntityInstance]] =
+    val placed =
+      if entityDef.ephemeral then Map.empty
+      else patchPositions.filter((path, _) => paths(path))
+    placed.groupMap(_._2)(_._1).flatMap { (position, placedThere) =>
+      val row = past
+        .rowAt(entityDef, ref, position, current)
+        .flatMap(readable(entityDef, reader)(_).toOption.flatten)
+      placedThere.map(_ -> row)
+    }
 
   /** Compares only a field that an argument of the same name fills. */
   def conflictsIn(
@@ -30,7 +48,7 @@ private[marcel] final case class ArgumentComparison(
     val sent = args.asObject.fold(Map.empty[String, SentArgument])(
       _.toMap
         .removedAll(sensitive)
-        .flatMap((name, value) => seen.get(name).map(name -> SentArgument(name, value, _)))
+        .flatMap((name, value) => arguments.get(name).map(name -> SentArgument(name, value, _)))
     )
     val writes =
       if sent.isEmpty then Nil
@@ -128,10 +146,16 @@ private[marcel] final case class ArgumentComparison(
   ): Option[NonEmptyList[Option[EntityInstance]]] =
     past
       .shownSince(entityDef, ref, position, current)
-      .flatMap(_.traverse(_.traverse(decodeInstance(_)(using entityDef.decoder)).toOption))
-      .map(
-        _.map(_.filter(reader.canRead(entityDef, _)).map(encodeAsMap(_)(using entityDef.encoder)))
+      .flatMap(_.traverse(_.flatTraverse(readable(entityDef, reader))).toOption)
+
+  private def readable[E](entityDef: EntityDef[E], reader: RowReader)(
+      row: EntityInstance
+  ): Either[QueryDecodeFailure, Option[EntityInstance]] =
+    decodeInstance(row)(using entityDef.decoder).map(decoded =>
+      Option.when(reader.canRead(entityDef, decoded))(
+        encodeAsMap(decoded)(using entityDef.encoder)
       )
+    )
 
   private def replacesRemovedRow(creation: Creation, reader: RowReader): Boolean =
     val Creation(entityDef, created, kept) = creation
@@ -147,6 +171,14 @@ private[marcel] final case class ArgumentComparison(
     }
 
 private[marcel] object ArgumentComparison:
+  def of(
+      form: SeenForm,
+      entityDefs: Map[EntityName, EntityDef[?]],
+      past: PastRows
+  ): ArgumentComparison =
+    val (arguments, patchPositions) = SeenArgument.split(form.arguments)
+    ArgumentComparison(arguments, patchPositions, entityDefs, past)
+
   private final case class SentArgument(name: String, value: Json, seen: SeenArgument)
 
   /** `row` is `None` when the sender may not read it. */

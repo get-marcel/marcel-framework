@@ -89,7 +89,8 @@ object PatchSchema:
   * value each changed field had there, which the command compares with the stored one.
   *
   * On the wire it is `{"ref": "...", "fields": {...}, "seen": {...}}`: a name absent from `fields`
-  * is untouched, `null` clears an optional field, and `seen` is left out when nothing was seen.
+  * is untouched, `null` clears an optional field, and `seen` is left out when nothing was seen. A
+  * form leaves out of `seen` each field whose log position it sends beside the arguments.
   *
   * {{{
   * Patch.fromRow[TaskDetails](task).set(_.title, title).clear(_.description)
@@ -127,6 +128,9 @@ final class Patch[S] @publicInBinary private[marcel] (
 
   @publicInBinary private[marcel] def withJson(name: String, json: Json): Patch[S] =
     Patch(schema, ref, fields.updated(name, json), shown)
+
+  private[marcel] def withoutSeen(names: Set[String]): Patch[S] =
+    Patch(schema, ref, fields, shown -- names)
 
   @publicInBinary private[marcel] def valueOf[B](path: FormPath[S, B]): Option[B] =
     fields

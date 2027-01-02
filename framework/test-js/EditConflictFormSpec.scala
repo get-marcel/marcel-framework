@@ -14,6 +14,7 @@ import marcel.page.*
 import marcel.policy.*
 import marcel.read.*
 import marcel.testkit.{TestDb, row}
+import marcel.transport.SeenArgument
 import marcel.ui.Input
 import munit.FunSuite
 
@@ -134,6 +135,73 @@ class EditConflictFormSpec extends FunSuite:
     assertEquals(now.conflict.flatMap(_.seen(name)), Some("A"))
     val (_, _, patch) = sent(deliberate(now), plan("C").copy(note = Some("newest")))
     assertEquals(seenIn(patch), Json.obj("name" -> "C".asJson, "note" -> "newest".asJson))
+
+  private def dbAt(position: String, name: String): TypedDb[Any] =
+    CommittedState(dbWith(plan(name)).rawDb, EventId(position), log = None).db
+
+  private def openAt(form: Form, position: String, name: String): Form =
+    form.bind(dbAt(position, name)).toOption.getOrElse(fail("Expected an open form"))
+
+  private def positionsSent(form: Form, db: TypedDb[Any]): Map[String, String] =
+    form.submit(None, db, ())._2 match
+      case command @ PageEffect.Command(_, _, _) => command.seen.map(_ -> _.at.value)
+      case other => fail(s"Expected a command, got $other")
+
+  test("a save names the position of the row each field showed before its first edit"):
+    val edited = typed(openAt(form, "e1", "A"), name.name, "mine")
+    val withNote = typed(openAt(edited, "e2", "B"), note.name, "n")
+    assertEquals(
+      positionsSent(withNote, dbAt("e3", "C")),
+      Map(name.name -> "e1", note.name -> "e2")
+    )
+    assertEquals(
+      positionsSent(typed(open(form, plan("A")), name.name, "mine"), dbWith(plan("A"))),
+      Map.empty[String, String]
+    )
+
+  test("the save that confirms over a conflict names the row that brought the newer value"):
+    val edited = typed(openAt(form, "e1", "A"), name.name, "mine")
+    val (saving, effect) = edited.submit(None, dbAt("e1", "A"), ())
+    val conflicted = deliberate(openAt(refused(saving, reqIdOf(effect), name), "e2", "B"))
+    assertEquals(positionsSent(conflicted, dbAt("e2", "B")), Map(name.name -> "e2"))
+
+  test("a field edited again while its save is in flight rests on the saved value, not a position"):
+    val edited = typed(openAt(form, "e1", "A"), name.name, "B")
+    val (saving, effect) = edited.submit(None, dbAt("e1", "A"), ())
+    val retyped = typed(openAt(saving, "e1", "B"), name.name, "C")
+    val saved = retyped.confirm(reqIdOf(effect))
+    assertEquals(positionsSent(saved, dbAt("e3", "B")), Map.empty[String, String])
+
+  test("a form that clears on confirm gets back the position its edit rested on"):
+    val edited = typed(openAt(form.clearOnConfirm, "e1", "A"), name.name, "mine")
+    val (saving, effect) = edited.submit(None, dbAt("e1", "A"), ())
+    val failed = openAt(saving, "e2", "B").fail(reqIdOf(effect))
+    assertEquals(positionsSent(failed, dbAt("e2", "B")), Map(name.name -> "e1"))
+
+  test("a value the person saw only in a preview is sent, as no position holds it"):
+    val previewed = dbAt("e1", "A").previewing(dbWith(plan("B")).rawDb)
+    val opened = form.bind(previewed).toOption.get
+    val edited = typed(typed(opened, name.name, "mine"), note.name, "n")
+    assertEquals(positionsSent(edited, previewed), Map(note.name -> "e1"))
+    val (_, _, patch) = sent(edited, plan("A"))
+    assertEquals(seenIn(patch), Json.obj("name" -> "B".asJson, "note" -> Json.Null))
+
+  test("an edit of an ephemeral row names no position, as the log never held the row"):
+    val pointer = Pointer(RefTo[Pointer]("c-1"), Instant.EPOCH, Instant.EPOCH, 1)
+    val rows = TestDb.of[(pointers: Pointer, others: Other)](row(pointer)).rawDb
+    val edited = CommandFormHandle
+      .from[Any, Unit, MovePointerCommand, Unit](MovePointer)
+      .editing(_.pointer, pointer.id)
+      .setInput("pointer/x", Input.Observation("3"))
+    edited.submit(None, CommittedState(rows, EventId("e1"), log = None).db, ())._2 match
+      case command @ PageEffect.Command(_, args: MovePointerCommand, _) =>
+        assertEquals(command.seen, Map.empty[String, SeenArgument])
+        assertEquals(seenIn(args.pointer.asJson), Json.obj("x" -> 1.asJson))
+      case other => fail(s"Expected a command, got $other")
+
+  private def reqIdOf(effect: PageEffect[?, ?, ?]): ClientReqId = effect match
+    case PageEffect.Command(_, _, Some(reqId)) => reqId
+    case other => fail(s"Expected a command, got $other")
 
   test("beside a patch, a plain argument the page filled with its default is left alone"):
     val mixed = CommandFormHandle
@@ -269,6 +337,22 @@ object EditConflictFormSpec:
 
   final case class Other(id: RefTo[Other], createdAt: Instant, updatedAt: Instant)
       extends Entity[Other] derives MarcelCodec, MarcelEntity
+
+  @ephemeral
+  final case class Pointer(id: RefTo[Pointer], createdAt: Instant, updatedAt: Instant, x: Int)
+      extends Entity[Pointer] derives MarcelCodec, MarcelEntity
+
+  final case class PointerPlace(x: Int) extends PatchShape[Pointer] derives PatchSchema
+
+  final case class MovePointerCommand(pointer: Patch[PointerPlace]) derives MarcelCodec
+
+  object MovePointer extends CommandSpec[Any, Unit, MovePointerCommand, Unit]:
+    def access = AccessRule.public[Any, MovePointerCommand]
+    override def whenDataChangedSinceSeen(conflict: Conflict[MovePointerCommand]) =
+      Reject(planChanged)
+    def validate(args: MovePointerCommand, db: TypedDb[Any], clock: Clock) = Nil
+    def optimisticHint(args: MovePointerCommand, db: TypedDb[Any]) =
+      List(EventDraft.updateEntity(args.pointer))
 
   def plan(name: String): Plan =
     Plan(planId, Instant.EPOCH, Instant.EPOCH, name, 1, None, PlanStatus.Open)

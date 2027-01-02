@@ -1345,11 +1345,11 @@ final case class CommandFormHandle[S, AuthContext, A](
       formSchema: FormSchema[A]
   ): (CommandFormHandle[S, AuthContext, A], PageEffect[Nothing, S, AuthContext]) =
     val reqId = lastReqId.getOrElse(ClientReqId.fresh())
-    // A `Patch` field carries the value it showed instead.
-    val seen = CommandFormHandle
+    val seenArguments = CommandFormHandle
       .plainFields(formSchema)
       .flatMap(field => handle.seenArgument(field).map(field.name -> _))
-      .toMap
+    val edited = PatchConflicts.editedPaths(args)
+    val seen = handle.seenRowFields.filter((path, _) => edited(path)) ++ seenArguments
     val sent = CommandFormHandle.Submission(args, handle.edits, handle.seen, seen, formSchema)
     val submitted = submittedFormFor(reqId).copy(submission = Some(sent))
     (submitted, PageEffect.Command(spec, args, Some(reqId), seen))
@@ -1465,16 +1465,21 @@ final case class CommandFormHandle[S, AuthContext, A](
   def clearConfirmed: CommandFormHandle[S, AuthContext, A] = copy(confirmed = false)
 
   private def restorePendingEdits: CommandFormHandle[S, AuthContext, A] =
-    val restored = pendingEdits.fold(this)(edits => restoreEdits(edits).restingOn(_.seen))
+    val positions = submission.fold(Map.empty)(_.seen)
+    val restored =
+      pendingEdits.fold(this)(edits => restoreEdits(edits).restingOn(_.seen, positions))
     submission
       .filter(_ => resetOnConfirm)
       .fold(restored)(sent => restored.copy(handle = restored.handle.copy(seen = sent.seenFields)))
 
   private def restingOn(
-      valuesOf: Patch[?] => Map[String, Json]
+      valuesOf: Patch[?] => Map[String, Json],
+      positions: Map[String, SeenArgument] = Map.empty
   ): CommandFormHandle[S, AuthContext, A] =
     val rows = submittedValues(valuesOf).foldLeft(handle.editedRows) {
-      case (rows, (argument, values)) =>
+      case (rows, (argument, submitted)) =>
+        val values =
+          submitted.map((path, value) => path -> SeenValue(value, positions.get(path).map(_.at)))
         rows.updatedWith(argument)(_.map(row => row.copy(seen = row.seen ++ values)))
     }
     copy(handle = handle.copy(editedRows = rows))

@@ -118,6 +118,19 @@ class MarcelTyrianAppSpec extends FunSuite:
     override def whenRejectedShows(args: AddNote, rejection: Rejection[AddNote]) =
       if rejection.code == "NOTE_BLOCKED" then rejection.at(_.body) else rejection
 
+  final case class SubjectName(name: String) extends PatchShape[NavigationSubject]
+      derives PatchSchema
+
+  final case class RenameSubject(subject: Patch[SubjectName]) derives MarcelCodec
+
+  object RenameSubjectCommand extends CommandSpec[Any, Unit, RenameSubject, Unit]:
+    def access: AccessRule[Any, Unit, RenameSubject, Unit] = AccessRule.public[Any, RenameSubject]
+    override def whenDataChangedSinceSeen(conflict: Conflict[RenameSubject]) =
+      Reject(TestMessages.text("Someone else renamed it."))
+    def validate(args: RenameSubject, db: TypedDb[Any], clock: Clock): List[OperationError] = Nil
+    def optimisticHint(args: RenameSubject, db: TypedDb[Any]): List[EventDraft] =
+      List(EventDraft.updateEntity(args.subject))
+
   final case class FindNotes(term: String) derives MarcelCodec
   final case class FoundNotes(count: Int) derives MarcelCodec
 
@@ -138,6 +151,11 @@ class MarcelTyrianAppSpec extends FunSuite:
 
   case class ProfileModel(tab: String)
   case class RoomModel(label: String)
+  case class RenameModel(rename: CommandFormHandle[Any, Unit, RenameSubject])
+  object RenameModel:
+    val subjectId: RefTo[NavigationSubject] = RefTo("subject-1")
+    def init: RenameModel =
+      RenameModel(RenameSubjectCommand.form.editing(_.subject, subjectId))
 
   enum Page[+M]:
     case Home(model: HomeModel) extends Page[HomeModel], PublicPage
@@ -150,6 +168,7 @@ class MarcelTyrianAppSpec extends FunSuite:
     case Subject(ref: RefTo[NavigationSubject], model: RoomModel)
         extends Page[RoomModel],
         PublicPage
+    case Renaming(model: RenameModel) extends Page[RenameModel], PublicPage
     case About extends Page[Nothing], PublicPage
     case Board(ref: RefTo[NavigationSubject], model: RoomModel) extends Page[RoomModel], AuthedPage
     case BoardWithFallback(ref: RefTo[NavigationSubject], model: RoomModel)
@@ -160,6 +179,7 @@ class MarcelTyrianAppSpec extends FunSuite:
     case SetGreeting(greeting: String)
     case SubmitNote(body: String)
     case SubmitDraft
+    case Rename(name: String)
     case EditNoteDraft(body: String)
     case RunRowAction(row: String)
     case ReplaceNoteDraft(body: String)
@@ -263,6 +283,7 @@ class MarcelTyrianAppSpec extends FunSuite:
         Page.Subject(subject.id, RoomModel(subject.name))
       )(_.ref)
         .onMissing(missingSubjectFallback),
+      Route.static[Page.Renaming]("/renaming")(Page.Renaming(RenameModel.init)),
       Route.static[Page.About.type]("/about")(Page.About),
       Route.static[Page.Settings.type]("/settings")(Page.Settings),
       Route[Page.Board]("/boards" / entity[NavigationSubject])(board =>
@@ -294,6 +315,7 @@ class MarcelTyrianAppSpec extends FunSuite:
         case Page.Room(_, _, pageModel) => Html.div()(Html.text(pageModel.label))
         case Page.RoomPreview(_, pageModel) => Html.div()(Html.text(pageModel.label))
         case Page.Subject(_, pageModel) => Html.div()(Html.text(pageModel.label))
+        case Page.Renaming(_) => Html.div()(Html.text("rename"))
         case Page.About => Html.div()(Html.text("about"))
 
     def viewAuthed[M](
@@ -328,6 +350,10 @@ class MarcelTyrianAppSpec extends FunSuite:
         case (Page.Home(pageModel), PageMsg.SubmitDraft) =>
           val (form, effect) = pageModel.add.submit
           (pageModel.copy(add = form), effect)
+        case (Page.Renaming(pageModel), PageMsg.Rename(name)) =>
+          val (form, effect) =
+            pageModel.rename.setDraft("subject/name", name).submit(None, db, ())
+          (pageModel.copy(rename = form), effect)
         case (Page.Home(pageModel), PageMsg.EditNoteDraft(body)) =>
           (pageModel.copy(add = pageModel.add.setDraft("body", body)), PageEffect.None)
         case (Page.Home(pageModel), PageMsg.ReplaceNoteDraft(body)) =>
@@ -1363,6 +1389,7 @@ class MarcelTyrianAppSpec extends FunSuite:
       case Page.Room(_, _, model) => (model, PageEffect.None)
       case Page.RoomPreview(_, model) => (model, PageEffect.None)
       case Page.Subject(_, model) => (model, PageEffect.None)
+      case Page.Renaming(model) => (model, PageEffect.None)
       case Page.About => throw new MatchError((p, m))
     def updateAuthed[M](
         p: Page[M] & AuthedPage,
@@ -7124,6 +7151,51 @@ class MarcelTyrianAppSpec extends FunSuite:
         assertEquals(after.map(_.command), List.fill(2)(bodies.head.command))
         assertEquals(formOf(recovered.page).valueOf("body"), "original text")
         assert(formOf(recovered.page).confirmed)
+
+  test("an edit whose outcome is unknown is sent again with the position it rested on"):
+    val definition = summon[EntityDef[NavigationSubject]]
+    val app = new TestApp(entities = List(definition))
+    val subject =
+      NavigationSubject(RenameModel.subjectId, Instant.EPOCH, Instant.EPOCH, "before")
+    BootBrowser.run(Some("user-ada")): browser =>
+      browser.answerNextCommandWith(502, "never reached the app")
+      for
+        synced <- browser.bootSynced(app)
+        held = synced.sync.confirmed.get
+          .copy(rows = Map(definition.name -> Map(subject.id.toRef -> encodeAsMap(subject))))
+        opened = synced.copy(
+          sync = synced.sync.copy(confirmed = Some(held)),
+          page = Page.Renaming(RenameModel.init)
+        )
+        (dispatched, replies) <- browser.deliver(
+          app,
+          opened,
+          List(Msg.Page(opened.pageEpoch, PageMsg.Rename("after")))
+        )
+        id = dispatched.sync.requests.keys.head
+        snapshot = withoutLiveResults(held).copy(
+          commandOutcomes = List(RecoveredCommand.Unknown(id))
+        )
+        _ = browser.answerNextWith(
+          "__marcel/db",
+          200,
+          (SyncBootstrap.FullSnapshot(snapshot): SyncBootstrap[Unit]).asJson.noSpaces
+        )
+        retryable <- browser.deliverAll(app, dispatched, replies)
+        _ <- browser.deliver(
+          app,
+          retryable,
+          List(Msg.Page(retryable.pageEpoch, PageMsg.Rename("after")))
+        )
+        sent <- browser.commandBodies
+      yield
+        assertEquals(
+          sent.map(_.command.seen.map(_.arguments)),
+          List.fill(2)(
+            Some(Map("subject/name" -> SeenArgument(held.cursor, wasLeftAlone = false)))
+          )
+        )
+        assertEquals(sent.last.command, sent.head.command)
 
   test("going offline during a socket rebase waits and checks the same ID when online"):
     inertSocket()

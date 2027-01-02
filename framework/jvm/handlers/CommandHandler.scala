@@ -155,10 +155,11 @@ abstract class CommandHandler[-S, -AuthContext, -Ports, A, P](
       ports: Ports,
       clock: Clock,
       authContext: AuthContext,
-      reader: RowReader
+      reader: RowReader,
+      shown: ShownRows
   ): Either[List[OperationError], List[EventDraft]] =
     given TypedDb[S] = db.as[S]
-    admitted(args, actor, authContext, db, reader).flatMap { (proof, patches) =>
+    admitted(args, actor, authContext, db, reader, shown).flatMap { (proof, patches) =>
       ConflictRefusal.ofPatches(spec, patches, db.basis.cursorOrStart) match
         case Nil => validated(args, proof, ports, clock)
         case refusal => Left(refusal)
@@ -170,14 +171,15 @@ abstract class CommandHandler[-S, -AuthContext, -Ports, A, P](
       actor: Option[User],
       authContext: AuthContext,
       db: TypedDb[Any],
-      reader: RowReader
+      reader: RowReader,
+      shown: ShownRows
   ): Either[List[OperationError], (P, PatchConflicts)] =
     for
       _ <- argsValidator.validate(args).map(_.toOperationError) match
         case Nil => Right(())
         case invalid => Left(invalid)
       proof <- prove(args, actor, db.as[S], authContext)
-      patches = PatchConflicts.in(args, db, reader)
+      patches = PatchConflicts.in(args, db, reader, shown)
       _ <- ConflictRefusal.ofHiddenRow(spec, patches).map(List(_)).toLeft(())
     yield (proof, patches)
 
@@ -197,13 +199,14 @@ abstract class CommandHandler[-S, -AuthContext, -Ports, A, P](
       clock: Clock,
       authContext: AuthContext,
       reader: RowReader,
+      shown: ShownRows,
       sender: ArgsSender = ArgsSender.Program
   ): Either[List[OperationError], List[EventDraft]] =
     sender
       .read(argsJson, spec)
       .left
       .map(List(_))
-      .flatMap(handleOn(db, _, actor, ports, clock, authContext, reader))
+      .flatMap(handleOn(db, _, actor, ports, clock, authContext, reader, shown))
 
   /** Asks the command once about all it met. After `Left`, this run is void. */
   private[marcel] final def handleCompared(
@@ -222,7 +225,7 @@ abstract class CommandHandler[-S, -AuthContext, -Ports, A, P](
     val sent = argsJson.mapObject(args => JsonObject.fromMap(args.toMap ++ mode.newerValues))
     val started = for
       args <- sender.read(sent, spec).left.map(List(_))
-      (proof, patches) <- admitted(args, actor, authContext, db, reader)
+      (proof, patches) <- admitted(args, actor, authContext, db, reader, comparison)
     yield (args, patches, validated(args, proof, ports, clock))
     started.fold(
       mode.refused,

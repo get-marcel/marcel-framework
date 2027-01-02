@@ -4,6 +4,7 @@ import marcel.codec.*
 import marcel.core.*
 import marcel.effects.*
 import marcel.entity.*
+import marcel.forms.FormPath
 import marcel.jobs.*
 import marcel.policy.RowReader
 import marcel.read.*
@@ -314,6 +315,20 @@ object Optimistic:
         p.events.foldLeft(db)(Projection.applyEvent(_, _, defs))
       })
 
+  /** `args` on the wire: a position in `seen` replaces the value seen. */
+  private[marcel] def argsToSend[A](
+      spec: CommandSpec[?, ?, A, ?],
+      args: A,
+      seen: Map[String, SeenArgument]
+  ): Json =
+    PatchConflicts.patchesIn(args).foldLeft(spec.argsEncoder(args)) {
+      case (json, (argument, patch)) =>
+        val placed =
+          patch.fields.keySet.filter(name => seen.contains(FormPath.patchField(argument, name)))
+        if placed.isEmpty then json
+        else json.mapObject(_.add(argument, patch.withoutSeen(placed).asJson))
+    }
+
   /** Checks a command against the optimistic view. `Left` refuses it before it is sent. The
     * `Pending` holds what this view shows until the server answers: nothing when only the server
     * can decide, because this view would refuse the command and `seen` is older than it.
@@ -329,7 +344,7 @@ object Optimistic:
       invariants: InvariantSet = InvariantSet.empty,
       seen: Map[String, SeenArgument] = Map.empty
   ): Either[List[OperationError], (State, Pending)] =
-    val argsJson = spec.argsEncoder(args)
+    val argsJson = argsToSend(spec, args, seen)
     val seenRefs = PatchConflicts
       .patchesIn(args)
       .flatMap((_, patch) => patch.seen.values)
@@ -343,7 +358,7 @@ object Optimistic:
     else
       val view = state.displayDb(defs)
       val typedView = view.as[S]
-      val patches = PatchConflicts.in(args, view, RowReader.EveryRow)
+      val patches = PatchConflicts.in(args, view, RowReader.EveryRow, ShownRows.Unplaced)
       // The server records a defect; a client only knows the conflicts it can show.
       val conflicts = ConflictRefusal
         .ofPatches(spec, patches, view.basis.cursorOrStart)
@@ -356,7 +371,8 @@ object Optimistic:
               val drafts = spec.optimisticHint(args, typedView)
               previewed(drafts, clientReqId, defs, actor, view, invariants).left.map(List(_))
             case refusals => Left(refusals)
-      val older = seen.values.filter(_.at != view.basis.cursorOrStart)
+      val (seenArguments, _) = SeenArgument.split(seen)
+      val older = seenArguments.values.filter(_.at != view.basis.cursorOrStart)
       val isServerBetterInformed =
         if conflicts.nonEmpty then older.nonEmpty else older.exists(_.wasLeftAlone)
       val events =

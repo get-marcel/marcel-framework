@@ -27,6 +27,8 @@ object FormPath:
   @publicInBinary private[marcel] def patchField(argument: String, shapeField: String): String =
     s"$argument/$shapeField"
 
+  private[marcel] def isPatchField(path: String): Boolean = path.contains('/')
+
   /** Like [[select]], but the selection must be a case field of `A` declared exactly as `B`, so a
     * method, a body `val` or a widened `B` is a compile error.
     */

@@ -678,7 +678,8 @@ final case class FormHandle[A](
 
   // While a save is in flight, `seen` is not yet what the save stores.
   private def seenValue(field: String): Option[Json] =
-    if submitting then None else editedRows.values.flatMap(_.seen.get(field)).headOption
+    if submitting then None
+    else editedRows.values.flatMap(_.seen.get(field)).headOption.map(_.value)
 
   private[marcel] lazy val drafts: Map[String, String] =
     defaultDrafts ++ boundRows.flatMap(_.drafts) ++ edits
@@ -693,6 +694,12 @@ final case class FormHandle[A](
     def textOf(edits: Map[String, String]): List[String] =
       field.draftKeys.map(_.toString).map(key => edits.getOrElse(key, defaults.draftOrDefault(key)))
     seen.argument(field.name, filled => textOf(filled) == textOf(edits))
+
+  private[marcel] def seenRowFields: Map[String, SeenArgument] =
+    editedRows.values
+      .flatMap(_.seen)
+      .toMap
+      .flatMap((path, seen) => seen.at.map(at => path -> SeenArgument(at, wasLeftAlone = false)))
 
   /** The editing text under `field`. An interval field's ends are `<field>.start` and
     * `<field>.end`, or `<field>.last` when its type is an `Inclusive` interval.
@@ -1191,8 +1198,8 @@ final case class FormHandle[A](
       conflict <- editConflicts.get(field)
       rested <- conflict.refusedOver
       shown <- boundRows.flatMap(_.shown.get(field)).headOption
-      if shown != rested
-    yield shown
+      if shown.value != rested
+    yield shown.value
 
   private[marcel] def withBoundRow(argument: String, row: BoundRow, messages: Messages)(using
       formSchema: FormSchema[A]
