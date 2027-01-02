@@ -202,14 +202,16 @@ object AuthRoutes:
       membershipRoutes(runtime, messages, signedInAccess) <+>
       PeopleRoutes.routes(runtime, messages, managedPeople) <+>
       metadataRoutes(cfg, i18n, passwordResets)
-    val endpointsUnderPrefix = Kleisli((request: Request[IO]) =>
-      if isUnderEndpointPrefix(request.pathInfo) then endpoints(request)
-      else OptionT.none[IO, Response[IO]]
-    )
-    pageAssetRoutes(webDir, messages, runtime.name, signedInPath) <+> endpointsUnderPrefix
+    pageAssetRoutes(webDir, messages, runtime.name, signedInPath) <+> underEndpointPrefix(endpoints)
 
   // An endpoint of `routes` outside this prefix is never reached.
   private val EndpointPrefix = List("__marcel", "auth")
+
+  private def underEndpointPrefix(endpoints: HttpRoutes[IO]): HttpRoutes[IO] =
+    Kleisli(request =>
+      if isUnderEndpointPrefix(request.pathInfo) then endpoints(request)
+      else OptionT.none[IO, Response[IO]]
+    )
 
   // Routes match decoded segments, and tapir's also skip leading slashes.
   private def isUnderEndpointPrefix(path: Uri.Path): Boolean =
