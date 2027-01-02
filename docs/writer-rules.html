@@ -148,7 +148,7 @@ the way only a database constraint can be: two simultaneous "book the last slot"
 both pass, ever — no locking code, no compare-and-swap, no handler check. The difference from a DB
 constraint: the same declaration also runs in the browser before dispatch (instant feedback) and
 re-validates replayed data at boot. Violations reject the whole batch with
-<code>INVARIANT_VIOLATION</code>; the handler never re-checks and never catches it.
+<code>INVARIANT_VIOLATION</code>, or the invariant's own <code>.code(...)</code>; the handler never re-checks and never catches it.
 </p>
 </section>
 </main>

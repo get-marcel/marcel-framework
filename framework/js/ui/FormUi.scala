@@ -234,6 +234,7 @@ object FormUi:
       elemId: String = "",
       acceptHint: String = ""
   )(using schema: FormSchema[A]): Html[M] =
+    val (silent, spoken) = form.errorsOf(field).partition(form.isSilent)
     FileInput.render(
       form.fileInputState(field.name),
       fieldId(field.name, elemId),
@@ -245,7 +246,8 @@ object FormUi:
       isDisabled = form.isFieldLocked(),
       acceptHint = acceptHint,
       name = field.name,
-      errors = form.errorsOf(field)
+      errors = spoken,
+      silent = silent
     )
 
   inline def file[M, A](
@@ -340,6 +342,7 @@ object FormUi:
   ): Html[M] =
     val id = fieldId(field.name, elemId)
     val errors = form.errorsOf(field)
+    val (silent, spoken) = errors.partition(form.isSilent)
     val selection = form.sliderSelection(field)
     div(
       Slider.render(
@@ -352,7 +355,7 @@ object FormUi:
         cls,
         fieldErrorAttrs(id, errors) ++ attrs
       ),
-      errorsList(errors, fieldErrorId(id), "")
+      errorsList(spoken, fieldErrorId(id), "", silent = silent)
     )
 
   inline def slider[M, A](
@@ -1536,20 +1539,21 @@ object FormUi:
       slot: String = "field-errors",
       silent: List[ValidationError] = Nil
   ): Html[M] =
-    // A silent message only describes its field; its alert is elsewhere.
-    val isAlert = errors.nonEmpty || silent.isEmpty
     val built =
       List(
         _class := ClassNames(s"mt-1 text-body text-destructive $cls"),
         attribute("data-slot", slot)
-      ) ++ nonEmptyAttr(elemId)(id := _) ++
-        (if isAlert then List(attribute("role", "alert"), attribute("aria-live", "assertive"))
-         else Nil)
+      ) ++ nonEmptyAttr(elemId)(id := _)
+    val alert = List(attribute("role", "alert"), attribute("aria-live", "assertive"))
+    val spoken = errors.map(error => p(text(errorMessage(error))))
 
-    div(built*)(
-      errors.map(e => p(text(errorMessage(e)))) ++
-        silent.map(e => p(_class := "sr-only")(text(errorMessage(e))))*
-    )
+    if silent.isEmpty then div(built ++ alert*)(spoken*)
+    else
+      // A silent message only describes its field; its alert is elsewhere.
+      div(built*)(
+        Option.when(spoken.nonEmpty)(div(alert*)(spoken*)).toList ++
+          silent.map(error => p(_class := "sr-only")(text(errorMessage(error))))*
+      )
 
   /** What the user reads under a field. The message the error CARRIES, not one rebuilt from the
     * code: a server rejection brings the app's own wording, and only the code is left to render

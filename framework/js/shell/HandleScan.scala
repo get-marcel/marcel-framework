@@ -15,7 +15,6 @@ private[marcel] enum HandleEvent:
   // Consumers render this Message with their own catalog.
   case Fail(reqId: ClientReqId, message: Message)
   case Shown(position: EventId)
-  // The page drew `refusal` without showing `fields`.
   case Unshown(refusal: FieldRefusal, fields: Set[String])
 
 private[marcel] object HandleEvent:

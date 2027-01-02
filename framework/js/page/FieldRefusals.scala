@@ -20,10 +20,8 @@ private[marcel] object FieldRefusal:
 
 private[marcel] object FieldRefusals:
 
-  /** `fields` are the refused ones that the page did not show; `isUnexplained` when it showed none.
-    */
   final case class UnshownFields(refusal: FieldRefusal, fields: Set[String]):
-    def isUnexplained: Boolean = fields == refusal.fields
+    def isNoneShown: Boolean = fields == refusal.fields
 
   private final case class State(
       fieldsShownInDrawing: Option[Map[FieldRefusal, Set[String]]] = None,

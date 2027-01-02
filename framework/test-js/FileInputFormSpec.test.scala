@@ -10,7 +10,7 @@ import marcel.read.*
 import marcel.schema.*
 import marcel.page.*
 import marcel.effects.Clock
-import marcel.i18n.{Catalog, CatalogEntry, I18n, Locale, Messages}
+import marcel.i18n.{Catalog, CatalogEntry, I18n, Locale, Messages, TestMessages}
 import marcel.ui.{FileInput, FormUi}
 import munit.FunSuite
 import scala.scalajs.js
@@ -31,6 +31,8 @@ class FileInputFormSpec extends FunSuite:
     def access: AccessRule[Any, Unit, Files, Unit] = AccessRule.public[Any, Files]
     def validate(args: Files, db: TypedDb[Any], clock: Clock): List[OperationError] = Nil
     def optimisticHint(args: Files, db: TypedDb[Any]): List[EventDraft] = Nil
+    override def whenRejectedShows(args: Files, rejection: Rejection[Files]) =
+      rejection.at(_.sibling, _.file)
 
   private val required = FormPath[Files, FileContent]("file")
   private val optional = FormPath[Files, Option[FileContent]]("optionalFile")
@@ -382,6 +384,25 @@ class FileInputFormSpec extends FunSuite:
         assertEquals(args(submit(ready, withActor)._2), expected)
       val quiet = completed(changed(failed.clearErrors, field), field, other)
       assertEquals(quiet.errorsOf(field), Nil)
+
+  test("a file that another field speaks for only describes itself with the message"):
+    val (sent, _) = submit(initial, false)
+    val refused = sent.reject(
+      sent.lastReqId.get,
+      List(OperationError.Form("FULL", TestMessages.text("No room.")))
+    )
+    def drawn(form: CommandFormHandle[Any, Unit, Files]) =
+      val cursor = props(control(form, required)).hcursor
+      (cursor.get[List[String]]("errors"), cursor.get[List[String]]("silentErrors"))
+    assertEquals(drawn(refused), (Right(Nil), Right(List("No room."))))
+    val moved = refused.unshown(refused.fieldRefusal.get, Set("sibling"))
+    assertEquals(drawn(moved), (Right(List("No room.")), Right(Nil)))
+
+  test("a refused file that the page does not show keeps the refusal open"):
+    val (refused, _) = submit(initial.updateFileInput(required, FileInput.Event.Clear), false)
+    val refusal = refused.fieldRefusal.get
+    assertEquals(refusal.fields, Set("file"))
+    assertEquals(refused.unshown(refusal, Set("file")).fieldRefusal, Some(refusal))
 
   test(
     "unchanged file blur preserves structured Record and External feedback with an invalid sibling"

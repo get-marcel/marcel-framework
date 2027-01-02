@@ -128,7 +128,8 @@ object FileInput:
       isDisabled: Boolean,
       acceptHint: String,
       name: String,
-      errors: List[ValidationError]
+      errors: List[ValidationError],
+      silent: List[ValidationError] = Nil
   ): Html[M] =
     div(
       NativeFile(
@@ -140,7 +141,8 @@ object FileInput:
           isRequired,
           isDisabled,
           acceptHint,
-          errors.map(error => t(error.message): String)
+          errors.map(error => t(error.message): String),
+          silent.map(error => t(error.message): String)
         ),
         cls = "contents"
       )(onChange).setKey(s"$elemId-input-${state.revision}"),
@@ -161,12 +163,15 @@ private[ui] final case class FileEditorProps(
     isRequired: Boolean,
     isDisabled: Boolean,
     acceptHint: String,
-    errors: List[String]
+    errors: List[String],
+    silentErrors: List[String]
 ) derives MarcelCodec
 
 private[ui] final class NativeFileWidget extends ImperativeWidget[FileEditorProps, FileInput.Event]:
   private val control = dom.document.createElement("input").asInstanceOf[dom.HTMLInputElement]
   private val alert = dom.document.createElement("div").asInstanceOf[dom.HTMLDivElement]
+  private val silentDescription =
+    dom.document.createElement("div").asInstanceOf[dom.HTMLDivElement]
   // Slotted light DOM keeps native form and label ownership in the page.
   shadow.appendChild(dom.document.createElement("slot")): Unit
   control.`type` = "file"
@@ -175,6 +180,7 @@ private[ui] final class NativeFileWidget extends ImperativeWidget[FileEditorProp
   alert.className = "mt-1 text-body text-destructive"
   alert.setAttribute("role", "alert")
   alert.setAttribute("aria-live", "assertive")
+  silentDescription.className = "sr-only"
   control.onchange = _ => emit(FileInput.Event.Changed(Option(control.files).fold(0)(_.length)))
   control.onblur = _ => emit(FileInput.Event.Validate)
   control.addEventListener("invalid", (_: dom.Event) => emit(FileInput.Event.Validate))
@@ -182,6 +188,7 @@ private[ui] final class NativeFileWidget extends ImperativeWidget[FileEditorProp
   def mount(props: FileEditorProps): Unit =
     val _ = appendChild(control)
     val _ = appendChild(alert)
+    val _ = appendChild(silentDescription)
     applyProps(props)
 
   def propsChanged(props: FileEditorProps): Unit = applyProps(props)
@@ -195,9 +202,13 @@ private[ui] final class NativeFileWidget extends ImperativeWidget[FileEditorProp
     control.accept = props.acceptHint
     alert.id = s"${props.elemId}-error"
     alert.textContent = props.errors.mkString("\n")
-    if props.errors.nonEmpty then
+    silentDescription.id = s"${props.elemId}-silent-error"
+    silentDescription.textContent = props.silentErrors.mkString("\n")
+    val descriptions = Option.when(props.errors.nonEmpty)(alert.id).toList ++
+      Option.when(props.silentErrors.nonEmpty)(silentDescription.id)
+    if descriptions.nonEmpty then
       control.setAttribute("aria-invalid", "true")
-      control.setAttribute("aria-describedby", alert.id)
+      control.setAttribute("aria-describedby", descriptions.mkString(" "))
     else
       control.removeAttribute("aria-invalid")
       control.removeAttribute("aria-describedby")

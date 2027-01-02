@@ -413,9 +413,12 @@ final case class CommandFormHandle[S, AuthContext, A](
   def errorsOf[B](field: FormPath[A, B]): List[ValidationError] =
     errorsOf(field.name)
 
-  /** Whether another field already shows this error's message. */
   private[marcel] def isSilent(error: ValidationError): Boolean =
-    handle.markedRefusals.exists(_.isSilent(error))
+    val refusals = handle.markedRefusals.filter(_.errors.contains(error))
+    refusals.nonEmpty && refusals.forall { refusal =>
+      val spoken = refusal.errorAt(refusal.speaker)
+      spoken != error && visibleErrorsOf(refusal.speaker).contains(spoken)
+    }
 
   inline def errorsOf[B](inline selector: A => B): List[ValidationError] =
     errorsOf(FormPath.select(selector))
@@ -1045,20 +1048,16 @@ final case class CommandFormHandle[S, AuthContext, A](
     )
     copy(handle = handle.withRefusals(marked, general))
 
-  /** After a drawing that did not show `fields` of `refusal`. The refusal stays open while one of
-    * them has an error that nothing on the page explains.
-    */
+  // Stays open while an undrawn field has an error shown nowhere.
   private[marcel] def unshown(
       refusal: FieldRefusal,
       fields: Set[String]
   ): CommandFormHandle[S, AuthContext, A] =
     if !fieldRefusal.exists(_ eq refusal) then this
     else
-      val told = handle.spokenOutside(fields)
-      copy(
-        handle = told,
-        fieldRefusal = fieldRefusal.filter(_ => fields.exists(told.isUnexplained))
-      )
+      val moved = copy(handle = handle.spokenOutside(fields))
+      val isOpen = fields.flatMap(moved.visibleErrorsOf).exists(!moved.isSilent(_))
+      moved.copy(fieldRefusal = fieldRefusal.filter(_ => isOpen))
 
   def clearErrors: CommandFormHandle[S, AuthContext, A] =
     copy(
@@ -1118,7 +1117,7 @@ final case class CommandFormHandle[S, AuthContext, A](
       .toMap
       .filter(_._2.nonEmpty)
     val validated = schemaValidated.copy(
-      errors = fieldErrors,
+      ownErrors = fieldErrors,
       errorOrigins =
         schemaValidated.errorOrigins.filter((field, _) => fieldErrors.contains(field)).map {
           case (field, origin) =>
@@ -1129,15 +1128,15 @@ final case class CommandFormHandle[S, AuthContext, A](
       currentSliderFailures.iterator
         .map(_.field)
         .filter { field =>
-          handle.errorOrigins.get(field).contains(FormErrorOrigin.External) &&
-          !validated.errors.contains(field)
+          handle.hasExternalError(field) && !validated.errors.contains(field)
         }
         .toSet
     val nativeValidated = copy(
       handle = validated.copy(
-        errors =
-          validated.errors ++ handle.errors.filter((field, _) => retainedFields.contains(field)),
-        errorOrigins = validated.errorOrigins ++ retainedFields.map(_ -> FormErrorOrigin.External)
+        ownErrors = validated.ownErrors ++
+          handle.ownErrors.filter((field, _) => retainedFields.contains(field)),
+        errorOrigins = validated.errorOrigins ++ retainedFields.map(_ -> FormErrorOrigin.External),
+        markedRefusals = handle.markedRefusals.filter(_.fields.exists(retainedFields.contains))
       )
     )
 

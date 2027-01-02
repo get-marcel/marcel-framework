@@ -16,13 +16,11 @@ final class Rejection[A] private (
     val message: Message,
     chosenFields: List[String]
 ):
-  /** The fields to mark: the command's choice, or else the one the refusal named. */
   private[marcel] def fields: List[String] =
-    if chosenFields.nonEmpty then chosenFields else Rejection.namedBy(error).toList
+    if chosenFields.nonEmpty then chosenFields else error.fieldName.toList
 
   def code: String = OperationError.code(error)
 
-  /** Whether the command chose a message or fields of its own. */
   private[marcel] def isChosen: Boolean =
     chosenFields.nonEmpty || message != OperationError.message(error)
 
@@ -60,29 +58,26 @@ object Rejection:
   def of[A](error: OperationError): Rejection[A] =
     new Rejection(error, OperationError.message(error), Nil)
 
-  private def namedBy(error: OperationError): Option[String] = error match
-    case OperationError.Field(name, _, _, _) => Some(name)
-    case OperationError.Conflict(name, _, _, _) => name
-    case _ => None
-
-  // The framework or `whenDataChangedSinceSeen` chose how these show.
+  // No rule refused these, or `whenDataChangedSinceSeen` answers them.
   private val decidedElsewhere =
     Set(
       FrameworkErrors.EditConflict,
       FrameworkErrors.OutdatedPage,
       FrameworkErrors.Offline,
-      FrameworkErrors.ServerUnavailable
+      FrameworkErrors.ServerUnavailable,
+      FrameworkErrors.InvariantThrew,
+      FrameworkErrors.WriteConstraintThrew,
+      FrameworkErrors.FileUploadFailed,
+      FrameworkErrors.ReferencedEntityPending
     )
 
-  // Two refusals the command turned into the same one are said once.
   private def withoutRepeatedChoices[A](shown: List[Rejection[A]]): List[Rejection[A]] =
     shown.zipWithIndex
       .distinctBy((rejection, index) =>
-        if rejection.isChosen then (rejection.code, rejection.message, rejection.fields) else index
+        if rejection.isChosen then (rejection.message, rejection.fields) else index
       )
       .map(_._1)
 
-  /** Each refusal of `args` as `spec` shows it. */
   private[marcel] def shownBy[A](
       spec: CommandSpec[?, ?, A, ?],
       args: A,

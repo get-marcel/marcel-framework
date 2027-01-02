@@ -115,6 +115,8 @@ class MarcelTyrianAppSpec extends FunSuite:
         List(OperationError.Form("TAKEN", TestMessages.text("Already taken.")))
       else Nil
     def optimisticHint(args: AddNote, db: TypedDb[Any]): List[EventDraft] = Nil
+    override def whenRejectedShows(args: AddNote, rejection: Rejection[AddNote]) =
+      if rejection.code == "NOTE_BLOCKED" then rejection.at(_.body) else rejection
 
   final case class FindNotes(term: String) derives MarcelCodec
   final case class FoundNotes(count: Int) derives MarcelCodec
@@ -2687,11 +2689,42 @@ class MarcelTyrianAppSpec extends FunSuite:
     assertEquals((refused.toasts, refused.error), (Nil, None))
     val unshown = unshownFieldsAfter(app, refused)
     assertEquals(
-      unshown.map(found => (found.refusal.command, found.fields, found.isUnexplained)),
+      unshown.map(found => (found.refusal.command, found.fields, found.isNoneShown)),
       List((AddNoteCommand.name, Set("personId"), true))
     )
     val (noticed, _) = app.update(refused)(Msg.FieldErrorsUnshown(unshown))
     assertEquals(noticed.toasts.map(_.title), List(couldNotSave))
+
+  test("a message the command chose for a field the page does not show is still reported"):
+    val app = new TestApp()
+    val (form, reqId) = submittedForm
+    val blocked = OperationError.Form("NOTE_BLOCKED", TestMessages.text("Too long for today."))
+    val before = model(page = Page.Home(HomeModel("hello", form)))
+    val (refused, _) =
+      app.update(withPending(before, reqId.value))(commandRejected(reqId.value, List(blocked)))
+    val unshown = unshownFieldsAfter(app, refused)
+    val (settled, reports) =
+      consoleErrorsOf(app.update(refused)(Msg.FieldErrorsUnshown(unshown))._1)
+    assertEquals(settled.toasts, Nil)
+    val general = formOf(settled.page).formErrors.map(error => t(error.message): String)
+    assertEquals(general, List("Too long for today."))
+    assertEquals(
+      reports.map(_.trim),
+      List(
+        s"[marcel] command ${AddNoteCommand.name.value} was refused for fields the page does not " +
+          "show: body"
+      )
+    )
+
+  private def consoleErrorsOf[A](body: => A): (A, List[String]) =
+    val console = js.Dynamic.global.console
+    val original = console.error
+    var written = List.empty[String]
+    console.error = ((line: String) => written = written :+ line): js.Function1[String, Unit]
+    try
+      val result = body
+      (result, written)
+    finally console.error = original
 
   test("an outdated page refused for a field it does not show asks to reload"):
     val app = new TestApp()

@@ -1,38 +1,36 @@
 package marcel.forms
 
+import cats.data.NonEmptyList
 import marcel.core.Rejection
 import marcel.i18n.Message
 
-/** One refusal on a form that marks `fields`. Each holds the error, and the page writes the message
-  * once, under `speaker`.
-  */
+// Every field holds the error; only speaker shows its message.
 private[marcel] final case class MarkedRefusal(
-    fields: List[String],
+    fields: NonEmptyList[String],
     code: ValidationCode[?],
     message: Message,
     speaker: String,
     isChosen: Boolean
 ):
-  def errors: List[ValidationError.Field] = fields.map(errorAt)
+  def errors: List[ValidationError.Field] = fields.toList.map(errorAt)
 
   def errorAt(field: String): ValidationError.Field = ValidationError.Field(field, code, message)
 
-  def isSilent(error: ValidationError): Boolean = error match
-    case ValidationError.Field(field, _, _) => field != speaker && error == errorAt(field)
-    case _ => false
+  def marks(field: String): Boolean = fields.exists(_ == field)
 
-  /** Moves the message to the first field the page shows; None when it shows none. */
   def spokenOutside(unshown: Set[String]): Option[MarkedRefusal] =
     fields.find(field => !unshown(field)).map(field => copy(speaker = field))
 
 private[marcel] object MarkedRefusal:
   def of(rejection: Rejection[?]): Option[MarkedRefusal] =
-    rejection.fields.headOption.map(
-      MarkedRefusal(
-        rejection.fields,
-        ValidationCode.fromServer(rejection.code),
-        rejection.message,
-        _,
-        rejection.isChosen
+    NonEmptyList
+      .fromList(rejection.fields)
+      .map(fields =>
+        MarkedRefusal(
+          fields,
+          ValidationCode.fromServer(rejection.code),
+          rejection.message,
+          speaker = fields.head,
+          rejection.isChosen
+        )
       )
-    )

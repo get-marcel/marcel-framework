@@ -10,7 +10,7 @@ import marcel.i18n.{I18n, Message, Messages, TestMessages, t}
 import marcel.page.*
 import marcel.policy.*
 import marcel.read.*
-import marcel.ui.FormUi
+import marcel.ui.{FormUi, Select, SelectError}
 import munit.FunSuite
 import tyrian.render
 
@@ -56,6 +56,32 @@ class WhenRejectedShowsSpec extends FunSuite:
     assertEquals(form.setDraft("overrideReason", "Party").errors, Map.empty)
     assertEquals(form.setDraft("note", "Dinner").errors.keySet, Set("amount", "overrideReason"))
 
+  test("a field that gets an error of its own ends the whole refusal"):
+    val form = refusedWith(budgetBlocked)
+      .setSelectInput(amount, Select.Observation(Left(SelectError.InvalidSelection)))
+    assertEquals(form.errorsOf(amount).map(_.code), List(ValidationCode.InvalidSelectValue))
+    assertEquals(form.errorsOf(reason), Nil)
+
+  test("a silent message stays outside the alert of its field's own error"):
+    val rude = OperationError.Field("overrideReason", "RUDE", TestMessages.text("Rude."))
+    val html = fieldHtml(refusedWith(budgetBlocked, rude), reason)
+    assert(
+      html.contains(
+        """<div role="alert" aria-live="assertive"><p>Rude.</p></div>""" +
+          """<p class="sr-only">Over the budget.</p>"""
+      ),
+      html
+    )
+
+  test("two refusals with the same text that share a field are answered apart"):
+    val form = refusedWith(
+      OperationError.Conflict(None, "SHARED", TestMessages.text("Check this.")),
+      OperationError.Form("SHARED", TestMessages.text("Check this."))
+    )
+    val answered = form.setDraft("amount", "10")
+    assertEquals(answered.errors.keySet, Set("overrideReason", "note"))
+    assert(fieldHtml(answered, reason).contains("""role="alert""""))
+
   test("the message moves to the first field that the page shows"):
     val form = drawnWithout(refusedWith(budgetBlocked), "amount")
     assert(fieldHtml(form, reason).contains("""role="alert""""))
@@ -92,17 +118,19 @@ class WhenRejectedShowsSpec extends FunSuite:
     )
 
   test("two refusals the command turns into the same one are said once"):
-    val twice = List(limit, OperationError.Form("LIMIT", TestMessages.text("Other limit.")))
+    val twice = List(limit, OperationError.Form("MONTH_LIMIT", TestMessages.text("Other limit.")))
     assertEquals(texts(refusedWith(twice*).formErrors), List("Over 500."))
 
-  test(
-    "edit conflicts, an outdated page, an unreachable server and defects do not reach the command"
-  ):
+  test("only a refusal by a rule reaches the command"):
     val elsewhere = List(
       OperationError.Conflict(None, FrameworkErrors.EditConflict, TestMessages.text("Changed.")),
       OperationError.Form(FrameworkErrors.OutdatedPage, TestMessages.text("Reload.")),
       OperationError.offline,
       OperationError.serverUnavailable,
+      OperationError.Conflict(None, FrameworkErrors.InvariantThrew, TestMessages.text("Broken.")),
+      OperationError.Form(FrameworkErrors.WriteConstraintThrew, TestMessages.text("Broken.")),
+      OperationError.Form(FrameworkErrors.FileUploadFailed, TestMessages.text("Try again.")),
+      OperationError.Form(FrameworkErrors.ReferencedEntityPending, TestMessages.text("Wait.")),
       OperationError.Defect(DefectCode.InvalidArgs, None)
     )
     val shown = Rejection.shownBy(Loud, SaveExpense(1, None, ""), elsewhere)
@@ -138,6 +166,8 @@ class WhenRejectedShowsSpec extends FunSuite:
     val computed = typeCheckErrors("Rejection.of[SaveExpense](budgetBlocked).at(_.amount + 1)")
     assert(computed.exists(_.message.contains("Select a field of SaveExpense")), computed)
     assert(typeCheckErrors("Rejection.of[SaveExpense](budgetBlocked).at()").nonEmpty)
+    val wholePatch = typeCheckErrors("Rejection.of[EditExpense](budgetBlocked).at(_.expense)")
+    assert(wholePatch.exists(_.message.contains("FormPath.within[EditExpense](_.expense)")))
 
 object WhenRejectedShowsSpec:
   type Form = CommandFormHandle[Any, Unit, SaveExpense]
@@ -160,7 +190,11 @@ object WhenRejectedShowsSpec:
     override def whenRejectedShows(args: SaveExpense, rejection: Rejection[SaveExpense]) =
       rejection.code match
         case "BUDGET_BLOCKED" => rejection.at(_.amount, _.overrideReason)
-        case "LIMIT" => rejection.withMessage(TestMessages.text("Over 500."))
+        case "LIMIT" | "MONTH_LIMIT" => rejection.withMessage(TestMessages.text("Over 500."))
+        case "SHARED" =>
+          rejection.error match
+            case OperationError.Form(_, _, _) => rejection.at(_.overrideReason, _.note)
+            case _ => rejection.at(_.amount, _.overrideReason)
         case FrameworkErrors.UniquenessViolation =>
           rejection.withMessage(TestMessages.text("Already saved."))
         case _ => rejection

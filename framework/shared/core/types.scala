@@ -1915,10 +1915,12 @@ trait CommandSpec[-S, -AuthContext, A, +P](using
     *
     * It gets every refusal by a rule: `validate`, the handler, a write constraint, an invariant, a
     * unique key, a reference and a permission. It does not get an edit conflict, which
-    * [[whenDataChangedSinceSeen]] answers, nor an unreachable server or a defect.
+    * [[whenDataChangedSinceSeen]] answers, nor a crash, an unreachable server, a failed upload or a
+    * reference still being saved.
     *
     * It runs in the browser, for the preview's refusals and the server's alike, and only changes
-    * what the page shows. Keep it pure.
+    * what the page shows. Keep it pure. When the person left the page before the answer, the
+    * refusal shows as it came.
     */
   def whenRejectedShows(
       @annotation.unused args: A,

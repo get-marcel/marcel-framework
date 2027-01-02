@@ -1,6 +1,6 @@
 # Framework API cheat-sheet: model (GENERATED — do not edit by hand)
 
-_Core model: Event, EntityDef, CommandSpec, EventDraft_
+_Core model: Event, EntityDef, CommandSpec, Rejection, EventDraft_
 
 Import: `import marcel.core.*`
 
@@ -638,5 +638,21 @@ final case class CommandRejectedError(errors: List[OperationError])
 final case class InvalidUrlError(url: String, detail: String)
     extends MarcelError(...)
 def encodeAsMap[A](a: A)(using enc: io.circe.Encoder[A]): Map[String, Json]
+```
+
+## `framework/shared/core/Rejection.scala`
+_Rejection[Args]: the fields to mark and the message for a refused command_
+
+```scala
+package marcel.core
+
+final class Rejection[A] private (...):
+  def code: String
+  inline def at(inline fields: (A => Any)*): Rejection[A]
+  def at(field: FormPath[A, Any], others: FormPath[A, Any]*): Rejection[A]
+  def withMessage(message: CopyText[EmptyTuple]): Rejection[A]
+  def withMessage(message: Message): Rejection[A]
+object Rejection:
+  def of[A](error: OperationError): Rejection[A]
 ```
 
