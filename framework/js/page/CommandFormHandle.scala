@@ -128,15 +128,13 @@ final case class CommandFormHandle[S, AuthContext, A](
       )
     }
 
-  /** The message the command answered with, while [[conflict]] is open. [[formErrors]] holds it
-    * too. Reading it while the page is drawn counts as showing it, so the shell gives no notice of
-    * it: read it only to draw it.
+  /** The message the command answered with, while [[conflict]] is open, for a page that does not
+    * draw [[formErrors]], which hold it too. Reading it while the page is drawn counts as showing
+    * it, so the shell gives no other notice of it: read it only to draw it.
     */
   def conflictMessage: Option[Message] =
-    openConflict.map { conflict =>
-      ShownConflicts.show(conflict.reqId)
-      conflict.message
-    }
+    openEditConflict.foreach(ShownConflicts.show)
+    openConflict.map(_.message)
 
   /** Replace the person's text in a field of [[conflict]] with the current value, as a "use the
     * current value" button does. A field that is not in conflict stays as it is.
@@ -361,8 +359,9 @@ final case class CommandFormHandle[S, AuthContext, A](
         .filter(_._2.nonEmpty)
         .toMap
 
-  /** The errors of no single field, such as the message of an open [[conflict]]. Reading them while
-    * the page is drawn counts as showing that message, as for [[conflictMessage]].
+  /** The errors of no single field, such as the message of an open [[conflict]]. Reading them does
+    * not count as showing that message: the shell still gives its notice, unless the page draws
+    * `FormUi.formErrors` or [[conflictMessage]].
     */
   def formErrors: List[ValidationError] =
     val feedback = submission
@@ -371,11 +370,11 @@ final case class CommandFormHandle[S, AuthContext, A](
         ValidationError
           .Form(ValidationCode.fromServer(FrameworkErrors.CommandHttpError), phase.message)
       )
-    val (conflicts, others) = handle.formErrors.partition(EditConflictMessage.isEditConflict)
-    val conflict = conflictMessage.map(
-      ValidationError.Form(ValidationCode.fromServer(FrameworkErrors.EditConflict), _)
+    val conflict = openConflict.map(open =>
+      ValidationError.Form(ValidationCode.fromServer(FrameworkErrors.EditConflict), open.message)
     )
-    feedback.toList ++ conflict.orElse(conflicts.headOption) ++ others
+    feedback.toList ++ conflict ++
+      handle.formErrors.filterNot(EditConflictMessage.isEditConflict)
 
   private[marcel] def isAwaitingVerification: Boolean =
     submission.exists(_.recovery.isDefined)

@@ -1820,15 +1820,15 @@ abstract class MarcelTyrianApp[Page[+_], PageMsg, AppState, AppMsg, S, AuthConte
       case SessionLifecycle.Active(ConnectionNotice.Starting | ConnectionNotice.Quiet) |
           SessionLifecycle.Exiting =>
         None
-    val (page, shownConflicts) = ShownConflicts.in(pageSlot(model))
-    val redundant = shownConflicts.map(editConflictNoticeId)
+    val (page, shownConflicts) = ShownConflicts.whileDrawing(pageSlot(model))
+    val shownConflictNoticeIds = shownConflicts.map(editConflictNoticeId)
     shellFrame(
       connecting,
       notice.toList,
       banner,
       page,
       Toaster[Msg[PageMsg, AppMsg, AuthContext, AppPage]](
-        toasts = model.toasts.filterNot(toast => redundant(toast.id)),
+        toasts = model.toasts.filterNot(toast => shownConflictNoticeIds(toast.id)),
         onDismiss = (id: ToastId) => Msg.DismissToast(id),
         side = toasterSide
       )
