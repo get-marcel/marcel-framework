@@ -117,7 +117,9 @@ without a payment date.
   that its new version cannot read whole is refused, and the person is asked to
   reload ([source](jvm/handlers/ArgsSender.scala)).
 - **Enforced:** when a form or an action is refused for fields and the page shows
-  none of them, the person sees a notice ([source](js/page/FieldRefusals.scala)).
+  none of them, the person sees a notice ([source](js/page/FieldRefusals.scala)). If
+  the command changed the refusal (`whenRejectedShows`), its message joins the form's
+  general errors instead.
 - **Gap:** nothing notices a page that leaves out a form's other errors, or an
   action's.
 - **Gap:** a field that keeps its name and type but changes meaning is still read.

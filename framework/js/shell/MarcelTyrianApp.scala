@@ -1344,21 +1344,29 @@ abstract class MarcelTyrianApp[Page[+_], PageMsg, AppState, AppMsg, S, AuthConte
 
     case Msg.ClearError() => (model.copy(error = None), Cmd.None)
 
-    case Msg.FieldErrorsUnshown(refusals) =>
-      refusals.foreach(refusal =>
-        reportClientError(
-          s"command ${refusal.command.value} was refused for fields the page does not show: " +
-            refusal.fields.toList.sorted.mkString(", "),
-          ""
-        )
+    case Msg.FieldErrorsUnshown(found) =>
+      val page = found.foldLeft(model.page)((page, unshown) =>
+        handleLifecycle.transform(page, HandleEvent.Unshown(unshown.refusal, unshown.fields))
       )
-      val unexplained = refusals.filter(_.isUnexplained)
+      val firstDrawings = found.filter(_.isFirstDrawing)
+      // A page may draw neither the fields nor the general errors.
+      firstDrawings.filter(unshown => unshown.isNoneShown || unshown.hasUncustomized).foreach {
+        unshown =>
+          reportClientError(
+            s"command ${unshown.refusal.command.value} was refused for fields the page does not " +
+              s"show: ${unshown.fields.toList.sorted.mkString(", ")}",
+            ""
+          )
+      }
+      val withPlacedMessages = model.copy(page = page)
+      val needingNotice =
+        firstDrawings.filter(unshown => unshown.isNoneShown && unshown.hasUncustomized)
       val next =
-        if unexplained.exists(_.isOutdatedPage) then
-          withNotSavedNotice(model, Message(FrameworkCopy.pageOutdated))
-        else if unexplained.nonEmpty && !model.toasts.exists(_.id == notSavedNoticeId) then
-          withNotSavedNotice(model, Message(FrameworkCopy.saveFailed))
-        else model
+        if needingNotice.exists(_.refusal.isOutdatedPage) then
+          withNotSavedNotice(withPlacedMessages, Message(FrameworkCopy.pageOutdated))
+        else if needingNotice.nonEmpty && !model.toasts.exists(_.id == notSavedNoticeId) then
+          withNotSavedNotice(withPlacedMessages, Message(FrameworkCopy.saveFailed))
+        else withPlacedMessages
       (next, Cmd.None)
 
     case Msg.DismissToast(id) =>
@@ -2009,9 +2017,13 @@ abstract class MarcelTyrianApp[Page[+_], PageMsg, AppState, AppMsg, S, AuthConte
       else t.toString
     catch case _: Throwable => t.toString
 
+  private def reportHookFailure(hookName: String, failure: Throwable): Unit =
+    reportClientError(s"$hookName threw: ${describeThrowable(failure)}", stackOf(failure))
+
   private def installGlobalErrorHandlers(): Unit =
     if !globalErrorHandlersInstalled then
       globalErrorHandlersInstalled = true
+      HookFailures.listen(reportHookFailure)
       try
         org.scalajs.dom.window.addEventListener(
           "error",
@@ -2235,10 +2247,7 @@ abstract class MarcelTyrianApp[Page[+_], PageMsg, AppState, AppMsg, S, AuthConte
     try subscription
     catch
       case failure: Throwable =>
-        reportClientError(
-          s"$hookName threw: ${describeThrowable(failure)}",
-          stackOf(failure)
-        )
+        reportHookFailure(hookName, failure)
         Sub.None
 
   private def readLocalStorage(key: String): Option[String] =
@@ -2630,7 +2639,7 @@ object MarcelTyrianApp:
         OperationRejectedResponse(
           List(
             OperationError.Form(
-              s"HTTP_$statusCode",
+              FrameworkErrors.CommandHttpError,
               Message(FrameworkCopy.httpStatus, "status" -> statusCode)
             )
           )

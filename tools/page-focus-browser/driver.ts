@@ -1,6 +1,7 @@
 declare const PageFocusFixture: {
   launch(root: Element): void;
   rejectionJson(field: string, isOutdatedPage: boolean): string;
+  ruleJson(code: string): string;
   outdatedPageJson(): string;
 };
 
@@ -58,6 +59,25 @@ const accepted = (clientReqId: string): Response =>
   );
 const refused = (field: string, isOutdatedPage = false): Response =>
   new Response(PageFocusFixture.rejectionJson(field, isOutdatedPage), { status: 422 });
+const refusedByRule = (code: string): Response =>
+  new Response(PageFocusFixture.ruleJson(code), { status: 422 });
+const entryFields = () =>
+  ["note", "amount"].filter((id) => document.getElementById(id) !== null);
+const explained = () => {
+  const texts = (selector: string) =>
+    [...document.querySelectorAll<HTMLElement>(`#entry-form ${selector}`)].filter(
+      ({ textContent }) => textContent === "Action rejected.",
+    );
+  return {
+    visible: texts("p").filter((line) => line.getBoundingClientRect().width > 1).length,
+    alerts: texts("[role=alert]").map(({ id, dataset }) => id || dataset.slot),
+    marked: entryFields().filter((id) => input(id).getAttribute("aria-invalid") === "true"),
+    described: entryFields().filter((id) => {
+      const description = input(id).getAttribute("aria-describedby");
+      return description !== null && element(description).textContent === "Action rejected.";
+    }),
+  };
+};
 const outdated = (): Response =>
   new Response(PageFocusFixture.outdatedPageJson(), { status: 422 });
 const notices = {
@@ -73,6 +93,10 @@ const shownNotices = (): string[] =>
     )
     .map(([name]) => name);
 
+const clientErrors: { message: string; stack: string }[] = [];
+XMLHttpRequest.prototype.send = (body) => {
+  clientErrors.push(JSON.parse(body as string));
+};
 const waiting: { clientReqId: string; answer: (response: Response) => void }[] = [];
 let commandCount = 0;
 window.fetch = async (request: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
@@ -207,6 +231,71 @@ const run = async (): Promise<void> => {
     "an outdated page refused for a field it does not show asks to reload too",
     shownNotices(),
     ["outdated"],
+  );
+
+  await save();
+  await answer(() => refusedByRule("BLOCKED"));
+  const blocked = {
+    visible: 1,
+    alerts: ["amount-error"],
+    marked: ["note", "amount"],
+    described: ["note", "amount"],
+  };
+  check("a rule marks two fields and says its message once", explained(), blocked);
+  check("and the first marked field of the page gets the focus", focused(), "note");
+  await press("preview");
+  check("the message goes to the foot of the form while its fields are hidden", explained(), {
+    visible: 1,
+    alerts: ["form-errors"],
+    marked: [],
+    described: [],
+  });
+  await press("preview");
+  check("and returns to them when they show again", explained(), blocked);
+  type("amount", "3");
+  await settled();
+  check("an edit of one field answers the whole refusal", explained(), {
+    visible: 0,
+    alerts: [],
+    marked: [],
+    described: [],
+  });
+  const sentBefore = commandCount;
+  type("note", "Local");
+  await press("save");
+  check("the preview shows the same rule the same way", explained(), blocked);
+  check("without sending the command", commandCount, sentBefore);
+  type("note", "Lunch");
+  type("amount", "2");
+  await save();
+  await answer(() => refusedByRule("REASON_MISSING"));
+  check("a message whose first field is not on the page moves to the next", explained(), {
+    visible: 1,
+    alerts: ["note-error"],
+    marked: ["note"],
+    described: ["note"],
+  });
+  await save();
+  await answer(() => refusedByRule("REASON_HIDDEN"));
+  check(
+    "and to the foot of the form when the page shows none of its fields",
+    [explained(), shownNotices()],
+    [{ visible: 1, alerts: ["form-errors"], marked: [], described: [] }, []],
+  );
+
+  await save();
+  await answer(() => refusedByRule("BROKEN"));
+  check("a command that throws shows the refusal as it came", explained(), {
+    visible: 1,
+    alerts: ["form-errors"],
+    marked: [],
+    described: [],
+  });
+  const reported = clientErrors.at(-1)!;
+  check(
+    "and the server hears of it, with the place that threw",
+    [reported.message, reported.stack.includes("whenRejectedShows")],
+    ["SaveEntryCommand.whenRejectedShows threw: IllegalStateException: broken", true],
   );
 
   await save();

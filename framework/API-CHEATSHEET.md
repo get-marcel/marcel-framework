@@ -20,10 +20,10 @@ than the framework handler types; command and query specs use the type aliases i
 app's `shared/Entities.scala`.
 
 ## `framework/api-cheatsheet/model.md`
-Core model: Event, EntityDef, CommandSpec, EventDraft
-Sources: `shared/core/types.scala`
+Core model: Event, EntityDef, CommandSpec, Rejection, EventDraft
+Sources: `shared/core/types.scala`, `shared/core/Rejection.scala`
 Import: `import marcel.core.*`
-Declares: EventEnvelope, ScopeGrantProof, EventDraft, Cron, BuiltInJobTypes, Event, OnDeleteRule, NumberKind, FieldDef, FrameworkFieldNames, UniqueKey, EntityDef, EntityInstance, DbRows, RawDb, Entity, Created, Updated, EntityRecord, Commit, MarcelError, WriterError, OperationError, CommandSpec, UnknownCommandError, CommandRejectedError, InvalidUrlError
+Declares: EventEnvelope, ScopeGrantProof, EventDraft, Cron, BuiltInJobTypes, Event, OnDeleteRule, NumberKind, FieldDef, FrameworkFieldNames, UniqueKey, EntityDef, EntityInstance, DbRows, RawDb, Entity, Created, Updated, EntityRecord, Commit, MarcelError, WriterError, OperationError, CommandSpec, UnknownCommandError, CommandRejectedError, InvalidUrlError, Rejection
 
 ## `framework/api-cheatsheet/ids.md`
 Ids, RefTo[E] and StoredFileRef

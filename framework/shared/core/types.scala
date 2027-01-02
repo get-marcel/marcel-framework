@@ -1904,6 +1904,29 @@ trait CommandSpec[-S, -AuthContext, A, +P](using
       @annotation.unused conflict: Conflict[A]
   ): ConflictDecision = ConflictDecision.Undeclared
 
+  /** How the person reads a refusal of this command: mark fields, change the message, or both.
+    *
+    * {{{
+    * override def whenRejectedShows(args: SaveExpense, rejection: Rejection[SaveExpense]) =
+    *   rejection.code match
+    *     case RuleErrors.BudgetBlocked => rejection.at(_.amount, _.overrideReason)
+    *     case _ => rejection
+    * }}}
+    *
+    * It gets every refusal by a rule: `validate`, the handler, a write constraint, an invariant, a
+    * unique key, a reference and a permission. It does not get an edit conflict, which
+    * [[whenDataChangedSinceSeen]] answers, nor a crash, an unreachable server, a failed upload or a
+    * reference still being saved.
+    *
+    * It runs in the browser, for the preview's refusals and the server's alike, and only changes
+    * what the page shows. Keep it pure. When it throws, or the person left the page before the
+    * answer, the refusal shows as it came.
+    */
+  def whenRejectedShows(
+      @annotation.unused args: A,
+      rejection: Rejection[A]
+  ): Rejection[A] = rejection
+
   /** Whether this command can only ever run for a logged-in actor, read off the access rule's
     * provenance (see `AccessRule.requiresAuth`). The runtime sums this over the app's declared
     * handlers at boot to decide whether a zero-user, closed-registration app is a genuine dead-end

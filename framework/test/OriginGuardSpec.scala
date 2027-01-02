@@ -134,7 +134,6 @@ class OriginGuardSpec extends CatsEffectSuite:
     assertEquals(
       RequestOrigin.check(req),
       OriginCheck(
-        isStateChanging = true,
         credential = RequestCredential.SessionCookie,
         origin = Some(siblingOrigin),
         referer = Some("https://evil.getmarcel.app/attack.html"),
@@ -148,7 +147,6 @@ class OriginGuardSpec extends CatsEffectSuite:
     assertEquals(assembled.origin, None)
     assertEquals(assembled.referer, None)
     assertEquals(assembled.credential, RequestCredential.Anonymous)
-    assertEquals(assembled.isStateChanging, false)
 
   test("check ignores a blank header value — a present-but-empty Origin is no Origin"):
     val req = request(Method.POST, Seq("Host" -> "localhost:9001", "Origin" -> "   "))

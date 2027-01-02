@@ -295,24 +295,31 @@ class NettyServerSpec extends CatsEffectSuite:
     }
 
   test("an app that stops waiting for a body may read it later, and still answer"):
+    val limits = immediate.copy(idleTimeout = 1.second)
     for
-      hasStoppedWaiting <- Deferred[IO, Unit]
-      app = HttpApp[IO] { request =>
-        for
-          early <- request.as[String].timeoutTo(100.millis, IO.pure("nothing"))
-          _ <- hasStoppedWaiting.complete(())
-          // Longer than the idle timeout.
-          _ <- IO.sleep(600.millis)
-          body <- request.as[String]
-          response <- Ok(s"$early, then $body")
-        yield response
+      // Many at once, so that bytes arrive before the canceled read is forgotten.
+      stoppedWaiting <- Deferred[IO, Unit].replicateA(64)
+      app = HttpRoutes
+        .of[IO] { case request @ POST -> Root / IntVar(index) =>
+          for
+            early <- request.as[String].timeoutTo(100.millis, IO.pure("nothing"))
+            _ <- stoppedWaiting(index).complete(())
+            _ <- IO.sleep(limits.idleTimeout + 500.millis)
+            body <- request.as[String]
+            response <- Ok(s"$early, then $body")
+          yield response
+        }
+        .orNotFound
+      answers <- serving(limits, app).use { server =>
+        stoppedWaiting.zipWithIndex.parTraverse { (hasStoppedWaiting, index) =>
+          connect(server).use { client =>
+            client.send(chunkedPost.replace("/echo", s"/$index")) *> hasStoppedWaiting.get *>
+              client.send("3\r\none\r\n") *> IO.sleep(50.millis) *>
+              client.send("3\r\ntwo\r\n0\r\n\r\n") *> client.readAnswer
+          }
+        }
       }
-      answer <- talking(immediate.copy(idleTimeout = 200.millis), app) { client =>
-        client.send(chunkedPost) *> hasStoppedWaiting.get *>
-          client.send("3\r\none\r\n") *> IO.sleep(50.millis) *>
-          client.send("3\r\ntwo\r\n0\r\n\r\n") *> client.readAnswer
-      }
-    yield assertEquals(answer._2, "nothing, then onetwo")
+    yield assertEquals(answers.map(_._2).distinct, List("nothing, then onetwo"))
 
   test("the app answers while the client still sends"):
     talking() { client =>

@@ -81,6 +81,8 @@ abstract class CommandHandler[-S, -AuthContext, -Ports, A, P](
   override def overridesWritePolicy: Boolean = spec.overridesWritePolicy
   override def whenDataChangedSinceSeen(conflict: Conflict[A]): ConflictDecision =
     spec.whenDataChangedSinceSeen(conflict)
+  final override def whenRejectedShows(args: A, rejection: Rejection[A]): Rejection[A] =
+    spec.whenRejectedShows(args, rejection)
   override def serializationKey(args: A): Option[String] = spec.serializationKey(args)
 
   /** Framework-internal: the by-name invocation path (`invokeByName`) holds JSON args and needs the

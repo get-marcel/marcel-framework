@@ -170,6 +170,42 @@ can verify registration. Conditional registries are rejected. The `code` comes f
 `RuleErrors` and the sentence is a `Copy` definition, passed through `reject`,
 `rejectFirst`, `rejectWhen` or `rejectUnless`.
 
+## Show a refusal where the person fixes it
+
+A rule that the writer checks knows no form field, so its message shows at the
+foot of the form. When the person fixes it in certain fields, say which in the
+command that they sent:
+
+<!-- compile-check -->
+```scala
+case class SaveExpenseCommand(amount: Int, overrideReason: Option[String]) derives MarcelCodec
+
+object SaveExpenseCommand extends Authed[SaveExpenseCommand]:
+  def access = AccessRule.authenticated[Schema, SaveExpenseCommand]
+  def validate(args: SaveExpenseCommand, db: Db, clock: Clock) = Nil
+  def optimisticHint(args: SaveExpenseCommand, db: Db) = Nil
+  override def whenRejectedShows(
+      args: SaveExpenseCommand,
+      rejection: Rejection[SaveExpenseCommand]
+  ) = rejection.code match
+    case RuleErrors.BudgetBlocked => rejection.at(_.amount, _.overrideReason)
+    case FrameworkErrors.UniquenessViolation => rejection.withMessage(Copy.expenseRepeated)
+    case _ => rejection
+```
+
+- `at` marks each field and shows the message once, under the first of them that
+  the page shows. With none on the page, the message stays at the foot of the form.
+  The page needs no code beyond `FormUi.fieldErrors` for each field.
+- Mark a field of a `Patch` by its path:
+  `rejection.at(FormPath.within[EditExpenseCommand](_.expense)(_.title))`. A second
+  `.at` adds fields.
+- It runs in the browser, for the optimistic check and the server's answer alike. The
+  command stays refused, and the log keeps the original error. A button shows only
+  the message.
+- An edit conflict does not reach it: `whenDataChangedSinceSeen` decides that one.
+- An invariant refuses with `INVARIANT_VIOLATION` unless it has its own `.code(...)`
+  (`invariants` skill).
+
 ## Frontend use
 
 Tyrian's `view(model, db)` receives `db` positionally. Lift it once and reuse the same

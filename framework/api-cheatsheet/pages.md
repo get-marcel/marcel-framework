@@ -475,7 +475,7 @@ final case class ActionHandle[S, AuthContext, A](
     lastReqId: Option[ClientReqId] = None,
     private[marcel] val failure: Option[ActionHandle.Failure] = None,
     confirmed: Boolean = false,
-    private[marcel] val submissions: Map[Json, ActionHandle.Submission] = Map.empty,
+    private[marcel] val submissions: Map[Json, ActionHandle.Submission[A]] = Map.empty,
     private[marcel] val editConflict: Option[EditConflict] = None,
     private[marcel] val earlierRefusal: Option[FieldRefusal] = None
 ):

@@ -44,8 +44,8 @@ class SourceApi(NamedTuple):
 AREAS = [
     Area(
         "model",
-        "Core model: Event, EntityDef, CommandSpec, EventDraft",
-        ("shared/core/types.scala",),
+        "Core model: Event, EntityDef, CommandSpec, Rejection, EventDraft",
+        ("shared/core/types.scala", "shared/core/Rejection.scala"),
     ),
     Area(
         "ids",
@@ -213,6 +213,7 @@ AREAS = [
 # (relative path under framework/, one-line purpose)
 CURATED = [
     ("shared/core/types.scala", "Core types: Event, EntityDef, CommandSpec, EventDraft"),
+    ("shared/core/Rejection.scala", "Rejection[Args]: the fields to mark and the message for a refused command"),
     ("shared/core/FrameworkErrors.scala", "Every error code the framework itself rejects with"),
     ("shared/read/TypedDb.scala", "TypedDb[Schema] — the typed read API handed to handlers/pages"),
     ("shared/read/RowTerm.scala", "RowFilter — what a `where` filter can say about a row's columns"),

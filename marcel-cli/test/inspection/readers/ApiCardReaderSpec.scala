@@ -83,6 +83,15 @@ object OperationError:
 }
 """
 
+  private val ruleStub =
+    """package marcel
+
+package rules {
+trait InvariantEntry[A]:
+  def code(code: String): InvariantEntry[A] = this
+}
+"""
+
   private val effectStub =
     """package marcel
 
@@ -164,6 +173,10 @@ case class Schema(services: Service, bookings: Booking)
 
 object RuleErrors:
   inline val CancelWindowClosed = "CANCEL_WINDOW_CLOSED"
+  inline val ServiceFull = "SERVICE_FULL"
+
+object Limits:
+  val capacity = new marcel.rules.InvariantEntry[Booking] {}.code(RuleErrors.ServiceFull)
 
 object Errors:
   val slotTaken = OperationError.Conflict(Some("startAt"), "SLOT_TAKEN", Message("taken"))
@@ -278,6 +291,7 @@ object AppMain:
       "shared/ids.scala" -> idsStub,
       "shared/specs.scala" -> specStub,
       "shared/errors.scala" -> errorStub,
+      "shared/rules.scala" -> ruleStub,
       "shared/effects.scala" -> effectStub,
       "jvm/handlersBase.scala" -> handlerStub,
       "shared/App.scala" -> appSource,
@@ -384,12 +398,13 @@ object AppMain:
     assert(!catalog.contains("_TAKEN"), catalog.toString)
   }
 
-  test("each error code carries the OperationError member it was declared as") {
+  test("each error code carries the OperationError member that refuses with it") {
     val byCode = card.errorCatalog.map(entry => entry.code -> entry.variant).toMap
     assertEquals(byCode.get("SLOT_TAKEN"), Some(OperationErrorVariant.Conflict))
     assertEquals(byCode.get("SLOT_LOCKED"), Some(OperationErrorVariant.Conflict))
     assertEquals(byCode.get("BOOKING_NOT_FOUND"), Some(OperationErrorVariant.Reference))
     assertEquals(byCode.get("SLOT_IN_PAST"), Some(OperationErrorVariant.Field))
+    assertEquals(byCode.get("SERVICE_FULL"), Some(OperationErrorVariant.Conflict))
   }
 
   test("the shared Errors catalog is not attributed to any one command") {

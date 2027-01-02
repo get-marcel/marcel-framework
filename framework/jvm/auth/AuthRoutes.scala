@@ -1,5 +1,6 @@
 package marcel.auth
 
+import cats.data.{Kleisli, OptionT}
 import cats.effect.IO
 import cats.syntax.semigroupk.*
 import io.circe.{Codec, Decoder, Encoder}
@@ -34,7 +35,8 @@ import org.http4s.{
   Response,
   ResponseCookie,
   SameSite,
-  Status
+  Status,
+  Uri
 }
 import org.http4s.circe.CirceEntityCodec.circeEntityEncoder
 import org.http4s.dsl.io.*
@@ -185,7 +187,7 @@ object AuthRoutes:
             }
 
     }
-    contractRoutes(
+    val endpoints = contractRoutes(
       runtime,
       messages,
       cfg,
@@ -199,8 +201,25 @@ object AuthRoutes:
       invitationRoutes(runtime, messages, cfg, invitationAcceptance) <+>
       membershipRoutes(runtime, messages, signedInAccess) <+>
       PeopleRoutes.routes(runtime, messages, managedPeople) <+>
-      metadataRoutes(cfg, i18n, passwordResets) <+>
-      pageAssetRoutes(webDir, messages, runtime.name, signedInPath)
+      metadataRoutes(cfg, i18n, passwordResets)
+    pageAssetRoutes(webDir, messages, runtime.name, signedInPath) <+> underEndpointPrefix(endpoints)
+
+  // An endpoint of `routes` outside this prefix is never reached.
+  private val EndpointPrefix = List("__marcel", "auth")
+
+  private def underEndpointPrefix(endpoints: HttpRoutes[IO]): HttpRoutes[IO] =
+    Kleisli(request =>
+      if isUnderEndpointPrefix(request.pathInfo) then endpoints(request)
+      else OptionT.none[IO, Response[IO]]
+    )
+
+  // Routes match decoded segments, and tapir's also skip leading slashes.
+  private def isUnderEndpointPrefix(path: Uri.Path): Boolean =
+    path.segments.iterator
+      .map(_.decoded())
+      .dropWhile(_.isEmpty)
+      .take(EndpointPrefix.size)
+      .sameElements(EndpointPrefix)
 
   private def passwordResetRoutes(
       runtime: Runtime[IO, ?, ?, ?],

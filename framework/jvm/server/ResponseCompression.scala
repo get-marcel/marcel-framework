@@ -1,6 +1,8 @@
 package marcel.server
 
 import cats.effect.{IO, SyncIO}
+import fs2.Chunk
+import marcel.server.WholeBody.withWholeBody
 import org.http4s.headers.{
   ETag,
   `Accept-Encoding`,
@@ -39,8 +41,7 @@ private[marcel] object ResponseCompression:
 
   private def compressed(response: Response[IO], gzipped: Array[Byte]): Response[IO] =
     response
-      .withEntity(gzipped)
-      .withHeaders(response.headers)
+      .withWholeBody(Chunk.array(gzipped))
       .putHeaders(
         `Content-Encoding`(ContentCoding.gzip),
         `Content-Length`.unsafeFromLong(gzipped.length.toLong)
@@ -69,7 +70,7 @@ private[marcel] object ResponseCompression:
     main == "text" || sub.endsWith("+json") || sub.endsWith("+xml") ||
     (main == "application" && Set("javascript", "json", "xml").contains(sub))
 
-  // StaticFile matches only the strong form of its tag.
+  // StaticFile and FileResponse match only the strong form of their tag.
   private def withStrongTags(request: Request[IO]): Request[IO] =
     request.headers.get[`If-None-Match`].flatMap(_.tags) match
       case None => request

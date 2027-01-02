@@ -31,7 +31,7 @@ import io.netty.util.concurrent.ScheduledFuture
 import marcel.runtime.MarcelLog
 import org.http4s.headers.`Transfer-Encoding`
 import org.http4s.websocket.WebSocketFrame
-import org.http4s.{EmptyBody, EntityBody, TransferCoding}
+import org.http4s.{EntityBody, TransferCoding}
 
 import java.io.IOException
 import java.util.List as JavaList
@@ -111,8 +111,14 @@ private[server] final class HttpConnection private (
   private def receive[A](inbox: Inbox[A])(ask: Callback[A] => Unit): IO[Option[A]] =
     IO.async { callback =>
       IO {
-        onEventLoop(() => ask(callback))
-        Some(IO(onEventLoop(() => inbox.forget(callback))))
+        // Only the event loop uses it.
+        var receivedMessage: Option[A] = None
+        val reader: Callback[A] = result =>
+          receivedMessage = result.toOption.flatten
+          callback(result)
+        onEventLoop(() => ask(reader))
+        // Runs only if the wait was canceled, so nobody else has the message.
+        Some(IO(onEventLoop(() => inbox.forget(reader, receivedMessage))))
       }
     }
 
@@ -220,7 +226,7 @@ private[server] final class HttpConnection private (
       val parts = Inbox[Chunk[Byte]]()
       arriving = Arriving.LargeBody(parts)
       val body = Stream.repeatEval(receive(parts)(takeFrom(parts))).unNoneTerminate.unchunks
-      requests.deliver(IncomingRequest.WellFormed(request, body))
+      requests.deliver(IncomingRequest.WellFormed(request, IncomingBody.Streamed(body)))
 
   private def receiveContent(content: HttpContent): Unit =
     val bytes = ByteBufUtil.getBytes(content.content)
@@ -231,7 +237,7 @@ private[server] final class HttpConnection private (
         val body = if start.isEmpty then bytes else start ++ bytes
         if isLast then
           arriving = Arriving.BetweenRequests
-          val whole = if body.isEmpty then EmptyBody else Stream.chunk(Chunk.array(body))
+          val whole = IncomingBody.Whole(Chunk.array(body))
           requests.deliver(IncomingRequest.WellFormed(head, whole))
         else arriving = Arriving.SmallBody(head, body)
       case Arriving.LargeBody(parts) =>
@@ -364,9 +370,10 @@ private[server] object HttpConnection:
     /** Nothing more is taken: a request was refused, or the connection closed. */
     case Ignored
 
-  /** Hands each message to its one reader, who must already wait for it. */
+  /** Hands each message to the waiting reader, or the next if that one left. */
   private final class Inbox[A]:
     private var reader: Option[Callback[A]] = None
+    private var unreadMessage: Option[A] = None
     private var ending: Option[Either[Throwable, Unit]] = None
 
     def isAwaited: Boolean = reader.isDefined
@@ -380,9 +387,18 @@ private[server] object HttpConnection:
 
     def await(callback: Callback[A]): Unit =
       reader = Some(callback)
-      ending.foreach(result => answer(result.as(None)))
+      unreadMessage match
+        case Some(message) =>
+          unreadMessage = None
+          deliver(message)
+        case None => ending.foreach(result => answer(result.as(None)))
 
-    def forget(callback: Callback[A]): Unit = if reader.contains(callback) then reader = None
+    /** Ends a canceled wait, and gives `receivedMessage` to the next reader. */
+    def forget(callback: Callback[A], receivedMessage: Option[A]): Unit =
+      if reader.contains(callback) then reader = None
+      // After a cancel in the background, the next reader may already wait.
+      if isAwaited then receivedMessage.foreach(deliver)
+      else unreadMessage = receivedMessage.orElse(unreadMessage)
 
     private def answer(result: Either[Throwable, Option[A]]): Unit =
       val waiting = reader
@@ -391,5 +407,11 @@ private[server] object HttpConnection:
 
 /** What a client sent where a request was expected. */
 private[server] enum IncomingRequest:
-  case WellFormed(head: HttpRequest, body: EntityBody[IO])
+  case WellFormed(head: HttpRequest, body: IncomingBody)
   case Malformed(cause: Throwable)
+
+private[server] enum IncomingBody:
+  case Whole(bytes: Chunk[Byte])
+
+  /** Still arriving, or too large to hold. */
+  case Streamed(body: EntityBody[IO])
