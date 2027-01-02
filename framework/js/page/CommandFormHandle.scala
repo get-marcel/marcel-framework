@@ -413,6 +413,18 @@ final case class CommandFormHandle[S, AuthContext, A](
   def errorsOf[B](field: FormPath[A, B]): List[ValidationError] =
     errorsOf(field.name)
 
+  private[marcel] def feedbackOf(field: FormPath[A, ?]): FieldFeedback =
+    val (silent, spoken) = errorsOf(field.name).partition(isSpokenElsewhere(field.name, _))
+    FieldFeedback(spoken, silent)
+
+  private def isSpokenElsewhere(field: String, error: ValidationError): Boolean =
+    val refusals = handle.markedRefusals.filter(_.errors.contains(error))
+    refusals.nonEmpty && refusals.forall(refusal =>
+      refusal
+        .speaker(marked => visibleErrorsOf(marked).contains(refusal.errorAt(marked)))
+        .exists(_ != field)
+    )
+
   inline def errorsOf[B](inline selector: A => B): List[ValidationError] =
     errorsOf(FormPath.select(selector))
 
@@ -1025,6 +1037,31 @@ final case class CommandFormHandle[S, AuthContext, A](
   def withErrors(errors: List[ValidationError]): CommandFormHandle[S, AuthContext, A] =
     copy(handle = handle.withErrors(errors), fieldRefusal = None)
 
+  // Every Defect renders the same sentence.
+  private def rejectionsOf(args: Option[A], errors: List[OperationError]): List[Rejection[A]] =
+    val firstDefect = errors.indexWhere(_.isDefect)
+    val withOneDefect = errors.zipWithIndex.collect {
+      case (error, index) if !error.isDefect || index == firstDefect => error
+    }
+    args.fold(withOneDefect.map(Rejection.of[A](_)))(
+      Rejection.shownBy(spec, _, withOneDefect, HookFailures.report)
+    )
+
+  private def withRejections(rejections: List[Rejection[A]]): CommandFormHandle[S, AuthContext, A] =
+    val (general, marked) = rejections.partitionMap(rejection =>
+      MarkedRefusal
+        .of(rejection)
+        .toRight(ValidationError.Form(ValidationCode.fromServer(rejection.code), rejection.message))
+    )
+    copy(handle = handle.withRefusals(marked, general))
+
+  private[marcel] def unshown(
+      refusal: FieldRefusal,
+      fields: Set[String]
+  ): CommandFormHandle[S, AuthContext, A] =
+    if !fieldRefusal.exists(_ eq refusal) then this
+    else copy(handle = handle.withRefusalsOutside(fields))
+
   def clearErrors: CommandFormHandle[S, AuthContext, A] =
     copy(
       handle = handle.clearErrors,
@@ -1083,7 +1120,7 @@ final case class CommandFormHandle[S, AuthContext, A](
       .toMap
       .filter(_._2.nonEmpty)
     val validated = schemaValidated.copy(
-      errors = fieldErrors,
+      ownErrors = fieldErrors,
       errorOrigins =
         schemaValidated.errorOrigins.filter((field, _) => fieldErrors.contains(field)).map {
           case (field, origin) =>
@@ -1094,15 +1131,15 @@ final case class CommandFormHandle[S, AuthContext, A](
       currentSliderFailures.iterator
         .map(_.field)
         .filter { field =>
-          handle.errorOrigins.get(field).contains(FormErrorOrigin.External) &&
-          !validated.errors.contains(field)
+          handle.hasExternalError(field) && !validated.errors.contains(field)
         }
         .toSet
     val nativeValidated = copy(
       handle = validated.copy(
-        errors =
-          validated.errors ++ handle.errors.filter((field, _) => retainedFields.contains(field)),
-        errorOrigins = validated.errorOrigins ++ retainedFields.map(_ -> FormErrorOrigin.External)
+        ownErrors = validated.ownErrors ++
+          handle.ownErrors.filter((field, _) => retainedFields.contains(field)),
+        errorOrigins = validated.errorOrigins ++ retainedFields.map(_ -> FormErrorOrigin.External),
+        markedRefusals = handle.markedRefusals.filter(_.fields.exists(retainedFields.contains))
       )
     )
 
@@ -1178,7 +1215,7 @@ final case class CommandFormHandle[S, AuthContext, A](
               case Nil => dispatch(args)
               case accessErrors =>
                 (
-                  withErrors(CommandFormHandle.toValidationErrors(accessErrors))
+                  withRejections(rejectionsOf(Some(args), accessErrors))
                     .settleRefusal(isOutdatedPage = false),
                   PageEffect.None
                 )
@@ -1269,9 +1306,15 @@ final case class CommandFormHandle[S, AuthContext, A](
   private def settleRefusal(isOutdatedPage: Boolean): CommandFormHandle[S, AuthContext, A] =
     val settled = notSubmitting
       .copy(lastReqId = None, submission = None, pendingEdits = None, confirmed = false)
+    // The next drawing tells anew which fields the page shows.
+    val replaced = settled.copy(handle = settled.handle.withRefusalsOutside(Set.empty))
     // An edit conflict has its own notice.
-    val fields = settled.visibleErrors.keySet -- handle.editConflicts.keySet
-    settled.copy(fieldRefusal = FieldRefusal.of(spec.name, fields, isOutdatedPage))
+    val fieldErrors = replaced.visibleErrors -- handle.editConflicts.keySet
+    val customized =
+      fieldErrors.filter((_, errors) => errors.forall(replaced.handle.isCustomized))
+    replaced.copy(fieldRefusal =
+      FieldRefusal.of(spec.name, fieldErrors.keySet, isOutdatedPage, customized.keySet)
+    )
 
   private def resubmit(
       original: CommandFormHandle.Submission[A]
@@ -1369,14 +1412,17 @@ final case class CommandFormHandle[S, AuthContext, A](
   ): CommandFormHandle[S, AuthContext, A] =
     if !lastReqId.contains(clientReqId) then this
     else
-      val (conflicts, others) = CommandFormHandle.toValidationErrors(errors).partitionMap {
-        case error: ValidationError.Field if EditConflictMessage.isEditConflict(error) =>
-          Left(error)
-        case error => Right(error)
-      }
+      val (conflicts, others) = rejectionsOf(submission.map(_.args), errors)
+        .partition(rejection =>
+          rejection.code == FrameworkErrors.EditConflict && rejection.fields.nonEmpty
+        )
       restorePendingEdits
-        .refusedAsConflict(clientReqId, conflicts, errors)
-        .withErrors(others)
+        .refusedAsConflict(
+          clientReqId,
+          conflicts.flatMap(MarkedRefusal.of).flatMap(_.errors),
+          errors
+        )
+        .withRejections(others)
         .settleRefusal(isOutdatedPage)
 
   def fail(
@@ -1582,33 +1628,6 @@ object CommandFormHandle:
       formSchema: FormSchema[A]
   ): CommandFormHandle[S, AuthContext, A] =
     CommandFormHandle(spec, FormHandle[A](I18n.inputLocale))
-
-  // Every Defect renders the same sentence.
-  private def toValidationErrors(errors: List[OperationError]): List[ValidationError] =
-    val firstDefect = errors.indexWhere(_.isDefect)
-    errors.zipWithIndex
-      .collect {
-        case (error, index) if !error.isDefect || index == firstDefect => error
-      }
-      .flatMap(toValidationError)
-
-  /** Preserve the server-authored message when mapping rejection errors. */
-  private def toValidationError(error: OperationError): List[ValidationError] =
-    error match
-      case OperationError.Field(field, code, message, _) =>
-        List(ValidationError.Field(field, ValidationCode.fromServer(code), message))
-      case OperationError.Form(code, message, _) =>
-        List(ValidationError.Form(ValidationCode.fromServer(code), message))
-      case OperationError.Conflict(Some(field), code, message, _) =>
-        List(ValidationError.Field(field, ValidationCode.fromServer(code), message))
-      case OperationError.Conflict(None, code, message, _) =>
-        List(ValidationError.Form(ValidationCode.fromServer(code), message))
-      case OperationError.Reference(_, _, code, message, _) =>
-        List(ValidationError.Form(ValidationCode.fromServer(code), message))
-      case OperationError.Permission(code, message, _) =>
-        List(ValidationError.Form(ValidationCode.fromServer(code), message))
-      case defect: OperationError.Defect =>
-        List(ValidationError.Form(ValidationCode.fromServer(defect.code.wire), defect.message))
 
 extension [S, AuthContext, A, P](spec: CommandSpec[S, AuthContext, A, P])
   def form(using FormSchema[A]): CommandFormHandle[S, AuthContext, A] =

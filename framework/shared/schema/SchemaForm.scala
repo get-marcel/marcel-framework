@@ -31,6 +31,7 @@ import marcel.forms.{
   EditedRow,
   FormPath,
   FormSchema,
+  MarkedRefusal,
   OpenConflict,
   SeenFields
 }
@@ -658,9 +659,9 @@ final case class FormHandle[A](
     private[marcel] val rejectedSelectFields: Set[String] = Set.empty,
     private[marcel] val timeEditingModes: Map[String, TimeEditingMode] = Map.empty,
     private[marcel] val temporalBounds: Map[String, TemporalBounds] = Map.empty,
-    errors: Map[String, List[ValidationError]] = Map.empty,
+    private[marcel] val ownErrors: Map[String, List[ValidationError]] = Map.empty,
     private[marcel] val errorOrigins: Map[String, FormErrorOrigin] = Map.empty,
-    formErrors: List[ValidationError] = Nil,
+    private[marcel] val ownFormErrors: List[ValidationError] = Nil,
     private[marcel] val leftEndpoints: Map[String, Set[IntervalEndpoint]] = Map.empty,
     submitting: Boolean = false,
     locale: Locale,
@@ -668,7 +669,8 @@ final case class FormHandle[A](
     private[marcel] val inputRevisions: InputRevisions = InputRevisions(),
     private[marcel] val editedRows: Map[String, EditedRow] = Map.empty,
     private[marcel] val editConflicts: Map[String, OpenConflict] = Map.empty,
-    private[marcel] val seen: SeenFields = SeenFields.unopened
+    private[marcel] val seen: SeenFields = SeenFields.unopened,
+    private[marcel] val markedRefusals: List[MarkedRefusal] = Nil
 ):
   private lazy val boundRows: List[BoundRow] = editedRows.values.flatMap(_.bound).toList
 
@@ -707,14 +709,23 @@ final case class FormHandle[A](
   private def rejectedSelectError(field: String): ValidationError.Field =
     ValidationError.Field(field, ValidationCode.InvalidSelectValue)
 
+  /** A field's own errors replace those of a refusal that marks it. */
+  lazy val errors: Map[String, List[ValidationError]] =
+    FormHandle.byField(markedRefusals.flatMap(_.errors).distinct) ++ ownErrors
+
+  /** The general errors. A refusal that the command changed adds its message here while the page
+    * shows none of its fields.
+    */
+  def formErrors: List[ValidationError] = ownFormErrors ++ markedRefusals.flatMap(_.formError)
+
   def errorsOf(field: String): List[ValidationError] =
     val feedback = errors.getOrElse(field, Nil)
-    val ownErrors =
+    val shownErrors =
       if rejectedSelectFields.contains(field) then
         rejectedSelectError(field) ::
           feedback.filterNot(_.code == ValidationCode.InvalidSelectValue)
       else feedback
-    editConflicts.get(field).map(_.error).toList ++ ownErrors
+    editConflicts.get(field).map(_.error).toList ++ shownErrors
 
   private[marcel] def textDraftOf(fieldName: String)(using formSchema: FormSchema[A]): String =
     formSchema.form.field(fieldName).map(_.fieldDef) match
@@ -878,19 +889,24 @@ final case class FormHandle[A](
     val key = DraftKey.parse(field)
     replaceDrafts(key.field, Map(key -> raw))
 
+  private def withoutFeedbackOf(field: String): FormHandle[A] =
+    copy(
+      rejectedSelectFields = rejectedSelectFields - field,
+      ownErrors = ownErrors - field,
+      errorOrigins = errorOrigins - field,
+      editConflicts = editConflicts - field,
+      ownFormErrors = Nil,
+      markedRefusals = refusalsWithout(field)
+    )
+
   private def replaceDrafts(field: String, replaced: Map[DraftKey, String]): FormHandle[A] =
     val keys = replaced.keySet.map(_.toString)
     val replacedEdits = edits ++ replaced.map((key, raw) => key.toString -> raw)
-    copy(
+    withoutFeedbackOf(field).copy(
       inputRevisions = keys.foldLeft(inputRevisions)(_.replace(_)),
       edits = replacedEdits,
       draftModes = draftModes -- keys,
-      rejectedSelectFields = rejectedSelectFields - field,
       timeEditingModes = timeEditingModes -- keys,
-      errors = errors - field,
-      errorOrigins = errorOrigins - field,
-      editConflicts = editConflicts - field,
-      formErrors = Nil,
       leftEndpoints = leftEndpoints - field,
       seen = seen.filled(field, FormHandle.editsOf(field, replacedEdits))
     )
@@ -904,15 +920,12 @@ final case class FormHandle[A](
   /** Drop the edit of a row's field, which shows its row again. */
   private[marcel] def withoutEdit(field: SchemaFormField): FormHandle[A] =
     val keys = field.draftKeys.map(_.toString)
-    dropEdits(keys).copy(
-      inputRevisions = keys.foldLeft(inputRevisions)(_.replace(_)),
-      rejectedSelectFields = rejectedSelectFields - field.name,
-      timeEditingModes = timeEditingModes -- keys,
-      errors = errors - field.name,
-      errorOrigins = errorOrigins - field.name,
-      editConflicts = editConflicts - field.name,
-      formErrors = Nil
-    )
+    dropEdits(keys)
+      .withoutFeedbackOf(field.name)
+      .copy(
+        inputRevisions = keys.foldLeft(inputRevisions)(_.replace(_)),
+        timeEditingModes = timeEditingModes -- keys
+      )
 
   def setDraft[B](field: FormPath[A, B], raw: String)(using SingleDraft[B]): FormHandle[A] =
     setDraft(field.name, raw)
@@ -935,16 +948,13 @@ final case class FormHandle[A](
       mode: Option[NativeDraftMode]
   ): FormHandle[A] =
     val draftKey = key.toString
-    presentNativeDraft(key, mode).copy(
-      edits = edits + (draftKey -> raw),
-      rejectedSelectFields = rejectedSelectFields - key.field,
-      timeEditingModes = timeEditingModes - draftKey,
-      errors = errors - key.field,
-      errorOrigins = errorOrigins - key.field,
-      editConflicts = editConflicts - key.field,
-      formErrors = Nil,
-      seen = seen.edited(key.field)
-    )
+    presentNativeDraft(key, mode)
+      .withoutFeedbackOf(key.field)
+      .copy(
+        edits = edits + (draftKey -> raw),
+        timeEditingModes = timeEditingModes - draftKey,
+        seen = seen.edited(key.field)
+      )
 
   private[marcel] def presentNativeDraft(
       key: DraftKey,
@@ -992,9 +1002,10 @@ final case class FormHandle[A](
     val error = rejectedSelectError(field)
     copy(
       rejectedSelectFields = rejectedSelectFields + field,
-      errors = errors.updated(field, List(error)),
+      ownErrors = ownErrors.updated(field, List(error)),
       errorOrigins = errorOrigins - field,
-      formErrors = Nil
+      ownFormErrors = Nil,
+      markedRefusals = refusalsWithout(field)
     )
 
   // Only the browser's form gate enforces HTML constraint attributes.
@@ -1005,7 +1016,7 @@ final case class FormHandle[A](
     if validated.errors.contains(field) then validated
     else
       validated.copy(
-        errors = validated.errors.updated(field, List(rejection.atField(field))),
+        ownErrors = validated.ownErrors.updated(field, List(rejection.atField(field))),
         errorOrigins = validated.errorOrigins.updated(field, FormErrorOrigin.Native)
       )
 
@@ -1013,7 +1024,8 @@ final case class FormHandle[A](
     errorOrigins.get(field).contains(FormErrorOrigin.Native)
 
   private[marcel] def retireNativeError(field: String): FormHandle[A] =
-    if hasNativeError(field) then copy(errors = errors - field, errorOrigins = errorOrigins - field)
+    if hasNativeError(field) then
+      copy(ownErrors = ownErrors - field, errorOrigins = errorOrigins - field)
     else this
 
   /** Configure inclusive limits for one date field. Current limits apply on every parse. */
@@ -1076,6 +1088,26 @@ final case class FormHandle[A](
   def withErrors(errors: List[ValidationError]): FormHandle[A] =
     replaceErrors(errors, FormErrorOrigin.External)
 
+  private[marcel] def withRefusals(
+      refusals: List[MarkedRefusal],
+      errors: List[ValidationError]
+  ): FormHandle[A] =
+    withErrors(errors).copy(markedRefusals = refusals)
+
+  private[marcel] def withRefusalsOutside(hiddenFields: Set[String]): FormHandle[A] =
+    copy(markedRefusals = markedRefusals.map(_.placedOutside(hiddenFields)))
+
+  // Ends the whole refusal: no other field may stay marked without a message.
+  private def refusalsWithout(field: String): List[MarkedRefusal] =
+    markedRefusals.filterNot(_.isMarking(field))
+
+  private[marcel] def isCustomized(error: ValidationError): Boolean =
+    markedRefusals.exists(refusal => refusal.isCustomized && refusal.errors.contains(error))
+
+  private[marcel] def hasExternalError(field: String): Boolean =
+    errorOrigins.get(field).contains(FormErrorOrigin.External) ||
+      markedRefusals.exists(_.isMarking(field))
+
   private[marcel] def withLocalErrors(errors: List[ValidationError]): FormHandle[A] =
     replaceErrors(errors, FormErrorOrigin.Input)
 
@@ -1088,9 +1120,10 @@ final case class FormHandle[A](
       .map(field => field -> List(rejectedSelectError(field)))
       .toMap
     copy(
-      errors = fieldErrors ++ selectErrors,
-      formErrors = FormHandle.byForm(errors),
-      errorOrigins = fieldErrors.keysIterator.map(_ -> origin).toMap
+      ownErrors = fieldErrors ++ selectErrors,
+      ownFormErrors = FormHandle.byForm(errors),
+      errorOrigins = fieldErrors.keysIterator.map(_ -> origin).toMap,
+      markedRefusals = Nil
     )
 
   def clearErrors: FormHandle[A] =
@@ -1253,10 +1286,13 @@ final case class FormHandle[A](
     if shouldRetainFeedback then this
     else
       copy(
-        errors = if fieldErrors.isEmpty then errors - field else errors.updated(field, fieldErrors),
+        ownErrors =
+          if fieldErrors.isEmpty then ownErrors - field
+          else ownErrors.updated(field, fieldErrors),
         errorOrigins =
           if fieldErrors.isEmpty then errorOrigins - field
-          else errorOrigins.updated(field, FormErrorOrigin.Input)
+          else errorOrigins.updated(field, FormErrorOrigin.Input),
+        markedRefusals = if fieldErrors.isEmpty then markedRefusals else refusalsWithout(field)
       )
 
   def validate(using formSchema: FormSchema[A]): FormHandle[A] =

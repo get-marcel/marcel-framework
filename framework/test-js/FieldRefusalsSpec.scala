@@ -23,12 +23,12 @@ class FieldRefusalsSpec extends FunSuite:
 
   private def unshown(form: Form, drawings: Int = 1)(
       draw: Form => Any
-  ): List[FieldRefusals.UnshownFields] =
+  ): List[(CommandName, Set[String], Boolean)] =
     unshownOf(form.fieldRefusal.toList, drawings)(draw(form))
 
   private def unshownOf(refusals: List[FieldRefusal], drawings: Int = 1)(
       draw: => Any
-  ): List[FieldRefusals.UnshownFields] =
+  ): List[(CommandName, Set[String], Boolean)] =
     var reported = List.empty[FieldRefusals.UnshownFields]
     val deliver: List[FieldRefusals.UnshownFields] => Unit = found => reported ++= found
     FieldRefusals.listen(deliver)
@@ -37,13 +37,10 @@ class FieldRefusalsSpec extends FunSuite:
         val _ = FieldRefusals.pass(refusals)(draw)
       )
     finally FieldRefusals.unlisten(deliver)
-    reported
+    reported.map(found => (found.refusal.command, found.fields, found.isNoneShown))
 
-  private def expected(fields: Set[String], isUnexplained: Boolean) =
-    List(
-      FieldRefusals
-        .UnshownFields(AddStopCommand.name, fields, isUnexplained, isOutdatedPage = false)
-    )
+  private def expected(fields: Set[String], isNoneShown: Boolean) =
+    List((AddStopCommand.name, fields, isNoneShown))
 
   private val empty: Form = AddStopCommand.form
   private def invalid: Form = empty.submit._1
@@ -51,13 +48,13 @@ class FieldRefusalsSpec extends FunSuite:
   test("an invalid submit the page shows nothing of is unexplained, and told once"):
     assertEquals(
       unshown(invalid, drawings = 3)(_ => ()),
-      expected(Set("city", "days"), isUnexplained = true)
+      expected(Set("city", "days"), isNoneShown = true)
     )
 
   test("a page that shows one of the errors explains the refusal, and the other is still told"):
     assertEquals(
       unshown(invalid)(_.errorsOf(_.city)),
-      expected(Set("days"), isUnexplained = false)
+      expected(Set("days"), isNoneShown = false)
     )
 
   test("a page that reads every error shows them all"):
@@ -66,7 +63,22 @@ class FieldRefusalsSpec extends FunSuite:
   test("an error read outside a drawing is not shown"):
     val refused = invalid
     val _ = refused.errors
-    assertEquals(unshown(refused)(_ => ()).map(_.fields), List(Set("city", "days")))
+    assertEquals(unshown(refused)(_ => ()).map(_._2), List(Set("city", "days")))
+
+  test("a later drawing that shows other fields is told apart from the first one"):
+    val refused = invalid
+    var found = List.empty[FieldRefusals.UnshownFields]
+    val deliver: List[FieldRefusals.UnshownFields] => Unit = found ++= _
+    FieldRefusals.listen(deliver)
+    try
+      List("city", "city", "days", "days").foreach(field =>
+        FieldRefusals.pass(refused.fieldRefusal.toList)(refused.errorsOf(field))
+      )
+    finally FieldRefusals.unlisten(deliver)
+    assertEquals(
+      found.map(unshown => (unshown.fields, unshown.isFirstDrawing)),
+      List((Set("days"), true), (Set("city"), false))
+    )
 
   test("a second invalid submit is told again"):
     val refused = invalid
@@ -81,7 +93,7 @@ class FieldRefusalsSpec extends FunSuite:
     val message = TestMessages.text("No")
     val forField = sent.reject(reqId, List(OperationError.Field("guide", "NO_GUIDE", message)))
     val forForm = sent.reject(reqId, List(OperationError.Form("CLOSED", message)))
-    assertEquals(unshown(forField)(_ => ()), expected(Set("guide"), isUnexplained = true))
+    assertEquals(unshown(forField)(_ => ()), expected(Set("guide"), isNoneShown = true))
     assertEquals(unshown(forForm)(_ => ()), Nil)
 
   List[(String, Form => Form)](
@@ -111,16 +123,9 @@ class FieldRefusalsSpec extends FunSuite:
     assertEquals(effect, PageEffect.None)
     assertEquals(
       unshown(refused)(_ => ()),
-      List(
-        FieldRefusals.UnshownFields(
-          GuardedStopCommand.name,
-          Set("guide"),
-          isUnexplained = true,
-          isOutdatedPage = false
-        )
-      )
+      List((GuardedStopCommand.name, Set("guide"), true))
     )
-    assertEquals(unshown(refused)(_.errorsOf("guide")), Nil)
+    assertEquals(unshown(form.submit(None, db, ())._1)(_.errorsOf("guide")), Nil)
 
   private type Action = ActionHandle[Any, Unit, AddStop]
 
@@ -130,18 +135,19 @@ class FieldRefusalsSpec extends FunSuite:
     running.reject(running.lastReqId.get, errors.toList)
 
   test("an action refused for a field is told, unless the page draws its error"):
-    val refused = refusedAction(OperationError.Field("days", "TOO_MANY", noGuide))
+    def refused = refusedAction(OperationError.Field("days", "TOO_MANY", noGuide))
     assertEquals(
       unshownOf(refused.fieldRefusals)(()),
-      expected(Set("days"), isUnexplained = true)
+      expected(Set("days"), isNoneShown = true)
     )
-    assertEquals(unshownOf(refused.fieldRefusals)(refused.lastError), Nil)
+    val shown = refused
+    assertEquals(unshownOf(shown.fieldRefusals)(shown.lastError), Nil)
 
   test("an action refused for a field before it is sent is told"):
     val action: Action = GuardedStopCommand.action
     val (refused, effect) = action.run(AddStop("Rome", 2), None, db, ())
     assertEquals(effect, PageEffect.None)
-    assertEquals(unshownOf(refused.fieldRefusals)(()).map(_.fields), List(Set("guide")))
+    assertEquals(unshownOf(refused.fieldRefusals)(()).map(_._2), List(Set("guide")))
 
   test("an action that runs again or fails otherwise has no refusal for a field"):
     val refused = refusedAction(OperationError.Field("days", "TOO_MANY", noGuide))
@@ -156,7 +162,7 @@ class FieldRefusalsSpec extends FunSuite:
       val ActionHandle(_, pending, _, error, _) = refused
       assertEquals((pending, error), (false, Some("No guide")))
     }
-    assertEquals(told, expected(Set("days"), isUnexplained = true))
+    assertEquals(told, expected(Set("days"), isNoneShown = true))
 
   test("a refusal of an earlier run is told beside the error of the last one"):
     val action: Action = AddStopCommand.action
@@ -174,5 +180,5 @@ class FieldRefusalsSpec extends FunSuite:
     assertEquals(refused.lastError, Some("Closed"))
     assertEquals(
       unshownOf(refused.fieldRefusals)(refused.lastError),
-      expected(Set("days"), isUnexplained = true)
+      expected(Set("days"), isNoneShown = true)
     )

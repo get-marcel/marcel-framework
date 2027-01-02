@@ -137,7 +137,9 @@ final class CompiledInvariant[A] private[marcel] (
     /** Writes to any of these entities re-check every group (bounds reading global state). */
     val recheckAllOn: Set[EntityName],
     /** User-supplied fixed message, replacing the one that the checks write. */
-    val message: Option[Message]
+    val message: Option[Message],
+    /** The app's own code, replacing `INVARIANT_VIOLATION`. */
+    val code: Option[String] = None
 ):
   /** The key of the group that a row belongs to. `None` ⇒ the row doesn't participate. */
   private[marcel] def groupKeyOf(ref: Ref, row: EntityInstance): Option[Json] = grouping match
@@ -145,6 +147,8 @@ final class CompiledInvariant[A] private[marcel] (
     case None => Some(Json.fromString(ref.value))
 
   private[marcel] def withMessage(msg: Message): CompiledInvariant[A] = copy(message = Some(msg))
+
+  private[marcel] def withCode(code: String): CompiledInvariant[A] = copy(code = Some(code))
 
   /** Drops a fixed message, since the checks bring their own. */
   private[marcel] def withChecks(checks: AggregateChecks): CompiledInvariant[A] =
@@ -161,7 +165,8 @@ final class CompiledInvariant[A] private[marcel] (
       checkAll: TypedDb[Any] => Option[OperationError] = this.checkAll,
       rowDeps: List[DependencyHop[A]] = this.rowDeps,
       recheckAllOn: Set[EntityName] = this.recheckAllOn,
-      message: Option[Message] = this.message
+      message: Option[Message] = this.message,
+      code: Option[String] = this.code
   ): CompiledInvariant[A] =
     new CompiledInvariant(
       kind,
@@ -171,7 +176,8 @@ final class CompiledInvariant[A] private[marcel] (
       parentTrigger,
       rowDeps,
       recheckAllOn,
-      message
+      message,
+      code
     )
 
 /** The invariants declared for one entity. Built by the `Invariant.*` constructors; collected by
@@ -195,6 +201,13 @@ sealed trait InvariantEntry[A]:
 
   /** The same, for a sentence that carries arguments. */
   def message(msg: Message): Self = withInvariants(_.withMessage(msg))
+
+  /** Refuse with this code from `RuleErrors` instead of `INVARIANT_VIOLATION`, so that
+    * `whenRejectedShows` and a caller can tell this invariant from the others.
+    */
+  def code(code: String): Self =
+    require(code.nonEmpty, "invariant code must not be empty")
+    withInvariants(_.withCode(code))
 
   /** Drop compiled invariants whose DECLARED reads touch a `@unbounded` entity (row deps, parent
     * triggers, global rechecks). Same trust model as server-side staleness: undeclared reads inside
@@ -276,7 +289,7 @@ sealed trait InvariantEntry[A]:
           if inv.recheckAllOn.exists(touchedRefs.contains) then inv.checkAll(after) else None
         violationInTouchedGroup
           .orElse(violationInAnyGroup)
-          .map(Invariants.applyMessage(inv, _))
+          .map(Invariants.asDeclared(inv, _))
       }
       .nextOption()
 
@@ -299,7 +312,7 @@ sealed trait InvariantEntry[A]:
               .toSet
             // With no group left, a group key that throws still refuses the state.
             if parents.isEmpty then inv.checkAll(db) else inv.checkKeys(parents, db)
-        violation.map(Invariants.applyMessage(inv, _))
+        violation.map(Invariants.asDeclared(inv, _))
       }
       .nextOption()
 
@@ -849,7 +862,11 @@ object Invariants:
           )
         )
 
-  private[marcel] def applyMessage(inv: CompiledInvariant[?], err: OperationError): OperationError =
-    (inv.message, err) match
-      case (Some(msg), c: OperationError.Conflict) => c.copy(message = msg)
+  private[marcel] def asDeclared(inv: CompiledInvariant[?], err: OperationError): OperationError =
+    err match
+      case violation: OperationError.Conflict =>
+        violation.copy(
+          code = inv.code.getOrElse(violation.code),
+          message = inv.message.getOrElse(violation.message)
+        )
       case _ => err

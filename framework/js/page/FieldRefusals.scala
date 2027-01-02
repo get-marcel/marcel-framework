@@ -7,29 +7,33 @@ import marcel.platform.PageLocal
 private[marcel] final class FieldRefusal private (
     val command: CommandName,
     val fields: Set[String],
-    val isOutdatedPage: Boolean
+    val isOutdatedPage: Boolean,
+    // These need no notice: their message moves to where it shows.
+    val customizedFields: Set[String]
 )
 
 private[marcel] object FieldRefusal:
   def of(
       command: CommandName,
       fields: Set[String],
-      isOutdatedPage: Boolean
+      isOutdatedPage: Boolean,
+      customizedFields: Set[String]
   ): Option[FieldRefusal] =
-    Option.when(fields.nonEmpty)(FieldRefusal(command, fields, isOutdatedPage))
+    Option.when(fields.nonEmpty)(FieldRefusal(command, fields, isOutdatedPage, customizedFields))
 
 private[marcel] object FieldRefusals:
 
   final case class UnshownFields(
-      command: CommandName,
+      refusal: FieldRefusal,
       fields: Set[String],
-      isUnexplained: Boolean,
-      isOutdatedPage: Boolean
-  )
+      isFirstDrawing: Boolean
+  ):
+    def isNoneShown: Boolean = fields == refusal.fields
+    def hasUncustomized: Boolean = !fields.subsetOf(refusal.customizedFields)
 
   private final case class State(
       fieldsShownInDrawing: Option[Map[FieldRefusal, Set[String]]] = None,
-      reportedRefusals: Set[FieldRefusal] = Set.empty
+      unshownFields: Map[FieldRefusal, Set[String]] = Map.empty
   )
 
   // A view cannot change the model, so what it shows waits here.
@@ -44,32 +48,28 @@ private[marcel] object FieldRefusals:
         state.copy(fieldsShownInDrawing = Some(shownFields.updated(refusal, known ++ fields)))
     }
 
-  // Each refusal is reported once, at the first drawing after it.
+  // A step or tab can show or hide a field after the first drawing.
   def pass[T](open: List[FieldRefusal])(pageView: => T): T =
-    val reportedBefore = pageState.value.reportedRefusals
-    val newRefusals = open.filterNot(reportedBefore)
-    if newRefusals.isEmpty then
-      pageState.value = State(reportedRefusals = reportedBefore.intersect(open.toSet))
+    if open.isEmpty then
+      pageState.value = State()
       pageView
     else
-      pageState.value = State(Some(Map.empty), reportedBefore)
+      val unshownBefore = pageState.value.unshownFields
+      pageState.value = State(Some(Map.empty), unshownBefore)
       try
         val rendered = pageView
         val shownFields = pageState.value.fieldsShownInDrawing.getOrElse(Map.empty)
         listener.foreach { deliver =>
-          pageState.value = State(reportedRefusals = open.toSet)
-          val unshownFields = newRefusals.flatMap { refusal =>
-            val hidden = refusal.fields -- shownFields.getOrElse(refusal, Set.empty)
-            Option.when(hidden.nonEmpty)(
-              UnshownFields(
-                refusal.command,
-                hidden,
-                isUnexplained = hidden == refusal.fields,
-                refusal.isOutdatedPage
-              )
-            )
+          val unshownNow = open.map { refusal =>
+            val unshown = refusal.fields -- shownFields.getOrElse(refusal, Set.empty)
+            UnshownFields(refusal, unshown, isFirstDrawing = !unshownBefore.contains(refusal))
           }
-          if unshownFields.nonEmpty then deliver(unshownFields)
+          pageState.value =
+            State(unshownFields = unshownNow.map(found => found.refusal -> found.fields).toMap)
+          val changedSinceBefore = unshownNow.filter(found =>
+            found.fields != unshownBefore.getOrElse(found.refusal, Set.empty)
+          )
+          if changedSinceBefore.nonEmpty then deliver(changedSinceBefore)
         }
         rendered
       finally pageState.value = pageState.value.copy(fieldsShownInDrawing = None)

@@ -682,6 +682,32 @@ class InvariantsSpec extends FunSuite:
         )
       case Right(()) => fail("expected the throw to surface as a deterministic rejection")
 
+  test("an invariant refuses with its own code, and the others keep INVARIANT_VIOLATION"):
+    val full = stateOf(createdEv(w1), createdEv(t1), createdEv(g1), createdEv(g2))
+    val extra = createdEv(guest("g3", w1, Some(t1)))
+    def codeOf(entry: InvariantEntry[?]) =
+      val set = Invariants.unsafe(entry)
+      val written = Invariants.validate(set, defs, TypedDb.detached(full), List(extra))
+      val stored =
+        Invariants.validateState(
+          set,
+          TypedDb.detached(
+            stateOf(createdEv(w1), createdEv(t1), createdEv(g1), createdEv(g2), extra)
+          )
+        )
+      assertEquals(written.left.map(OperationError.code), stored.left.map(OperationError.code))
+      written.left.map(OperationError.code)
+    assertEquals(codeOf(tableCapacity), Left("INVARIANT_VIOLATION"))
+    assertEquals(codeOf(tableCapacity.code("TABLE_FULL")), Left("TABLE_FULL"))
+    assertEquals(
+      codeOf(tableCapacity.code("TABLE_FULL").message(app.Copy.boom)),
+      Left("TABLE_FULL")
+    )
+    assertEquals(
+      codeOf(tableCapacity.message(app.Copy.boom).code("TABLE_FULL")),
+      Left("TABLE_FULL")
+    )
+
   // InvariantSet construction rules
 
   test("Invariant.none mixed with real invariants for the same entity fails loudly"):

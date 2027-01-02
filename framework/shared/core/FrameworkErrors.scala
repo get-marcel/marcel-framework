@@ -82,3 +82,18 @@ object FrameworkErrors:
   inline val InvalidJobAttempt = "INVALID_JOB_ATTEMPT"
   inline val InvalidJobLeaseRenewal = "INVALID_JOB_LEASE_RENEWAL"
   inline val InvalidJobOutcome = "INVALID_JOB_OUTCOME"
+
+  // No rule refused these, or `whenDataChangedSinceSeen` answers them.
+  private[marcel] val notRefusedByRule: Set[String] =
+    Set(
+      EditConflict,
+      OutdatedPage,
+      Offline,
+      ServerUnavailable,
+      CommandHttpError,
+      InvariantThrew,
+      WriteConstraintThrew,
+      FileUploadFailed,
+      FileUploadConflict,
+      ReferencedEntityPending
+    )

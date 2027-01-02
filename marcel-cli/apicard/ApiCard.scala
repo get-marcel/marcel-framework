@@ -92,7 +92,7 @@ object ApiCard:
     CardExclusion(
       "command error codes not declared as OperationError literals",
       "A code built from a computed string cannot be read statically; only literal `code` " +
-        "arguments of an OperationError member are listed."
+        "arguments of an OperationError member or of an invariant's `.code` are listed."
     )
   )
 

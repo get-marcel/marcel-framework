@@ -14,7 +14,8 @@ unchanged. Apply `input`, `phone` and `textarea` observations with the current f
 `setInput`. Programmatic `setDraft`/`setValue` and `reset` replace the editor.
 
 Money observations also use `setInput`; typed money initialization uses `setValue`.
-`fieldErrors` renders a linked assertive alert; `formErrors` announces form-level feedback.
+`fieldErrors` renders a linked assertive alert, or a description only for screen readers when
+another field of the same refusal shows the message; `formErrors` announces form-level feedback.
 `sliderPath` includes its own field alert and takes `setSliderInput` observations.
 `submitButton` ignores clicks and sets `aria-busy` while submitting, with a spinner and the
 supplied busy label. Submitting keeps the keyboard focus, and a refusal moves it to the first

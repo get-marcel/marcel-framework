@@ -3,7 +3,7 @@ package marcel.ui
 import cats.data.NonEmptyList
 import java.time.{Instant, LocalDate, LocalTime, YearMonth}
 import marcel.forms.{FormPath, FormSchema}
-import marcel.page.{CommandFormHandle, FieldChoices}
+import marcel.page.{CommandFormHandle, FieldChoices, FieldFeedback}
 import marcel.forms.{
   DateBounds,
   DraftKey,
@@ -121,7 +121,8 @@ object EnumField:
   * `setInput`. Programmatic `setDraft`/`setValue` and `reset` replace the editor.
   *
   * Money observations also use `setInput`; typed money initialization uses `setValue`.
-  * `fieldErrors` renders a linked assertive alert; `formErrors` announces form-level feedback.
+  * `fieldErrors` renders a linked assertive alert, or a description only for screen readers when
+  * another field of the same refusal shows the message; `formErrors` announces form-level feedback.
   * `sliderPath` includes its own field alert and takes `setSliderInput` observations.
   * `submitButton` ignores clicks and sets `aria-busy` while submitting, with a spinner and the
   * supplied busy label. Submitting keeps the keyboard focus, and a refusal moves it to the first
@@ -245,7 +246,7 @@ object FormUi:
       isDisabled = form.isFieldLocked(),
       acceptHint = acceptHint,
       name = field.name,
-      errors = form.errorsOf(field)
+      feedback = form.feedbackOf(field)
     )
 
   inline def file[M, A](
@@ -339,7 +340,7 @@ object FormUi:
       attrs: List[Attr[M]] = Nil
   ): Html[M] =
     val id = fieldId(field.name, elemId)
-    val errors = form.errorsOf(field)
+    val feedback = form.feedbackOf(field)
     val selection = form.sliderSelection(field)
     div(
       Slider.render(
@@ -350,9 +351,9 @@ object FormUi:
         field.name,
         isDisabled || form.isFieldLocked(),
         cls,
-        fieldErrorAttrs(id, errors) ++ attrs
+        fieldErrorAttrs(id, feedback.all) ++ attrs
       ),
-      errorsList(errors, fieldErrorId(id), "")
+      feedbackList(feedback, fieldErrorId(id), "", slot = "field-errors")
     )
 
   inline def slider[M, A](
@@ -1422,7 +1423,12 @@ object FormUi:
       elemId: String = "",
       cls: String = ""
   ): Html[M] =
-    errorsList(form.errorsOf(field), fieldErrorId(fieldId(field.name, elemId)), cls)
+    feedbackList(
+      form.feedbackOf(field),
+      fieldErrorId(fieldId(field.name, elemId)),
+      cls,
+      slot = "field-errors"
+    )
 
   inline def fieldErrors[M, A, B](
       form: CommandFormHandle[?, ?, A],
@@ -1534,16 +1540,28 @@ object FormUi:
       cls: String,
       slot: String = "field-errors"
   ): Html[M] =
+    feedbackList(FieldFeedback(errors, silent = Nil), elemId, cls, slot)
+
+  private def feedbackList[M](
+      feedback: FieldFeedback,
+      elemId: String,
+      cls: String,
+      slot: String
+  ): Html[M] =
     val built =
       List(
         _class := ClassNames(s"mt-1 text-body text-destructive $cls"),
-        attribute("data-slot", slot),
-        attribute("role", "alert"),
-        attribute("aria-live", "assertive")
+        attribute("data-slot", slot)
       ) ++ nonEmptyAttr(elemId)(id := _)
+    val alert = List(attribute("role", "alert"), attribute("aria-live", "assertive"))
+    val spoken = feedback.spoken.map(error => p(text(errorMessage(error))))
 
-    if errors.isEmpty then div(built*)()
-    else div(built*)(errors.map(e => p(text(errorMessage(e))))*)
+    if feedback.silent.isEmpty then div(built ++ alert*)(spoken*)
+    else
+      div(built*)(
+        Option.when(spoken.nonEmpty)(div(alert*)(spoken*)).toList ++
+          feedback.silent.map(error => p(_class := "sr-only")(text(errorMessage(error))))*
+      )
 
   /** What the user reads under a field. The message the error CARRIES, not one rebuilt from the
     * code: a server rejection brings the app's own wording, and only the code is left to render
