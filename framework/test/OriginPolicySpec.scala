@@ -12,10 +12,9 @@ class OriginPolicySpec extends FunSuite:
       origin: Option[String] = None,
       referer: Option[String] = None,
       credential: RequestCredential = RequestCredential.SessionCookie,
-      isStateChanging: Boolean = true,
       target: Option[WebOrigin] = Some(appOrigin)
   ): OriginCheck =
-    OriginCheck(isStateChanging, credential, origin, referer, target)
+    OriginCheck(credential, origin, referer, target)
 
   // WebOrigin
 
@@ -92,15 +91,6 @@ class OriginPolicySpec extends FunSuite:
     assertEquals(parsed.rejected, List("not-an-origin"))
 
   // OriginPolicy — the pure decision
-
-  test("a safe request is never blocked, whatever origin it claims"):
-    assertEquals(
-      OriginPolicy.decide(
-        cookieCheck(origin = Some(siblingOrigin), isStateChanging = false),
-        Set.empty
-      ),
-      OriginDecision.Allow
-    )
 
   test("a bearer-authenticated state change bypasses the check"):
     assertEquals(

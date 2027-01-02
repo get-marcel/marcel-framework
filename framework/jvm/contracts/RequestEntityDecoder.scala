@@ -2,7 +2,7 @@ package marcel.contracts
 
 import cats.effect.IO
 import fs2.Chunk
-import io.circe.jawn.parseByteBuffer
+import io.circe.jawn.JawnParser
 import io.circe.{Decoder, Json}
 import marcel.codec.RequestJson
 import marcel.server.WholeBody
@@ -31,8 +31,11 @@ private[marcel] object RequestEntityDecoder:
           .flatMap(parsed)
           .fold(streamed.decode(media, strict))(decodeJson[T])
 
+  // Refuses a repeated key, as the http4s decoder does.
+  private val parser = JawnParser(allowDuplicateKeys = false)
+
   private def parsed(bytes: Chunk[Byte]): Option[Json] =
-    parseByteBuffer(bytes.toByteBuffer).toOption
+    parser.parseByteBuffer(bytes.toByteBuffer).toOption
 
   private def decodeJson[T: Decoder](json: Json): DecodeResult[IO, T] =
     if !RequestJson.isWithinLimit(json) then

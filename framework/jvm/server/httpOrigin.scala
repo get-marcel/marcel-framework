@@ -23,7 +23,7 @@ object WebOrigin:
   private val MaxRemembered = 500
   private val MaxRememberedLength = 200
 
-  // Mutable to outlive a request: clients repeat a few origins, and choose the text.
+  // Bounded: clients repeat a few origins, but choose the text.
   private val originByText = ConcurrentHashMap[String, Option[WebOrigin]]()
 
   def parse(raw: String): Option[WebOrigin] =
@@ -91,7 +91,6 @@ enum OriginDecision:
   case Deny(reason: OriginDenial)
 
 final case class OriginCheck(
-    isStateChanging: Boolean,
     credential: RequestCredential,
     origin: Option[String],
     referer: Option[String],
@@ -101,19 +100,17 @@ final case class OriginCheck(
 // Sibling apps share SameSite cookies; check mutations' origins.
 object OriginPolicy:
   def decide(check: OriginCheck, allowed: Set[WebOrigin]): OriginDecision =
-    if !check.isStateChanging then OriginDecision.Allow
-    else
-      check.credential match
-        case RequestCredential.BearerToken | RequestCredential.Anonymous => OriginDecision.Allow
-        case RequestCredential.SessionCookie =>
-          val allowedSet = allowed ++ check.target
-          check.origin match
-            // Origin wins when present; Referer only fills absence.
-            case Some(raw) => verdict(raw, WebOrigin.parse(raw), allowedSet)
-            case None =>
-              check.referer match
-                case Some(raw) => verdict(raw, WebOrigin.parse(raw), allowedSet)
-                case None => OriginDecision.Deny(OriginDenial.MissingOrigin)
+    check.credential match
+      case RequestCredential.BearerToken | RequestCredential.Anonymous => OriginDecision.Allow
+      case RequestCredential.SessionCookie =>
+        val allowedSet = allowed ++ check.target
+        check.origin match
+          // Origin wins when present; Referer only fills absence.
+          case Some(raw) => verdict(raw, WebOrigin.parse(raw), allowedSet)
+          case None =>
+            check.referer match
+              case Some(raw) => verdict(raw, WebOrigin.parse(raw), allowedSet)
+              case None => OriginDecision.Deny(OriginDenial.MissingOrigin)
 
   private def verdict(
       raw: String,
@@ -157,7 +154,6 @@ object RequestOrigin:
 
   def check(req: Request[IO]): OriginCheck =
     OriginCheck(
-      isStateChanging = isStateChanging(req),
       credential = credential(req),
       origin = firstHeader(req, OriginHeader),
       referer = firstHeader(req, RefererHeader),

@@ -70,7 +70,7 @@ private[marcel] object ResponseCompression:
     main == "text" || sub.endsWith("+json") || sub.endsWith("+xml") ||
     (main == "application" && Set("javascript", "json", "xml").contains(sub))
 
-  // StaticFile matches only the strong form of its tag.
+  // StaticFile and FileResponse match only the strong form of their tag.
   private def withStrongTags(request: Request[IO]): Request[IO] =
     request.headers.get[`If-None-Match`].flatMap(_.tags) match
       case None => request

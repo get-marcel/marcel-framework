@@ -362,6 +362,22 @@ class AuthRoutesSpec extends CatsEffectSuite:
       val token = json.hcursor.downField("token").as[String].toOption
       assert(token.exists(_.nonEmpty), s"missing token in response: $json")
 
+  test("an endpoint answers also when its path is percent-encoded or starts with two slashes"):
+    for
+      (app, _) <- stand(allowPublicRegistration = true)
+      encoded <- app.run(
+        registerRequest("alice@x.com", "hunter2hunter2")
+          .withUri(uri"/__marcel/%61uth/register")
+      )
+      twoSlashes <- app.run(
+        Request[IO](
+          uri = Uri(path = Uri.Path.unsafeFromString("//__marcel/auth/bootstrap-status"))
+        )
+      )
+    yield
+      assertEquals(encoded.status, Status.Ok)
+      assertEquals(twoSlashes.status, Status.Ok)
+
   test("POST /__marcel/auth/register with short password returns 422 PASSWORD_TOO_SHORT"):
     for
       (app, _) <- stand(allowPublicRegistration = true)

@@ -35,7 +35,8 @@ import org.http4s.{
   Response,
   ResponseCookie,
   SameSite,
-  Status
+  Status,
+  Uri
 }
 import org.http4s.circe.CirceEntityCodec.circeEntityEncoder
 import org.http4s.dsl.io.*
@@ -201,15 +202,22 @@ object AuthRoutes:
       membershipRoutes(runtime, messages, signedInAccess) <+>
       PeopleRoutes.routes(runtime, messages, managedPeople) <+>
       metadataRoutes(cfg, i18n, passwordResets)
-    // Most requests are for no endpoint here, and trying each route costs CPU.
     val endpointsUnderPrefix = Kleisli((request: Request[IO]) =>
-      if request.pathInfo.startsWith(EndpointPrefix) then endpoints(request)
+      if isUnderEndpointPrefix(request.pathInfo) then endpoints(request)
       else OptionT.none[IO, Response[IO]]
     )
     pageAssetRoutes(webDir, messages, runtime.name, signedInPath) <+> endpointsUnderPrefix
 
-  // Every endpoint of `routes` is under it.
-  private val EndpointPrefix = Root / "__marcel" / "auth"
+  // An endpoint of `routes` outside this prefix is never reached.
+  private val EndpointPrefix = List("__marcel", "auth")
+
+  // Routes match decoded segments, and tapir's also skip leading slashes.
+  private def isUnderEndpointPrefix(path: Uri.Path): Boolean =
+    path.segments.iterator
+      .map(_.decoded())
+      .dropWhile(_.isEmpty)
+      .take(EndpointPrefix.size)
+      .sameElements(EndpointPrefix)
 
   private def passwordResetRoutes(
       runtime: Runtime[IO, ?, ?, ?],

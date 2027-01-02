@@ -41,6 +41,7 @@ class WholeBodySpec extends CatsEffectSuite:
     "a valid body" -> """{"name":"Ana"}""",
     "a body that is not JSON" -> """{"name":""",
     "no body" -> "",
+    "a body with a repeated key" -> """{"name":"Ana","name":"Bia"}""",
     "a body of another shape" -> """{"age":3}""",
     "a body nested too deep" -> ("[" * 2000 + "]" * 2000)
   ).foreach { (description, text) =>

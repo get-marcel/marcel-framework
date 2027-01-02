@@ -9,9 +9,8 @@ import org.typelevel.vault.Key
 
 import java.nio.charset.StandardCharsets.UTF_8
 
-/** Lets a small body be read at once, without running its stream. Only code that holds all the
-  * bytes may send a message through here: the server for a request it received whole, and a route
-  * for an answer.
+/** Lets a small body be read at once, without running its stream. The bytes given to
+  * `withWholeBody` must be the entire body.
   */
 private[marcel] object WholeBody:
   private final class Held(val body: EntityBody[IO], val bytes: Chunk[Byte])

@@ -23,25 +23,25 @@ import java.util.concurrent.TimeUnit.SECONDS
   * file that one write can hold in a single step.
   */
 private[marcel] object FileResponse:
-  private enum Found:
-    case Small(response: Response[IO])
-    case Large
+  private enum Lookup:
+    case Answered(response: Response[IO])
+    case TooLarge
     case Missing
 
   def of(path: Path, request: Request[IO]): OptionT[IO, Response[IO]] =
     OptionT(IO.blocking(find(path.toNioPath, request)).flatMap {
-      case Found.Small(response) => IO.pure(Some(response))
-      case Found.Large => StaticFile.fromPath(path, Some(request)).value
-      case Found.Missing => IO.none
+      case Lookup.Answered(response) => IO.pure(Some(response))
+      case Lookup.TooLarge => StaticFile.fromPath(path, Some(request)).value
+      case Lookup.Missing => IO.none
     })
 
-  private def find(path: JavaPath, request: Request[IO]): Found =
+  private def find(path: JavaPath, request: Request[IO]): Lookup =
     try
       val attributes = Files.readAttributes(path, classOf[BasicFileAttributes])
-      if !attributes.isRegularFile then Found.Missing
-      else if attributes.size > HttpConnection.MaxWholeBytes then Found.Large
-      else Found.Small(small(path, attributes, request))
-    catch case _: NoSuchFileException => Found.Missing
+      if !attributes.isRegularFile then Lookup.Missing
+      else if attributes.size > HttpConnection.MaxWholeBytes then Lookup.TooLarge
+      else Lookup.Answered(small(path, attributes, request))
+    catch case _: NoSuchFileException => Lookup.Missing
 
   private def small(
       path: JavaPath,
@@ -63,7 +63,7 @@ private[marcel] object FileResponse:
         )
       ).withWholeBody(Chunk.array(bytes))
 
-  /** Whether every condition of the request says that the client holds this version. */
+  // Every condition must hold, as in http4s and unlike RFC 9110.
   private def isUnchanged(
       request: Request[IO],
       tag: ETag,
