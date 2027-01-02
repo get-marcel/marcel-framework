@@ -33,19 +33,18 @@ class AdmittedUserMemorySpec extends FunSuite:
     private val memory = AdmittedUserMemory(maxUsers)
     private val reads = AtomicInteger(0)
 
-    /** The answer, and if it was read again. */
     def find(
         name: String,
         answer: Option[User],
         users: Map[Ref, EntityInstance] = users,
         memberships: Map[Ref, EntityInstance] = memberships
-    ): (Option[User], Boolean) =
+    ): (answer: Option[User], wasRead: Boolean) =
       val before = reads.get
       val found = memory.getOrRead(RefTo(name), users, memberships) {
         reads.incrementAndGet()
         answer
       }
-      (found, reads.get > before)
+      (answer = found, wasRead = reads.get > before)
 
   test("the same rows answer again without a read, for a person who may act and one who may not"):
     val asked = Asked(maxUsers = 10)

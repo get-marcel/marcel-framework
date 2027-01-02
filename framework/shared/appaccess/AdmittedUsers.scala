@@ -15,6 +15,6 @@ object AdmittedUsers:
   def find(ref: RefTo[User])(using db: TypedDb[?]): Option[User] =
     memory.getOrRead(
       ref,
-      EntityRows.versionReadAt(db.rawDb.rowsOf(MarcelEntity.of[User]), ref.toRef),
-      EntityRows.versionOf(db.rawDb.rowsOf(MarcelEntity.of[AppMembership]))
+      EntityRows.readingRowAt(db.rawDb.rowsOf(MarcelEntity.of[User]), ref.toRef),
+      EntityRows.readingEveryRow(db.rawDb.rowsOf(MarcelEntity.of[AppMembership]))
     )(Users.find(ref).filter(user => isAdmitted(user.id)))

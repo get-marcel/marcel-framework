@@ -28,11 +28,12 @@ private[marcel] object ResponseCompression:
     HttpApp { request =>
       app.run(withStrongTags(request)).flatMap { response =>
         val described = describeVariants(response)
-        if !isCompressible(response) || !acceptsGzip(request) then IO.pure(described)
+        if !isCompressible(response) then IO.pure(described)
         else
           response.attributes.lookup(RevisedKey) match
-            case Some(revised) => IO.pure(compressed(described, revised.gzipped))
-            case None => GZip(HttpApp.pure[IO](described), isZippable = _ => true).run(request)
+            case Some(revised) if acceptsGzip(request) =>
+              IO.pure(compressed(described, revised.gzipped))
+            case _ => GZip(HttpApp.pure[IO](described), isZippable = _ => true).run(request)
       }
     }
 

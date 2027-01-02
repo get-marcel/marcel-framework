@@ -161,6 +161,19 @@ class ResponseCompressionSpec extends CatsEffectSuite:
         assertEquals(values(zipped, name), values(plain, name), name)
       )
 
+  test("a client that accepts only the legacy x-gzip gets gzip, also of a prepared body"):
+    val revised = RevisedBody.of("a".repeat(2000))
+    val plain = taggedResponse(MediaType.text.html).withEntity(revised.body)
+    List(plain, ResponseCompression.sending(revised, plain)).traverse_ { response =>
+      for
+        received <- appAnswering(response).run(get(uri"/", "Accept-Encoding" -> "x-gzip"))
+        sent <- received.body.compile.to(Array)
+      yield
+        val read = GZIPInputStream(ByteArrayInputStream(sent)).readAllBytes()
+        assertEquals(values(received, "Content-Encoding"), List("gzip"))
+        assertEquals(String(read, StandardCharsets.UTF_8), revised.body)
+    }
+
   private val json = taggedResponse(MediaType.application.json)
 
   List(

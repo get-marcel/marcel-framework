@@ -1,5 +1,6 @@
 package marcel.auth
 
+import cats.Eval
 import cats.data.{Kleisli, OptionT}
 import cats.effect.IO
 import marcel.appaccess.AdmittedUsers
@@ -10,8 +11,6 @@ import marcel.read.TypedDb
 import org.http4s.headers.Authorization
 import org.http4s.{AuthScheme, Credentials, HttpRoutes, Request, Response}
 import org.typelevel.vault.Key
-
-import java.time.Instant
 
 /** Who a request's verified token speaks for. Only `Admitted` may act. */
 enum Session:
@@ -34,9 +33,8 @@ final class SupervisorProof private[auth] ()
 /** Never rejects a request: routes gate on the session. */
 object AuthMiddleware:
 
-  /** Name of the httpOnly session cookie the browser carries. Set by `AuthRoutes` on
-    * login/register/bootstrap; read here on every request (including the WS upgrade, which is an
-    * HTTP GET and so carries cookies automatically).
+  /** Name of the httpOnly session cookie the browser carries, on the WS upgrade too, since that is
+    * an HTTP GET. Set by `AuthRoutes` on login/register/bootstrap.
     */
   val SessionCookieName: String = "marcel-jwt"
 
@@ -54,12 +52,8 @@ object AuthMiddleware:
     */
   val InternalAdminActor: RefTo[User] = FrameworkPrincipal.SupervisorAdmin
 
-  // Most requests are for files and pages, which never ask.
-  private final class RequestSession(resolve: => Session):
-    lazy val session: Session = resolve
-
-  private val SessionKey: Key[RequestSession] = Key
-    .newKey[IO, RequestSession]
+  private val SessionKey: Key[Eval[Session]] = Key
+    .newKey[IO, Eval[Session]]
     .unsafeRunSync()(using
       cats.effect.unsafe.implicits.global
     )
@@ -69,19 +63,22 @@ object AuthMiddleware:
     Option.when(actor.value == InternalAdminSubject)(SupervisorProof())
 
   def session(req: Request[IO]): Session =
-    req.attributes.lookup(SessionKey).fold(Session.Anonymous)(_.session)
+    req.attributes.lookup(SessionKey).fold(Session.Anonymous)(_.value)
 
   def withSession(req: Request[IO], session: Session): Request[IO] =
-    req.withAttribute(SessionKey, RequestSession(session))
+    req.withAttribute(SessionKey, Eval.now(session))
 
   def apply(cfg: AuthConfig, currentDb: IO[TypedDb[Any]])(routes: HttpRoutes[IO]): HttpRoutes[IO] =
     val tokens = VerifiedTokens(cfg.secret, maxTokens = 1_000)
     Kleisli { (req: Request[IO]) =>
       OptionT.liftF(currentDb).flatMap { db =>
-        def resolved = extractToken(req)
-          .flatMap(tokens.verify(_, Instant.now()))
-          .fold(Session.Anonymous)(claims => sessionOf(claims.userId, db))
-        routes(req.withAttribute(SessionKey, RequestSession(resolved)))
+        // `Eval.later` lets go of `db` once resolved; a `lazy val` would hold it.
+        val session = Eval.later(
+          extractToken(req)
+            .flatMap(tokens.verify)
+            .fold(Session.Anonymous)(claims => sessionOf(claims.userId, db))
+        )
+        routes(req.withAttribute(SessionKey, session))
       }
     }
 

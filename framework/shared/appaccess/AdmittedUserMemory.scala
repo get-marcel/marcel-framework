@@ -10,7 +10,7 @@ import marcel.entity.User
 private[marcel] final class AdmittedUserMemory(maxUsers: Int):
   import AdmittedUserMemory.Remembered
 
-  // A race only loses an answer, which is then read again.
+  // Mutable to outlive a request. A race only loses an answer, then read again.
   @volatile private var remembered = Remembered(Map.empty, Map.empty, Map.empty)
 
   def getOrRead(

@@ -17,7 +17,7 @@ class VerifiedTokensSpec extends FunSuite:
     JwtCodec.sign(secret, user, Instant.now(), ttl)
 
   private def subjectIn(tokens: VerifiedTokens, token: String): Option[RefTo[User]] =
-    tokens.verify(token, Instant.now()).map(_.userId)
+    tokens.verify(token).map(_.userId)
 
   test("a token keeps its own subject each time it is verified"):
     val tokens = VerifiedTokens(secret, maxTokens = 10)

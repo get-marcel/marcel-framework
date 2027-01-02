@@ -10,7 +10,6 @@ import scala.util.Using
 
 /** A served body with the revision that revalidates it, the SHA-256 of its UTF-8 bytes. */
 private[marcel] final case class RevisedBody private (body: String, revision: ContentRevision):
-  /** The body as gzip, compressed on the first use. */
   lazy val gzipped: Array[Byte] =
     val compressed = ByteArrayOutputStream()
     Using.resource(GZIPOutputStream(compressed))(_.write(body.getBytes(StandardCharsets.UTF_8)))
