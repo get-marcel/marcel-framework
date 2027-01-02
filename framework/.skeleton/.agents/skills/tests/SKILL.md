@@ -532,6 +532,10 @@ the rules for each layer:
 | 4. Port Live helpers | `test/effects/<Foo>LiveSpec.scala` | each port method not ending in `_!` |
 | 5. Authorization | a scenario, or the unit test of the rule | the deny side of every access, read and write rule |
 
+After a framework upgrade, if a spec that still compiles fails with
+`ACCOUNT_OWNERSHIP_UNPROVEN` or `the runtime of these rows is closed`, follow
+`UPGRADING-RUNTIME-SPECS.md` beside this skill.
+
 ## Conventions
 
 - **One test = one behavior.** Descriptive names like

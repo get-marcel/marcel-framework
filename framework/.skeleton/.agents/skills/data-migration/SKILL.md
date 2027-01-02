@@ -510,6 +510,10 @@ class SeedDemoOrdersSpec extends CatsEffectSuite:
       }
 ```
 
+After a framework upgrade, if a migration reads `RawDb`, or its spec fails because
+raw rows gained `null` fields or lost undeclared ones, follow
+`UPGRADING-NULL-FIELDS.md` beside this skill.
+
 ## Verification
 
 ```bash
