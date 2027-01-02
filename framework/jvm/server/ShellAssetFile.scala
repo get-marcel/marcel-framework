@@ -5,7 +5,7 @@ import cats.effect.IO
 import fs2.io.file.Path
 import marcel.runtime.publication.ShellAsset
 import org.http4s.headers.{`Accept-Encoding`, `Content-Encoding`, `Content-Type`}
-import org.http4s.{ContentCoding, MediaType, Request, Response, StaticFile, Status}
+import org.http4s.{ContentCoding, MediaType, Request, Response, Status}
 
 /** Answers a shell asset from the web directory: its Brotli copy, when the build wrote one and the
   * request accepts it, or else the file itself.
@@ -13,7 +13,7 @@ import org.http4s.{ContentCoding, MediaType, Request, Response, StaticFile, Stat
 private[marcel] object ShellAssetFile:
 
   def response(asset: ShellAsset, request: Request[IO], webDir: Path): OptionT[IO, Response[IO]] =
-    val original = StaticFile.fromPath(webDir / asset.fileName, Some(request))
+    val original = FileResponse.of(webDir / asset.fileName, request)
     if acceptsBrotli(request) then brotliCopy(asset, request, webDir).orElse(original) else original
 
   private def acceptsBrotli(request: Request[IO]): Boolean =
@@ -24,7 +24,7 @@ private[marcel] object ShellAssetFile:
       request: Request[IO],
       webDir: Path
   ): OptionT[IO, Response[IO]] =
-    StaticFile.fromPath(webDir / asset.brotliFileName, Some(request)).map { response =>
+    FileResponse.of(webDir / asset.brotliFileName, request).map { response =>
       if response.status == Status.NotModified then response
       else
         // `ResponseCompression` adds Vary only to what it can compress.

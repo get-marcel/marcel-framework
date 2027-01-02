@@ -12,10 +12,9 @@ class OriginPolicySpec extends FunSuite:
       origin: Option[String] = None,
       referer: Option[String] = None,
       credential: RequestCredential = RequestCredential.SessionCookie,
-      isStateChanging: Boolean = true,
       target: Option[WebOrigin] = Some(appOrigin)
   ): OriginCheck =
-    OriginCheck(isStateChanging, credential, origin, referer, target)
+    OriginCheck(credential, origin, referer, target)
 
   // WebOrigin
 
@@ -75,6 +74,12 @@ class OriginPolicySpec extends FunSuite:
     assertEquals(WebOrigin.of("https", ""), None)
     assertEquals(WebOrigin.of("gopher", "app.example"), None)
 
+  test("an origin reads the same again, also after many others"):
+    val texts = "https://app.example" :: "null" :: List.tabulate(1200)(n => s"https://a$n.example")
+    val first = texts.map(WebOrigin.parse)
+    assertEquals(first.map(_.map(_.render)), texts.map(text => Option.when(text != "null")(text)))
+    assertEquals(texts.map(WebOrigin.parse), first)
+
   test("WebOrigin.parseList takes the well-formed entries and reports the rest"):
     val parsed = WebOrigin.parseList("https://a.example, not-an-origin ,http://localhost:8081, ")
     assertEquals(
@@ -86,15 +91,6 @@ class OriginPolicySpec extends FunSuite:
     assertEquals(parsed.rejected, List("not-an-origin"))
 
   // OriginPolicy — the pure decision
-
-  test("a safe request is never blocked, whatever origin it claims"):
-    assertEquals(
-      OriginPolicy.decide(
-        cookieCheck(origin = Some(siblingOrigin), isStateChanging = false),
-        Set.empty
-      ),
-      OriginDecision.Allow
-    )
 
   test("a bearer-authenticated state change bypasses the check"):
     assertEquals(
