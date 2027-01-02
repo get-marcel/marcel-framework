@@ -45,7 +45,7 @@ class SliderFormSpec extends FunSuite:
     def validate(args: MixedArgs, db: TypedDb[Any], clock: Clock): List[OperationError] = Nil
     def optimisticHint(args: MixedArgs, db: TypedDb[Any]): List[EventDraft] = Nil
     override def whenRejectedShows(args: MixedArgs, rejection: Rejection[MixedArgs]) =
-      rejection.at(_.quantity, _.description)
+      rejection.at(_.quantity, _.description, _.optionalQuantity)
 
   private val field = FormPath[Args, Double]("quantity")
   private val mixedQuantity = FormPath[MixedArgs, Double]("quantity")
@@ -246,25 +246,37 @@ class SliderFormSpec extends FunSuite:
     assert(html.contains("<p class=\"sr-only\">Too many.</p>"), html)
     assert(!html.contains("role=\"alert\""), html)
 
-  test("a message that the slider's own error hides is said by the other field"):
-    val description = FormPath.select[MixedArgs, String](_.description)
-    def html(form: CommandFormHandle[Any, Unit, MixedArgs]) =
-      render(FormUi.fieldErrorsPath[Nothing, MixedArgs, String](form, description))
-    assert(html(refusedMixed).contains("sr-only"))
+  test("a message that the slider's own error hides is said by one of the other fields"):
+    def alerts(form: CommandFormHandle[Any, Unit, MixedArgs]) =
+      def html[B](field: FormPath[MixedArgs, B]) =
+        render(FormUi.fieldErrorsPath[Nothing, MixedArgs, B](form, field))
+      List(html(FormPath.select(_.description)), html(FormPath.select(_.optionalQuantity)))
+        .map(_.contains("role=\"alert\""))
+    assertEquals(alerts(refusedMixed), List(false, false))
     val stricter = refusedMixed.withSliderRules(mixedQuantity, wide)
     assertEquals(
       stricter.errorsOf(mixedQuantity),
       List(SliderError.StepMismatch.atField("quantity"))
     )
-    assert(!html(stricter).contains("sr-only"))
-    assert(html(stricter).contains("role=\"alert\""))
+    assertEquals(alerts(stricter), List(true, false))
+
+  test("a new submission returns a message from the foot to its fields until it is drawn"):
+    val refused = refusedMixed
+    val fields = Set("quantity", "description", "optionalQuantity")
+    assertEquals(refused.fieldRefusal.map(_.fields), Some(fields))
+    val atFoot = refused.unshown(refused.fieldRefusal.get, fields)
+    assertEquals(atFoot.formErrors.size, 1)
+    val (again, effect) = atFoot.withSliderRules(mixedQuantity, wide).submit
+    assertEquals(effect, PageEffect.None)
+    assertEquals(again.formErrors, Nil)
+    assertEquals(again.fieldRefusal.map(_.fields), Some(fields))
 
   test("a refused slider that the page does not show needs a notice"):
     val (refused, _) =
       emptyForm.registerSlider(field, fixed, range).setDraft(field, "").submit
     val unshown = FieldRefusals
       .UnshownFields(refused.fieldRefusal.get, Set("quantity"), isFirstDrawing = true)
-    assertEquals((unshown.isNoneShown, unshown.hasUnchosen), (true, true))
+    assertEquals((unshown.isNoneShown, unshown.hasUncustomized), (true, true))
 
   test("a fixed thumb can correct a cleared value and the helper renders one linked alert"):
     val form = emptyForm.registerSlider(field, fixed, range).setDraft(field, "")

@@ -21,20 +21,20 @@ class RejectionSpec extends FunSuite:
   private val blocked = Rejection.of[SaveExpense](budgetBlocked)
 
   private def shownBy(spec: Spec, errors: OperationError*): List[Rejection[SaveExpense]] =
-    Rejection.shownBy(spec, args, errors.toList, failure => fail(failure))
+    Rejection.shownBy(spec, args, errors.toList, (hookName, failure) => fail(hookName, failure))
 
   test("a refusal starts with the message, the field and the code of its error"):
     val note = OperationError.Field("note", "RUDE", TestMessages.text("Rude."))
     val rejection = Rejection.of[SaveExpense](note)
     assertEquals(
-      (rejection.code, rejection.message, rejection.fields, rejection.isChosen),
+      (rejection.code, rejection.message, rejection.fields, rejection.isCustomized),
       ("RUDE", TestMessages.text("Rude."), List("note"), false)
     )
 
   test("at marks fields in place of the refusal's own, and a second call adds more"):
     val note = OperationError.Field("note", "RUDE", TestMessages.text("Rude."))
     val rejection = Rejection.of[SaveExpense](note).at(_.amount)
-    assertEquals((rejection.fields, rejection.isChosen), (List("amount"), true))
+    assertEquals((rejection.fields, rejection.isCustomized), (List("amount"), true))
     assertEquals(
       rejection.at(_.overrideReason, _.amount).fields,
       List("amount", "overrideReason")
@@ -51,7 +51,7 @@ class RejectionSpec extends FunSuite:
     val copy: CopyText[EmptyTuple] = FrameworkCopy.saveFailed
     val rejection = blocked.at(_.amount).withMessage(copy)
     assertEquals(
-      (rejection.message, rejection.fields, rejection.error, rejection.isChosen),
+      (rejection.message, rejection.fields, rejection.error, rejection.isCustomized),
       (Message(copy), List("amount"), budgetBlocked, true)
     )
 
@@ -105,14 +105,15 @@ class RejectionSpec extends FunSuite:
   }
 
   test("a command that throws shows the refusal as it came and reports the failure"):
-    var reported = List.empty[String]
-    val shown =
-      Rejection.shownBy(Throwing, args, List(budgetBlocked), failure => reported :+= failure)
-    assertEquals(shown, List(blocked))
-    assertEquals(
-      reported,
-      List("Throwing.whenRejectedShows threw: java.lang.IllegalStateException: broken")
+    var reported = List.empty[(String, String)]
+    val shown = Rejection.shownBy(
+      Throwing,
+      args,
+      List(budgetBlocked),
+      (hookName, failure) => reported :+= (hookName, failure.getMessage)
     )
+    assertEquals(shown, List(blocked))
+    assertEquals(reported, List(("Throwing.whenRejectedShows", "broken")))
 
 object RejectionSpec:
   val budgetBlocked: OperationError =

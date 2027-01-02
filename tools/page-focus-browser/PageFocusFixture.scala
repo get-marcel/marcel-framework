@@ -74,6 +74,7 @@ object PageFocusFixture
 
   final case class LedgerModel(
       isEntryOpen: Boolean = false,
+      isEntryPreviewed: Boolean = false,
       entry: CommandFormHandle[Any, Unit, SaveEntryCommand] = SaveEntryCommand.form,
       saves: Int = 0,
       addTag: CommandFormHandle[Any, Unit, AddTagCommand] = AddTagCommand.form.clearOnConfirm,
@@ -93,6 +94,7 @@ object PageFocusFixture
 
   enum PageMsg:
     case EntryToggled
+    case EntryPreviewToggled
     case NoteEdited(observation: Input.Observation)
     case AmountEdited(observation: Input.Observation)
     case SaveClicked
@@ -160,10 +162,7 @@ object PageFocusFixture
 
   private def entryForm(model: LedgerModel): Html[PageMsg] =
     Html.form(id := "entry-form", onSubmit(PageMsg.SaveClicked))(
-      FormUi.input(model.entry, _.note, onInput = PageMsg.NoteEdited(_)),
-      FormUi.fieldErrors(model.entry, _.note),
-      FormUi.input(model.entry, _.amount, onInput = PageMsg.AmountEdited(_)),
-      FormUi.fieldErrors(model.entry, _.amount),
+      if model.isEntryPreviewed then p(text("Preview")) else entryFields(model),
       Checkbox(
         elemId = "disabled-while-saving",
         disabled = model.entry.submitting,
@@ -171,7 +170,16 @@ object PageFocusFixture
       ),
       FormUi.formErrors(model.entry),
       FormUi.submitButton(model.entry, idle = "Save", busy = "Saving", elemId = "save"),
-      Button(elemId = "cancel", onClick = Some(PageMsg.EntryToggled))(text("Cancel"))
+      Button(elemId = "cancel", onClick = Some(PageMsg.EntryToggled))(text("Cancel")),
+      Button(elemId = "preview", onClick = Some(PageMsg.EntryPreviewToggled))(text("Preview"))
+    )
+
+  private def entryFields(model: LedgerModel): Html[PageMsg] =
+    div(
+      FormUi.input(model.entry, _.note, onInput = PageMsg.NoteEdited(_)),
+      FormUi.fieldErrors(model.entry, _.note),
+      FormUi.input(model.entry, _.amount, onInput = PageMsg.AmountEdited(_)),
+      FormUi.fieldErrors(model.entry, _.amount)
     )
 
   private def tagForm(model: LedgerModel): Html[PageMsg] =
@@ -251,6 +259,8 @@ object PageFocusFixture
       msg match
         case PageMsg.EntryToggled =>
           (model.copy(isEntryOpen = !model.isEntryOpen), PageEffect.None)
+        case PageMsg.EntryPreviewToggled =>
+          (model.copy(isEntryPreviewed = !model.isEntryPreviewed), PageEffect.None)
         case PageMsg.NoteEdited(observation) =>
           (model.copy(entry = model.entry.setInput(_.note, observation)), PageEffect.None)
         case PageMsg.AmountEdited(observation) =>

@@ -5,7 +5,6 @@ import marcel.core.*
 import marcel.entity.*
 import marcel.read.*
 import marcel.effects.BrowserClock
-import marcel.platform.PageHost
 import marcel.i18n.{t, FrameworkCopy, Message}
 
 final case class ActionHandle[S, AuthContext, A](
@@ -64,7 +63,7 @@ final case class ActionHandle[S, AuthContext, A](
         case None =>
           val errors =
             spec.validate(args, db, BrowserClock) ++ spec.authorize(args, actor, db, authContext)
-          Rejection.shownBy(spec, args, errors, PageHost.reportFailure).headOption match
+          Rejection.shownBy(spec, args, errors, HookFailures.report).headOption match
             case Some(rejection) =>
               (
                 copy(
@@ -123,7 +122,7 @@ final case class ActionHandle[S, AuthContext, A](
     val rejections = submissions.valuesIterator
       .find(_.id == clientReqId)
       .fold(errors.map(Rejection.of[A](_)))(sent =>
-        Rejection.shownBy(spec, sent.args, errors, PageHost.reportFailure)
+        Rejection.shownBy(spec, sent.args, errors, HookFailures.report)
       )
     val message =
       rejections.headOption.fold(Message(FrameworkCopy.actionRejected))(_.message)
@@ -141,7 +140,7 @@ final case class ActionHandle[S, AuthContext, A](
       spec.name,
       errors.flatMap(_.fieldName).toSet,
       isOutdatedPage,
-      chosenFields = Set.empty
+      customizedFields = Set.empty
     )
 
   def fail(clientReqId: ClientReqId, message: Message): ActionHandle[S, AuthContext, A] =

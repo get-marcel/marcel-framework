@@ -1348,23 +1348,25 @@ abstract class MarcelTyrianApp[Page[+_], PageMsg, AppState, AppMsg, S, AuthConte
       val page = found.foldLeft(model.page)((page, unshown) =>
         handleLifecycle.transform(page, HandleEvent.Unshown(unshown.refusal, unshown.fields))
       )
-      val refused = found.filter(_.isFirstDrawing)
+      val firstDrawings = found.filter(_.isFirstDrawing)
       // A page may draw neither the fields nor the general errors.
-      refused.filter(unshown => unshown.isNoneShown || unshown.hasUnchosen).foreach { unshown =>
-        reportClientError(
-          s"command ${unshown.refusal.command.value} was refused for fields the page does not " +
-            s"show: ${unshown.fields.toList.sorted.mkString(", ")}",
-          ""
-        )
+      firstDrawings.filter(unshown => unshown.isNoneShown || unshown.hasUncustomized).foreach {
+        unshown =>
+          reportClientError(
+            s"command ${unshown.refusal.command.value} was refused for fields the page does not " +
+              s"show: ${unshown.fields.toList.sorted.mkString(", ")}",
+            ""
+          )
       }
-      val settled = model.copy(page = page)
-      val untold = refused.filter(unshown => unshown.isNoneShown && unshown.hasUnchosen)
+      val withPlacedMessages = model.copy(page = page)
+      val needingNotice =
+        firstDrawings.filter(unshown => unshown.isNoneShown && unshown.hasUncustomized)
       val next =
-        if untold.exists(_.refusal.isOutdatedPage) then
-          withNotSavedNotice(settled, Message(FrameworkCopy.pageOutdated))
-        else if untold.nonEmpty && !model.toasts.exists(_.id == notSavedNoticeId) then
-          withNotSavedNotice(settled, Message(FrameworkCopy.saveFailed))
-        else settled
+        if needingNotice.exists(_.refusal.isOutdatedPage) then
+          withNotSavedNotice(withPlacedMessages, Message(FrameworkCopy.pageOutdated))
+        else if needingNotice.nonEmpty && !model.toasts.exists(_.id == notSavedNoticeId) then
+          withNotSavedNotice(withPlacedMessages, Message(FrameworkCopy.saveFailed))
+        else withPlacedMessages
       (next, Cmd.None)
 
     case Msg.DismissToast(id) =>
@@ -2015,9 +2017,13 @@ abstract class MarcelTyrianApp[Page[+_], PageMsg, AppState, AppMsg, S, AuthConte
       else t.toString
     catch case _: Throwable => t.toString
 
+  private def reportHookFailure(hookName: String, failure: Throwable): Unit =
+    reportClientError(s"$hookName threw: ${describeThrowable(failure)}", stackOf(failure))
+
   private def installGlobalErrorHandlers(): Unit =
     if !globalErrorHandlersInstalled then
       globalErrorHandlersInstalled = true
+      HookFailures.listen(reportHookFailure)
       try
         org.scalajs.dom.window.addEventListener(
           "error",
@@ -2241,10 +2247,7 @@ abstract class MarcelTyrianApp[Page[+_], PageMsg, AppState, AppMsg, S, AuthConte
     try subscription
     catch
       case failure: Throwable =>
-        reportClientError(
-          s"$hookName threw: ${describeThrowable(failure)}",
-          stackOf(failure)
-        )
+        reportHookFailure(hookName, failure)
         Sub.None
 
   private def readLocalStorage(key: String): Option[String] =

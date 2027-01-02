@@ -61,6 +61,8 @@ const refused = (field: string, isOutdatedPage = false): Response =>
   new Response(PageFocusFixture.rejectionJson(field, isOutdatedPage), { status: 422 });
 const refusedByRule = (code: string): Response =>
   new Response(PageFocusFixture.ruleJson(code), { status: 422 });
+const entryFields = () =>
+  ["note", "amount"].filter((id) => document.getElementById(id) !== null);
 const explained = () => {
   const texts = (selector: string) =>
     [...document.querySelectorAll<HTMLElement>(`#entry-form ${selector}`)].filter(
@@ -69,8 +71,8 @@ const explained = () => {
   return {
     visible: texts("p").filter((line) => line.getBoundingClientRect().width > 1).length,
     alerts: texts("[role=alert]").map(({ id, dataset }) => id || dataset.slot),
-    marked: ["note", "amount"].filter((id) => input(id).getAttribute("aria-invalid") === "true"),
-    described: ["note", "amount"].filter((id) => {
+    marked: entryFields().filter((id) => input(id).getAttribute("aria-invalid") === "true"),
+    described: entryFields().filter((id) => {
       const description = input(id).getAttribute("aria-describedby");
       return description !== null && element(description).textContent === "Action rejected.";
     }),
@@ -91,9 +93,9 @@ const shownNotices = (): string[] =>
     )
     .map(([name]) => name);
 
-const clientErrors: string[] = [];
+const clientErrors: { message: string; stack: string }[] = [];
 XMLHttpRequest.prototype.send = (body) => {
-  clientErrors.push(JSON.parse(body as string).message);
+  clientErrors.push(JSON.parse(body as string));
 };
 const waiting: { clientReqId: string; answer: (response: Response) => void }[] = [];
 let commandCount = 0;
@@ -241,6 +243,15 @@ const run = async (): Promise<void> => {
   };
   check("a rule marks two fields and says its message once", explained(), blocked);
   check("and the first marked field of the page gets the focus", focused(), "note");
+  await press("preview");
+  check("the message goes to the foot of the form while its fields are hidden", explained(), {
+    visible: 1,
+    alerts: ["form-errors"],
+    marked: [],
+    described: [],
+  });
+  await press("preview");
+  check("and returns to them when they show again", explained(), blocked);
   type("amount", "3");
   await settled();
   check("an edit of one field answers the whole refusal", explained(), {
@@ -280,10 +291,11 @@ const run = async (): Promise<void> => {
     marked: [],
     described: [],
   });
+  const reported = clientErrors.at(-1)!;
   check(
-    "and the server hears of it",
-    clientErrors.slice(-1),
-    ["uncaught: SaveEntryCommand.whenRejectedShows threw: java.lang.IllegalStateException: broken"],
+    "and the server hears of it, with the place that threw",
+    [reported.message, reported.stack.includes("whenRejectedShows")],
+    ["SaveEntryCommand.whenRejectedShows threw: IllegalStateException: broken", true],
   );
 
   await save();

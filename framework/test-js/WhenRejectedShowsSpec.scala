@@ -87,10 +87,29 @@ class WhenRejectedShowsSpec extends FunSuite:
     assertEquals(texts(form.formErrors), List("Over the budget."))
     assertEquals(form.errors, Map.empty)
 
-  test("a hidden field needs a notice only when the command did not choose it"):
+  test("a message whose fields a later drawing hides waits at the foot until one shows again"):
+    val shown = drawnWith(refusedWith(budgetBlocked), amount, reason)
+    val loading = drawnWith(shown)
+    assertEquals(texts(loading.formErrors), List("Over the budget."))
+    val back = drawnWith(loading, amount, reason)
+    assertEquals(back.formErrors, Nil)
+    assert(fieldHtml(back, amount).contains("""role="alert""""))
+    assert(fieldHtml(back, reason).contains("sr-only"))
+
+  test("a refusal on the last step for a field of the first is there when the person goes back"):
+    val onLastStep = drawnWith(refusedWith(budgetBlocked), FormPath.select(_.note))
+    assertEquals(texts(onLastStep.formErrors), List("Over the budget."))
+    val typed = onLastStep.setDraft("note", "Dinner")
+    assertEquals(texts(typed.formErrors), List("Over the budget."))
+    val onFirstStep = drawnWith(typed, amount)
+    assertEquals(onFirstStep.formErrors, Nil)
+    assert(fieldHtml(onFirstStep, amount).contains("""role="alert""""))
+    assertEquals(onFirstStep.setDraft("amount", "10").errors, Map.empty)
+
+  test("a hidden field needs a notice only when the command left its refusal alone"):
     val technical = OperationError.Field("personId", "REF_NOT_FOUND", TestMessages.text("No"))
     val form = refusedWith(budgetBlocked, technical)
-    assertEquals(form.fieldRefusal.map(_.chosenFields), Some(Set("amount", "overrideReason")))
+    assertEquals(form.fieldRefusal.map(_.customizedFields), Some(Set("amount", "overrideReason")))
     val drawn = drawnWith(form)
     assertEquals(drawn.errors.keySet, Set("personId"))
     assertEquals(texts(drawn.formErrors), List("Over the budget."))

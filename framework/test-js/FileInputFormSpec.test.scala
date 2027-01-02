@@ -402,7 +402,7 @@ class FileInputFormSpec extends FunSuite:
     val (refused, _) = submit(initial.updateFileInput(required, FileInput.Event.Clear), false)
     val unshown =
       FieldRefusals.UnshownFields(refused.fieldRefusal.get, Set("file"), isFirstDrawing = true)
-    assertEquals((unshown.isNoneShown, unshown.hasUnchosen), (true, true))
+    assertEquals((unshown.isNoneShown, unshown.hasUncustomized), (true, true))
 
   test(
     "unchanged file blur preserves structured Record and External feedback with an invalid sibling"

@@ -661,7 +661,7 @@ final case class FormHandle[A](
     private[marcel] val temporalBounds: Map[String, TemporalBounds] = Map.empty,
     private[marcel] val ownErrors: Map[String, List[ValidationError]] = Map.empty,
     private[marcel] val errorOrigins: Map[String, FormErrorOrigin] = Map.empty,
-    formErrors: List[ValidationError] = Nil,
+    private[marcel] val ownFormErrors: List[ValidationError] = Nil,
     private[marcel] val leftEndpoints: Map[String, Set[IntervalEndpoint]] = Map.empty,
     submitting: Boolean = false,
     locale: Locale,
@@ -712,6 +712,11 @@ final case class FormHandle[A](
   /** A field's own errors replace those of a refusal that marks it. */
   lazy val errors: Map[String, List[ValidationError]] =
     FormHandle.byField(markedRefusals.flatMap(_.errors).distinct) ++ ownErrors
+
+  /** The general errors. A refusal that the command changed adds its message here while the page
+    * shows none of its fields.
+    */
+  def formErrors: List[ValidationError] = ownFormErrors ++ markedRefusals.flatMap(_.formError)
 
   def errorsOf(field: String): List[ValidationError] =
     val feedback = errors.getOrElse(field, Nil)
@@ -890,7 +895,7 @@ final case class FormHandle[A](
       ownErrors = ownErrors - field,
       errorOrigins = errorOrigins - field,
       editConflicts = editConflicts - field,
-      formErrors = Nil,
+      ownFormErrors = Nil,
       markedRefusals = refusalsWithout(field)
     )
 
@@ -999,7 +1004,7 @@ final case class FormHandle[A](
       rejectedSelectFields = rejectedSelectFields + field,
       ownErrors = ownErrors.updated(field, List(error)),
       errorOrigins = errorOrigins - field,
-      formErrors = Nil,
+      ownFormErrors = Nil,
       markedRefusals = refusalsWithout(field)
     )
 
@@ -1089,27 +1094,19 @@ final case class FormHandle[A](
   ): FormHandle[A] =
     withErrors(errors).copy(markedRefusals = refusals)
 
-  // An unchosen refusal may name a technical field; the shell tells it.
-  private[marcel] def spokenOutside(unshown: Set[String]): FormHandle[A] =
-    val (hidden, shown) =
-      markedRefusals.partitionMap(refusal => refusal.spokenOutside(unshown).toRight(refusal))
-    val (moved, unmoved) = hidden.partition(_.isChosen)
-    copy(
-      markedRefusals = shown ++ unmoved,
-      formErrors =
-        formErrors ++ moved.map(refusal => ValidationError.Form(refusal.code, refusal.message))
-    )
+  private[marcel] def withRefusalsOutside(hiddenFields: Set[String]): FormHandle[A] =
+    copy(markedRefusals = markedRefusals.map(_.placedOutside(hiddenFields)))
 
   // Ends the whole refusal: no other field may stay marked without a message.
   private def refusalsWithout(field: String): List[MarkedRefusal] =
-    markedRefusals.filterNot(_.marks(field))
+    markedRefusals.filterNot(_.isMarking(field))
 
-  private[marcel] def isChosen(error: ValidationError): Boolean =
-    markedRefusals.exists(refusal => refusal.isChosen && refusal.errors.contains(error))
+  private[marcel] def isCustomized(error: ValidationError): Boolean =
+    markedRefusals.exists(refusal => refusal.isCustomized && refusal.errors.contains(error))
 
   private[marcel] def hasExternalError(field: String): Boolean =
     errorOrigins.get(field).contains(FormErrorOrigin.External) ||
-      markedRefusals.exists(_.marks(field))
+      markedRefusals.exists(_.isMarking(field))
 
   private[marcel] def withLocalErrors(errors: List[ValidationError]): FormHandle[A] =
     replaceErrors(errors, FormErrorOrigin.Input)
@@ -1124,7 +1121,7 @@ final case class FormHandle[A](
       .toMap
     copy(
       ownErrors = fieldErrors ++ selectErrors,
-      formErrors = FormHandle.byForm(errors),
+      ownFormErrors = FormHandle.byForm(errors),
       errorOrigins = fieldErrors.keysIterator.map(_ -> origin).toMap,
       markedRefusals = Nil
     )

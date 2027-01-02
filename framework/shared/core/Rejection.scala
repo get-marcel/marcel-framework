@@ -21,7 +21,7 @@ final case class Rejection[A] private (
 
   def code: String = OperationError.code(error)
 
-  private[marcel] def isChosen: Boolean =
+  private[marcel] def isCustomized: Boolean =
     chosenFields.nonEmpty || message != OperationError.message(error)
 
   /** Marks these fields, in place of any the refusal named; a second call adds more. The message
@@ -52,7 +52,7 @@ object Rejection:
   private def withoutRepeatedChoices[A](shown: List[Rejection[A]]): List[Rejection[A]] =
     shown.zipWithIndex
       .distinctBy((rejection, index) =>
-        if rejection.isChosen then (rejection.message, rejection.fields) else index
+        if rejection.isCustomized then (rejection.message, rejection.fields) else index
       )
       .map(_._1)
 
@@ -60,7 +60,7 @@ object Rejection:
       spec: CommandSpec[?, ?, A, ?],
       args: A,
       errors: List[OperationError],
-      reportFailure: String => Unit
+      reportFailure: (String, Throwable) => Unit
   ): List[Rejection[A]] =
     errors
       .map { error =>
@@ -71,7 +71,7 @@ object Rejection:
           AppCodeFailure.caught(spec.whenRejectedShows(args, rejection)) match
             case Right(shown) => shown
             case Left(failure) =>
-              reportFailure(s"${spec.name.value}.whenRejectedShows threw: $failure")
+              reportFailure(s"${spec.name.value}.whenRejectedShows", failure)
               rejection
       }
       .pipe(withoutRepeatedChoices)

@@ -27,8 +27,14 @@ class MarkedRefusalSpec extends FunSuite:
       TestMessages.text("Over the budget.")
     )
 
-  private def speakers(form: FormHandle[SaveExpense]): List[String] =
-    form.markedRefusals.map(_.speaker)
+  private val budgetErrorAtFoot: ValidationError =
+    ValidationError.Form(
+      ValidationCode.fromServer("BUDGET_BLOCKED"),
+      TestMessages.text("Over the budget.")
+    )
+
+  private def speakers(form: FormHandle[SaveExpense]): List[Option[String]] =
+    form.markedRefusals.map(_.speaker(_ => true))
 
   test("a refusal that names no field marks none"):
     assertEquals(MarkedRefusal.of(overBudget), None)
@@ -36,7 +42,13 @@ class MarkedRefusalSpec extends FunSuite:
   test("each marked field holds the error, and the first one speaks"):
     val refusal = marked(overBudget.at(_.amount, _.overrideReason))
     assertEquals(refusal.errors, List(budgetErrorAt("amount"), budgetErrorAt("overrideReason")))
-    assertEquals(refusal.speaker, "amount")
+    assertEquals(refusal.speaker(_ => true), Some("amount"))
+
+  test("one field speaks when the first one cannot show the message, and none when none can"):
+    val refusal = marked(overBudget.at(_.amount, _.overrideReason, _.note))
+    assertEquals(refusal.speaker(_ != "amount"), Some("overrideReason"))
+    assertEquals(refusal.placedOutside(Set("overrideReason")).speaker(_ != "amount"), Some("note"))
+    assertEquals(refusal.speaker(_ => false), None)
 
   test("a refused form has the errors of its marked fields and the general ones"):
     val general = ValidationError.Form(ValidationCode.fromServer("CLOSED"), TestMessages.text("No"))
@@ -78,33 +90,42 @@ class MarkedRefusalSpec extends FunSuite:
 
   test("the first field that the page shows speaks, at each drawing"):
     val form = refusedWith(overBudget.at(_.amount, _.overrideReason))
-    val onSecond = form.spokenOutside(Set("amount"))
-    assertEquals(speakers(onSecond), List("overrideReason"))
-    assertEquals(speakers(onSecond.spokenOutside(Set("overrideReason"))), List("amount"))
+    val onSecond = form.withRefusalsOutside(Set("amount"))
+    assertEquals(speakers(onSecond), List(Some("overrideReason")))
+    val onFirst = onSecond.withRefusalsOutside(Set("overrideReason"))
+    assertEquals(speakers(onFirst), List(Some("amount")))
     assertEquals(onSecond.errors, form.errors)
+    assertEquals(onSecond.formErrors, Nil)
 
-  test("with no marked field on the page, a chosen message joins the general errors"):
+  test("a message is at the foot while the page hides its fields, and returns with them"):
     val form = refusedWith(overBudget.at(_.amount, _.overrideReason))
-      .spokenOutside(Set("amount", "overrideReason"))
-    assertEquals(form.errors, Map.empty)
-    assertEquals(
-      form.formErrors,
-      List(
-        ValidationError.Form(
-          ValidationCode.fromServer("BUDGET_BLOCKED"),
-          TestMessages.text("Over the budget.")
-        )
-      )
-    )
+    val hidden = form.withRefusalsOutside(Set("amount", "overrideReason"))
+    assertEquals(hidden.errors, Map.empty)
+    assertEquals(hidden.formErrors, List(budgetErrorAtFoot))
+    assertEquals(speakers(hidden), List(None))
+    val shownAgain = hidden.withRefusalsOutside(Set.empty)
+    assertEquals(shownAgain.errors, form.errors)
+    assertEquals(shownAgain.formErrors, Nil)
+    assertEquals(speakers(shownAgain), List(Some("amount")))
 
-  test("a field that the command did not choose never moves to the general errors"):
+  test("a message at the foot is answered as a marked one: by its fields, not by another"):
+    val general = ValidationError.Form(ValidationCode.fromServer("CLOSED"), TestMessages.text("No"))
+    val hidden = FormHandle[SaveExpense](Locale.En)
+      .withRefusals(List(marked(overBudget.at(_.amount))), List(general))
+      .withRefusalsOutside(Set("amount"))
+    assertEquals(hidden.formErrors, List(general, budgetErrorAtFoot))
+    assertEquals(hidden.setDraft("note", "Dinner").formErrors, List(budgetErrorAtFoot))
+    assertEquals(hidden.setDraft("amount", "10").formErrors, Nil)
+    assertEquals(hidden.clearErrors.formErrors, Nil)
+
+  test("a field of a refusal that the command left alone never moves to the general errors"):
     val technical = OperationError.Field("note", "REF_NOT_FOUND", TestMessages.text("No"))
     val form = refusedWith(Rejection.of[SaveExpense](technical), overBudget.at(_.amount))
-    val moved = form.spokenOutside(Set("note"))
-    assertEquals(moved.errors, form.errors)
-    assertEquals(moved.formErrors, Nil)
-    val chosen = form.errors.view.mapValues(_.forall(form.isChosen)).toMap
-    assertEquals(chosen, Map("note" -> false, "amount" -> true))
+    val hidden = form.withRefusalsOutside(Set("note"))
+    assertEquals(hidden.errors, form.errors)
+    assertEquals(hidden.formErrors, Nil)
+    val customized = form.errors.view.mapValues(_.forall(form.isCustomized)).toMap
+    assertEquals(customized, Map("note" -> false, "amount" -> true))
 
   test("an error the server gave is external until an edit answers it"):
     val form = refusedWith(overBudget.at(_.amount))

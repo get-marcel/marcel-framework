@@ -5,7 +5,6 @@ import marcel.core.*
 import marcel.entity.*
 import marcel.forms.*
 import marcel.native.*
-import marcel.platform.PageHost
 import marcel.read.*
 import marcel.schema.*
 import marcel.transport.SeenArgument
@@ -415,15 +414,16 @@ final case class CommandFormHandle[S, AuthContext, A](
     errorsOf(field.name)
 
   private[marcel] def feedbackOf(field: FormPath[A, ?]): FieldFeedback =
-    val (silent, spoken) = errorsOf(field.name).partition(isSilent)
+    val (silent, spoken) = errorsOf(field.name).partition(isSpokenElsewhere(field.name, _))
     FieldFeedback(spoken, silent)
 
-  private def isSilent(error: ValidationError): Boolean =
+  private def isSpokenElsewhere(field: String, error: ValidationError): Boolean =
     val refusals = handle.markedRefusals.filter(_.errors.contains(error))
-    refusals.nonEmpty && refusals.forall { refusal =>
-      val spoken = refusal.errorAt(refusal.speaker)
-      spoken != error && visibleErrorsOf(refusal.speaker).contains(spoken)
-    }
+    refusals.nonEmpty && refusals.forall(refusal =>
+      refusal
+        .speaker(marked => visibleErrorsOf(marked).contains(refusal.errorAt(marked)))
+        .exists(_ != field)
+    )
 
   inline def errorsOf[B](inline selector: A => B): List[ValidationError] =
     errorsOf(FormPath.select(selector))
@@ -1040,11 +1040,12 @@ final case class CommandFormHandle[S, AuthContext, A](
   // Every Defect renders the same sentence.
   private def rejectionsOf(args: Option[A], errors: List[OperationError]): List[Rejection[A]] =
     val firstDefect = errors.indexWhere(_.isDefect)
-    val told = errors.zipWithIndex.collect {
+    val withOneDefect = errors.zipWithIndex.collect {
       case (error, index) if !error.isDefect || index == firstDefect => error
     }
-    args
-      .fold(told.map(Rejection.of[A](_)))(Rejection.shownBy(spec, _, told, PageHost.reportFailure))
+    args.fold(withOneDefect.map(Rejection.of[A](_)))(
+      Rejection.shownBy(spec, _, withOneDefect, HookFailures.report)
+    )
 
   private def withRejections(rejections: List[Rejection[A]]): CommandFormHandle[S, AuthContext, A] =
     val (general, marked) = rejections.partitionMap(rejection =>
@@ -1059,7 +1060,7 @@ final case class CommandFormHandle[S, AuthContext, A](
       fields: Set[String]
   ): CommandFormHandle[S, AuthContext, A] =
     if !fieldRefusal.exists(_ eq refusal) then this
-    else copy(handle = handle.spokenOutside(fields))
+    else copy(handle = handle.withRefusalsOutside(fields))
 
   def clearErrors: CommandFormHandle[S, AuthContext, A] =
     copy(
@@ -1305,11 +1306,14 @@ final case class CommandFormHandle[S, AuthContext, A](
   private def settleRefusal(isOutdatedPage: Boolean): CommandFormHandle[S, AuthContext, A] =
     val settled = notSubmitting
       .copy(lastReqId = None, submission = None, pendingEdits = None, confirmed = false)
+    // The next drawing tells anew which fields the page shows.
+    val replaced = settled.copy(handle = settled.handle.withRefusalsOutside(Set.empty))
     // An edit conflict has its own notice.
-    val refused = settled.visibleErrors -- handle.editConflicts.keySet
-    val chosen = refused.filter((_, errors) => errors.forall(settled.handle.isChosen))
-    settled.copy(fieldRefusal =
-      FieldRefusal.of(spec.name, refused.keySet, isOutdatedPage, chosen.keySet)
+    val fieldErrors = replaced.visibleErrors -- handle.editConflicts.keySet
+    val customized =
+      fieldErrors.filter((_, errors) => errors.forall(replaced.handle.isCustomized))
+    replaced.copy(fieldRefusal =
+      FieldRefusal.of(spec.name, fieldErrors.keySet, isOutdatedPage, customized.keySet)
     )
 
   private def resubmit(
