@@ -252,8 +252,8 @@ other command form: the form's errors show the command's message, the field's
 errors show its current value, the person's text stays, a field they left alone
 takes the newer value, and a second Save confirms. So render the errors of
 every editable field, `FormUi.formErrors` beside the Save button (without it the
-message is a toast, which can cover the button on a phone), and `bind(db)` in `update` as above, which is what
-records the value the person saw. For a reference or a JSON field it only says
+message is a toast, which can cover the button on a phone), and `bind(db)` in
+`update` as above, which is what records the value the person saw. For a reference or a JSON field it only says
 that the value changed: name the current one, such as the assignee's name, from
 `form.conflict.flatMap(_.current(field))`.
 
