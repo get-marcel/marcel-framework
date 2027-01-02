@@ -646,7 +646,7 @@ _Rejection[Args]: the fields to mark and the message for a refused command_
 ```scala
 package marcel.core
 
-final class Rejection[A] private (...):
+final case class Rejection[A] private (...):
   def code: String
   inline def at(inline fields: (A => Any)*): Rejection[A]
   def at(field: FormPath[A, Any], others: FormPath[A, Any]*): Rejection[A]

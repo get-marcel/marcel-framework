@@ -80,13 +80,16 @@ class FrameworkTypesSpec extends FunSuite:
     assertEquals(FrameworkTypes.stepDuration(After), parameter("marcel.rules.Step.after"))
   }
 
-  test("an OperationError variant's code is read from its apply, constructor and copy") {
+  test("a Conflict's code is read from its apply, constructor and copy, and from an invariant") {
     assertEquals(
-      FrameworkTypes.operationErrorCodeParameters(OperationErrorVariant.Conflict),
+      FrameworkTypes.ErrorCodeParameters.collect {
+        case (parameter, OperationErrorVariant.Conflict) => parameter
+      },
       List(
         FrameworkMethod("marcel.core.OperationError.Conflict.apply").parameter("code"),
         FrameworkMethod("marcel.core.OperationError.Conflict.<init>").parameter("code"),
-        FrameworkMethod("marcel.core.OperationError.Conflict.copy").parameter("code")
+        FrameworkMethod("marcel.core.OperationError.Conflict.copy").parameter("code"),
+        FrameworkMethod("marcel.rules.InvariantEntry.code").parameter("code")
       )
     )
   }

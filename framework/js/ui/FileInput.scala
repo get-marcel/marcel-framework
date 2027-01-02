@@ -2,7 +2,8 @@ package marcel.ui
 
 import cats.effect.IO
 import marcel.codec.MarcelCodec
-import marcel.forms.{FileContent, FileInputError, ValidationError}
+import marcel.forms.{FileContent, FileInputError}
+import marcel.page.FieldFeedback
 import marcel.sync.InputRevision
 import marcel.interop.{ImperativeWidget, Widget}
 import marcel.i18n.{FrameworkCopy, t}
@@ -118,7 +119,16 @@ object FileInput:
           .toOption
           .map(_.atField(if name.nonEmpty then name else elemId))
           .toList
-    render(state, elemId, onChange, isRequired, isDisabled, acceptHint, name, errors)
+    render(
+      state,
+      elemId,
+      onChange,
+      isRequired,
+      isDisabled,
+      acceptHint,
+      name,
+      FieldFeedback(errors, silent = Nil)
+    )
 
   private[ui] def render[M](
       state: State,
@@ -128,8 +138,7 @@ object FileInput:
       isDisabled: Boolean,
       acceptHint: String,
       name: String,
-      errors: List[ValidationError],
-      silent: List[ValidationError] = Nil
+      feedback: FieldFeedback
   ): Html[M] =
     div(
       NativeFile(
@@ -141,8 +150,8 @@ object FileInput:
           isRequired,
           isDisabled,
           acceptHint,
-          errors.map(error => t(error.message): String),
-          silent.map(error => t(error.message): String)
+          feedback.spoken.map(error => t(error.message): String),
+          feedback.silent.map(error => t(error.message): String)
         ),
         cls = "contents"
       )(onChange).setKey(s"$elemId-input-${state.revision}"),

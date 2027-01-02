@@ -2694,6 +2694,8 @@ class MarcelTyrianAppSpec extends FunSuite:
     )
     val (noticed, _) = app.update(refused)(Msg.FieldErrorsUnshown(unshown))
     assertEquals(noticed.toasts.map(_.title), List(couldNotSave))
+    val later = unshown.map(_.copy(isFirstDrawing = false))
+    assertEquals(app.update(refused)(Msg.FieldErrorsUnshown(later))._1.toasts, Nil)
 
   test("a message the command chose for a field the page does not show is still reported"):
     val app = new TestApp()
@@ -4505,7 +4507,7 @@ class MarcelTyrianAppSpec extends FunSuite:
       fallback.errors,
       List(
         OperationError.Form(
-          "HTTP_502",
+          "COMMAND_HTTP_ERROR",
           Message(FrameworkCopy.httpStatus, "status" -> 502)
         )
       )
@@ -4513,8 +4515,11 @@ class MarcelTyrianAppSpec extends FunSuite:
 
   test("an empty errors array is not a usable refusal — it falls back to the status too"):
     assertEquals(
-      MarcelTyrianApp.decodeRejection("""{"errors":[]}""", 503).errors.map(_.code),
-      List("HTTP_503")
+      MarcelTyrianApp.decodeRejection("""{"errors":[]}""", 503).errors,
+      List(
+        OperationError
+          .Form("COMMAND_HTTP_ERROR", Message(FrameworkCopy.httpStatus, "status" -> 503))
+      )
     )
 
   test("the status fallback renders through the reader's catalog"):

@@ -15,6 +15,8 @@ private[marcel] object PageHost:
 
   def afterTakeover(action: => Unit): Unit = action
 
+  def reportFailure(failure: String): Unit = System.err.println(failure)
+
   /** `html` as the content of its element, closed so that nothing after it joins it. Without the
     * scripts, which `innerHTML` never runs.
     */

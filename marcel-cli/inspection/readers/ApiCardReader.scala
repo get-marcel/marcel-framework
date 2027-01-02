@@ -65,10 +65,8 @@ object ApiCardReader:
       def errorCode(apply: Apply, owner: Symbol): Option[ExtractedErrorCode] =
         for
           call <- FrameworkCall.of(apply)
-          variant <- FrameworkTypes.OperationErrorVariantForms.get(call.callee.owner.fullName)
-          parameter <- FrameworkTypes
-            .operationErrorCodeParameters(variant)
-            .find(_.method == call.method)
+          (parameter, variant) <- FrameworkTypes.ErrorCodeParameters
+            .find((parameter, _) => parameter.method == call.method)
           argument <- call.argument(parameter).toOption
           code <- FrameworkCall.stringConstant(argument)
           location <- tasty.sources.location(apply.pos)

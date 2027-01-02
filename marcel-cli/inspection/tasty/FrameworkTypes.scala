@@ -115,6 +115,7 @@ private[cli] enum FrameworkMarker(val fullName: String, val isScalaJsOnly: Boole
       extends FrameworkMarker(classOf[marcel.rules.TemporalRuleBuilder[?]].getName)
   case TemporalRuleTerminal
       extends FrameworkMarker(classOf[marcel.rules.TemporalRuleTerminal[?]].getName)
+  case InvariantEntry extends FrameworkMarker(classOf[marcel.rules.InvariantEntry[?]].getName)
   case WriteConstraintSet extends FrameworkMarker(classOf[marcel.rules.WriteConstraintSet].getName)
   case WriteConstraint extends FrameworkMarker(classOf[marcel.rules.WriteConstraint].getName)
   case MutationVerb extends FrameworkMarker(classOf[marcel.rules.MutationVerb].getName)
@@ -194,10 +195,14 @@ object FrameworkTypes:
   private val OperationError: String = FrameworkMarker.OperationError.fullName
   private val OperationErrorModule: String = OperationError + "$"
 
-  def operationErrorCodeParameters(variant: OperationErrorVariant): List[FrameworkParameter] =
-    List("apply", "<init>", "copy").map(
-      parameterOf(s"$OperationErrorModule.${variant.member}", _, "code")
-    )
+  // An invariant refuses as a Conflict, with the code that its entry names.
+  val ErrorCodeParameters: List[(FrameworkParameter, OperationErrorVariant)] =
+    OperationErrorVariant.values.toList.flatMap(variant =>
+      List("apply", "<init>", "copy").map(member =>
+        parameterOf(s"$OperationErrorModule.${variant.member}", member, "code") -> variant
+      )
+    ) :+ (parameterOf(FrameworkMarker.InvariantEntry.fullName, "code", "code") ->
+      OperationErrorVariant.Conflict)
 
   // Opaque wire-name companions live in ids.scala's synthetic module.
   private val IdsPackage: String = "marcel.core.ids$package$"
@@ -205,12 +210,6 @@ object FrameworkTypes:
   val SpecNameApplyForms: Set[String] =
     memberForms(s"$IdsPackage.CommandName$$", "apply") ++
       memberForms(s"$IdsPackage.QueryName$$", "apply")
-
-  val OperationErrorVariantForms: Map[String, OperationErrorVariant] =
-    OperationErrorVariant.values.flatMap { variant =>
-      val variantClass = s"$OperationErrorModule.${variant.member}"
-      List(variantClass -> variant, s"$variantClass$$" -> variant)
-    }.toMap
 
   private val TemporalRuleSet: String = FrameworkMarker.TemporalRuleSet.fullName
 
@@ -604,7 +603,7 @@ object FrameworkTypes:
       PeopleGrantsCanInvite,
       PeopleGrantsAssignableRoles,
       PeopleGrantsManagement
-    ) ++ OperationErrorVariant.values.toList.flatMap(operationErrorCodeParameters) ++
+    ) ++ ErrorCodeParameters.map((parameter, _) => parameter) ++
       TemporalDirection.values.toList.flatMap(direction =>
         List(shiftDuration(direction), stepDuration(direction))
       )

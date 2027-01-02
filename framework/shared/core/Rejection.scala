@@ -11,10 +11,10 @@ import scala.util.chaining.scalaUtilChainingOps
   * starts as the refusal itself, and no change turns it into a success. The server's log keeps
   * [[error]].
   */
-final class Rejection[A] private (
-    val error: OperationError,
-    val message: Message,
-    chosenFields: List[String]
+final case class Rejection[A] private (
+    error: OperationError,
+    message: Message,
+    private val chosenFields: List[String]
 ):
   private[marcel] def fields: List[String] =
     if chosenFields.nonEmpty then chosenFields else error.fieldName.toList
@@ -45,31 +45,9 @@ final class Rejection[A] private (
   @publicInBinary private[marcel] def marking(names: List[String]): Rejection[A] =
     new Rejection(error, message, (chosenFields ++ names).distinct)
 
-  override def equals(other: Any): Boolean = other match
-    case that: Rejection[?] =>
-      that.error == error && that.message == message && that.fields == fields
-    case _ => false
-
-  override def hashCode: Int = (error, message, fields).hashCode
-
-  override def toString: String = s"Rejection($error, $message, $fields)"
-
 object Rejection:
   def of[A](error: OperationError): Rejection[A] =
     new Rejection(error, OperationError.message(error), Nil)
-
-  // No rule refused these, or `whenDataChangedSinceSeen` answers them.
-  private val decidedElsewhere =
-    Set(
-      FrameworkErrors.EditConflict,
-      FrameworkErrors.OutdatedPage,
-      FrameworkErrors.Offline,
-      FrameworkErrors.ServerUnavailable,
-      FrameworkErrors.InvariantThrew,
-      FrameworkErrors.WriteConstraintThrew,
-      FrameworkErrors.FileUploadFailed,
-      FrameworkErrors.ReferencedEntityPending
-    )
 
   private def withoutRepeatedChoices[A](shown: List[Rejection[A]]): List[Rejection[A]] =
     shown.zipWithIndex
@@ -81,18 +59,19 @@ object Rejection:
   private[marcel] def shownBy[A](
       spec: CommandSpec[?, ?, A, ?],
       args: A,
-      errors: List[OperationError]
+      errors: List[OperationError],
+      reportFailure: String => Unit
   ): List[Rejection[A]] =
     errors
       .map { error =>
         val rejection = Rejection.of[A](error)
-        if error.isDefect || decidedElsewhere(rejection.code) then rejection
+        if error.isDefect || FrameworkErrors.notRefusedByRule(rejection.code) then rejection
         else
           // A throw here must not hide the refusal nor leave the form waiting.
           AppCodeFailure.caught(spec.whenRejectedShows(args, rejection)) match
             case Right(shown) => shown
             case Left(failure) =>
-              System.err.println(s"${spec.name.value}.whenRejectedShows threw: $failure")
+              reportFailure(s"${spec.name.value}.whenRejectedShows threw: $failure")
               rejection
       }
       .pipe(withoutRepeatedChoices)

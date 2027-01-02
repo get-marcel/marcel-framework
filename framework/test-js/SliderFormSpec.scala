@@ -259,11 +259,12 @@ class SliderFormSpec extends FunSuite:
     assert(!html(stricter).contains("sr-only"))
     assert(html(stricter).contains("role=\"alert\""))
 
-  test("a refused slider that the page does not show keeps the refusal open"):
+  test("a refused slider that the page does not show needs a notice"):
     val (refused, _) =
       emptyForm.registerSlider(field, fixed, range).setDraft(field, "").submit
-    val refusal = refused.fieldRefusal.get
-    assertEquals(refused.unshown(refusal, Set("quantity")).fieldRefusal, Some(refusal))
+    val unshown = FieldRefusals
+      .UnshownFields(refused.fieldRefusal.get, Set("quantity"), isFirstDrawing = true)
+    assertEquals((unshown.isNoneShown, unshown.hasUnchosen), (true, true))
 
   test("a fixed thumb can correct a cleared value and the helper renders one linked alert"):
     val form = emptyForm.registerSlider(field, fixed, range).setDraft(field, "")

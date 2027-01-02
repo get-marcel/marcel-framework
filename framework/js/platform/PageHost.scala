@@ -27,6 +27,16 @@ private[marcel] object PageHost:
   def afterTakeover(action: => Unit): Unit =
     if isServerPage then Takeover.onAdopted(action) else action
 
+  // The shell sends each error event of the window to the server.
+  def reportFailure(failure: String): Unit =
+    if hasDocument then
+      val event = js.Dynamic.newInstance(js.Dynamic.global.ErrorEvent)(
+        "error",
+        js.Dynamic.literal(message = failure)
+      )
+      val _ = dom.window.dispatchEvent(event.asInstanceOf[dom.ErrorEvent])
+    else System.err.println(failure)
+
   private object Takeover:
     val root: Option[dom.Element] =
       if hasDocument then

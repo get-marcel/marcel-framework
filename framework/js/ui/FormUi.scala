@@ -3,7 +3,7 @@ package marcel.ui
 import cats.data.NonEmptyList
 import java.time.{Instant, LocalDate, LocalTime, YearMonth}
 import marcel.forms.{FormPath, FormSchema}
-import marcel.page.{CommandFormHandle, FieldChoices}
+import marcel.page.{CommandFormHandle, FieldChoices, FieldFeedback}
 import marcel.forms.{
   DateBounds,
   DraftKey,
@@ -234,7 +234,6 @@ object FormUi:
       elemId: String = "",
       acceptHint: String = ""
   )(using schema: FormSchema[A]): Html[M] =
-    val (silent, spoken) = form.errorsOf(field).partition(form.isSilent)
     FileInput.render(
       form.fileInputState(field.name),
       fieldId(field.name, elemId),
@@ -246,8 +245,7 @@ object FormUi:
       isDisabled = form.isFieldLocked(),
       acceptHint = acceptHint,
       name = field.name,
-      errors = spoken,
-      silent = silent
+      feedback = form.feedbackOf(field)
     )
 
   inline def file[M, A](
@@ -341,8 +339,7 @@ object FormUi:
       attrs: List[Attr[M]] = Nil
   ): Html[M] =
     val id = fieldId(field.name, elemId)
-    val errors = form.errorsOf(field)
-    val (silent, spoken) = errors.partition(form.isSilent)
+    val feedback = form.feedbackOf(field)
     val selection = form.sliderSelection(field)
     div(
       Slider.render(
@@ -353,9 +350,9 @@ object FormUi:
         field.name,
         isDisabled || form.isFieldLocked(),
         cls,
-        fieldErrorAttrs(id, errors) ++ attrs
+        fieldErrorAttrs(id, feedback.all) ++ attrs
       ),
-      errorsList(spoken, fieldErrorId(id), "", silent = silent)
+      feedbackList(feedback, fieldErrorId(id), "", slot = "field-errors")
     )
 
   inline def slider[M, A](
@@ -1425,8 +1422,12 @@ object FormUi:
       elemId: String = "",
       cls: String = ""
   ): Html[M] =
-    val (silent, spoken) = form.errorsOf(field).partition(form.isSilent)
-    errorsList(spoken, fieldErrorId(fieldId(field.name, elemId)), cls, silent = silent)
+    feedbackList(
+      form.feedbackOf(field),
+      fieldErrorId(fieldId(field.name, elemId)),
+      cls,
+      slot = "field-errors"
+    )
 
   inline def fieldErrors[M, A, B](
       form: CommandFormHandle[?, ?, A],
@@ -1536,8 +1537,15 @@ object FormUi:
       errors: List[ValidationError],
       elemId: String,
       cls: String,
-      slot: String = "field-errors",
-      silent: List[ValidationError] = Nil
+      slot: String = "field-errors"
+  ): Html[M] =
+    feedbackList(FieldFeedback(errors, silent = Nil), elemId, cls, slot)
+
+  private def feedbackList[M](
+      feedback: FieldFeedback,
+      elemId: String,
+      cls: String,
+      slot: String
   ): Html[M] =
     val built =
       List(
@@ -1545,14 +1553,13 @@ object FormUi:
         attribute("data-slot", slot)
       ) ++ nonEmptyAttr(elemId)(id := _)
     val alert = List(attribute("role", "alert"), attribute("aria-live", "assertive"))
-    val spoken = errors.map(error => p(text(errorMessage(error))))
+    val spoken = feedback.spoken.map(error => p(text(errorMessage(error))))
 
-    if silent.isEmpty then div(built ++ alert*)(spoken*)
+    if feedback.silent.isEmpty then div(built ++ alert*)(spoken*)
     else
-      // A silent message only describes its field; its alert is elsewhere.
       div(built*)(
         Option.when(spoken.nonEmpty)(div(alert*)(spoken*)).toList ++
-          silent.map(error => p(_class := "sr-only")(text(errorMessage(error))))*
+          feedback.silent.map(error => p(_class := "sr-only")(text(errorMessage(error))))*
       )
 
   /** What the user reads under a field. The message the error CARRIES, not one rebuilt from the

@@ -1919,8 +1919,8 @@ trait CommandSpec[-S, -AuthContext, A, +P](using
     * reference still being saved.
     *
     * It runs in the browser, for the preview's refusals and the server's alike, and only changes
-    * what the page shows. Keep it pure. When the person left the page before the answer, the
-    * refusal shows as it came.
+    * what the page shows. Keep it pure. When it throws, or the person left the page before the
+    * answer, the refusal shows as it came.
     */
   def whenRejectedShows(
       @annotation.unused args: A,

@@ -65,6 +65,21 @@ class FieldRefusalsSpec extends FunSuite:
     val _ = refused.errors
     assertEquals(unshown(refused)(_ => ()).map(_._2), List(Set("city", "days")))
 
+  test("a later drawing that shows other fields is told apart from the first one"):
+    val refused = invalid
+    var found = List.empty[FieldRefusals.UnshownFields]
+    val deliver: List[FieldRefusals.UnshownFields] => Unit = found ++= _
+    FieldRefusals.listen(deliver)
+    try
+      List("city", "city", "days", "days").foreach(field =>
+        FieldRefusals.pass(refused.fieldRefusal.toList)(refused.errorsOf(field))
+      )
+    finally FieldRefusals.unlisten(deliver)
+    assertEquals(
+      found.map(unshown => (unshown.fields, unshown.isFirstDrawing)),
+      List((Set("days"), true), (Set("city"), false))
+    )
+
   test("a second invalid submit is told again"):
     val refused = invalid
     val again = refused.submit._1
@@ -110,7 +125,7 @@ class FieldRefusalsSpec extends FunSuite:
       unshown(refused)(_ => ()),
       List((GuardedStopCommand.name, Set("guide"), true))
     )
-    assertEquals(unshown(refused)(_.errorsOf("guide")), Nil)
+    assertEquals(unshown(form.submit(None, db, ())._1)(_.errorsOf("guide")), Nil)
 
   private type Action = ActionHandle[Any, Unit, AddStop]
 
@@ -120,12 +135,13 @@ class FieldRefusalsSpec extends FunSuite:
     running.reject(running.lastReqId.get, errors.toList)
 
   test("an action refused for a field is told, unless the page draws its error"):
-    val refused = refusedAction(OperationError.Field("days", "TOO_MANY", noGuide))
+    def refused = refusedAction(OperationError.Field("days", "TOO_MANY", noGuide))
     assertEquals(
       unshownOf(refused.fieldRefusals)(()),
       expected(Set("days"), isNoneShown = true)
     )
-    assertEquals(unshownOf(refused.fieldRefusals)(refused.lastError), Nil)
+    val shown = refused
+    assertEquals(unshownOf(shown.fieldRefusals)(shown.lastError), Nil)
 
   test("an action refused for a field before it is sent is told"):
     val action: Action = GuardedStopCommand.action

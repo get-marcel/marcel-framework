@@ -5,6 +5,7 @@ import marcel.core.*
 import marcel.entity.*
 import marcel.forms.*
 import marcel.native.*
+import marcel.platform.PageHost
 import marcel.read.*
 import marcel.schema.*
 import marcel.transport.SeenArgument
@@ -413,7 +414,11 @@ final case class CommandFormHandle[S, AuthContext, A](
   def errorsOf[B](field: FormPath[A, B]): List[ValidationError] =
     errorsOf(field.name)
 
-  private[marcel] def isSilent(error: ValidationError): Boolean =
+  private[marcel] def feedbackOf(field: FormPath[A, ?]): FieldFeedback =
+    val (silent, spoken) = errorsOf(field.name).partition(isSilent)
+    FieldFeedback(spoken, silent)
+
+  private def isSilent(error: ValidationError): Boolean =
     val refusals = handle.markedRefusals.filter(_.errors.contains(error))
     refusals.nonEmpty && refusals.forall { refusal =>
       val spoken = refusal.errorAt(refusal.speaker)
@@ -1038,7 +1043,8 @@ final case class CommandFormHandle[S, AuthContext, A](
     val told = errors.zipWithIndex.collect {
       case (error, index) if !error.isDefect || index == firstDefect => error
     }
-    args.fold(told.map(Rejection.of[A](_)))(Rejection.shownBy(spec, _, told))
+    args
+      .fold(told.map(Rejection.of[A](_)))(Rejection.shownBy(spec, _, told, PageHost.reportFailure))
 
   private def withRejections(rejections: List[Rejection[A]]): CommandFormHandle[S, AuthContext, A] =
     val (general, marked) = rejections.partitionMap(rejection =>
@@ -1048,16 +1054,12 @@ final case class CommandFormHandle[S, AuthContext, A](
     )
     copy(handle = handle.withRefusals(marked, general))
 
-  // Stays open while an undrawn field has an error shown nowhere.
   private[marcel] def unshown(
       refusal: FieldRefusal,
       fields: Set[String]
   ): CommandFormHandle[S, AuthContext, A] =
     if !fieldRefusal.exists(_ eq refusal) then this
-    else
-      val moved = copy(handle = handle.spokenOutside(fields))
-      val isOpen = fields.flatMap(moved.visibleErrorsOf).exists(!moved.isSilent(_))
-      moved.copy(fieldRefusal = fieldRefusal.filter(_ => isOpen))
+    else copy(handle = handle.spokenOutside(fields))
 
   def clearErrors: CommandFormHandle[S, AuthContext, A] =
     copy(
@@ -1304,8 +1306,11 @@ final case class CommandFormHandle[S, AuthContext, A](
     val settled = notSubmitting
       .copy(lastReqId = None, submission = None, pendingEdits = None, confirmed = false)
     // An edit conflict has its own notice.
-    val fields = settled.visibleErrors.keySet -- handle.editConflicts.keySet
-    settled.copy(fieldRefusal = FieldRefusal.of(spec.name, fields, isOutdatedPage))
+    val refused = settled.visibleErrors -- handle.editConflicts.keySet
+    val chosen = refused.filter((_, errors) => errors.forall(settled.handle.isChosen))
+    settled.copy(fieldRefusal =
+      FieldRefusal.of(spec.name, refused.keySet, isOutdatedPage, chosen.keySet)
+    )
 
   private def resubmit(
       original: CommandFormHandle.Submission[A]

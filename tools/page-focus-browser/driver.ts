@@ -61,7 +61,6 @@ const refused = (field: string, isOutdatedPage = false): Response =>
   new Response(PageFocusFixture.rejectionJson(field, isOutdatedPage), { status: 422 });
 const refusedByRule = (code: string): Response =>
   new Response(PageFocusFixture.ruleJson(code), { status: 422 });
-// What the person sees, what an alert announces, and what describes each field.
 const explained = () => {
   const texts = (selector: string) =>
     [...document.querySelectorAll<HTMLElement>(`#entry-form ${selector}`)].filter(
@@ -92,6 +91,10 @@ const shownNotices = (): string[] =>
     )
     .map(([name]) => name);
 
+const clientErrors: string[] = [];
+XMLHttpRequest.prototype.send = (body) => {
+  clientErrors.push(JSON.parse(body as string).message);
+};
 const waiting: { clientReqId: string; answer: (response: Response) => void }[] = [];
 let commandCount = 0;
 window.fetch = async (request: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
@@ -267,6 +270,20 @@ const run = async (): Promise<void> => {
     "and to the foot of the form when the page shows none of its fields",
     [explained(), shownNotices()],
     [{ visible: 1, alerts: ["form-errors"], marked: [], described: [] }, []],
+  );
+
+  await save();
+  await answer(() => refusedByRule("BROKEN"));
+  check("a command that throws shows the refusal as it came", explained(), {
+    visible: 1,
+    alerts: ["form-errors"],
+    marked: [],
+    described: [],
+  });
+  check(
+    "and the server hears of it",
+    clientErrors.slice(-1),
+    ["uncaught: SaveEntryCommand.whenRejectedShows threw: java.lang.IllegalStateException: broken"],
   );
 
   await save();

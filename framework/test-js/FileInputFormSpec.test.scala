@@ -398,11 +398,11 @@ class FileInputFormSpec extends FunSuite:
     val moved = refused.unshown(refused.fieldRefusal.get, Set("sibling"))
     assertEquals(drawn(moved), (Right(List("No room.")), Right(Nil)))
 
-  test("a refused file that the page does not show keeps the refusal open"):
+  test("a refused file that the page does not show needs a notice"):
     val (refused, _) = submit(initial.updateFileInput(required, FileInput.Event.Clear), false)
-    val refusal = refused.fieldRefusal.get
-    assertEquals(refusal.fields, Set("file"))
-    assertEquals(refused.unshown(refusal, Set("file")).fieldRefusal, Some(refusal))
+    val unshown =
+      FieldRefusals.UnshownFields(refused.fieldRefusal.get, Set("file"), isFirstDrawing = true)
+    assertEquals((unshown.isNoneShown, unshown.hasUnchosen), (true, true))
 
   test(
     "unchanged file blur preserves structured Record and External feedback with an invalid sibling"

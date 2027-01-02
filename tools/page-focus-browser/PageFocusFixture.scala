@@ -52,6 +52,7 @@ object PageFocusFixture
       case "BLOCKED" => rejection.at(_.amount, _.note)
       case "REASON_MISSING" => rejection.at(_.reason, _.note)
       case "REASON_HIDDEN" => rejection.at(_.reason)
+      case "BROKEN" => throw IllegalStateException("broken")
       case _ => rejection
 
   private def refusal(code: String): OperationError =

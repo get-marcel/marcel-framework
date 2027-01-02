@@ -1344,23 +1344,21 @@ abstract class MarcelTyrianApp[Page[+_], PageMsg, AppState, AppMsg, S, AuthConte
 
     case Msg.ClearError() => (model.copy(error = None), Cmd.None)
 
-    case Msg.FieldErrorsUnshown(refusals) =>
-      val page = refusals.foldLeft(model.page)((page, unshown) =>
+    case Msg.FieldErrorsUnshown(found) =>
+      val page = found.foldLeft(model.page)((page, unshown) =>
         handleLifecycle.transform(page, HandleEvent.Unshown(unshown.refusal, unshown.fields))
       )
-      val open = handleLifecycle.fieldRefusals(page)
-      val stillOpen = refusals.filter(unshown => open.exists(_ eq unshown.refusal))
+      val refused = found.filter(_.isFirstDrawing)
       // A page may draw neither the fields nor the general errors.
-      val reported = refusals.filter(refused => refused.isNoneShown || stillOpen.contains(refused))
-      reported.foreach(unshown =>
+      refused.filter(unshown => unshown.isNoneShown || unshown.hasUnchosen).foreach { unshown =>
         reportClientError(
           s"command ${unshown.refusal.command.value} was refused for fields the page does not " +
             s"show: ${unshown.fields.toList.sorted.mkString(", ")}",
           ""
         )
-      )
+      }
       val settled = model.copy(page = page)
-      val untold = stillOpen.filter(_.isNoneShown)
+      val untold = refused.filter(unshown => unshown.isNoneShown && unshown.hasUnchosen)
       val next =
         if untold.exists(_.refusal.isOutdatedPage) then
           withNotSavedNotice(settled, Message(FrameworkCopy.pageOutdated))
@@ -2638,7 +2636,7 @@ object MarcelTyrianApp:
         OperationRejectedResponse(
           List(
             OperationError.Form(
-              s"HTTP_$statusCode",
+              FrameworkErrors.CommandHttpError,
               Message(FrameworkCopy.httpStatus, "status" -> statusCode)
             )
           )
