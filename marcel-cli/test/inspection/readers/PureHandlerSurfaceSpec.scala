@@ -5,7 +5,6 @@ import marcel.cli.inspection.*
 import marcel.cli.inspection.inventory.*
 import munit.FunSuite
 
-/** Checks handler durability facts used by completeness. */
 class PureHandlerSurfaceSpec extends FunSuite:
 
   private val handlerStub =
@@ -45,6 +44,26 @@ case class SendMailCommand(to: String)
 object SendMailCommand extends CommandSpec[Any, Any, SendMailCommand, Any]:
   def optimisticHint(args: SendMailCommand): List[Draft] = List(Draft(args.to))
 
+case class SetLimitCommand(limit: Int)
+object SetLimitCommand extends CommandSpec[Any, Any, SetLimitCommand, Any]:
+  override def whenDataChangedSinceSeen(conflict: Any): Any = "reject"
+
+abstract class Overwriting[A] extends CommandSpec[Any, Any, A, Any]:
+  override def whenDataChangedSinceSeen(conflict: Any): Any = "overwrite"
+
+case class SetNoteCommand(note: String)
+object SetNoteCommand extends Overwriting[SetNoteCommand]
+
+case class SetOwnerCommand(owner: String)
+object SetOwnerCommand extends CommandSpec[Any, Any, SetOwnerCommand, Any]:
+  override def whenDataChangedSinceSeen(conflict: Any): Any = ???
+
+abstract class Unfinished[A] extends CommandSpec[Any, Any, A, Any]:
+  override def whenDataChangedSinceSeen(conflict: Any): Any = ???
+
+case class SetTitleCommand(title: String)
+object SetTitleCommand extends Unfinished[SetTitleCommand]
+
 // An app-level alias, exactly like the skeleton's jvm/Handlers.scala — `pure` must be decided on
 // the BASE CLASSES, not on the parent's spelling.
 abstract class AppPureHandler[A](spec: CommandSpec[Any, Any, A, Any])
@@ -65,7 +84,11 @@ object AppMain:
   private lazy val actual: AppContractSnapshot =
     AppWorkspace.inspect("marcel-pure-handler-surface", Platform.Jvm)(
       "shared/access.scala" -> AppWorkspace.accessStub,
-      "shared/specs.scala" -> AppWorkspace.specStub,
+      "shared/specs.scala" -> AppWorkspace.specStub.replace(
+        "trait CommandSpec[-S, -AuthContext, A, +P]",
+        "trait CommandSpec[-S, -AuthContext, A, +P]:\n" +
+          "  def whenDataChangedSinceSeen(conflict: Any): Any = ()"
+      ),
       "jvm/handlersBase.scala" -> handlerStub,
       "jvm/App.scala" -> appSource
     )
@@ -75,6 +98,14 @@ object AppMain:
 
   private def operation(ref: String): ActualOperation =
     actual.operations.find(_.ref == ref).getOrElse(fail(s"operation $ref missing"))
+
+  test("a command decides what a conflict does in its object or in an app base class") {
+    assert(operation("SendMailCommand").isConflictUndecided)
+    assert(!operation("SetLimitCommand").isConflictUndecided)
+    assert(!operation("SetNoteCommand").isConflictUndecided)
+    assert(operation("SetOwnerCommand").isConflictUndecided)
+    assert(operation("SetTitleCommand").isConflictUndecided)
+  }
 
   test("a handler extending PureHandler through an app alias is pure") {
     assert(handler("CreateItemHandler").isPure)

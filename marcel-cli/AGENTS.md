@@ -53,7 +53,7 @@ Known limitation: the app then does not boot until the stubs are registered by h
 re-run never registers a stub that already exists, so fixing the file only helps once those
 stubs are deleted; the warning says so. Both scaffolders render declarations through
 `ScaffoldRendering`, so an active and a pending entity or command read alike. A command with a
-patch argument is always pending: its `onConflict` is a decision only the Coder can make.
+patch argument is always pending: what it does on a conflict is a decision only the Coder can make.
 
 Every other edit is line-based text. `ScaffoldRendering.appendBlocks` appends declarations to
 the end of a target file; `ScaffoldSourceEditor` removes placeholders, materializes

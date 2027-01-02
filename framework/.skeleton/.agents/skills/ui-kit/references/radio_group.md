@@ -21,3 +21,5 @@ RadioGroup()(
   )
 )
 ```
+
+In a command form, apply the pick with `form.chooseValue(_.field, picked)`, not `setValue`.

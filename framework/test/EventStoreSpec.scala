@@ -7,6 +7,7 @@ import cats.syntax.all.*
 import fs2.Stream
 import io.circe.Json
 import marcel.core.*
+import marcel.policy.RowKey
 import marcel.runtime.*
 import marcel.runtime.store.EventStore
 import munit.CatsEffectSuite
@@ -107,6 +108,84 @@ class EventStoreSpec extends CatsEffectSuite:
           store.readAll
       }
     yield assertEquals(back.map(_.envelope.id.value), List("a", "b"))
+  }
+
+  test("writesToDeleted reads what was written to the rows deleted first after a position") {
+    def deleted(ref: String, entity: String = "user"): Event =
+      Event.EntityDeleted(eventEnvelope(s"$entity-$ref"), EntityName(entity), Ref(ref), Version(1))
+    val renamed = Event.FieldUpdated(
+      eventEnvelope("renamed"),
+      EntityName("user"),
+      Ref("b"),
+      Map("name" -> Json.fromString("B")),
+      Version(1)
+    )
+    def writes(
+        store: EventStore,
+        afterSeq: Long,
+        limit: Int = 10
+    ): IO[List[(Long, String)]] =
+      store
+        .writesToDeleted(EntityName("user"), afterSeq, limit)
+        .map(_.map((seq, event) => seq -> event.envelope.id.value).sorted)
+    for
+      p <- freshPath
+      rows <- EventStore.open(p).use { store =>
+        for
+          _ <- store.append(
+            List(created("a"), created("b"), renamed, created("kept"), deleted("a"))
+          )
+          _ <- store.append(List(deleted("b"), deleted("x", "memo")))
+          all <- writes(store, 0)
+          later <- writes(store, 5)
+          first <- writes(store, 0, limit = 1)
+          none <- writes(store, 7)
+        yield (all, later, first, none)
+      }
+    yield
+      val ofB = List(2L -> "b", 3L -> "renamed")
+      assertEquals(rows, ((1L -> "a") :: ofB, ofB, List(1L -> "a"), Nil))
+  }
+
+  test("rowWrites reads one row's events of a range, and transactionsOf what commands wrote") {
+    val task = EntityName("user")
+    def invoked(id: String): Event =
+      val envelope = eventEnvelope(id).copy(txn = TxnId(s"txn-$id"))
+      Event.CommandInvoked(envelope, CommandName("save"), Map.empty, None, ClientReqId(id))
+    val renamed = Event.FieldUpdated(
+      eventEnvelope("renamed"),
+      task,
+      Ref("a"),
+      Map("name" -> Json.fromString("A")),
+      Version(1)
+    )
+    for
+      p <- freshPath
+      reads <- EventStore.open(p).use { store =>
+        def writes(afterSeq: Long, lastSeq: Long): IO[List[String]] =
+          store
+            .rowWrites(RowKey(task, Ref("a")), afterSeq, lastSeq)
+            .map(_.map(_.envelope.id.value))
+        for
+          _ <- store.append(List(created("a"), created("b"), invoked("mine"), renamed))
+          _ <- store.append(List(invoked("theirs")))
+          all <- writes(0, Long.MaxValue)
+          earlier <- writes(0, 3)
+          later <- writes(1, Long.MaxValue)
+          none <- writes(4, Long.MaxValue)
+          memos <- store.rowWrites(RowKey(EntityName("memo"), Ref("a")), 0, Long.MaxValue)
+          transactions <- store.transactionsOf(List("mine", "unknown").map(ClientReqId(_)))
+        yield
+          assertEquals(memos, Nil)
+          (List(all, earlier, later, none), transactions)
+      }
+    yield
+      val (writes, transactions) = reads
+      assertEquals(
+        writes,
+        List(List("a", "renamed"), List("a"), List("renamed"), Nil)
+      )
+      assertEquals(transactions, Map(ClientReqId("mine") -> TxnId("txn-mine")))
   }
 
   test("readAll on a path with no database yet returns empty") {

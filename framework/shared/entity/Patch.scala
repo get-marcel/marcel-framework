@@ -59,9 +59,8 @@ object PatchSchema:
 
     def valueIn(row: Map[String, Json], name: String): Json = codec(decodedIn(row, name))
 
-    // Compares decoded values: two orders of one `Set` are the same.
     def isSame(left: Json, right: Json): Boolean =
-      left == right || codec.decodeJson(left) == codec.decodeJson(right)
+      EncodedValue.areSame(left, right)(codec.decodeJson(_))
 
   inline def derived[S](using shape: Mirror.ProductOf[S]): PatchSchema[S] =
     PatchSchema[S](
@@ -87,7 +86,7 @@ object PatchSchema:
 
 /** One edit of one entity row: its ref and only the fields the edit changes. A field the patch
   * leaves out keeps its latest stored value. A patch built from the row on screen also carries the
-  * value each changed field had there, which [[OnConflict.Reject]] compares with the stored one.
+  * value each changed field had there, which the command compares with the stored one.
   *
   * On the wire it is `{"ref": "...", "fields": {...}, "seen": {...}}`: a name absent from `fields`
   * is untouched, `null` clears an optional field, and `seen` is left out when nothing was seen.
@@ -146,7 +145,7 @@ final class Patch[S] @publicInBinary private[marcel] (
     s"Patch(${schema.entityDef.name}, ${ref.value}, $fields, seen = $seen)"
 
 object Patch:
-  /** A patch that does not know what the person saw. A command that declares [[OnConflict.Reject]]
+  /** A patch that does not know what the person saw. A command that answers `Reject` to a conflict
     * refuses it; build that command's patch with [[fromRow]].
     */
   def of[S](ref: RefTo[PatchShape.EntityOf[S]])(using schema: PatchSchema[S]): Patch[S] =

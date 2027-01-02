@@ -2,7 +2,8 @@ package marcel.simulator
 
 import cats.data.NonEmptyList
 import io.circe.Json
-import marcel.core.{ClientReqId, CommandName, EntityDef, OperationError, RefTo}
+import marcel.core.{ClientReqId, CommandName, EntityDef, EntityName, OperationError, RefTo, TxnId}
+import marcel.policy.RowKey
 import marcel.runtime.files.StoredFileSweep
 import marcel.runtime.Runtime
 import marcel.values.DomainPrimitiveFailure
@@ -719,6 +720,19 @@ class SimulatorStorageIsolationSpec extends SalonScenarioSuite:
         limit: Int
     ): IO[List[ClientReqId]] = reached("an injected event store")
     private[marcel] def positionOf(cursor: EventId): IO[Option[Long]] =
+      reached("an injected event store")
+    private[marcel] def rowWrites(
+        row: RowKey,
+        afterSeq: Long,
+        lastSeq: Long
+    ): IO[List[Event]] = reached("an injected event store")
+    private[marcel] def transactionsOf(ids: List[ClientReqId]): IO[Map[ClientReqId, TxnId]] =
+      reached("an injected event store")
+    private[marcel] def writesToDeleted(
+        entity: EntityName,
+        afterSeq: Long,
+        limit: Int
+    ): IO[List[(Long, Event)]] =
       reached("an injected event store")
     private[marcel] def eventCount: IO[Long] = reached("an injected event store")
     private[marcel] def readPage(afterSeq: Long, limit: Int): IO[List[(Long, Event)]] =

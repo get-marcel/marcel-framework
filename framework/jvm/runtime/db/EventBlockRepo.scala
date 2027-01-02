@@ -1,6 +1,6 @@
 package marcel.runtime.db
 
-import marcel.core.{ClientReqId, EventId, Ref, RefTo, TxnId}
+import marcel.core.{ClientReqId, EntityName, EventId, Ref, RefTo, TxnId}
 import marcel.jobs.TrackedJob
 import marcel.read.HistoryLog
 
@@ -28,6 +28,9 @@ private[marcel] enum EventKey(val kind: Long, val text: String):
 
   /** Of the event that created the `MigrationRecord` of `txn`. */
   case Migration(txn: TxnId) extends EventKey(4, txn.value)
+
+  /** Of each event that deleted a record of `entity`. */
+  case Deletion(entity: EntityName) extends EventKey(5, entity.value)
 
 /** The log in an event store's file, in blocks of consecutive events that were added together.
   *
@@ -67,9 +70,7 @@ private[marcel] final class EventBlockRepo(connection: Connection) extends AutoC
     Using.Manager { use =>
       val insertBlock = use(connection.prepareStatement("INSERT INTO event_blocks VALUES (?, ?)"))
       val insertId = use(connection.prepareStatement("INSERT INTO event_ids VALUES (?, ?)"))
-      // Two keys can become the same UTF-8.
-      val insertKey =
-        use(connection.prepareStatement("INSERT OR IGNORE INTO event_keys VALUES (?, ?, ?)"))
+      val insertKey = use(connection.prepareStatement(InsertKeySql))
       blocksOf(events).foreach { stored =>
         val last = stored.last.seq
         execute(insertBlock, last, encoded(stored))
@@ -77,6 +78,16 @@ private[marcel] final class EventBlockRepo(connection: Connection) extends AutoC
         keysOf(stored).foreach(each => execute(insertKey, each.kind, storedKey(each.text), last))
       }
     }.get
+
+  /** Adds the keys that an earlier format did not keep. */
+  def addMissingKeys(): Unit =
+    lockLog()
+    Using.resource(connection.prepareStatement(InsertKeySql))(insertKey =>
+      select(connection, "SELECT last_seq, body FROM event_blocks")(_.foreach { row =>
+        val last = row.getLong(1)
+        keysOf(decoded(row)).foreach(key => execute(insertKey, key.kind, storedKey(key.text), last))
+      })
+    )
 
   def truncateAfter(seq: Long): Unit =
     if seq <= 0L then
@@ -130,10 +141,10 @@ private[marcel] final class EventBlockRepo(connection: Connection) extends AutoC
       read(rows.flatMap(decoded(_).reverseIterator).dropWhile(_.seq > seq))
     )
 
-  /** Hands `read` the events with `key`, in log order, decoded as it asks for them. */
-  def having[A](key: EventKey)(read: Iterator[StoredEvent] => A): A =
-    select(connection, BlocksOfKeySql, key.kind, storedKey(key.text))(rows =>
-      read(rows.flatMap(packed).filter(carries(key)).map(_.event))
+  /** Hands `read` the events with `key` after `seq`, in log order, as it asks. */
+  def having[A](key: EventKey, seq: Long = 0L)(read: Iterator[StoredEvent] => A): A =
+    select(connection, BlocksOfKeySql, key.kind, storedKey(key.text), seq)(rows =>
+      read(rows.flatMap(packed).filter(_.seq > seq).filter(carries(key)).map(_.event))
     )
 
   /** At most `limit` distinct client requests, as the file orders them: those after `previous`, or
@@ -178,8 +189,12 @@ private[marcel] final class EventBlockRepo(connection: Connection) extends AutoC
       case uuid: Array[Byte] => uuid
     val text = EventCbor.storedText(key.text)
     val part = String(stored, ISO_8859_1)
+    // An event has the name of its entity by number.
+    val isName = key match
+      case EventKey.Deletion(_) => true
+      case _ => false
     event =>
-      event.contains(part) &&
+      (isName || event.contains(part)) &&
         keysOf(event.event.json).exists(own => own.kind == key.kind && own.text == text)
 
   private def blockOf(last: Long): Vector[PackedEvent] =
@@ -246,9 +261,12 @@ private[marcel] object EventBlockRepo:
 
   private val EventSizeGuess = 256
 
+  // Two keys can become the same UTF-8.
+  private val InsertKeySql = "INSERT OR IGNORE INTO event_keys VALUES (?, ?, ?)"
+
   private val BlocksOfKeySql =
     """SELECT last_seq, body FROM event_keys JOIN event_blocks USING (last_seq)
-      |WHERE kind = ? AND key = ? ORDER BY last_seq""".stripMargin
+      |WHERE kind = ? AND key = ? AND last_seq > ? ORDER BY last_seq""".stripMargin
 
   private val SeqsOfKeySql = "SELECT last_seq FROM event_keys WHERE kind = ? AND key = ?"
 
@@ -333,13 +351,17 @@ private[marcel] object EventBlockRepo:
       .flatten
     val isMigration = textOf(event, "kind").contains("entity.created") &&
       textOf(event, "entity").contains(HistoryLog.MigrationRecordDef.name.value)
+    val deletedFrom = Option
+      .when(textOf(event, "kind").contains("entity.deleted"))(textOf(event, "entity"))
+      .flatten
     List(
       txn.map(EventKey.Transaction(_)),
       // A change of a user's scopes writes the user's record.
       textOf(event, "ref").orElse(textOf(event, "userId")).map(ref => EventKey.Record(Ref(ref))),
       textOf(event, "clientReqId").map(id => EventKey.ClientRequest(ClientReqId(id))),
       job.map(id => EventKey.RequestedJob(RefTo(id))),
-      txn.filter(_ => isMigration).map(EventKey.Migration(_))
+      txn.filter(_ => isMigration).map(EventKey.Migration(_)),
+      deletedFrom.map(entity => EventKey.Deletion(EntityName(entity)))
     ).flatten
 
   private def storedKey(key: String): String | Array[Byte] = EventCbor.uuidBytes(key).getOrElse(key)

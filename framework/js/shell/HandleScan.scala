@@ -1,6 +1,7 @@
 package marcel.shell
 
 import marcel.core.*
+import marcel.entity.ComparedArguments
 import marcel.page.*
 import marcel.i18n.Message
 import io.circe.Decoder
@@ -8,32 +9,35 @@ import io.circe.Decoder
 import scala.deriving.Mirror
 
 private[marcel] enum HandleEvent:
-  case Confirm(reqId: ClientReqId)
+  case Confirm(reqId: ClientReqId, compared: Option[ComparedArguments] = None)
   case Recovering(reqId: ClientReqId, phase: CommandRecoveryPhase)
   case Reject(reqId: ClientReqId, errors: List[OperationError], isOutdatedPage: Boolean = false)
   // Consumers render this Message with their own catalog.
   case Fail(reqId: ClientReqId, message: Message)
+  case Shown(position: EventId)
 
 private[marcel] object HandleEvent:
   def applyToForm[S, C, A](
       h: CommandFormHandle[S, C, A],
       e: HandleEvent
   ): CommandFormHandle[S, C, A] = e match
-    case HandleEvent.Confirm(reqId) => h.confirm(reqId)
+    case HandleEvent.Confirm(reqId, compared) => h.confirm(reqId, compared)
     case HandleEvent.Recovering(reqId, phase) => h.recovering(reqId, phase)
     case HandleEvent.Reject(reqId, errors, isOutdatedPage) =>
       h.refuse(reqId, errors, isOutdatedPage)
     case HandleEvent.Fail(reqId, message) => h.fail(reqId, message = message)
+    case HandleEvent.Shown(position) => h.shownAt(position)
 
   def applyToAction[S, C, A](
       h: ActionHandle[S, C, A],
       e: HandleEvent
   ): ActionHandle[S, C, A] = e match
-    case HandleEvent.Confirm(reqId) => h.confirm(reqId)
+    case HandleEvent.Confirm(reqId, _) => h.confirm(reqId)
     case HandleEvent.Recovering(reqId, phase) => h.recovering(reqId, phase)
     case HandleEvent.Reject(reqId, errors, isOutdatedPage) =>
       h.refuse(reqId, errors, isOutdatedPage)
     case HandleEvent.Fail(reqId, message) => h.fail(reqId, message)
+    case HandleEvent.Shown(_) => h
 
   def applyToQuery[S, C, A, R](
       h: QueryHandle[S, C, A, R],
@@ -41,7 +45,7 @@ private[marcel] object HandleEvent:
   ): QueryHandle[S, C, A, R] = e match
     case HandleEvent.Reject(reqId, errors, _) => h.reject(reqId, errors)
     case HandleEvent.Fail(reqId, message) => h.fail(reqId, message)
-    case HandleEvent.Confirm(_) | HandleEvent.Recovering(_, _) => h
+    case HandleEvent.Confirm(_, _) | HandleEvent.Recovering(_, _) | HandleEvent.Shown(_) => h
 
 private[marcel] enum CommandOwnership:
   case Active, Retained

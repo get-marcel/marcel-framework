@@ -71,6 +71,31 @@ class UniquenessSpec extends FunSuite:
       case Left(err: OperationError.Conflict) => err
       case Left(other) => fail(s"expected Conflict, got: $other")
 
+  test("records hold the same key when each part agrees, empty parts included") {
+    val key = UniqueKey(List("email", "workspaceId"))
+    val ed = userDef(List(key))
+    def holds(left: Map[String, Json], right: Map[String, Json]): Boolean =
+      Uniqueness.holdSameKey(ed, key, left, right)
+    val inA = Map("email" -> "a@x.com".asJson, "workspaceId" -> "w-1".asJson)
+    val unassigned = Map("email" -> "a@x.com".asJson, "workspaceId" -> Json.Null)
+    assert(holds(inA, inA + ("name" -> "Ana".asJson)))
+    assert(holds(unassigned, Map("email" -> "a@x.com".asJson)))
+    assert(!holds(inA, unassigned))
+    assert(!holds(Map.empty, Map.empty))
+  }
+
+  test("only writes that never held a value of the key rule a record out") {
+    val key = UniqueKey(List("email", "workspaceId"), normalized = true)
+    val row = Map("email" -> "a@x.com".asJson, "workspaceId" -> "w-1".asJson)
+    def mayHaveHeld(writes: Map[String, Json]*): Boolean =
+      Uniqueness.mayHaveHeldKey(key, writes.toList, row)
+    val inW1 = Map("workspaceId" -> "w-1".asJson)
+    assert(mayHaveHeld(inW1 + ("email" -> "A@x.com".asJson)))
+    assert(mayHaveHeld(inW1 + ("email" -> "b@x.com".asJson), Map("email" -> "a@x.com".asJson)))
+    assert(mayHaveHeld(inW1))
+    assert(!mayHaveHeld(inW1 + ("email" -> "b@x.com".asJson)))
+  }
+
   // Single-field uniqueness
 
   test("single-field: second create with same email is rejected") {

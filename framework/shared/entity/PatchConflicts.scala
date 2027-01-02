@@ -1,14 +1,29 @@
 package marcel.entity
 
-import marcel.core.{DefectCode, EntityDef, FrameworkErrors, OperationError, encodeAsMap}
+import marcel.core.{DefectCode, EntityDef, OperationError, encodeAsMap}
 import marcel.forms.{FileContent, FormPath}
-import marcel.i18n.{FrameworkCopy, Message}
 import marcel.policy.RowReader
 import marcel.read.TypedDb
 
 import io.circe.Json
 
+/** What the patches of a command met. Nothing tells what a hidden row holds. */
+private[marcel] final case class PatchConflicts(
+    changes: List[ConflictFacts.Change],
+    // One defect per change whose patch does not say what the person saw.
+    unverifiable: List[OperationError],
+    isRowHidden: Boolean
+):
+  def ++(other: PatchConflicts): PatchConflicts =
+    PatchConflicts(
+      (changes ++ other.changes).distinct,
+      (unverifiable ++ other.unverifiable).distinct,
+      isRowHidden || other.isRowHidden
+    )
+
 private[marcel] object PatchConflicts:
+  val none: PatchConflicts = PatchConflicts(Nil, Nil, isRowHidden = false)
+
   def patchesIn(args: Any): List[(String, Patch[?])] =
     args match
       case product: Product =>
@@ -27,61 +42,42 @@ private[marcel] object PatchConflicts:
     case product: Product => product.productIterator.flatMap(patchesWithin).toList
     case _ => Nil
 
-  def errors(
-      args: Any,
-      onConflict: OnConflict,
-      db: TypedDb[?],
-      reader: RowReader
-  ): List[OperationError] = onConflict match
-    case OnConflict.LastWins => Nil
-    case OnConflict.Undeclared =>
-      Option
-        .when(patchesIn(args).nonEmpty)(
-          OperationError.defect(
-            DefectCode.UndeclaredOnConflict,
-            "this command edits through a Patch and does not say what an edit conflict does; add " +
-              "`override def onConflict = OnConflict.Reject(Copy.x)` or " +
-              "`override def onConflict = OnConflict.LastWins` to its spec"
-          )
-        )
-        .toList
-    case OnConflict.Reject(message) =>
-      patchesIn(args)
-        .filterNot((_, patch) => patch.isEmpty)
-        .flatMap((argument, patch) =>
-          errorsOf(argument, patch, patch.schema.entityDef, message)(db, reader)
-        )
-        .distinct
+  def in(args: Any, db: TypedDb[?], reader: RowReader): PatchConflicts =
+    patchesIn(args)
+      .filterNot((_, patch) => patch.isEmpty)
+      .map((argument, patch) => of(argument, patch, patch.schema.entityDef)(db, reader))
+      .foldLeft(none)(_ ++ _)
 
-  private def errorsOf[E](
+  private def of[E](
       argument: String,
       patch: Patch[?],
-      entityDef: EntityDef[E],
-      message: Message
-  )(db: TypedDb[?], reader: RowReader): List[OperationError] =
-    db.findOne(entityDef, patch.rowRef.toRef).toOption.toList.flatMap { row =>
-      // Never compare a row the sender may not read: a refusal would reveal it.
-      if !reader.canRead(entityDef, row) then
-        List(OperationError.Permission(FrameworkErrors.Forbidden, Message(FrameworkCopy.forbidden)))
+      entityDef: EntityDef[E]
+  )(db: TypedDb[?], reader: RowReader): PatchConflicts =
+    db.findOne(entityDef, patch.rowRef.toRef).toOption.fold(none) { row =>
+      if !reader.canRead(entityDef, row) then none.copy(isRowHidden = true)
       else
         val stored = patch.schema.valuesIn(encodeAsMap(row)(using entityDef.encoder))
         def isStored(name: String, value: Json): Boolean =
           patch.schema.fields(name).isSame(value, stored(name))
-        patch.fields.toList.sortBy(_._1).filterNot(isStored).flatMap { (name, _) =>
-          val path = FormPath.patchField(argument, name)
-          patch.seen.get(name) match
-            case Some(seen) if isStored(name, seen) => None
-            case Some(_) =>
-              Some(OperationError.Conflict(Some(path), FrameworkErrors.EditConflict, message))
-            case None =>
-              Some(
-                unverifiable(
-                  s"the patch does not say what the person saw in $path; build it with " +
-                    "Patch.fromRow, or bind the form before every update"
-                )
-              )
-        }
+        patch.fields.toList
+          .sortBy(_._1)
+          .filterNot(isStored)
+          .map((name, _) => name -> patch.seen.get(name))
+          .filterNot((name, seen) => seen.exists(isStored(name, _)))
+          .map { (name, seen) =>
+            val path = FormPath.patchField(argument, name)
+            PatchConflicts(
+              List(ConflictFacts.Change(path, seen, stored(name))),
+              Option.when(seen.isEmpty)(unverifiable(path)).toList,
+              isRowHidden = false
+            )
+          }
+          .foldLeft(none)(_ ++ _)
     }
 
-  private def unverifiable(reason: String): OperationError =
-    OperationError.defect(DefectCode.UnverifiableEdit, s"OnConflict.Reject: $reason")
+  private def unverifiable(path: String): OperationError =
+    OperationError.defect(
+      DefectCode.UnverifiableEdit,
+      s"Reject: the patch does not say what the person saw in $path; build it with " +
+        "Patch.fromRow, or bind the form before every update"
+    )

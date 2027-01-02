@@ -426,7 +426,9 @@ class ActiveSourceScaffolderSpec extends FunSuite:
       Set("MemoBody", "EditMemoCommand", "EditMemoHandler", "test:edit-memo")
     )
     val pending = Files.readString(root.resolve("shared/MarcelContractPending.scala"))
-    assert(pending.contains("  override def onConflict: OnConflict = ???"), pending)
+    val decision = "  override def whenDataChangedSinceSeen(conflict: Conflict[EditMemoCommand])" +
+      ": ConflictDecision = ???"
+    assert(pending.contains(decision), pending)
   }
 
   test("a public edit opens the update verb of its entity's write rule, though it stays pending") {

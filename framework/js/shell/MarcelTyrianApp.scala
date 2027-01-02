@@ -479,6 +479,22 @@ abstract class MarcelTyrianApp[Page[+_], PageMsg, AppState, AppMsg, S, AuthConte
         )
       }
 
+  // A form filled in this update showed the rows this update read.
+  private def rememberShown(
+      model: Model[AppPage, AppState, AuthContext]
+  ): Model[AppPage, AppState, AuthContext] =
+    val position = for
+      view <- model.optimistic
+      cursor <- view.confirmed.basis match
+        case DbBasis.At(cursor) => Some(cursor)
+        case DbBasis.Detached => None
+    yield cursor
+    position.fold(model) { shown =>
+      val page = handleLifecycle.transform(model.page, HandleEvent.Shown(shown))
+      if page.asInstanceOf[AnyRef] eq model.page.asInstanceOf[AnyRef] then model
+      else model.copy(page = page)
+    }
+
   private val notSavedNoticeId = ToastId("marcel-command-not-saved")
 
   private def withNotSavedNotice(
@@ -663,7 +679,10 @@ abstract class MarcelTyrianApp[Page[+_], PageMsg, AppState, AppMsg, S, AuthConte
     if epoch.value != model.pageEpoch then (settled, Cmd.None)
     else
       val unlocked = settled.copy(page =
-        handleLifecycle.transform(model.page, HandleEvent.Confirm(receipt.clientReqId))
+        handleLifecycle.transform(
+          model.page,
+          HandleEvent.Confirm(receipt.clientReqId, receipt.compared)
+        )
       )
       val canConfirm =
         !requiresOwner || handleLifecycle
@@ -758,6 +777,7 @@ abstract class MarcelTyrianApp[Page[+_], PageMsg, AppState, AppMsg, S, AuthConte
       presenceOnline = Set.empty,
       lastPresenceRejectMs = 0d,
       toasts = Nil,
+      ownCommands = Vector.empty,
       error = None
     )
     val (stopped, disconnect) = linkUpdate(reset, ServerLink.Instruction.Stop)
@@ -1047,7 +1067,7 @@ abstract class MarcelTyrianApp[Page[+_], PageMsg, AppState, AppMsg, S, AuthConte
           case _ => ()
         val (modelWithTitle, titleCommand) = retitle(
           recordConnectionNotice(
-            dismissSettledEditConflicts(discardAbandonedCommands(next)),
+            rememberShown(dismissSettledEditConflicts(discardAbandonedCommands(next))),
             ConnectionObservation.ShellUpdated
           )
         )
@@ -1613,7 +1633,8 @@ abstract class MarcelTyrianApp[Page[+_], PageMsg, AppState, AppMsg, S, AuthConte
                 model.actor.map(_.id),
                 reqId,
                 BrowserClock,
-                invariants
+                invariants,
+                c.seen
               ) match
                 case Left(errs) =>
                   AppliedEffect(
@@ -1626,7 +1647,8 @@ abstract class MarcelTyrianApp[Page[+_], PageMsg, AppState, AppMsg, S, AuthConte
                   val (dispatched, recovery) = applySync(
                     model.copy(
                       error = None,
-                      toasts = model.toasts.filterNot(_.id == notSavedNoticeId)
+                      toasts = model.toasts.filterNot(_.id == notSavedNoticeId),
+                      ownCommands = (model.ownCommands :+ reqId).takeRight(SeenForm.MaxOwnCommands)
                     ),
                     ClientSync.Event.Dispatched(pending, ClientSync.PageEpoch(model.pageEpoch))
                   )
@@ -1637,7 +1659,8 @@ abstract class MarcelTyrianApp[Page[+_], PageMsg, AppState, AppMsg, S, AuthConte
                         reqId,
                         c.spec.name,
                         pending.argsJson,
-                        c.spec.argsSignature
+                        c.spec.argsSignature,
+                        SeenForm(c.seen, model.ownCommands.toList)
                       )
                     )
                   )
@@ -2434,7 +2457,8 @@ abstract class MarcelTyrianApp[Page[+_], PageMsg, AppState, AppMsg, S, AuthConte
       CommandRequest(
         command.args,
         clientReqId = command.id.value,
-        signature = command.signature
+        signature = command.signature,
+        seen = Option.when(command.seen.arguments.nonEmpty)(command.seen)
       ),
       coverRequest(model, model.sync.desired)
     ).asJson.noSpaces
@@ -2754,7 +2778,9 @@ object MarcelTyrianApp:
       /** The page's reads outlasted the time that the server's page may wait for them. */
       isServerPageOverdue: Boolean = false,
       /** The refused requests whose edit-conflict notice is among `toasts`. */
-      editConflictNotices: Set[ClientReqId] = Set.empty
+      editConflictNotices: Set[ClientReqId] = Set.empty,
+      /** The latest commands this tab sent; no change of theirs is someone else's. */
+      ownCommands: Vector[ClientReqId] = Vector.empty
   ):
     def optimistic: Option[Optimistic.State] = sync.optimistic
     def hasConfirmedView: Boolean = sync.confirmed.isDefined

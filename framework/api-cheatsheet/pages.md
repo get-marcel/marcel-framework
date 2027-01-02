@@ -185,7 +185,8 @@ object MarcelTyrianApp:
       socketCacheOffer: Option[(SocketAttempt, SyncCacheRecordV2[AuthContext])] = None,
       outbox: CommandOutbox = CommandOutbox.empty,
       isServerPageOverdue: Boolean = false,
-      editConflictNotices: Set[ClientReqId] = Set.empty
+      editConflictNotices: Set[ClientReqId] = Set.empty,
+      ownCommands: Vector[ClientReqId] = Vector.empty
   ):
     def optimistic: Option[Optimistic.State]
     def hasConfirmedView: Boolean
@@ -242,6 +243,10 @@ object PageEffect:
         authContext: AuthContext
     ): List[OperationError]
     def canRun(actor: Option[User], db: TypedDb[S], authContext: AuthContext): Boolean
+  object Command:
+    def unapply[S, AuthContext, A](
+        command: Command[S, AuthContext, A]
+    ): Some[(CommandSpec[S, AuthContext, A, Any], A, Option[ClientReqId])]
   final case class Query[S, AuthContext, A, R] private[marcel] (...) extends PageEffect[Nothing, S, AuthContext]:
     def authorizeForUi(
         actor: Option[User],

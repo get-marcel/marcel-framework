@@ -83,7 +83,7 @@ enum DriftCode(val severity: Severity = Severity.Error) extends DiagnosticCode:
   case LifecycleAccessMismatch, LifecycleEnumMismatch, LifecycleFieldMismatch
   case LifecycleInitialMismatch, LifecycleTerminalMismatch, LifecycleTransitionsMismatch
   case ManagedCommentsOutOfSync, MissingContractObligationMarker, MissingEntityDeclaration
-  case MissingEnumDeclaration, MissingHandler, MissingLifecycleDeclaration
+  case MissingConflictDecision, MissingEnumDeclaration, MissingHandler, MissingLifecycleDeclaration
   case MissingNavigationDeclaration, MissingOperationDeclaration, MissingQueryResultType
   case MissingRegistration, MissingTemporalRuleDeclaration, MissingTemporalRuleRegistration
   case MissingWriteConstraintDeclaration, MissingWriteConstraintRegistration

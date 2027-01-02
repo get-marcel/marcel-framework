@@ -127,7 +127,8 @@ enum Event:
       name: CommandName,
       args: Map[String, Json],
       actor: Option[RefTo[User]],
-      clientReqId: ClientReqId
+      clientReqId: ClientReqId,
+      private[marcel] val compared: Option[ComparedArguments] = None
   )
   case CommandRejected(
       eventEnvelope: EventEnvelope,
@@ -575,9 +576,11 @@ object OperationError:
       field: Option[String],
       code: String,
       message: Message,
-      detail: Option[String] = None
+      detail: Option[String] = None,
+      private[marcel] val facts: Option[ConflictFacts] = None
   ) extends OperationError
   object Conflict:
+    def unapply(conflict: Conflict): Some[(Option[String], String, Message, Option[String])]
     def apply(field: Option[String], code: String, message: CopyText[EmptyTuple]): Conflict
   final case class Defect private[marcel] (...) extends OperationError
   def offline: OperationError
@@ -600,7 +603,9 @@ trait CommandSpec[-S, -AuthContext, A, +P](using
   def validate(args: A, db: TypedDb[S], clock: Clock): List[OperationError]
   def optimisticHint(args: A, db: TypedDb[S]): List[EventDraft]
   def access: AccessRule[S, AuthContext, A, P]
-  def onConflict: OnConflict = …
+  def whenDataChangedSinceSeen(
+      @annotation.unused conflict: Conflict[A]
+  ): ConflictDecision = …
   final def requiresAuth: Boolean
   def overridesWritePolicy: Boolean = …
   def serializationKey(args: A): Option[String] = …

@@ -494,7 +494,7 @@ ${fields.mkString(",\n")}
     val accessExpression =
       ScaffoldRendering.accessExpression(value.access, value.ref, scaffoldContext.contract.scopes)
     val body = value match
-      case _: UseCase.Command =>
+      case command: UseCase.Command =>
         ScaffoldRendering.commandSpec(
           value.ref,
           value.args,
@@ -502,6 +502,7 @@ ${fields.mkString(",\n")}
           accessExpression,
           validation = "???",
           optimisticHint = "???",
+          canOverwriteNewerData = scaffoldContext.contract.argumentsUpdatingRows(command).nonEmpty,
           scaffoldContext
         )
       case query: UseCase.Query =>
@@ -620,6 +621,7 @@ $liveReads${edits.mkString}    div()(text("TODO: implement ${value.title}"))"""
         .accessExpression(transition.access, ref, scaffoldContext.contract.scopes),
       validation = "???",
       optimisticHint = s"List(${entity.ref}.$transitionName.draft(args.id))",
+      canOverwriteNewerData = false,
       scaffoldContext
     )
     pendingBlock(

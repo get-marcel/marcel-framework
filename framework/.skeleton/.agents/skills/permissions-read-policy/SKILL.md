@@ -87,7 +87,7 @@ case class RenameProjectCommand(project: Patch[ProjectName]) derives MarcelCodec
 
 object RenameProjectCommand extends Authed[RenameProjectCommand]:
   def access = AccessRule.requireScope(AppScope.ManageProjects) // contract access: scoped
-  override def onConflict = OnConflict.LastWins
+  override def whenDataChangedSinceSeen(conflict: Conflict[RenameProjectCommand]) = Overwrite
   def validate(args: RenameProjectCommand, db: Db, clock: Clock) = Nil
   def optimisticHint(args: RenameProjectCommand, db: Db) = List(EventDraft.updateEntity(args.project))
 ```

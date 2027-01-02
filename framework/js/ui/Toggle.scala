@@ -25,6 +25,8 @@ enum ToggleSize:
   * ```scala
   * Toggle(pressed = m.bold, onClick = Some(Msg.ToggleBold))(text("B"))
   * ```
+  *
+  * In a command form, apply the pick with `form.chooseValue(_.field, picked)`, not `setValue`.
   */
 object Toggle:
   private val base =

@@ -36,7 +36,14 @@ final case class CommandFormHandle[S, AuthContext, A](
   def bind(db: TypedDb[S])(using
       formSchema: FormSchema[A]
   ): SliceOne[CommandFormHandle[S, AuthContext, A]]
-  def conflictOf[B](field: FormPath[A, B])(using formSchema: FormSchema[A]): Option[B]
+  def conflict: Option[Conflict[A]]
+  def conflictMessage: Option[Message]
+  def useCurrent[B](field: FormPath[A, B])(using
+      formSchema: FormSchema[A]
+  ): CommandFormHandle[S, AuthContext, A]
+  inline def useCurrent[B](inline selector: A => B)(using
+      FormSchema[A]
+  ): CommandFormHandle[S, AuthContext, A]
   def updateColorInput(
       field: FormPath[A, HexColor | Option[HexColor]],
       event: ColorInput.Event
@@ -211,6 +218,16 @@ final case class CommandFormHandle[S, AuthContext, A](
       FormField[B]
   ): CommandFormHandle[S, AuthContext, A]
   inline def setValue[B, V](inline selector: A => B, value: V)(using
+      V <:< B,
+      FormField[B]
+  ): CommandFormHandle[S, AuthContext, A]
+  def chooseValue[B, V](field: FormPath[A, B], value: V)(using
+      FormSchema[A],
+      V <:< B,
+      FormField[B]
+  ): CommandFormHandle[S, AuthContext, A]
+  inline def chooseValue[B, V](inline selector: A => B, value: V)(using
+      FormSchema[A],
       V <:< B,
       FormField[B]
   ): CommandFormHandle[S, AuthContext, A]

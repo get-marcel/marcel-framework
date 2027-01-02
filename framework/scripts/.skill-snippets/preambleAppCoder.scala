@@ -142,6 +142,8 @@ object Copy:
   val moreHighChairsThanGuests = copy("A booking cannot need more high chairs than guests.")
   val emptyName = copy("Name cannot be empty.")
   val taskChanged = copy("Someone else changed this task. Check the current value and save again.")
+  val limitChanged = copy("Someone else set this limit to {current}. Save again to replace it.")
+  val limitRemoved = copy("Someone else removed this limit. Save again to create it.")
   val assistantCouldNotAnswer = copy("The assistant could not answer right now. Please try again.")
   val assistantNotConnected = copy(
     "The assistant isn't connected yet. Ask an admin to check its API key."
@@ -158,6 +160,8 @@ object Copy:
     moreHighChairsThanGuests,
     emptyName,
     taskChanged,
+    limitChanged,
+    limitRemoved,
     assistantCouldNotAnswer,
     assistantNotConnected,
     assistantRefusedRequest,
@@ -178,3 +182,5 @@ val AppInvariants: InvariantSet =
     Invariant.none[FeedbackEntry],
     Invariant.none[ImportCheckpoint]
   )
+
+def createOrUpdateBudget(args: SetBudgetCommand, db: Db): List[EventDraft] = Nil

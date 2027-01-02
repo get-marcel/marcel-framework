@@ -20,6 +20,8 @@ import tyrian.Html.*
   *   )
   * )
   * ```
+  *
+  * In a command form, apply the pick with `form.chooseValue(_.field, picked)`, not `setValue`.
   */
 object RadioGroup:
   def apply[M](cls: String = "", attrs: List[Attr[M]] = Nil)(

@@ -18,9 +18,11 @@ import fs2.Stream
 import io.circe.syntax.*
 import marcel.core.*
 import marcel.evolution.*
+import marcel.policy.RowKey
 import marcel.read.*
 import marcel.codec.Codecs.given
 import marcel.codec.JsonNesting
+import marcel.write.Projection
 
 import java.nio.file.{Files as JFiles, Path}
 import java.sql.{Connection, DriverManager}
@@ -109,6 +111,19 @@ trait EventStore:
     */
   private[marcel] def positionOf(cursor: EventId): IO[Option[Long]]
 
+  /** What wrote `row` after `afterSeq` and up to `lastSeq`, in log order. */
+  private[marcel] def rowWrites(row: RowKey, afterSeq: Long, lastSeq: Long): IO[List[Event]]
+
+  /** The transaction of each of the commands `ids` that the log holds. */
+  private[marcel] def transactionsOf(ids: List[ClientReqId]): IO[Map[ClientReqId, TxnId]]
+
+  /** The writes, by seq, to the first `limit` rows deleted after `afterSeq`. */
+  private[marcel] def writesToDeleted(
+      entity: EntityName,
+      afterSeq: Long,
+      limit: Int
+  ): IO[List[(Long, Event)]]
+
   private[marcel] def eventCount: IO[Long]
 
   /** The first `limit` events after `afterSeq`, in log order; empty past the end of the log. */
@@ -188,6 +203,54 @@ object EventStore:
       private[marcel] def positionOf(cursor: EventId): IO[Option[Long]] =
         if cursor == EventId.logStart then IO.pure(Some(0L))
         else readMutex.lock.surround(IO.blocking(reader.seqOf(cursor)))
+
+      private[marcel] def rowWrites(
+          row: RowKey,
+          afterSeq: Long,
+          lastSeq: Long
+      ): IO[List[Event]] =
+        historyMutex.lock.surround {
+          IO.blocking(
+            historyReader.having(EventKey.Record(row.ref), afterSeq)(
+              _.takeWhile(_.seq <= lastSeq).map(eventOf).filter(writes(row, _)).toList
+            )
+          )
+        }
+
+      private[marcel] def transactionsOf(ids: List[ClientReqId]): IO[Map[ClientReqId, TxnId]] =
+        commandMutex.lock.surround {
+          IO.blocking(
+            commandReader.havingAny(ids = Nil, keys = ids.map(EventKey.ClientRequest(_)))(
+              _.map(eventOf)
+                .collect {
+                  case event: Event.CommandInvoked => event.clientReqId -> event.envelope.txn
+                  case event: Event.CommandRejected => event.clientReqId -> event.envelope.txn
+                }
+                .toMap
+            )
+          )
+        }
+
+      private[marcel] def writesToDeleted(
+          entity: EntityName,
+          afterSeq: Long,
+          limit: Int
+      ): IO[List[(Long, Event)]] =
+        historyMutex.lock.surround {
+          IO.blocking {
+            val deleted = historyReader.having(EventKey.Deletion(entity), afterSeq)(
+              _.take(limit).map(eventOf(_).refOf).toSet
+            )
+            historyReader.havingAny(ids = Nil, keys = deleted.map(EventKey.Record(_)))(
+              _.map(placedEvent)
+                .filter {
+                  case (_, _: Event.EntityDeleted) => false
+                  case (_, event) => entityOf(event).contains(entity)
+                }
+                .toList
+            )
+          }
+        }
 
       private[marcel] def eventCount: IO[Long] =
         readMutex.lock.surround(IO.blocking(reader.lastSeq))
@@ -366,6 +429,10 @@ object EventStore:
     case Event.FieldUpdated(_, entity, _, _, _, _) => Some(entity)
     case Event.EntityDeleted(_, entity, _, _) => Some(entity)
     case _ => None
+
+  // The log changes a user's scopes outside the entity events.
+  private def writes(row: RowKey, event: Event): Boolean =
+    entityOf(event).fold(row.entity == Projection.UserEntity)(_ == row.entity)
 
   private def placedEvent(stored: StoredEvent): (Long, Event) = stored.seq -> eventOf(stored)
 
