@@ -112,13 +112,13 @@ private[server] final class HttpConnection private (
     IO.async { callback =>
       IO {
         // Only the event loop uses it.
-        var received: Option[A] = None
+        var receivedMessage: Option[A] = None
         val reader: Callback[A] = result =>
-          received = result.toOption.flatten
+          receivedMessage = result.toOption.flatten
           callback(result)
         onEventLoop(() => ask(reader))
-        // Runs only if the wait was canceled, so nobody else has `received`.
-        Some(IO(onEventLoop(() => inbox.forget(reader, received))))
+        // Runs only if the wait was canceled, so nobody else has the message.
+        Some(IO(onEventLoop(() => inbox.forget(reader, receivedMessage))))
       }
     }
 
@@ -370,10 +370,10 @@ private[server] object HttpConnection:
     /** Nothing more is taken: a request was refused, or the connection closed. */
     case Ignored
 
-  /** Hands each message to its one reader, who must already wait for it. */
+  /** Hands each message to the waiting reader, or the next if that one left. */
   private final class Inbox[A]:
     private var reader: Option[Callback[A]] = None
-    private var unread: Option[A] = None
+    private var unreadMessage: Option[A] = None
     private var ending: Option[Either[Throwable, Unit]] = None
 
     def isAwaited: Boolean = reader.isDefined
@@ -387,16 +387,18 @@ private[server] object HttpConnection:
 
     def await(callback: Callback[A]): Unit =
       reader = Some(callback)
-      unread match
+      unreadMessage match
         case Some(message) =>
-          unread = None
+          unreadMessage = None
           deliver(message)
         case None => ending.foreach(result => answer(result.as(None)))
 
-    /** Ends a wait. The next reader gets `received`, which this one never saw. */
-    def forget(callback: Callback[A], received: Option[A]): Unit =
+    /** Ends a canceled wait, and gives `receivedMessage` to the next reader. */
+    def forget(callback: Callback[A], receivedMessage: Option[A]): Unit =
       if reader.contains(callback) then reader = None
-      received.foreach(message => unread = Some(message))
+      // After a cancel in the background, the next reader may already wait.
+      if isAwaited then receivedMessage.foreach(deliver)
+      else unreadMessage = receivedMessage.orElse(unreadMessage)
 
     private def answer(result: Either[Throwable, Option[A]]): Unit =
       val waiting = reader
