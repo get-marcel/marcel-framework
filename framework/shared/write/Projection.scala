@@ -53,7 +53,7 @@ object Projection:
         case Some(inst) => state.updated(entity, inst.removed(ref))
 
     // Bookkeeping only — projection applies no state from a CommandInvoked.
-    case Event.CommandInvoked(_, _, _, _, _) => state
+    case _: Event.CommandInvoked => state
     case Event.CommandRejected(_, _, _, _, _, _) => state
     case Event.AppEventProduced(_, _, _, _) => state
 

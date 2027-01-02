@@ -9,6 +9,7 @@ import marcel.core.*
 import marcel.entity.*
 import marcel.codec.Codecs.given
 import marcel.i18n.TestMessages
+import marcel.transport.{CommandRequest, SeenArgument, SeenForm}
 import munit.ScalaCheckSuite
 import org.scalacheck.Prop.forAll
 import org.scalacheck.{Arbitrary, Gen}
@@ -286,6 +287,47 @@ class CodecsSpec extends ScalaCheckSuite:
     legacy.foreach { (raw, expected) =>
       assertEquals(decode[OperationError](raw), Right(expected), raw)
     }
+
+  test("a conflict travels with what changed and what was compared"):
+    val error: OperationError = OperationError.Conflict(
+      Some("limit"),
+      "EDIT_CONFLICT",
+      TestMessages.text("Changed"),
+      facts = Some(
+        ConflictFacts(
+          Conflict.Kind.Changed,
+          changes = List(
+            ConflictFacts.Change("limit", seen = Some(Json.fromInt(10)), current = Json.Null),
+            ConflictFacts.Change("note", seen = None, current = Json.fromString("new"))
+          ),
+          ComparedArguments(
+            EventId("e1"),
+            names = List("color", "limit"),
+            newer = Map("color" -> Json.fromString("blue"))
+          )
+        )
+      )
+    )
+    assertEquals(decode[OperationError](error.asJson.noSpaces), Right(error))
+
+  test("a command says what its form showed, and one from an older tab says nothing"):
+    val request = CommandRequest(
+      args = Json.obj(),
+      clientReqId = "r1",
+      seen = Some(
+        SeenForm(
+          Map("limit" -> SeenArgument(EventId("e1"), wasLeftAlone = true)),
+          List(ClientReqId("r0"))
+        )
+      )
+    )
+    assertEquals(decode[CommandRequest](request.asJson.noSpaces), Right(request))
+    val older = """{"args":{},"clientReqId":"r1"}"""
+    assertEquals(decode[CommandRequest](older).map(_.seen), Right(None))
+
+  test("only the latest commands of a tab count as its own"):
+    val sent = (1 to SeenForm.MaxOwnCommands + 1).map(n => ClientReqId(s"r$n")).toList
+    assertEquals(SeenForm(Map.empty, sent).recentOwnCommands, sent.tail)
 
   test("OperationError back-compat: an unknown kind with a string message keeps the message"):
     val raw = """{"kind":"whatever","code":"C","message":"legacy"}"""

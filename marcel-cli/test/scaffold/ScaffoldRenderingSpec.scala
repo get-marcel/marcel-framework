@@ -76,7 +76,9 @@ class ScaffoldRenderingSpec extends FunSuite:
     )
   }
 
-  test("commandSpec leaves an edit's onConflict open and puts a longer hint below its signature") {
+  test(
+    "commandSpec leaves an edit's conflict decision open and puts a longer hint below its signature"
+  ) {
     val oneLine = ScaffoldRendering.commandSpec(
       "ArchiveCommand",
       List(Field("note", "Note", ValueShape.Text())),
@@ -84,6 +86,7 @@ class ScaffoldRenderingSpec extends FunSuite:
       "AccessRule.public[Schema, ArchiveCommand]",
       validation = "???",
       optimisticHint = "???",
+      canOverwriteNewerData = false,
       scaffoldContext
     )
     assertEquals(
@@ -106,12 +109,14 @@ object ArchiveCommand extends Public[ArchiveCommand]:
       "access",
       validation = "Nil",
       optimisticHint = "List(\n      draft\n    )",
+      canOverwriteNewerData = true,
       scaffoldContext
     )
     assert(
       multiLine.contains(
         "extends Authed[ArchiveCommand]:\n  def access = access\n" +
-          "  override def onConflict: OnConflict = ???\n"
+          "  override def whenDataChangedSinceSeen(conflict: Conflict[ArchiveCommand]): " +
+          "ConflictDecision = ???\n"
       ),
       multiLine
     )

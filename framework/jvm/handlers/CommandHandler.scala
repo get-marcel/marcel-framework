@@ -7,7 +7,7 @@ import marcel.forms.*
 import marcel.policy.*
 import marcel.read.*
 
-import io.circe.Json
+import io.circe.{Json, JsonObject}
 import marcel.appaccess.FrameworkAsyncWork
 import marcel.effects.Clock
 
@@ -79,7 +79,8 @@ abstract class CommandHandler[-S, -AuthContext, -Ports, A, P](
   def optimisticHint(args: A, db: TypedDb[S]): List[EventDraft] = spec.optimisticHint(args, db)
   def access: AccessRule[S, AuthContext, A, P] = spec.access
   override def overridesWritePolicy: Boolean = spec.overridesWritePolicy
-  override def onConflict: OnConflict = spec.onConflict
+  override def whenDataChangedSinceSeen(conflict: Conflict[A]): ConflictDecision =
+    spec.whenDataChangedSinceSeen(conflict)
   override def serializationKey(args: A): Option[String] = spec.serializationKey(args)
 
   /** Framework-internal: the by-name invocation path (`invokeByName`) holds JSON args and needs the
@@ -154,17 +155,29 @@ abstract class CommandHandler[-S, -AuthContext, -Ports, A, P](
       authContext: AuthContext,
       reader: RowReader
   ): Either[List[OperationError], List[EventDraft]] =
-    given schemaDb: TypedDb[S] = db.as[S]
-    argsValidator.validate(args) match
-      case err :: rest => Left((err :: rest).map(_.toOperationError))
-      case Nil =>
-        prove(args, actor, schemaDb, authContext) match
-          case Left(accessErrors) => Left(accessErrors)
-          case Right(proof) =>
-            // A conflict must not reveal a row the actor may not read.
-            PatchConflicts.errors(args, onConflict, db, reader) match
-              case Nil => validated(args, proof, ports, clock)
-              case conflicts => Left(conflicts)
+    given TypedDb[S] = db.as[S]
+    admitted(args, actor, authContext, db, reader).flatMap { (proof, patches) =>
+      ConflictRefusal.ofPatches(spec, patches, db.basis.cursorOrStart) match
+        case Nil => validated(args, proof, ports, clock)
+        case refusal => Left(refusal)
+    }
+
+  // The app's code reads no invalid argument and no conflict of a hidden row.
+  private def admitted(
+      args: A,
+      actor: Option[User],
+      authContext: AuthContext,
+      db: TypedDb[Any],
+      reader: RowReader
+  ): Either[List[OperationError], (P, PatchConflicts)] =
+    for
+      _ <- argsValidator.validate(args).map(_.toOperationError) match
+        case Nil => Right(())
+        case invalid => Left(invalid)
+      proof <- prove(args, actor, db.as[S], authContext)
+      patches = PatchConflicts.in(args, db, reader)
+      _ <- ConflictRefusal.ofHiddenRow(spec, patches).map(List(_)).toLeft(())
+    yield (proof, patches)
 
   // May re-run on a read-set conflict; keep it pure and repeatable.
   private def validated(args: A, proof: P, ports: Ports, clock: Clock)(using
@@ -189,6 +202,49 @@ abstract class CommandHandler[-S, -AuthContext, -Ports, A, P](
       .left
       .map(List(_))
       .flatMap(handleOn(db, _, actor, ports, clock, authContext, reader))
+
+  /** Asks the command once about all it met. After `Left`, this run is void. */
+  private[marcel] final def handleCompared(
+      db: TypedDb[Any],
+      argsJson: Json,
+      actor: Option[User],
+      ports: Ports,
+      clock: Clock,
+      authContext: AuthContext,
+      reader: RowReader,
+      sender: ArgsSender,
+      comparison: ArgumentComparison,
+      mode: CommandRunMode
+  ): Either[CommandRunMode, CommandRun] =
+    given schemaDb: TypedDb[S] = db.as[S]
+    val sent = argsJson.mapObject(args => JsonObject.fromMap(args.toMap ++ mode.newerValues))
+    val started = for
+      args <- sender.read(sent, spec).left.map(List(_))
+      (proof, patches) <- admitted(args, actor, authContext, db, reader)
+    yield (args, patches, validated(args, proof, ports, clock))
+    started.fold(
+      mode.refused,
+      { (args, patches, outcome) =>
+        // The hint alone tells which rows a refused run would write.
+        val drafts =
+          outcome.getOrElse(AppCodeFailure.caught(optimisticHint(args, schemaDb)).getOrElse(Nil))
+        val met =
+          comparison.conflictsIn(argsEncoder(args), drafts, db, actor, reader, sensitiveArgNames)
+        mode.next(isRefused = outcome.isLeft, met).toLeft {
+          val compared =
+            ComparedArguments(
+              db.basis.cursorOrStart,
+              met.compared.toList.sorted,
+              mode.newerValues
+            )
+          val facts = met.askingAboutOutdated.factsWith(patches.changes, compared)
+          ConflictRefusal.of(spec, patches, facts) match
+            case Nil =>
+              CommandRun(outcome, Option.when(mode.newerValues.nonEmpty)(compared), mode)
+            case refusal => CommandRun(Left(refusal))
+        }
+      }
+    )
 
   private[marcel] final def proveFromJson(
       argsJson: Json,

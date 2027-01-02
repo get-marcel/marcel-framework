@@ -13,6 +13,7 @@ import marcel.codec.*
 import marcel.core.*
 import marcel.effects.{Clock, CommandPortRegistry, SystemClock}
 import marcel.entity.*
+import marcel.forms.FormPath
 import marcel.handlers.*
 import marcel.i18n.TestMessages
 import marcel.policy.*
@@ -20,6 +21,7 @@ import marcel.read.*
 import marcel.runtime.*
 import marcel.server.*
 import marcel.testkit.row
+import marcel.transport.SeenArgument
 import munit.CatsEffectSuite
 
 import scala.compiletime.testing.typeCheckErrors
@@ -42,7 +44,7 @@ class EditConflictSpec extends CatsEffectSuite:
             dbPath = path,
             entities = List(MarcelEntity.of[Budget], MarcelEntity.of[Memo]),
             ports = (),
-            handlers = List(CreateBudget, EditBudget, OverwriteBudget)
+            handlers = List(CreateBudget, EditBudget, OverwriteBudget, EditUnlessRemoved)
           )
         )
       )
@@ -69,6 +71,15 @@ class EditConflictSpec extends CatsEffectSuite:
   private def limitOf(seen: Budget, limit: Int): EditBudgetCommand =
     EditBudgetCommand(Patch.fromRow[BudgetDetails](seen).set(_.limit, limit))
 
+  private def withoutFacts(errors: List[OperationError]): List[OperationError] =
+    errors.map {
+      case error: OperationError.Conflict => error.copy(facts = None)
+      case error => error
+    }
+
+  private def changedIn(args: Any, db: TypedDb[?]): List[String] =
+    PatchConflicts.in(args, db, RowReader.EveryRow).changes.map(_.field)
+
   private val conflict =
     List(OperationError.Conflict(Some("budget/limit"), "EDIT_CONFLICT", budgetChanged))
 
@@ -82,7 +93,7 @@ class EditConflictSpec extends CatsEffectSuite:
         _ <- send(rt, EditBudgetCommand, limitOf(kept, 600))
         confirmed <- stored(rt, seen.id)
       yield
-        assertEquals(refused, conflict)
+        assertEquals(withoutFacts(refused), conflict)
         assertEquals(kept.limit, 800)
         assertEquals(confirmed.limit, 600)
     }
@@ -101,7 +112,7 @@ class EditConflictSpec extends CatsEffectSuite:
         assertEquals(budget.limit, 800)
     }
 
-  test("LastWins stores the edit over a newer value, with or without what the person saw"):
+  test("Overwrite stores the edit over a newer value, with or without what the person saw"):
     runtime(EveryoneReads).use { rt =>
       for
         seen <- created(rt)
@@ -140,6 +151,32 @@ class EditConflictSpec extends CatsEffectSuite:
         assertEquals(same, right)
     }
 
+  test("a decision that depends on the conflict never lets a row the sender may not read through"):
+    runtime(NobodyReads).use { rt =>
+      for
+        seen <- created(rt)
+        edit = Patch.fromRow[BudgetDetails](seen).set(_.limit, 600)
+        refused <- refusal(
+          send(rt, EditUnlessRemovedCommand, EditUnlessRemovedCommand(edit))
+        )
+        kept <- stored(rt, seen.id)
+      yield
+        assertEquals(refused.map(OperationError.code), List("FORBIDDEN"))
+        assertEquals(kept.limit, 500)
+    }
+
+  test("a patch conflict is answered before the command validates or runs"):
+    val refused = UnreachableEdit.handleOn(
+      rowsOf(budgetOf(800)),
+      limitOf(budgetOf(500), 600),
+      None,
+      (),
+      SystemClock,
+      (),
+      RowReader.EveryRow
+    )
+    assertEquals(refused.left.toOption.map(withoutFacts), Some(conflict))
+
   test("a deleted row is left for the write to refuse"):
     val missing = budgetOf(500).copy(id = RefTo("gone"))
     runtime(EveryoneReads).use(rt =>
@@ -149,8 +186,9 @@ class EditConflictSpec extends CatsEffectSuite:
 
   private def dispatched(
       args: EditBudgetCommand,
-      spec: CommandSpec[Any, Unit, EditBudgetCommand, Unit] = EditBudgetCommand
-  ): Either[List[OperationError], ?] =
+      spec: CommandSpec[Any, Unit, EditBudgetCommand, Unit] = EditBudgetCommand,
+      seen: Map[String, SeenArgument] = Map.empty
+  ): Either[List[OperationError], (Optimistic.State, Optimistic.Pending)] =
     val defs = List(MarcelEntity.of[Budget], MarcelEntity.of[Memo]).map(d => d.name -> d).toMap
     Optimistic.dispatch(
       Optimistic.State(rowsOf(budgetOf(800)), Nil),
@@ -159,11 +197,28 @@ class EditConflictSpec extends CatsEffectSuite:
       args,
       None,
       ClientReqId.fresh(),
-      SystemClock
+      SystemClock,
+      seen = seen
     )
 
+  test("the browser leaves to the server what it would refuse a form that showed older rows"):
+    val edit = limitOf(budgetOf(500), 600)
+    val (older, latest) = (EventId("older"), EventId.logStart)
+    def note(at: EventId, wasLeftAlone: Boolean) = Map("note" -> SeenArgument(at, wasLeftAlone))
+    val sent = dispatched(edit, seen = note(older, wasLeftAlone = false))
+    assertEquals(sent.map(_._2.events), Right(Nil))
+    assert(dispatched(edit, seen = note(latest, wasLeftAlone = true)).isLeft)
+    val invalid = limitOf(budgetOf(800), 600)
+    def checked(seen: Map[String, SeenArgument]) = dispatched(invalid, RefusedEdit, seen)
+    assertEquals(checked(note(older, wasLeftAlone = true)).map(_._2.events), Right(Nil))
+    assert(checked(note(older, wasLeftAlone = false)).isLeft)
+    assert(checked(note(latest, wasLeftAlone = true)).isLeft)
+
   test("the browser refuses a conflict it already knows and leaves a defect to the server"):
-    assertEquals(dispatched(limitOf(budgetOf(500), 600)).left.toOption, Some(conflict))
+    assertEquals(
+      dispatched(limitOf(budgetOf(500), 600)).left.toOption.map(withoutFacts),
+      Some(conflict)
+    )
     assert(dispatched(limitOf(budgetOf(800), 600)).isRight)
     val unseen = Patch.of[BudgetDetails](budgetOf(800).id).set(_.limit, 600)
     assert(dispatched(EditBudgetCommand(unseen)).isRight)
@@ -175,35 +230,20 @@ class EditConflictSpec extends CatsEffectSuite:
     val seen = Patch.fromRow[BudgetDetails](budgetOf(800).copy(note = provisional))
     val edit = EditBudgetCommand(seen.set(_.note, Some("x")))
     assertEquals(codes(dispatched(edit)), List("REFERENCED_ENTITY_PENDING"))
-    assert(dispatched(edit, LastWinsEdit).isRight)
+    assert(dispatched(edit, OverwritingEdit).isRight)
     val written = EditBudgetCommand(seen.set(_.note, provisional))
-    assertEquals(codes(dispatched(written, LastWinsEdit)), List("REFERENCED_ENTITY_PENDING"))
+    assertEquals(codes(dispatched(written, OverwritingEdit)), List("REFERENCED_ENTITY_PENDING"))
 
   test("a patch nested in a list is checked and named after the argument that holds it"):
     val patch = Patch.fromRow[BudgetDetails](budgetOf(500)).set(_.limit, 600)
-    val errors = PatchConflicts.errors(
-      EditBudgetsCommand(List(patch)),
-      EditBudgetsCommand.onConflict,
-      rowsOf(budgetOf(800)),
-      RowReader.EveryRow
-    )
     assertEquals(
-      errors.collect { case error: OperationError.Conflict => error.field },
-      List(Some("budgets/limit"))
+      changedIn(EditBudgetsCommand(List(patch)), rowsOf(budgetOf(800))),
+      List("budgets/limit")
     )
 
   test("a command whose arguments are the patch itself is checked too"):
     val patch = Patch.fromRow[BudgetDetails](budgetOf(500)).set(_.limit, 600)
-    val errors = PatchConflicts.errors(
-      patch,
-      OnConflict.Reject(budgetChanged),
-      rowsOf(budgetOf(800)),
-      RowReader.EveryRow
-    )
-    assertEquals(
-      errors,
-      List(OperationError.Conflict(Some("args/limit"), "EDIT_CONFLICT", budgetChanged))
-    )
+    assertEquals(changedIn(patch, rowsOf(budgetOf(800))), List("args/limit"))
 
   test("a set seen in another order is no conflict"):
     val stored = Board(RefTo("bo-1"), Instant.EPOCH, Instant.EPOCH, Set("a", "b", "c"))
@@ -212,32 +252,50 @@ class EditConflictSpec extends CatsEffectSuite:
       "fields" -> Json.obj("tags" -> List("d").asJson),
       "seen" -> Json.obj("tags" -> List("c", "b", "a").asJson)
     )
-    def errorsOver(board: Board): List[OperationError] = PatchConflicts.errors(
-      json.as[Patch[BoardDetails]].fold(throw _, identity),
-      OnConflict.Reject(budgetChanged),
-      marcel.testkit.TestDb.of[(boards: Board, memos: Memo)](row(board)),
-      RowReader.EveryRow
-    )
-    assertEquals(errorsOver(stored), Nil)
-    assertEquals(
-      errorsOver(stored.copy(tags = Set("a"))).map(OperationError.code),
-      List("EDIT_CONFLICT")
-    )
+    val patch = json.as[Patch[BoardDetails]].fold(throw _, identity)
+    def changedOver(board: Board): List[String] =
+      changedIn(patch, marcel.testkit.TestDb.of[(boards: Board, memos: Memo)](row(board)))
+    assertEquals(changedOver(stored), Nil)
+    assertEquals(changedOver(stored.copy(tags = Set("a"))), List("args/tags"))
 
-  test("a generic spec that hides its Patch from the compiler refuses every patch as a defect"):
-    val edit = limitOf(budgetOf(500), 600)
-    HiddenEdit.handleOn(
-      rowsOf(budgetOf(500)),
-      edit,
+  test("a generic spec that hides its Patch from the compiler refuses a conflict as a defect"):
+    def sentOver(stored: Budget) = HiddenEdit.handleOn(
+      rowsOf(stored),
+      limitOf(budgetOf(500), 600),
       None,
       (),
       SystemClock,
       (),
       RowReader.EveryRow
-    ) match
-      case Left(List(OperationError.Defect(DefectCode.UndeclaredOnConflict, Some(diagnostic)))) =>
-        assert(diagnostic.contains("override def onConflict"), diagnostic)
+    )
+    assert(sentOver(budgetOf(500)).isRight)
+    sentOver(budgetOf(800)) match
+      case Left(
+            List(OperationError.Defect(DefectCode.UndeclaredConflictDecision, Some(diagnostic)))
+          ) =>
+        assert(diagnostic.contains("override def whenDataChangedSinceSeen"), diagnostic)
       case other => fail(s"expected one defect, got $other")
+
+  test("a patch and the decision over it see the same conflict"):
+    val decided = PickyEdit.whenDataChangedSinceSeen
+    def conflictOver(stored: Budget, edit: Patch[BudgetDetails]): Conflict[EditBudgetCommand] =
+      val changes = PatchConflicts.in(EditBudgetCommand(edit), rowsOf(stored), RowReader.EveryRow)
+      Conflict(
+        ConflictFacts(
+          Conflict.Kind.Changed,
+          changes.changes,
+          ComparedArguments(EventId.logStart, Nil, Map.empty)
+        )
+      )
+    val limit = Patch.fromRow[BudgetDetails](budgetOf(500)).set(_.limit, 600)
+    val note = Patch.fromRow[BudgetDetails](budgetOf(500)).set(_.note, Some("x"))
+    val over = conflictOver(budgetOf(800), limit)
+    assertEquals(over.seen(budgetLimit), Some(500))
+    assertEquals(over.current(budgetLimit), Some(800))
+    assertEquals(decided(over), Reject(budgetChanged))
+    val noted = conflictOver(budgetOf(500).copy(note = Some("y")), note)
+    assertEquals(noted.changed(budgetLimit), false)
+    assertEquals(decided(noted), Overwrite)
 
   test("the wire form carries what was seen of the changed fields only, and reads back"):
     val patch = Patch.fromRow[BudgetDetails](budgetOf(500)).set(_.note, Some("x"))
@@ -263,7 +321,7 @@ class EditConflictSpec extends CatsEffectSuite:
       Left("'ownerId' is not an editable field")
     )
 
-  test("a command with a Patch argument at any depth and no onConflict does not compile"):
+  test("a command with a Patch argument at any depth and no decision does not compile"):
     val direct = typeCheckErrors("""
       object Undeclared extends CommandSpec[Any, Unit, EditBudgetCommand, Unit]:
         def access = AccessRule.public[Any, EditBudgetCommand]
@@ -271,7 +329,12 @@ class EditConflictSpec extends CatsEffectSuite:
         def optimisticHint(args: EditBudgetCommand, db: TypedDb[Any]) = Nil
     """).map(_.message).mkString
     assert(direct.startsWith("Undeclared edits through a Patch (EditBudgetCommand.budget)"), direct)
-    assert(direct.contains("override def onConflict = OnConflict.LastWins"), direct)
+    assert(
+      direct.contains(
+        "override def whenDataChangedSinceSeen(conflict: Conflict[EditBudgetCommand])"
+      ),
+      direct
+    )
     val nested = typeCheckErrors("""
       val undeclared = new CommandSpec[Any, Unit, EditBudgetsCommand, Unit]:
         def access = AccessRule.public[Any, EditBudgetsCommand]
@@ -284,7 +347,8 @@ class EditConflictSpec extends CatsEffectSuite:
     val vector = typeCheckErrors("""
       object Hidden extends CommandSpec[Any, Unit, EditManyCommand, Unit]:
         def access = AccessRule.public[Any, EditManyCommand]
-        override def onConflict = OnConflict.Reject(budgetChanged)
+        override def whenDataChangedSinceSeen(conflict: Conflict[EditManyCommand]) =
+          Reject(budgetChanged)
         def validate(args: EditManyCommand, db: TypedDb[Any], clock: Clock) = Nil
         def optimisticHint(args: EditManyCommand, db: TypedDb[Any]) = Nil
     """).map(_.message).mkString
@@ -292,7 +356,8 @@ class EditConflictSpec extends CatsEffectSuite:
     val wrapper = typeCheckErrors("""
       object Hidden extends CommandSpec[Any, Unit, EditWrappedCommand, Unit]:
         def access = AccessRule.public[Any, EditWrappedCommand]
-        override def onConflict = OnConflict.Reject(budgetChanged)
+        override def whenDataChangedSinceSeen(conflict: Conflict[EditWrappedCommand]) =
+          Reject(budgetChanged)
         def validate(args: EditWrappedCommand, db: TypedDb[Any], clock: Clock) = Nil
         def optimisticHint(args: EditWrappedCommand, db: TypedDb[Any]) = Nil
     """).map(_.message).mkString
@@ -307,12 +372,8 @@ class EditConflictSpec extends CatsEffectSuite:
       EditNestedCommand(Change.Skip, None, Map.empty, Edits(List(patch)))
     )
     assertEquals(
-      holders.map(args =>
-        PatchConflicts
-          .errors(args, EditNested.onConflict, rowsOf(budgetOf(800)), RowReader.EveryRow)
-          .map(OperationError.code)
-      ),
-      List.fill(4)(List("EDIT_CONFLICT"))
+      holders.map(args => changedIn(args, rowsOf(budgetOf(800))).size),
+      List.fill(4)(1)
     )
 
 object EditConflictSpec:
@@ -377,14 +438,26 @@ object EditConflictSpec:
 
   object EditBudgetCommand extends CommandSpec[Any, Unit, EditBudgetCommand, Unit]:
     def access = AccessRule.public[Any, EditBudgetCommand]
-    override def onConflict = OnConflict.Reject(budgetChanged)
+    override def whenDataChangedSinceSeen(conflict: Conflict[EditBudgetCommand]) =
+      Reject(budgetChanged)
     def validate(args: EditBudgetCommand, db: TypedDb[Any], clock: Clock) = Nil
     def optimisticHint(args: EditBudgetCommand, db: TypedDb[Any]) =
       List(EventDraft.updateEntity(args.budget))
 
-  object LastWinsEdit extends CommandSpec[Any, Unit, EditBudgetCommand, Unit]:
+  object OverwritingEdit extends CommandSpec[Any, Unit, EditBudgetCommand, Unit]:
     def access = AccessRule.public[Any, EditBudgetCommand]
-    override def onConflict = OnConflict.LastWins
+    override def whenDataChangedSinceSeen(conflict: Conflict[EditBudgetCommand]) =
+      Overwrite
+    def validate(args: EditBudgetCommand, db: TypedDb[Any], clock: Clock) = Nil
+    def optimisticHint(args: EditBudgetCommand, db: TypedDb[Any]) = Nil
+
+  val budgetLimit: FormPath[EditBudgetCommand, Int] =
+    FormPath.within[EditBudgetCommand](_.budget)(_.limit)
+
+  object PickyEdit extends CommandSpec[Any, Unit, EditBudgetCommand, Unit]:
+    def access = AccessRule.public[Any, EditBudgetCommand]
+    override def whenDataChangedSinceSeen(conflict: Conflict[EditBudgetCommand]) =
+      if conflict.changed(budgetLimit) then Reject(budgetChanged) else Overwrite
     def validate(args: EditBudgetCommand, db: TypedDb[Any], clock: Clock) = Nil
     def optimisticHint(args: EditBudgetCommand, db: TypedDb[Any]) = Nil
 
@@ -419,7 +492,8 @@ object EditConflictSpec:
 
   object EditNested extends CommandSpec[Any, Unit, EditNestedCommand, Unit]:
     def access = AccessRule.public[Any, EditNestedCommand]
-    override def onConflict = OnConflict.Reject(budgetChanged)
+    override def whenDataChangedSinceSeen(conflict: Conflict[EditNestedCommand]) =
+      Reject(budgetChanged)
     def validate(args: EditNestedCommand, db: TypedDb[Any], clock: Clock) = Nil
     def optimisticHint(args: EditNestedCommand, db: TypedDb[Any]) = Nil
 
@@ -427,16 +501,28 @@ object EditConflictSpec:
 
   object OverwriteBudgetCommand extends CommandSpec[Any, Unit, OverwriteBudgetCommand, Unit]:
     def access = AccessRule.public[Any, OverwriteBudgetCommand]
-    override def onConflict = OnConflict.LastWins
+    override def whenDataChangedSinceSeen(conflict: Conflict[OverwriteBudgetCommand]) =
+      Overwrite
     def validate(args: OverwriteBudgetCommand, db: TypedDb[Any], clock: Clock) = Nil
     def optimisticHint(args: OverwriteBudgetCommand, db: TypedDb[Any]) =
+      List(EventDraft.updateEntity(args.budget))
+
+  final case class EditUnlessRemovedCommand(budget: Patch[BudgetDetails]) derives MarcelCodec
+
+  object EditUnlessRemovedCommand extends CommandSpec[Any, Unit, EditUnlessRemovedCommand, Unit]:
+    def access = AccessRule.public[Any, EditUnlessRemovedCommand]
+    override def whenDataChangedSinceSeen(conflict: Conflict[EditUnlessRemovedCommand]) =
+      if conflict.kind == Conflict.Kind.Removed then Reject(budgetChanged) else Overwrite
+    def validate(args: EditUnlessRemovedCommand, db: TypedDb[Any], clock: Clock) = Nil
+    def optimisticHint(args: EditUnlessRemovedCommand, db: TypedDb[Any]) =
       List(EventDraft.updateEntity(args.budget))
 
   final case class EditBudgetsCommand(budgets: List[Patch[BudgetDetails]]) derives MarcelCodec
 
   object EditBudgetsCommand extends CommandSpec[Any, Unit, EditBudgetsCommand, Unit]:
     def access = AccessRule.public[Any, EditBudgetsCommand]
-    override def onConflict = OnConflict.Reject(budgetChanged)
+    override def whenDataChangedSinceSeen(conflict: Conflict[EditBudgetsCommand]) =
+      Reject(budgetChanged)
     def validate(args: EditBudgetsCommand, db: TypedDb[Any], clock: Clock) = Nil
     def optimisticHint(args: EditBudgetsCommand, db: TypedDb[Any]) =
       args.budgets.map(EventDraft.updateEntity(_))
@@ -450,6 +536,24 @@ object EditConflictSpec:
       List(EventDraft.updateEntity(args.budget))
 
   object HiddenEdit extends PureHandler[Any, Unit, EditBudgetCommand](HiddenEditCommand)
+  object EditUnlessRemoved
+      extends PureHandler[Any, Unit, EditUnlessRemovedCommand](EditUnlessRemovedCommand)
+
+  object RefusedEdit extends GenericSpec[EditBudgetCommand]:
+    override def whenDataChangedSinceSeen(conflict: Conflict[EditBudgetCommand]) =
+      Reject(budgetChanged)
+    override def validate(args: EditBudgetCommand, db: TypedDb[Any], clock: Clock) =
+      List(OperationError.Form("LOW_LIMIT", budgetChanged))
+    def optimisticHint(args: EditBudgetCommand, db: TypedDb[Any]) = Nil
+
+  object UnreachableEditCommand extends GenericSpec[EditBudgetCommand]:
+    override def whenDataChangedSinceSeen(conflict: Conflict[EditBudgetCommand]) =
+      Reject(budgetChanged)
+    override def validate(args: EditBudgetCommand, db: TypedDb[Any], clock: Clock) =
+      throw new AssertionError("validated an edit in conflict")
+    def optimisticHint(args: EditBudgetCommand, db: TypedDb[Any]) = Nil
+
+  object UnreachableEdit extends PureHandler[Any, Unit, EditBudgetCommand](UnreachableEditCommand)
   object CreateBudget extends PureHandler[Any, Unit, CreateBudgetCommand](CreateBudgetCommand)
   object EditBudget extends PureHandler[Any, Unit, EditBudgetCommand](EditBudgetCommand)
   object OverwriteBudget

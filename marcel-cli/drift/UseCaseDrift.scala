@@ -1,5 +1,6 @@
 package marcel.cli.drift
 
+import cats.data.NonEmptyList
 import marcel.cli.contract.model.*
 import marcel.cli.inspection.inventory.*
 import marcel.cli.report.*
@@ -17,7 +18,7 @@ private[cli] object UseCaseDrift:
   ):
     def diagnostics: List[Diagnostic] =
       kindMismatch.toList ++ argumentDrift ++ accessDrift.toList ++ resultDrift.toList ++
-        missingHandler.toList ++ missingRegistration.toList
+        missingConflictDecision.toList ++ missingHandler.toList ++ missingRegistration.toList
 
     private def kindMismatch: Option[Diagnostic] =
       Option.when(found.kind != expected.kind)(
@@ -42,6 +43,26 @@ private[cli] object UseCaseDrift:
     private def resultDrift: Option[Diagnostic] = expected match
       case query: UseCase.Query => queryResult(query)
       case _: UseCase.Command => None
+
+    private def missingConflictDecision: Option[Diagnostic] = expected match
+      case command: UseCase.Command if found.isConflictUndecided =>
+        NonEmptyList.fromList(contract.argumentsUpdatingRows(command)).map { arguments =>
+          val names = arguments.map(_.name).toList.mkString(", ")
+          Diagnostic(
+            DriftCode.MissingConflictDecision,
+            s"$path.effects",
+            s"${command.ref} writes $names to a row that may exist and does not say what happens " +
+              "when someone else changed it after the person saw it",
+            hint = Some(
+              s"Add `override def whenDataChangedSinceSeen(conflict: Conflict[${command.ref}]) = " +
+                "Reject(Copy.x)` when overwriting would lose another person's decision, or answer " +
+                "`Overwrite` when the latest save is the right one. Read `conflict` to decide per " +
+                "field or to put the current value in the message."
+            ),
+            source = Some(found.specSource)
+          )
+        }
+      case _ => None
 
     private def missingHandler: Option[Diagnostic] =
       Option.when(found.handler.isEmpty)(

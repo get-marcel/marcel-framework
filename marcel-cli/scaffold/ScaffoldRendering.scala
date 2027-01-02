@@ -83,18 +83,22 @@ ${fields.mkString(",\n")}
       accessExpression: String,
       validation: String,
       optimisticHint: String,
+      canOverwriteNewerData: Boolean,
       scaffoldContext: ScaffoldContext
   ): String =
-    val hasPatch = arguments.exists(_.isInstanceOf[PatchArgument])
     val hintBody =
       if optimisticHint.contains('\n') then s"\n    $optimisticHint" else s" $optimisticHint"
-    val onConflict = if hasPatch then "\n  override def onConflict: OnConflict = ???" else ""
+    val conflictDecision =
+      if canOverwriteNewerData then
+        s"\n  override def whenDataChangedSinceSeen(conflict: Conflict[$commandRef]): " +
+          "ConflictDecision = ???"
+      else ""
     s"""case class $commandRef(
 ${argumentLines(arguments, commandRef, scaffoldContext).mkString(",\n")}
 ) derives MarcelCodec
 
 object $commandRef extends ${commandAlias(access)}[$commandRef]:
-  def access = $accessExpression$onConflict
+  def access = $accessExpression$conflictDecision
   def validate(args: $commandRef, db: Db, clock: Clock): List[OperationError] = $validation
   def optimisticHint(args: $commandRef, db: Db): List[EventDraft] =$hintBody"""
 

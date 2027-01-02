@@ -46,3 +46,5 @@ Calendar(
 
 Grid is 6 weeks × 7 days starting on the Monday of the week containing the 1st of `monthShown`
 (ISO Monday-first). Days outside `monthShown` render greyed.
+
+In a command form, apply the pick with `form.chooseValue(_.field, picked)`, not `setValue`.

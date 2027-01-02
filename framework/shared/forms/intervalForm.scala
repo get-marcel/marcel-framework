@@ -4,7 +4,7 @@ import marcel.core.*
 import marcel.schema.*
 import marcel.values.*
 
-import io.circe.{Encoder, Json}
+import io.circe.{Decoder, Encoder, Json}
 import java.time.{Instant, LocalDate, LocalTime, YearMonth}
 import marcel.i18n.Locale
 import scala.annotation.{implicitNotFound, unused}
@@ -62,7 +62,7 @@ object FieldDraft:
       Map(DraftKey.Start(field) -> start, DraftKey.End(field, entered) -> end)
 
   private[marcel] def empty(fieldDef: FieldDef): FieldDraft =
-    IntervalFormKind.of(fieldDef).fold(Text(""))(_.kind.emptyDraft)
+    IntervalFormKind.of(fieldDef).fold(Text(""))(_.emptyDraft)
 
 @implicitNotFound(
   "${B} binds only its own input: one draft per end for an interval, such as FormUi.dateInterval; one amount for a duration, FormUi.duration"
@@ -82,6 +82,7 @@ private[marcel] final class IntervalFormKind[P, V, I <: V](
     formatPoint: P => String,
     entered: IntervalEnd,
     build: (P, P) => Either[IntervalError, I],
+    stored: Decoder[V],
     enteredPoints: V => (P, P),
     unreadablePoint: String => ValidationError.Field
 )(using encoder: Encoder[I]):
@@ -126,8 +127,9 @@ private[marcel] final class IntervalFormKind[P, V, I <: V](
     val (start, end) = enteredPoints(value)
     FieldDraft.Interval(formatPoint(start), formatPoint(end), entered)
 
-  private def withDefault(default: Option[V]): IntervalFormKind.OfField =
-    IntervalFormKind.OfField(this, default.map(draftOf))
+  /** `None` when `value` does not decode as this kind of interval. */
+  def draftOfStored(value: Json): Option[FieldDraft] =
+    stored.decodeJson(value).toOption.map(draftOf)
 
 private[marcel] object IntervalFormKind:
   val dateTimeInterval: IntervalFormKind[Instant, DateTimeInterval, DateTimeInterval] =
@@ -137,6 +139,7 @@ private[marcel] object IntervalFormKind:
       DateTimeDraft.format,
       IntervalEnd.Exclusive,
       DateTimeInterval.exclusive,
+      Decoder[DateTimeInterval],
       interval => (interval.start, interval.end),
       DateTimeDraftError.Invalid.atField
     )
@@ -152,6 +155,7 @@ private[marcel] object IntervalFormKind:
       _.toString,
       entered,
       build,
+      DateInterval.wire(entered).decoder,
       interval => (interval.start, enteredEnd(interval)),
       DateDraftError.Invalid.atField
     )
@@ -173,6 +177,7 @@ private[marcel] object IntervalFormKind:
       month => MonthDraft.fromValue(Some(month)).raw,
       entered,
       build,
+      MonthInterval.wire(entered).decoder,
       interval => (interval.start, enteredEnd(interval)),
       MonthDraftError.Invalid.atField
     )
@@ -190,24 +195,19 @@ private[marcel] object IntervalFormKind:
       LocalTimeWire.format,
       IntervalEnd.Exclusive,
       TimeOfDayInterval.exclusive,
+      Decoder[TimeOfDayInterval],
       interval => (interval.start, interval.end),
       TimeDraftError.Invalid.atField
     )
 
-  final case class OfField(kind: IntervalFormKind[?, ?, ?], defaultDraft: Option[FieldDraft])
-
-  def of(fieldDef: FieldDef): Option[OfField] =
+  def of(fieldDef: FieldDef): Option[IntervalFormKind[?, ?, ?]] =
     fieldDef match
-      case FieldDef.DateTimeInterval(_, default) => Some(dateTimeInterval.withDefault(default))
-      case FieldDef.DateInterval(_, IntervalEnd.Inclusive, default) =>
-        Some(dateInclusive.withDefault(default))
-      case FieldDef.DateInterval(_, IntervalEnd.Exclusive, default) =>
-        Some(dateExclusive.withDefault(default))
-      case FieldDef.MonthInterval(_, IntervalEnd.Inclusive, default) =>
-        Some(monthInclusive.withDefault(default))
-      case FieldDef.MonthInterval(_, IntervalEnd.Exclusive, default) =>
-        Some(monthExclusive.withDefault(default))
-      case FieldDef.TimeOfDayInterval(_, default) => Some(timeOfDayInterval.withDefault(default))
+      case FieldDef.DateTimeInterval(_, _) => Some(dateTimeInterval)
+      case FieldDef.DateInterval(_, IntervalEnd.Inclusive, _) => Some(dateInclusive)
+      case FieldDef.DateInterval(_, IntervalEnd.Exclusive, _) => Some(dateExclusive)
+      case FieldDef.MonthInterval(_, IntervalEnd.Inclusive, _) => Some(monthInclusive)
+      case FieldDef.MonthInterval(_, IntervalEnd.Exclusive, _) => Some(monthExclusive)
+      case FieldDef.TimeOfDayInterval(_, _) => Some(timeOfDayInterval)
       case FieldDef.Str(_, _) | FieldDef.Num(_, _, _) | FieldDef.Bool(_, _) |
           FieldDef.DateOnly(_, _) | FieldDef.DateTime(_, _) | FieldDef.Money(_, _, _) |
           FieldDef.Duration(_, _) | FieldDef.Enum(_, _, _, _) | FieldDef.Ref(_, _, _) |

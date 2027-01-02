@@ -50,6 +50,7 @@ import marcel.runtime.store.{
   DatabaseLock,
   EventStore,
   EventStoreLog,
+  LoggedPastRows,
   Head,
   Lease,
   LeaseBody,
@@ -71,6 +72,7 @@ import marcel.runtime.store.{
 import marcel.schema.*
 import marcel.server.*
 import marcel.sync.*
+import marcel.transport.SeenForm
 import marcel.webhooks.*
 import marcel.write.*
 import marcel.runtime.files.StoredFileUploads.LockedRound
@@ -260,7 +262,8 @@ trait Runtime[F[_], AuthContext, CPorts, EPorts]:
       actor: Option[RefTo[User]] = None,
       causation: Option[CausationId] = None,
       clientReqId: ClientReqId,
-      sender: ArgsSender = ArgsSender.Program
+      sender: ArgsSender = ArgsSender.Program,
+      seen: SeenForm = SeenForm.none
   ): F[Commit]
 
   /** Invoke a read-only query by wire name. Resolves the [[ServerQueryHandler]], reads a consistent
@@ -1912,6 +1915,7 @@ object Runtime:
       booted = reconciled.copy(
         log = Some(EventStoreLog(writer, registry, historyDispatcher))
       )
+      pastRows = LoggedPastRows(_, writer, registry, historyDispatcher)
       stateRef <- Resource.eval(CatsRef.of[IO, CommittedState](booted))
       durableCursor <- Resource.eval(CatsRef.of[IO, EventId](reconciled.cursor))
       initialActiveJobs <- Resource.eval(
@@ -2011,6 +2015,7 @@ object Runtime:
           eventCountRef,
           recentCommands,
           commandLog,
+          pastRows,
           lock,
           topic,
           shipQueue,
@@ -2208,6 +2213,7 @@ object Runtime:
       eventCountRef: CatsRef[IO, Long],
       recentCommands: CatsRef[IO, RecentCommands],
       commandLog: CommandLog,
+      pastRows: SeenForm => PastRows,
       lock: Semaphore[IO],
       topic: Topic[IO, PublishedCommit],
       shipQueue: ShipQueue[PublishedCommit],
@@ -2969,16 +2975,20 @@ object Runtime:
             invokeInternal(
               name = handler.name,
               argsMap = argsMap,
-              callHandle = (db: TypedDb[Any], ports: CPorts, commandClock: Clock) =>
+              callHandle = (db, ports, commandClock, _) =>
                 val (actorUser, authContext) = commandActor(db)
-                handler.handleOn(
-                  db,
-                  args,
-                  actorUser,
-                  ports,
-                  commandClock,
-                  authContext,
-                  opts.readPolicy.rowReader(actorUser, db, authContext)
+                Right(
+                  CommandRun(
+                    handler.handleOn(
+                      db,
+                      args,
+                      actorUser,
+                      ports,
+                      commandClock,
+                      authContext,
+                      opts.readPolicy.rowReader(actorUser, db, authContext)
+                    )
+                  )
                 )
               ,
               actor = actor,
@@ -3011,9 +3021,11 @@ object Runtime:
           actor: Option[RefTo[User]] = None,
           causation: Option[CausationId] = None,
           clientReqId: ClientReqId,
-          sender: ArgsSender = ArgsSender.Program
+          sender: ArgsSender = ArgsSender.Program,
+          seen: SeenForm = SeenForm.none
       ): IO[Commit] =
-        invokeNamed(name, argsJson, actor, causation, clientReqId, sender).flatMap(wholeCommit)
+        invokeNamed(name, argsJson, actor, causation, clientReqId, sender, seen)
+          .flatMap(wholeCommit)
 
       private def invokeNamed(
           name: CommandName,
@@ -3021,7 +3033,8 @@ object Runtime:
           actor: Option[RefTo[User]],
           causation: Option[CausationId],
           clientReqId: ClientReqId,
-          sender: ArgsSender
+          sender: ArgsSender,
+          seen: SeenForm = SeenForm.none
       ): IO[InvokedCommand] =
         log(
           s"invokeByName name=${name.value} actor=${actor.map(_.value).getOrElse("-")} clientReqId=${clientReqId.value}"
@@ -3052,22 +3065,45 @@ object Runtime:
               ).flatMap { argsMap =>
                 def commandActor(db: TypedDb[Any]): (Option[User], AuthContext) =
                   actorContext(actor, db, handler.actorRequirement)
+                val comparison = Option.when(seen.arguments.nonEmpty)(
+                  ArgumentComparison(seen.arguments, defs, pastRows(seen))
+                )
 
                 invokeInternal(
                   name = name,
                   argsMap = argsMap,
-                  callHandle = (db: TypedDb[Any], ports: CPorts, commandClock: Clock) =>
+                  callHandle = (db, ports, commandClock, mode) =>
                     val (actorUser, authContext) = commandActor(db)
-                    handler.handleFromJson(
-                      db,
-                      argsJson,
-                      actorUser,
-                      ports,
-                      commandClock,
-                      authContext,
-                      opts.readPolicy.rowReader(actorUser, db, authContext),
-                      sender
-                    )
+                    val reader = opts.readPolicy.rowReader(actorUser, db, authContext)
+                    comparison match
+                      case None =>
+                        Right(
+                          CommandRun(
+                            handler.handleFromJson(
+                              db,
+                              argsJson,
+                              actorUser,
+                              ports,
+                              commandClock,
+                              authContext,
+                              reader,
+                              sender
+                            )
+                          )
+                        )
+                      case Some(comparison) =>
+                        handler.handleCompared(
+                          db,
+                          argsJson,
+                          actorUser,
+                          ports,
+                          commandClock,
+                          authContext,
+                          reader,
+                          sender,
+                          comparison,
+                          mode
+                        )
                   ,
                   actor = actor,
                   causation = causation,
@@ -3210,9 +3246,13 @@ object Runtime:
       private enum EvaluationOutcome:
         case Ended(end: InvocationEnd)
         case Stale
+        case Repeat(mode: CommandRunMode)
+
+      private type HandlerCall =
+        (TypedDb[Any], CPorts, Clock, CommandRunMode) => Either[CommandRunMode, CommandRun]
 
       private case class HandlerResult(
-          outcome: Either[List[OperationError], List[EventDraft]],
+          run: CommandRun,
           stagedPresence: List[(String, String)],
           evaluation: JournalEvaluation
       )
@@ -3220,9 +3260,7 @@ object Runtime:
       private def invokeInternal(
           name: CommandName,
           argsMap: Map[String, Json],
-          callHandle: (TypedDb[Any], CPorts, Clock) => Either[List[OperationError], List[
-            EventDraft
-          ]],
+          callHandle: HandlerCall,
           actor: Option[RefTo[User]],
           causation: Option[CausationId],
           clientReqId: ClientReqId,
@@ -3249,7 +3287,8 @@ object Runtime:
             n: Int,
             invocation: CommandInvocation[CPorts],
             uploads: StoredFileUploads.Ledger,
-            heldIncidents: HeldIncidents
+            heldIncidents: HeldIncidents,
+            mode: CommandRunMode = CommandRunMode.AsSent
         ): IO[InvocationEnd] =
           acceptedCommand(clientReqId).flatMap { accepted =>
             accepted match
@@ -3268,7 +3307,8 @@ object Runtime:
                     invocation,
                     convertThrows,
                     uploads,
-                    heldIncidents
+                    heldIncidents,
+                    mode
                   )
                   handlerResult <- uploadDeclaredFiles(
                     name,
@@ -3297,7 +3337,7 @@ object Runtime:
                                   clientReqId,
                                   isSystemHandler,
                                   overridesWritePolicy,
-                                  handlerResult.outcome,
+                                  handlerResult.run,
                                   current,
                                   handed,
                                   handlerResult.stagedPresence,
@@ -3305,11 +3345,9 @@ object Runtime:
                                   commit =>
                                     IO(invocation.recordCommit(handlerResult.evaluation, commit)),
                                   heldIncidents
-                                ).map { case (c, rejection, done) =>
-                                  EvaluationOutcome.Ended(
-                                    InvocationEnd.Committed(c, rejection, done)
-                                  )
-                                }
+                                ).map(
+                                  _.fold(EvaluationOutcome.Repeat(_), EvaluationOutcome.Ended(_))
+                                )
                             }
                       }
                     }
@@ -3317,6 +3355,9 @@ object Runtime:
                   _ <- opts.afterCommitAttempt
                   ended <- attempt match
                     case EvaluationOutcome.Ended(end) => IO.pure(end)
+                    case EvaluationOutcome.Repeat(mode) =>
+                      logRepeat(name, clientReqId) *>
+                        evaluate(n, invocation, uploads, heldIncidents, mode)
                     case EvaluationOutcome.Stale =>
                       if n < Runtime.MaxOptimisticRounds then
                         log(
@@ -3595,29 +3636,34 @@ object Runtime:
           )
         )
 
+      // Each run is an evaluation of its own, so a discarded one stages nothing.
       private def runHandlerBody(
           name: CommandName,
-          callHandle: (TypedDb[Any], CPorts, Clock) => Either[List[OperationError], List[
-            EventDraft
-          ]],
+          callHandle: HandlerCall,
           db: TypedDb[Any],
           invocation: CommandInvocation[CPorts],
           convertThrows: Boolean,
           uploads: StoredFileUploads.Ledger,
-          heldIncidents: HeldIncidents
+          heldIncidents: HeldIncidents,
+          mode: CommandRunMode
       ): IO[HandlerResult] =
-        IO(invocation.startEvaluation()).flatMap { (evaluation, ports) =>
-          blockingAppCode {
-            val (outcome, stagedPresence) = marcel.effects.PresenceStaging.scope(
-              uploads
-                .evaluate(callHandle(db, ports, invocation.clock))(_.getOrElse(Nil))
-                .fold(refusal => Left(List(refusal.toOperationError)), identity)
-            )
-            HandlerResult(outcome, stagedPresence, evaluation)
-          }.handleErrorWith { thrown =>
-            reportHandlerThrow(name, thrown, heldIncidents.hold).flatMap { error =>
-              if convertThrows then IO.pure(HandlerResult(Left(List(error)), Nil, evaluation))
-              else IO.raiseError(thrown)
+        mode.tailRecM { mode =>
+          IO(invocation.startEvaluation()).flatMap { (evaluation, ports) =>
+            blockingAppCode {
+              val (ran, stagedPresence) = marcel.effects.PresenceStaging.scope(
+                uploads
+                  .evaluate(callHandle(db, ports, invocation.clock, mode))(
+                    _.toOption.flatMap(_.outcome.toOption).getOrElse(Nil)
+                  )
+                  .fold(refusal => mode.refused(List(refusal.toOperationError)), identity)
+              )
+              ran.map(HandlerResult(_, stagedPresence, evaluation))
+            }.handleErrorWith { thrown =>
+              reportHandlerThrow(name, thrown, heldIncidents.hold).flatMap { error =>
+                if convertThrows then
+                  IO.pure(mode.refused(List(error)).map(HandlerResult(_, Nil, evaluation)))
+                else IO.raiseError(thrown)
+              }
             }
           }
         }
@@ -3629,11 +3675,12 @@ object Runtime:
           convertThrows: Boolean,
           heldIncidents: HeldIncidents
       ): IO[HandlerResult] =
-        evaluated.outcome match
+        evaluated.run.outcome match
           case Left(_) => IO.pure(evaluated)
           case Right(drafts) =>
             uploads.perform(drafts, opts.fileStorage).flatMap {
-              case Right(rest) => IO.pure(evaluated.copy(outcome = Right(rest)))
+              case Right(rest) =>
+                IO.pure(evaluated.copy(run = evaluated.run.copy(outcome = Right(rest))))
               case Left(failure) => uploadRefused(name, failure, convertThrows, heldIncidents)
             }
 
@@ -3655,9 +3702,7 @@ object Runtime:
       private def runFullyLocked(
           name: CommandName,
           argsMap: Map[String, Json],
-          callHandle: (TypedDb[Any], CPorts, Clock) => Either[List[OperationError], List[
-            EventDraft
-          ]],
+          callHandle: HandlerCall,
           actor: Option[RefTo[User]],
           causation: Option[CausationId],
           clientReqId: ClientReqId,
@@ -3668,7 +3713,8 @@ object Runtime:
           convertThrows: Boolean,
           asyncPrincipal: JobPrincipal,
           uploads: StoredFileUploads.Ledger,
-          heldIncidents: HeldIncidents
+          heldIncidents: HeldIncidents,
+          mode: CommandRunMode = CommandRunMode.AsSent
       ): IO[LockedRound[InvocationEnd]] =
         stateRef.get.flatMap { before =>
           runHandlerBody(
@@ -3678,14 +3724,15 @@ object Runtime:
             invocation,
             convertThrows,
             uploads,
-            heldIncidents
+            heldIncidents,
+            mode
           )
             .flatMap { evaluated =>
-              evaluated.outcome.traverse(uploads.committable) match
+              evaluated.run.outcome.traverse(uploads.committable) match
                 case None =>
                   IO.pure(
                     LockedRound.Unwritten(
-                      evaluated.outcome.getOrElse(Nil),
+                      evaluated.run.outcome.getOrElse(Nil),
                       uploadRefused(name, _, convertThrows, heldIncidents)
                     )
                   )
@@ -3698,20 +3745,38 @@ object Runtime:
                     clientReqId,
                     isSystemHandler,
                     overridesWritePolicy,
-                    outcome,
+                    evaluated.run.copy(outcome = outcome),
                     before,
                     handed,
                     evaluated.stagedPresence,
                     asyncPrincipal,
                     commit => IO(invocation.recordCommit(evaluated.evaluation, commit)),
                     heldIncidents
-                  ).map(tail =>
-                    LockedRound.Done(InvocationEnd.Committed(tail._1, tail._2, tail._3))
-                  )
+                  ).flatMap {
+                    case Right(end) => IO.pure(LockedRound.Done(end))
+                    case Left(mode) =>
+                      logRepeat(name, clientReqId) *> runFullyLocked(
+                        name,
+                        argsMap,
+                        callHandle,
+                        actor,
+                        causation,
+                        clientReqId,
+                        isSystemHandler,
+                        overridesWritePolicy,
+                        handed,
+                        invocation,
+                        convertThrows,
+                        asyncPrincipal,
+                        uploads,
+                        heldIncidents,
+                        mode
+                      )
+                  }
             }
         }
 
-      // Requires the writer lock; the caller awaits publication after release.
+      // Under the writer lock. `Left` wrote nothing and says how to run again.
       private def commitTail(
           name: CommandName,
           argsMap: Map[String, Json],
@@ -3720,20 +3785,14 @@ object Runtime:
           clientReqId: ClientReqId,
           isSystemHandler: Boolean,
           overridesWritePolicy: Boolean,
-          outcome: Either[List[OperationError], List[EventDraft]],
+          run: CommandRun,
           committed: CommittedState,
           handed: CatsRef[IO, Boolean],
           stagedPresence: List[(String, String)],
           asyncPrincipal: JobPrincipal,
           onCommit: Commit => IO[Unit],
           heldIncidents: HeldIncidents
-      ): IO[
-        (
-            Commit,
-            Option[List[OperationError]],
-            Deferred[IO, Either[Throwable, PublishedCommit]]
-        )
-      ] =
+      ): IO[Either[CommandRunMode, InvocationEnd]] =
         for
           now <- transactionNow(opts.commandPorts.transactionClock)
           txn <- IO.delay(newTxnId())
@@ -3742,7 +3801,7 @@ object Runtime:
           // validation passed but a uniqueness constraint was violated. Uniqueness is enforced
           // *after* the structural check so that the rejected event we persist is well-formed
           // by every other rule.
-          finalOutcome <- outcome match
+          finalOutcome <- run.outcome match
             case Left(errors) =>
               val rejEv: Event = Event.CommandRejected(
                 EventEnvelope(cmdId, now, txn, causation),
@@ -3795,7 +3854,8 @@ object Runtime:
                       name,
                       argsMap,
                       actor,
-                      clientReqId
+                      clientReqId,
+                      run.compared
                     )
                     val scheduledErrors =
                       scheduledScopeGrantErrors(resolved) ++
@@ -3895,33 +3955,44 @@ object Runtime:
               }
           (events, finalErr, presenceToApply) = finalOutcome
           // Mask through dedup registration so resends find the handoff.
-          shipped <- commitAndShip(events, committed, handed, onCommit)
-            .onError { case refused: CommandRejectedError =>
-              heldIncidents.hold(recordDefects(name.value, refused.errors))
-            }
-            .flatTap { (_, done) =>
-              // Register presence before a duplicate can return.
-              IO.whenA(presenceToApply.nonEmpty)(
-                IO(presenceToApply.foreach { (secret, subject) =>
-                  marcel.effects.PresenceRegistry.register(secret, subject, now)
-                })
-              ) *> recentCommands.update(
-                _.register(clientReqId, AcceptedCommand.Pending(done, actor))
-              )
-            }
-            .uncancelable
-          (commit, done) = shipped
-          _ <- finalErr match
-            case Some(errors) =>
-              log(
-                s"cmd.rejected name=${name.value} actor=${actor.map(_.value).getOrElse("-")} " +
-                  s"errors='${errors.map(OperationError.diagnosticLine).mkString("; ")}'"
-              )
-            case None =>
-              log(
-                s"cmd.invoked name=${name.value} actor=${actor.map(_.value).getOrElse("-")} events=${events.size - 1}"
-              ) *> logEvents(events.tail)
-        yield (commit, finalErr, done)
+          refusedByCommit = finalErr.filter(_ => run.outcome.isRight)
+          shipped <- refusedByCommit.fold(Right(run))(run.mode.refused).traverse { _ =>
+            commitAndShip(events, committed, handed, onCommit)
+              .onError { case refused: CommandRejectedError =>
+                heldIncidents.hold(recordDefects(name.value, refused.errors))
+              }
+              .flatTap { (_, done) =>
+                // Register presence before a duplicate can return.
+                IO.whenA(presenceToApply.nonEmpty)(
+                  IO(presenceToApply.foreach { (secret, subject) =>
+                    marcel.effects.PresenceRegistry.register(secret, subject, now)
+                  })
+                ) *> recentCommands.update(
+                  _.register(clientReqId, AcceptedCommand.Pending(done, actor))
+                )
+              }
+              .uncancelable
+          }
+          _ <- shipped.traverse_(_ => logEnd(name, actor, finalErr, events))
+        yield shipped.map((commit, done) => InvocationEnd.Committed(commit, finalErr, done))
+
+      private def logEnd(
+          name: CommandName,
+          actor: Option[RefTo[User]],
+          rejection: Option[List[OperationError]],
+          events: List[Event]
+      ): IO[Unit] =
+        val actorId = actor.map(_.value).getOrElse("-")
+        rejection match
+          case Some(errors) =>
+            val reasons = errors.map(OperationError.diagnosticLine).mkString("; ")
+            log(s"cmd.rejected name=${name.value} actor=$actorId errors='$reasons'")
+          case None =>
+            log(s"cmd.invoked name=${name.value} actor=$actorId events=${events.size - 1}") *>
+              logEvents(events.tail)
+
+      private def logRepeat(name: CommandName, clientReqId: ClientReqId): IO[Unit] =
+        log(s"cmd.newer_values_refused name=${name.value} clientReqId=${clientReqId.value}")
 
       /** True when the event mutates a row of an `@ephemeral` entity — the events the durable log
         * must skip. Non-entity events (CommandInvoked/Rejected, effects, app events, jobs, scope
@@ -4140,8 +4211,8 @@ object Runtime:
               invokeInternal(
                 name = CommandName(s"__webhook.${name.value}"),
                 argsMap = argsMap,
-                callHandle = (db: TypedDb[Any], ports: CPorts, _: Clock) =>
-                  webhook.handleOn(db, request, ports),
+                callHandle =
+                  (db, ports, _, _) => Right(CommandRun(webhook.handleOn(db, request, ports))),
                 actor = None,
                 causation = None,
                 clientReqId = clientReqId,

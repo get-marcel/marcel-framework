@@ -320,3 +320,7 @@ enum DbBasis:
 
   /** Rows at no log position. */
   case Detached
+
+  private[marcel] def cursorOrStart: EventId = this match
+    case At(cursor) => cursor
+    case Detached => EventId.logStart

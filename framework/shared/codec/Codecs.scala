@@ -690,14 +690,14 @@ object Codecs:
         "code" -> code.asJson,
         "message" -> message.asJson
       )
-    case OperationError.Conflict(field, code, message, _) =>
-      val base = List(
-        "kind" -> "conflict".asJson,
-        "code" -> code.asJson,
-        "message" -> message.asJson
+    case conflict @ OperationError.Conflict(field, code, message, _) =>
+      JsonObject.fromIterable(
+        List(
+          "kind" -> "conflict".asJson,
+          "code" -> code.asJson,
+          "message" -> message.asJson
+        ) ++ field.map("field" -> _.asJson) ++ conflict.facts.map("facts" -> _.asJson)
       )
-      val withField = field.fold(base)(f => base :+ ("field" -> f.asJson))
-      JsonObject.fromIterable(withField)
     case defect: OperationError.Defect =>
       JsonObject("kind" -> "defect".asJson, "code" -> defect.code.wire.asJson, defectField(defect))
   }
@@ -801,7 +801,8 @@ object Codecs:
           field <- c.get[Option[String]]("field")
           code <- c.get[String]("code")
           message <- operationErrorMessage(c)
-        yield OperationError.Conflict(field, code, message)
+          facts <- c.get[Option[ConflictFacts]]("facts")
+        yield OperationError.Conflict(field, code, message, facts = facts)
       case "defect" => decodeDefect(c)
       case other =>
         for
@@ -873,8 +874,8 @@ object Codecs:
         "ref" -> ref.asJson,
         "version" -> version.asJson
       )
-    case Event.CommandInvoked(eventEnvelope, name, args, actor, clientReqId) =>
-      obj(
+    case Event.CommandInvoked(eventEnvelope, name, args, actor, clientReqId, compared) =>
+      val base = obj(
         "command.invoked",
         eventEnvelope,
         "name" -> name.asJson,
@@ -882,6 +883,7 @@ object Codecs:
         "actor" -> actor.asJson,
         "clientReqId" -> clientReqId.asJson
       )
+      compared.fold(base)(facts => base.add("compared", facts.asJson))
     case Event.CommandRejected(eventEnvelope, name, args, actor, errors, clientReqId) =>
       obj(
         "command.rejected",
@@ -1279,7 +1281,8 @@ object Codecs:
             args <- c.get[Map[String, Json]]("args")
             actor <- c.get[Option[RefTo[User]]]("actor")
             clientReqId <- c.get[ClientReqId]("clientReqId")
-          yield Event.CommandInvoked(eventEnvelope, name, args, actor, clientReqId)
+            compared <- c.get[Option[ComparedArguments]]("compared")
+          yield Event.CommandInvoked(eventEnvelope, name, args, actor, clientReqId, compared)
         case "command.rejected" =>
           for
             name <- c.get[CommandName]("name")

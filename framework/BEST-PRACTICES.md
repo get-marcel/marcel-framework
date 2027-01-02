@@ -184,15 +184,20 @@ without a payment date.
 Two people open the same record, and the second save must not erase the first
 without anyone having decided that it may.
 
-- **Enforced:** an edit through a `Patch` stores only the fields the person changed.
-  Its command does not compile until it declares what happens when one of those
-  fields changed in the meantime: refuse with a message, or let the last save win
-  ([source](shared/entity/OnConflict.scala)). On a refusal, the runtime shows the
-  message and the form marks each field with its current value. For a reference
-  or a JSON value it says only that it changed; the page names the new one.
-- **Gap:** a command that writes a row from plain arguments, without a `Patch`,
-  compiles and overwrites. Using a patch is only guidance, in
-  the [`edit-patches`](.skeleton/.agents/skills/edit-patches/SKILL.md) skill.
+- **Enforced:** a command that writes what a person typed to a row that may exist
+  says what happens when someone else changed it meanwhile: refuse with a message,
+  or overwrite ([source](shared/entity/ConflictDecision.scala)). With a `Patch` it
+  does not compile without that answer; with plain arguments `marcel build` refuses
+  it. Each form remembers when it showed each value, and the server compares that
+  with the log. A field the person left alone takes the newer value.
+- **Enforced:** on a refusal, the runtime shows the message and the form marks each
+  field with its current value. For a reference or a JSON value it says only that it
+  changed; the page names the new one.
+- **Gap:** for plain arguments the comparison needs the argument and the entity field
+  to have the same name, and a deleted row is noticed only through its unique keys,
+  among the first 1,000 deletions after the form showed the row. A page that applies a person's pick with `setValue`
+  instead of `chooseValue` hides an earlier change, and a command sent without a form,
+  such as a button or a job, overwrites.
 
 ## Effects and jobs
 

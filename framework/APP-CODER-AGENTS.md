@@ -111,7 +111,7 @@ its body.
 | A field that is a `RefTo`, or what happens to children when a row is deleted | `entity-refs` |
 | Field types, value objects, input validation, or which mechanism holds a rule | `domain-validation` |
 | Any date, time, period, duration, booking span or opening hours | `time-and-intervals` |
-| A command that saves what a person edited on an existing row | `edit-patches` |
+| A command that saves what a person edited on a row, or creates it if missing | `edit-patches` |
 | Who changed what and when, change log, audit trail, previous values | `entity-history` |
 | Reading data inside a handler (`db.<entity>.all`, `find`, `where`, …)     | `query-db`         |
 | Non-trivial query/transformation, including any value computed from data the page holds, or deciding which file owns it | `db-aggregates` |

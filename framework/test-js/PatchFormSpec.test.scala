@@ -509,7 +509,7 @@ object PatchFormSpec:
 
   object EditTask extends CommandSpec[Any, Unit, EditTaskCommand, Unit]:
     def access = AccessRule.public[Any, EditTaskCommand]
-    override def onConflict = OnConflict.LastWins
+    override def whenDataChangedSinceSeen(conflict: Conflict[EditTaskCommand]) = Overwrite
     def validate(args: EditTaskCommand, db: TypedDb[Any], clock: Clock) = Nil
     def optimisticHint(args: EditTaskCommand, db: TypedDb[Any]) =
       List(EventDraft.updateEntity(args.task))
@@ -517,7 +517,7 @@ object PatchFormSpec:
   object SignedEditTask extends CommandSpec[Any, Unit, EditTaskCommand, User]:
     def access: AccessRule[Any, Unit, EditTaskCommand, User] =
       AccessRule.authenticated[Any, EditTaskCommand]
-    override def onConflict = OnConflict.LastWins
+    override def whenDataChangedSinceSeen(conflict: Conflict[EditTaskCommand]) = Overwrite
     def validate(args: EditTaskCommand, db: TypedDb[Any], clock: Clock) = Nil
     def optimisticHint(args: EditTaskCommand, db: TypedDb[Any]) =
       List(EventDraft.updateEntity(args.task))
@@ -532,7 +532,7 @@ object PatchFormSpec:
 
   object EditComment extends CommandSpec[Any, Unit, EditCommentCommand, Unit]:
     def access = AccessRule.public[Any, EditCommentCommand]
-    override def onConflict = OnConflict.LastWins
+    override def whenDataChangedSinceSeen(conflict: Conflict[EditCommentCommand]) = Overwrite
     def validate(args: EditCommentCommand, db: TypedDb[Any], clock: Clock) = Nil
     def optimisticHint(args: EditCommentCommand, db: TypedDb[Any]) =
       List(EventDraft.updateEntity(args.comment))

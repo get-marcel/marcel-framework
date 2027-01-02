@@ -50,13 +50,14 @@ and writes its arguments back onto that row (`_.copy(title = args.newTitle)`).
        derives MarcelCodec
 
    object EditTaskCommand extends Authed[EditTaskCommand]:
-     override def onConflict = OnConflict.Reject(Copy.taskChanged)
+     override def whenDataChangedSinceSeen(conflict: Conflict[EditTaskCommand]) =
+       Reject(Copy.taskChanged)
      def optimisticHint(args: EditTaskCommand, db: Db) =
        List(EventDraft.updateEntity(args.task))
    ```
 
-   `onConflict` says what happens when someone else changed the same field
-   meanwhile (`edit-patches` skill).
+   `whenDataChangedSinceSeen` says what happens when someone else changed the
+   same field meanwhile (`edit-patches` skill).
 
    A handler or access rule that read `args.taskId` reads `args.task.ref`.
    `args.task.get(_.title)` is the edit alone: `None` when the person left

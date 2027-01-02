@@ -179,6 +179,32 @@ object Uniqueness:
       data: EntityInstance
   ): Option[List[Json]] = valuesIn(key, comparable(ed, data))
 
+  /** Whether two records hold the same key; a wholly empty key matches none. */
+  private[marcel] def holdSameKey(
+      ed: EntityDef[?],
+      key: UniqueKey,
+      left: EntityInstance,
+      right: EntityInstance
+  ): Boolean =
+    def parts(data: EntityInstance): List[Option[Json]] =
+      val record = comparable(ed, data)
+      key.fields.toList.map(record.get(_).filterNot(_.isNull).map(normalize(key, _)))
+    val held = parts(left)
+    held.exists(_.isDefined) && held == parts(right)
+
+  /** False only when `writes` never held one of the key values of `row`. */
+  private[marcel] def mayHaveHeldKey(
+      key: UniqueKey,
+      writes: List[Map[String, Json]],
+      row: EntityInstance
+  ): Boolean =
+    key.fields.forall { field =>
+      val written = writes.flatMap(_.get(field))
+      val held = row.getOrElse(field, Json.Null)
+      written.isEmpty || held.isNull ||
+      written.exists(normalize(key, _) == normalize(key, held))
+    }
+
   private def comparable(ed: EntityDef[?], data: EntityInstance): EntityInstance =
     StoredField.allOf(ed, data).fold(_ => data, _.view.mapValues(_.json).toMap)
 

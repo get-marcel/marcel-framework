@@ -1,6 +1,7 @@
 package marcel.test
 
 import marcel.core.*
+import marcel.policy.RowKey
 import marcel.runtime.Runtime
 import marcel.runtime.db.{EntityTableRepo, EntityTables, TableReads}
 import marcel.runtime.store.EventStore
@@ -24,6 +25,15 @@ private[test] open class DelegatingEventStore(store: EventStore) extends EventSt
       limit: Int
   ): IO[List[ClientReqId]] = store.commandIdsAfter(previous, limit)
   private[marcel] def positionOf(cursor: EventId): IO[Option[Long]] = store.positionOf(cursor)
+  private[marcel] def rowWrites(row: RowKey, afterSeq: Long, lastSeq: Long): IO[List[Event]] =
+    store.rowWrites(row, afterSeq, lastSeq)
+  private[marcel] def transactionsOf(ids: List[ClientReqId]): IO[Map[ClientReqId, TxnId]] =
+    store.transactionsOf(ids)
+  private[marcel] def writesToDeleted(
+      entity: EntityName,
+      afterSeq: Long,
+      limit: Int
+  ): IO[List[(Long, Event)]] = store.writesToDeleted(entity, afterSeq, limit)
   private[marcel] def eventCount: IO[Long] = store.eventCount
   private[marcel] def readPage(afterSeq: Long, limit: Int): IO[List[(Long, Event)]] =
     store.readPage(afterSeq, limit)

@@ -197,7 +197,9 @@ private[marcel] final case class CommandReceipt(
     clientReqId: ClientReqId,
     transaction: TxnId,
     patch: DbPatch,
-    effects: List[AwaitedEffectReceipt]
+    effects: List[AwaitedEffectReceipt],
+    // The arguments whose stored value the sender knows once it reads this.
+    compared: Option[ComparedArguments] = None
 ) derives MarcelCodec
 
 private[marcel] enum RecoveredCommand derives MarcelCodec:

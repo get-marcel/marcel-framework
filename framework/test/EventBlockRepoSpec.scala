@@ -1,6 +1,6 @@
 package marcel.test
 
-import marcel.core.{ClientReqId, EventId, Ref, RefTo, TxnId}
+import marcel.core.{ClientReqId, EntityName, EventId, Ref, RefTo, TxnId}
 import marcel.entity.MarcelEntity
 import marcel.evolution.MigrationRecord
 import marcel.runtime.db.{EventBlockRepo, EventKey, StoredEvent}
@@ -94,6 +94,22 @@ class EventBlockRepoSpec extends FunSuite:
       assertEquals(found(log, record("none")), Nil)
       assertEquals(log.seqOf(EventId(id.toString)), Some(2L))
       assertEquals(log.seqOf(EventId("none")), None)
+    }
+
+  test("a key lookup after a seq finds only later events, also inside a block"):
+    withLog { log =>
+      log.append(event("a", "t1", "r") :: event("b", "t1", "r") :: long)
+      log.append(List(event("c", "t2", "r")))
+      assertEquals(log.having(record("r"), 1L)(seqs(_)), List(2L, 303L))
+      assertEquals(log.having(record("r"), 303L)(seqs(_)), Nil)
+    }
+
+  test("the deletion key of an entity finds what deleted its records"):
+    def deleted(id: String, entity: String) =
+      withFields(id, "kind" -> "entity.deleted", "entity" -> entity, "ref" -> id)
+    withLog { log =>
+      log.append(List(event("a"), deleted("b", "task"), deleted("c", "memo"), deleted("d", "task")))
+      assertEquals(found(log, EventKey.Deletion(EntityName("task"))), List(2L, 4L))
     }
 
   test("several ids and keys find each event once, in log order"):
