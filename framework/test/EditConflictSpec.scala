@@ -214,6 +214,21 @@ class EditConflictSpec extends CatsEffectSuite:
     assert(checked(note(older, wasLeftAlone = false)).isLeft)
     assert(checked(note(latest, wasLeftAlone = true)).isLeft)
 
+  test("the browser sends the position of a patched field instead of the value it showed"):
+    def edit(seen: Int) =
+      val row = Patch.fromRow[BudgetDetails](budgetOf(seen))
+      EditBudgetCommand(row.set(_.limit, 600).set(_.note, Some("n")))
+    def sent(seen: Int, placed: String*): Either[List[OperationError], Option[Json]] =
+      val positions = placed.map(_ -> SeenArgument(EventId("older"), wasLeftAlone = false)).toMap
+      dispatched(edit(seen), seen = positions).map((_, pending) =>
+        pending.argsJson.hcursor.downField("budget").downField("seen").focus
+      )
+    val noteAlone = Json.obj("note" -> Json.Null)
+    assertEquals(sent(800), Right(Some(noteAlone.deepMerge(Json.obj("limit" -> 800.asJson)))))
+    assertEquals(sent(800, "budget/limit"), Right(Some(noteAlone)))
+    assertEquals(sent(800, "budget/limit", "budget/note"), Right(None))
+    assertEquals(sent(500, "budget/limit", "budget/note").left.map(withoutFacts), Left(conflict))
+
   test("the browser refuses a conflict it already knows and leaves a defect to the server"):
     assertEquals(
       dispatched(limitOf(budgetOf(500), 600)).left.toOption.map(withoutFacts),

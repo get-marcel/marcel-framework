@@ -89,7 +89,8 @@ object PatchSchema:
   * value each changed field had there, which the command compares with the stored one.
   *
   * On the wire it is `{"ref": "...", "fields": {...}, "seen": {...}}`: a name absent from `fields`
-  * is untouched, `null` clears an optional field, and `seen` is left out when nothing was seen.
+  * is untouched, `null` clears an optional field, and `seen` is left out when nothing was seen. A
+  * form sends the log position of the row it showed beside the arguments instead of `seen`.
   *
   * {{{
   * Patch.fromRow[TaskDetails](task).set(_.title, title).clear(_.description)

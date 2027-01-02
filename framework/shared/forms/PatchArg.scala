@@ -1,10 +1,10 @@
 package marcel.forms
 
 import marcel.async.Optimistic
-import marcel.core.{Ref, RefTo, encodeAsMap}
+import marcel.core.{EventId, Ref, RefTo, encodeAsMap}
 import marcel.entity.{Patch, PatchSchema, PatchShape}
 import marcel.i18n.Locale
-import marcel.read.{SliceOne, TypedDb}
+import marcel.read.{DbBasis, SliceOne, TypedDb}
 import marcel.schema.{FormField, SchemaFormField}
 
 import io.circe.Json
@@ -21,7 +21,10 @@ private[marcel] final case class PatchArg(
       BoundRow(
         drafts = fields.flatMap(_.drafts(shown, locale)).toMap,
         shown = valuesIn(shown),
-        confirmed = confirmed.fold(Map.empty)(valuesIn)
+        confirmed = confirmed.fold(Map.empty)(valuesIn),
+        position = db.basis match
+          case DbBasis.At(cursor) => Some(cursor)
+          case DbBasis.Detached => None
       )
     }
 
@@ -93,19 +96,27 @@ private[marcel] object PatchArg:
 private[marcel] final case class BoundRow(
     drafts: Map[String, String],
     shown: Map[String, Json],
-    confirmed: Map[String, Json]
+    confirmed: Map[String, Json],
+    // None for rows at no log position.
+    position: Option[EventId]
 )
+
+/** What a row's field showed, and the log position of that row. */
+private[marcel] final case class SeenValue(value: Json, at: Option[EventId])
 
 private[marcel] final case class EditedRow(
     ref: Ref,
     bound: Option[BoundRow] = None,
-    seen: Map[String, Json] = Map.empty
+    seen: Map[String, SeenValue] = Map.empty
 ):
   def boundTo(row: BoundRow, isHeld: String => Boolean): EditedRow =
     // The server never knows a provisional ref, so none is held.
     val held =
-      seen.filter((path, value) => isHeld(path) && Optimistic.scanLocalRefs(value).isEmpty)
-    copy(bound = Some(row), seen = row.shown ++ held)
+      seen.filter((path, seen) => isHeld(path) && Optimistic.scanLocalRefs(seen.value).isEmpty)
+    val shown = row.shown.view.mapValues(SeenValue(_, row.position)).toMap
+    copy(bound = Some(row), seen = shown ++ held)
+
+  def seenValues: Map[String, Json] = seen.view.mapValues(_.value).toMap
 
 // `refusedOver` is what the refused save took for the stored value.
 private[marcel] final case class OpenConflict(

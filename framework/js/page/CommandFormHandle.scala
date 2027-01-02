@@ -1345,11 +1345,13 @@ final case class CommandFormHandle[S, AuthContext, A](
       formSchema: FormSchema[A]
   ): (CommandFormHandle[S, AuthContext, A], PageEffect[Nothing, S, AuthContext]) =
     val reqId = lastReqId.getOrElse(ClientReqId.fresh())
-    // A `Patch` field carries the value it showed instead.
-    val seen = CommandFormHandle
+    val seenArguments = CommandFormHandle
       .plainFields(formSchema)
       .flatMap(field => handle.seenArgument(field).map(field.name -> _))
-      .toMap
+    val patched = PatchConflicts
+      .patchesIn(args)
+      .flatMap((argument, patch) => patch.fields.keys.map(FormPath.patchField(argument, _)))
+    val seen = handle.seenRowFields.filter((path, _) => patched.contains(path)) ++ seenArguments
     val sent = CommandFormHandle.Submission(args, handle.edits, handle.seen, seen, formSchema)
     val submitted = submittedFormFor(reqId).copy(submission = Some(sent))
     (submitted, PageEffect.Command(spec, args, Some(reqId), seen))
@@ -1473,8 +1475,12 @@ final case class CommandFormHandle[S, AuthContext, A](
   private def restingOn(
       valuesOf: Patch[?] => Map[String, Json]
   ): CommandFormHandle[S, AuthContext, A] =
+    // A save of this tab is known to the server, so the position stays.
+    def placed(path: String, value: Json): SeenValue =
+      SeenValue(value, submission.flatMap(_.seen.get(path)).map(_.at))
     val rows = submittedValues(valuesOf).foldLeft(handle.editedRows) {
-      case (rows, (argument, values)) =>
+      case (rows, (argument, submitted)) =>
+        val values = submitted.map((path, value) => path -> placed(path, value))
         rows.updatedWith(argument)(_.map(row => row.copy(seen = row.seen ++ values)))
     }
     copy(handle = handle.copy(editedRows = rows))

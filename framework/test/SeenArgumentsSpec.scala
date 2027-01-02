@@ -544,6 +544,81 @@ class SeenArgumentsSpec extends CatsEffectSuite:
       )
       assertEquals(hidden.map(OperationError.code), List(FrameworkErrors.Forbidden))
 
+  // As a form sends it, without the value that the person saw.
+  private def editLimit(
+      rt: App,
+      seen: Opened,
+      limit: Int,
+      id: ClientReqId = ClientReqId.fresh()
+  ): IO[List[OperationError]] =
+    budgetRef(rt).flatMap { budget =>
+      val edit = EditArgs(Patch.of[BudgetLimit](budget).set(_.limit, limit), "warn")
+      val typed = seen.copy(typed = Set("budget/limit"))
+      send(rt, EditBudget, edit, typed.showing("budget/limit"), id)
+    }
+
+  test("a patch is compared with what its row held where the form showed it"):
+    runtime().use { rt =>
+      for
+        _ <- save(rt, Opened.atLogStart, 500)
+        opened <- now(rt)
+        _ <- save(rt, opened, 800)
+        refused <- editLimit(rt, opened, 600)
+        kept <- rows(rt)
+        sameValue <- editLimit(rt, opened, 800)
+        confirmed <- editLimit(rt, Opened(factsOf(refused).compared.at), 600)
+        stored <- rows(rt)
+      yield
+        assertEquals(
+          factsOf(refused).changes,
+          List(ConflictFacts.Change("budget/limit", Some(500.asJson), 800.asJson))
+        )
+        assertEquals(kept.map(_._1), List(800))
+        assertEquals((sameValue, confirmed), (Nil, Nil))
+        assertEquals(stored.map(_._1), List(600))
+    }
+
+  test("a patch over what the same tab saved since is no conflict"):
+    val own = ClientReqId.fresh()
+    runtime().use { rt =>
+      for
+        _ <- save(rt, Opened.atLogStart, 500)
+        opened <- now(rt)
+        _ <- editLimit(rt, opened, 800, own)
+        again <- editLimit(rt, opened.copy(own = List(own)), 600)
+        stored <- rows(rt)
+      yield
+        assertEquals(again, Nil)
+        assertEquals(stored.map(_._1), List(600))
+    }
+
+  test("a patch whose position tells nothing asks the command, and never overwrites in silence"):
+    runtime().use { rt =>
+      for
+        _ <- save(rt, Opened.atLogStart, 500)
+        refused <- editLimit(rt, Opened(EventId("of-another-log")), 600)
+        kept <- rows(rt)
+      yield
+        assertEquals(
+          factsOf(refused).changes,
+          List(ConflictFacts.Change("budget/limit", None, 500.asJson))
+        )
+        assertEquals(kept.map(_._1), List(500))
+    }
+
+  test("a patch never tells what a past row held that the sender may not read"):
+    runtime(OpenRowsRead).use { rt =>
+      for
+        _ <- save(rt, Opened.atLogStart, 111, "hidden")
+        opened <- now(rt)
+        _ <- send(rt, SetBudget, BudgetArgs("food", 800, "open"))
+        refused <- editLimit(rt, opened, 600)
+      yield assertEquals(
+        factsOf(refused).changes,
+        List(ConflictFacts.Change("budget/limit", None, 800.asJson))
+      )
+    }
+
   test("a save that met no conflict does not ask the command"):
     runtime().use { rt =>
       for

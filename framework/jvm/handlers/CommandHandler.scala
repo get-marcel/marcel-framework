@@ -158,7 +158,7 @@ abstract class CommandHandler[-S, -AuthContext, -Ports, A, P](
       reader: RowReader
   ): Either[List[OperationError], List[EventDraft]] =
     given TypedDb[S] = db.as[S]
-    admitted(args, actor, authContext, db, reader).flatMap { (proof, patches) =>
+    admitted(args, actor, authContext, db, reader, ShownRows.Unplaced).flatMap { (proof, patches) =>
       ConflictRefusal.ofPatches(spec, patches, db.basis.cursorOrStart) match
         case Nil => validated(args, proof, ports, clock)
         case refusal => Left(refusal)
@@ -170,14 +170,15 @@ abstract class CommandHandler[-S, -AuthContext, -Ports, A, P](
       actor: Option[User],
       authContext: AuthContext,
       db: TypedDb[Any],
-      reader: RowReader
+      reader: RowReader,
+      shown: ShownRows
   ): Either[List[OperationError], (P, PatchConflicts)] =
     for
       _ <- argsValidator.validate(args).map(_.toOperationError) match
         case Nil => Right(())
         case invalid => Left(invalid)
       proof <- prove(args, actor, db.as[S], authContext)
-      patches = PatchConflicts.in(args, db, reader)
+      patches = PatchConflicts.in(args, db, reader, shown)
       _ <- ConflictRefusal.ofHiddenRow(spec, patches).map(List(_)).toLeft(())
     yield (proof, patches)
 
@@ -222,7 +223,7 @@ abstract class CommandHandler[-S, -AuthContext, -Ports, A, P](
     val sent = argsJson.mapObject(args => JsonObject.fromMap(args.toMap ++ mode.newerValues))
     val started = for
       args <- sender.read(sent, spec).left.map(List(_))
-      (proof, patches) <- admitted(args, actor, authContext, db, reader)
+      (proof, patches) <- admitted(args, actor, authContext, db, reader, comparison)
     yield (args, patches, validated(args, proof, ports, clock))
     started.fold(
       mode.refused,

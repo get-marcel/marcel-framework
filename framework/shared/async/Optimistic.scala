@@ -4,6 +4,7 @@ import marcel.codec.*
 import marcel.core.*
 import marcel.effects.*
 import marcel.entity.*
+import marcel.forms.FormPath
 import marcel.jobs.*
 import marcel.policy.RowReader
 import marcel.read.*
@@ -329,10 +330,13 @@ object Optimistic:
       invariants: InvariantSet = InvariantSet.empty,
       seen: Map[String, SeenArgument] = Map.empty
   ): Either[List[OperationError], (State, Pending)] =
-    val argsJson = spec.argsEncoder(args)
-    val seenRefs = PatchConflicts
-      .patchesIn(args)
-      .flatMap((_, patch) => patch.seen.values)
+    // The server finds what a placed field showed in its own log.
+    val argsJson = PatchConflicts.withoutPlacedValues(spec.argsEncoder(args), seen.keySet)
+    val patches = PatchConflicts.patchesIn(args)
+    val seenRefs = patches
+      .flatMap((argument, patch) =>
+        patch.seen.filterNot((name, _) => seen.contains(FormPath.patchField(argument, name))).values
+      )
       .flatMap(scanLocalRefs)
     // A command that always overwrites never reads what the person saw.
     val ignoredRefs =
@@ -343,10 +347,10 @@ object Optimistic:
     else
       val view = state.displayDb(defs)
       val typedView = view.as[S]
-      val patches = PatchConflicts.in(args, view, RowReader.EveryRow)
+      val patchConflicts = PatchConflicts.in(args, view, RowReader.EveryRow)
       // The server records a defect; a client only knows the conflicts it can show.
       val conflicts = ConflictRefusal
-        .ofPatches(spec, patches, view.basis.cursorOrStart)
+        .ofPatches(spec, patchConflicts, view.basis.cursorOrStart)
         .filterNot(_.isDefect)
       val refusalsOrEvents =
         if conflicts.nonEmpty then Left(conflicts)
@@ -356,7 +360,10 @@ object Optimistic:
               val drafts = spec.optimisticHint(args, typedView)
               previewed(drafts, clientReqId, defs, actor, view, invariants).left.map(List(_))
             case refusals => Left(refusals)
-      val older = seen.values.filter(_.at != view.basis.cursorOrStart)
+      val patchFields = patches.flatMap((argument, patch) =>
+        patch.fields.keys.map(FormPath.patchField(argument, _))
+      )
+      val older = seen.removedAll(patchFields).values.filter(_.at != view.basis.cursorOrStart)
       val isServerBetterInformed =
         if conflicts.nonEmpty then older.nonEmpty else older.exists(_.wasLeftAlone)
       val events =

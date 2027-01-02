@@ -76,7 +76,7 @@ object FormSchema extends LowPriorityFormSchema:
         changes.flatMap(_._2.left.toOption).flatten match
           case Nil =>
             val values = changes.collect { case (path, Right(value)) => path -> value }
-            Right(patchArg.argument -> patchArg.patchJson(row.ref, values.toMap, row.seen))
+            Right(patchArg.argument -> patchArg.patchJson(row.ref, values.toMap, row.seenValues))
           case errors => Left(errors)
       }
       val plainDrafts = drafts.filterNot((key, _) => patchDraftKeys.contains(key))

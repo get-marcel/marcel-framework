@@ -15,8 +15,19 @@ private[marcel] final case class ArgumentComparison(
     seen: Map[String, SeenArgument],
     entityDefs: Map[EntityName, EntityDef[?]],
     past: PastRows
-):
+) extends ShownRows:
   import ArgumentComparison.*
+
+  def lastShown[E](
+      path: String,
+      entityDef: EntityDef[E],
+      ref: Ref,
+      current: EntityInstance,
+      reader: RowReader
+  ): Option[Option[EntityInstance]] =
+    seen
+      .get(path)
+      .map(field => shownRows(entityDef, ref, field.at, Some(current), reader).flatMap(_.last))
 
   /** Compares only a field that an argument of the same name fills. */
   def conflictsIn(

@@ -135,6 +135,46 @@ class EditConflictFormSpec extends FunSuite:
     val (_, _, patch) = sent(deliberate(now), plan("C").copy(note = Some("newest")))
     assertEquals(seenIn(patch), Json.obj("name" -> "C".asJson, "note" -> "newest".asJson))
 
+  private def dbAt(position: String, name: String): TypedDb[Any] =
+    CommittedState(dbWith(plan(name)).rawDb, EventId(position), log = None).db
+
+  private def openAt(form: Form, position: String, name: String): Form =
+    form.bind(dbAt(position, name)).toOption.getOrElse(fail("Expected an open form"))
+
+  private def positionsSent(form: Form, db: TypedDb[Any]): Map[String, String] =
+    form.submit(None, db, ())._2 match
+      case command @ PageEffect.Command(_, _, _) => command.seen.map(_ -> _.at.value)
+      case other => fail(s"Expected a command, got $other")
+
+  test("a save names the position of the row each field showed before its first edit"):
+    val edited = typed(openAt(form, "e1", "A"), name.name, "mine")
+    val withNote = typed(openAt(edited, "e2", "B"), note.name, "n")
+    assertEquals(
+      positionsSent(withNote, dbAt("e3", "C")),
+      Map(name.name -> "e1", note.name -> "e2")
+    )
+    assertEquals(
+      positionsSent(typed(open(form, plan("A")), name.name, "mine"), dbWith(plan("A"))),
+      Map.empty[String, String]
+    )
+
+  test("the save that confirms over a conflict names the row that brought the newer value"):
+    val edited = typed(openAt(form, "e1", "A"), name.name, "mine")
+    val (saving, effect) = edited.submit(None, dbAt("e1", "A"), ())
+    val conflicted = deliberate(openAt(refused(saving, reqIdOf(effect), name), "e2", "B"))
+    assertEquals(positionsSent(conflicted, dbAt("e2", "B")), Map(name.name -> "e2"))
+
+  test("a field edited again while its save is in flight keeps the position of that save"):
+    val edited = typed(openAt(form, "e1", "A"), name.name, "B")
+    val (saving, effect) = edited.submit(None, dbAt("e1", "A"), ())
+    val retyped = typed(openAt(saving, "e1", "B"), name.name, "C")
+    val saved = retyped.confirm(reqIdOf(effect))
+    assertEquals(positionsSent(saved, dbAt("e3", "B")), Map(name.name -> "e1"))
+
+  private def reqIdOf(effect: PageEffect[?, ?, ?]): ClientReqId = effect match
+    case PageEffect.Command(_, _, Some(reqId)) => reqId
+    case other => fail(s"Expected a command, got $other")
+
   test("beside a patch, a plain argument the page filled with its default is left alone"):
     val mixed = CommandFormHandle
       .from[Any, Unit, EditAndTell, Unit](EditAndTell)
