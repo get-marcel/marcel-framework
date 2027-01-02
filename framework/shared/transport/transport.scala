@@ -15,7 +15,9 @@ private[marcel] final case class CommandRequest(
     args: Json,
     causation: Option[String] = None,
     clientReqId: String,
-    signature: Option[ArgsSignature] = None
+    signature: Option[ArgsSignature] = None,
+    // None when the command came from no form.
+    seen: Option[SeenForm] = None
 ) derives MarcelCodec
 
 private[marcel] final case class QueryRequest(args: Json = Json.obj()) derives MarcelCodec

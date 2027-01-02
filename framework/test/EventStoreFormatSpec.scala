@@ -12,6 +12,7 @@ import munit.CatsEffectSuite
 
 import java.nio.file.{Files, Path}
 import java.sql.{Connection, DriverManager}
+import java.time.Instant
 import scala.util.Using
 
 class EventStoreFormatSpec extends CatsEffectSuite:
@@ -106,13 +107,50 @@ class EventStoreFormatSpec extends CatsEffectSuite:
         assertEquals(after, before)
         assertEquals(events, before.map(decode[Event](_).fold(throw _, identity)))
         assertEquals(seqs, rows.map((seq, _, _) => Some(seq)))
-        assertEquals(first(path, "PRAGMA user_version"), "2")
+        assertEquals(first(path, "PRAGMA user_version"), "3")
         assertEquals(first(path, "SELECT cursor FROM published_position"), "kept")
         assertEquals(
           first(path, "SELECT count(*) FROM sqlite_schema WHERE tbl_name = 'events'"),
           "0"
         )
   }
+
+  test("a store that does not know its deletions learns them and keeps every event"):
+    def deletion(id: String, entity: String): Event =
+      Event.EntityDeleted(
+        EventEnvelope(EventId(id), Instant.EPOCH, TxnId(id)),
+        EntityName(entity),
+        Ref("gone"),
+        Version(1)
+      )
+    val created = Event.EntityCreated(
+      EventEnvelope(EventId("created"), Instant.EPOCH, TxnId("created")),
+      EntityName("task"),
+      Ref("gone"),
+      Map("name" -> Json.fromString("T")),
+      Version(1)
+    )
+    val events = List(created, deletion("a", "task"), deletion("b", "memo"))
+    def deletedTasks(store: EventStore): IO[List[(Long, Event)]] =
+      store.writesToDeleted(EntityName("task"), 0L, 10)
+    for
+      path <- IO.blocking(Files.createTempDirectory("event-store-format-").resolve("app.db"))
+      _ <- EventStore.open(path).use(_.append(events))
+      _ <- IO.blocking(connected(path) { connection =>
+        Using.resource(connection.createStatement()) { statement =>
+          statement.execute("DELETE FROM event_keys WHERE kind = 5"): Unit
+          statement.execute("PRAGMA user_version=2"): Unit
+        }
+      })
+      printed <- IO.blocking(storedLines(path))
+      (found, kept) <- EventStore
+        .open(path)
+        .use(store => (deletedTasks(store), store.readAll).tupled)
+    yield
+      assertEquals(printed.size, events.size)
+      assertEquals(found, List(1L -> created))
+      assertEquals(kept, events)
+      assertEquals(first(path, "PRAGMA user_version"), "3")
 
   test("an event as deep as the old format took is converted on the stack of an app"):
     val event = Json.obj("id" -> Json.fromString("deep"), "data" -> nestedObjects(999))
@@ -194,8 +232,8 @@ class EventStoreFormatSpec extends CatsEffectSuite:
       path <- oldStore(Nil)
       _ <- IO.blocking(
         connected(path)(connection =>
-          Using.resource(connection.createStatement())(_.execute("PRAGMA user_version=3"))
+          Using.resource(connection.createStatement())(_.execute("PRAGMA user_version=4"))
         )
       )
       opened <- EventStore.open(path).use_.attempt
-    yield assert(opened.left.exists(_.getMessage.contains("format version 3")), opened)
+    yield assert(opened.left.exists(_.getMessage.contains("format version 4")), opened)

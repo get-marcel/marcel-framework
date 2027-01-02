@@ -30,7 +30,7 @@ private[cli] object ActiveSourceScaffolder:
     def nothingApplied(schemaEntities: Set[String]): Result.Applied =
       Result.Applied(Nil, Set.empty, Set.empty, Set.empty, Set.empty, schemaEntities)
 
-  // An edit is never active: only the coder can answer its `onConflict`.
+  // An edit is never active: only the coder can answer what a conflict does.
   private enum CrudKind:
     case Create
     case Delete(idArg: Field)
@@ -610,6 +610,7 @@ ${args.mkString(",\n")}
         .accessExpression(command.access, command.ref, scaffoldContext.contract.scopes),
       validation = "Nil",
       optimisticHint = hint,
+      canOverwriteNewerData = false,
       scaffoldContext
     )
 

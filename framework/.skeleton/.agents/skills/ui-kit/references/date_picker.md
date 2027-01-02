@@ -51,3 +51,5 @@ DatePicker(..., formatter = d => t(Copy.weekOf, "date" -> d))
 
 The page is responsible for closing the popover after selection (emit `Msg.CloseDp` from the
 `DpSelect` handler if you want auto-close).
+
+In a command form, apply the pick with `form.chooseValue(_.field, picked)`, not `setValue`.

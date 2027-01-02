@@ -1,8 +1,8 @@
 package marcel.auth
 
+import cats.Eval
 import cats.data.{Kleisli, OptionT}
 import cats.effect.IO
-import cats.syntax.all.*
 import marcel.appaccess.AdmittedUsers
 import marcel.contracts.{AdminAccessContract, RequiresLoginResponse}
 import marcel.core.RefTo
@@ -33,9 +33,8 @@ final class SupervisorProof private[auth] ()
 /** Never rejects a request: routes gate on the session. */
 object AuthMiddleware:
 
-  /** Name of the httpOnly session cookie the browser carries. Set by `AuthRoutes` on
-    * login/register/bootstrap; read here on every request (including the WS upgrade, which is an
-    * HTTP GET and so carries cookies automatically).
+  /** Name of the httpOnly session cookie the browser carries, on the WS upgrade too, since that is
+    * an HTTP GET. Set by `AuthRoutes` on login/register/bootstrap.
     */
   val SessionCookieName: String = "marcel-jwt"
 
@@ -53,8 +52,8 @@ object AuthMiddleware:
     */
   val InternalAdminActor: RefTo[User] = FrameworkPrincipal.SupervisorAdmin
 
-  private val SessionKey: Key[Session] = Key
-    .newKey[IO, Session]
+  private val SessionKey: Key[Eval[Session]] = Key
+    .newKey[IO, Eval[Session]]
     .unsafeRunSync()(using
       cats.effect.unsafe.implicits.global
     )
@@ -64,29 +63,31 @@ object AuthMiddleware:
     Option.when(actor.value == InternalAdminSubject)(SupervisorProof())
 
   def session(req: Request[IO]): Session =
-    req.attributes.lookup(SessionKey).getOrElse(Session.Anonymous)
+    req.attributes.lookup(SessionKey).fold(Session.Anonymous)(_.value)
 
   def withSession(req: Request[IO], session: Session): Request[IO] =
-    req.withAttribute(SessionKey, session)
+    req.withAttribute(SessionKey, Eval.now(session))
 
   def apply(cfg: AuthConfig, currentDb: IO[TypedDb[Any]])(routes: HttpRoutes[IO]): HttpRoutes[IO] =
+    val tokens = VerifiedTokens(maxTokens = 1_000, JwtCodec.verify(cfg.secret, _).toOption)
     Kleisli { (req: Request[IO]) =>
-      val verified = extractToken(req).map(JwtCodec.verify(cfg.secret, _))
-      val tokenSubject: Option[RefTo[User]] = verified.flatMap(_.toOption.map(_.userId))
-      OptionT
-        .liftF(tokenSubject.traverse(sessionOf(currentDb, _)))
-        .flatMap(resolved => routes(withSession(req, resolved.getOrElse(Session.Anonymous))))
+      OptionT.liftF(currentDb).flatMap { db =>
+        // `Eval.later` lets go of `db` once resolved; a `lazy val` would hold it.
+        val session = Eval.later(
+          extractToken(req)
+            .flatMap(tokens.verify)
+            .fold(Session.Anonymous)(claims => sessionOf(claims.userId, db))
+        )
+        routes(req.withAttribute(SessionKey, session))
+      }
     }
 
-  private def sessionOf(currentDb: IO[TypedDb[Any]], subject: RefTo[User]): IO[Session] =
-    if supervisorProof(subject).isDefined then IO.pure(Session.Admitted(subject))
+  private def sessionOf(subject: RefTo[User], db: TypedDb[Any]): Session =
+    if supervisorProof(subject).isDefined then Session.Admitted(subject)
     else
-      currentDb.map { db =>
-        given TypedDb[Any] = db
-        AdmittedUsers
-          .find(subject)
-          .fold(Session.Unadmitted(subject))(user => Session.Admitted(user.id))
-      }
+      AdmittedUsers
+        .find(subject)(using db)
+        .fold(Session.Unadmitted(subject))(user => Session.Admitted(user.id))
 
   /** Two transports:
     *   - the `marcel-jwt` httpOnly cookie — how the browser authenticates every request, HTTP and

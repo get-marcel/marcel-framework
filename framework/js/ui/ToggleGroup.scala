@@ -19,6 +19,8 @@ import tyrian.Html.*
   *   ToggleGroupItem(pressed = m.underline, onClick = Some(Msg.ToggleUnderline))(text("U"))
   * )
   * ```
+  *
+  * In a command form, apply the pick with `form.chooseValue(_.field, picked)`, not `setValue`.
   */
 object ToggleGroup:
   private val base =

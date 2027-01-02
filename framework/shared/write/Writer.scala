@@ -880,7 +880,7 @@ object Writer:
     }
 
   private def validateAuditEventErrors(event: Event): Option[List[WriterError]] = event match
-    case Event.CommandInvoked(_, _, _, _, _) => Some(Nil)
+    case _: Event.CommandInvoked => Some(Nil)
     case Event.CommandRejected(_, _, _, _, _, _) => Some(Nil)
     case Event.AppEventProduced(_, _, _, _) => Some(Nil)
     case _ => None

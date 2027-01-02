@@ -24,6 +24,8 @@ enum SwitchSize:
   *   Label(htmlFor = "is-public")(text("Public"))
   * )
   * ```
+  *
+  * In a command form, apply the pick with `form.chooseValue(_.field, picked)`, not `setValue`.
   */
 object Switch:
   private val base =

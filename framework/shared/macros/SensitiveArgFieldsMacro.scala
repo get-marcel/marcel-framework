@@ -74,20 +74,22 @@ object SensitiveArgFieldsMacro:
     do
       report.errorAndAbort(
         s"${owner.name.stripSuffix("$")} holds a Patch in ${path.mkString(".")}, inside a type " +
-          "the framework cannot look into, so its `onConflict` would never apply. Hold the " +
-          "Patch in a case class or a standard collection such as List."
+          "the framework cannot look into, so `whenDataChangedSinceSeen` would never " +
+          "see it. Hold the Patch in a case class or a standard collection such as List."
       )
     for
       owner <- spec
-      if !(owner.declaredMethods ++ owner.declaredFields).exists(_.name == "onConflict")
+      if !(owner.declaredMethods ++ owner.declaredFields).exists(
+        _.name == "whenDataChangedSinceSeen"
+      )
       path <- pathTo(args, argsPath)(isPatch)
     do
       report.errorAndAbort(
         s"${owner.name.stripSuffix("$")} edits through a Patch (${path.mkString(".")}), so it " +
           "declares what happens when a field it changes was changed by someone else since the " +
-          "person saw it. Add `override def onConflict = OnConflict.Reject(Copy.x)` to store " +
-          "nothing and show that message, or `override def onConflict = OnConflict.LastWins` to " +
-          "store the edit over the newer value."
+          "person saw it. Add `override def whenDataChangedSinceSeen(conflict: " +
+          s"Conflict[${args.typeSymbol.name}]) = Reject(Copy.x)` to store nothing and show that " +
+          "message, or answer `Overwrite` to store the edit over the newer value."
       )
 
   // Keep in step with `PatchConflicts.patchesIn`.

@@ -179,7 +179,7 @@ final class PendingScaffoldCompileSpec extends FunSuite:
       assert(commands.contains(s"object $ref extends Authed[$ref]:"), commands)
     }
     val pending = Files.readString(root.resolve("shared/MarcelContractPending.scala"))
-    assert(pending.contains("override def onConflict: OnConflict = ???"), pending)
+    assert(pending.contains("): ConflictDecision = ???"), pending)
     assert(!commands.contains("authorId"), commands)
     val policies = Files.readString(root.resolve("shared/ContractPolicies.scala"))
     assert(!policies.contains("withPending"), policies)

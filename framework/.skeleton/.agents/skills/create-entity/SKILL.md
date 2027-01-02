@@ -289,8 +289,8 @@ Order:
    An edit of fields a person types takes a `Patch` of a shape declared
    here, `case class TaskDetails(...) extends PatchShape[Task] derives
    PatchSchema`, named for what the edit screen shows, and its command
-   declares `onConflict`: what happens when two people change the same field
-   (`edit-patches` skill).
+   declares `whenDataChangedSinceSeen`: what happens when two people change
+   the same field (`edit-patches` skill).
    `entity.update(_.copy(...))` is for values the command decides itself
    and for the whole value a create-or-update command writes, and
    `entity.delete` deletes.

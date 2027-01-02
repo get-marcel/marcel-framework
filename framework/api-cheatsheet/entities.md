@@ -77,18 +77,39 @@ object Patch:
   given decoder[S](using schema: PatchSchema[S]): Decoder[Patch[S]]
 ```
 
-## `framework/shared/entity/OnConflict.scala`
-_OnConflict: what a command does when a patched field changed meanwhile_
+## `framework/shared/entity/ConflictDecision.scala`
+_Overwrite or Reject(message): what a command does when the data changed since the person saw it_
 
 ```scala
 package marcel.entity
 
-sealed trait OnConflict
-object OnConflict:
-  case object LastWins extends OnConflict
-  final case class Reject(message: Message) extends OnConflict
+sealed trait ConflictDecision
+object ConflictDecision:
+  case object Overwrite extends ConflictDecision
+  final case class Reject(message: Message) extends ConflictDecision
   object Reject:
     def apply(message: CopyText[EmptyTuple]): Reject
+```
+
+## `framework/shared/entity/Conflict.scala`
+_Conflict[Args]: which fields changed, the value seen and the current one_
+
+```scala
+package marcel.entity
+
+final class Conflict[A] private[marcel] (...):
+  def kind: Conflict.Kind
+  def changed[B](field: FormPath[A, B]): Boolean
+  inline def changed[B](inline field: A => B): Boolean
+  inline def seen[B](field: FormPath[A, B]): Option[B]
+  inline def seen[B](inline field: A => B): Option[B]
+  inline def current[B](field: FormPath[A, B]): Option[B]
+  inline def current[B](inline field: A => B): Option[B]
+object Conflict:
+  enum Kind derives EnumCodec:
+    case Changed
+    case Created
+    case Removed
 ```
 
 ## `framework/shared/entity/refResolve.scala`

@@ -25,9 +25,18 @@ import marcel.forms.{
   ValidationError,
   WeekDraft
 }
-import marcel.forms.{BoundRow, EditConflictMessage, EditedRow, FormPath, FormSchema, OpenConflict}
+import marcel.forms.{
+  BoundRow,
+  EditConflictMessage,
+  EditedRow,
+  FormPath,
+  FormSchema,
+  OpenConflict,
+  SeenFields
+}
 import marcel.native.{DurationText, NativeRejection}
 import marcel.sync.InputRevisions
+import marcel.transport.SeenArgument
 import marcel.values.{
   DateInterval,
   DateTimeInterval,
@@ -118,8 +127,9 @@ final case class SchemaFormField(
 
   private[marcel] def defaultDrafts(locale: Locale): Map[String, String] =
     interval match
-      case Some(entered) =>
-        entered.defaultDraft
+      case Some(kind) =>
+        defaultValue
+          .flatMap(kind.draftOfStored)
           .fold(Map.empty)(_.entries(name).map((key, raw) => key.toString -> raw))
       case None =>
         fieldDef match
@@ -128,31 +138,38 @@ final case class SchemaFormField(
             defaultValue.map(json => name -> FormField.encodedDraft(fieldDef, json, locale)).toMap
           case _ => Map.empty
 
+  private[marcel] def draftsOf(value: Json, locale: Locale): Map[String, String] =
+    val draft =
+      if value.isNull then FieldDraft.empty(fieldDef)
+      else
+        interval
+          .flatMap(_.draftOfStored(value))
+          .getOrElse(FieldDraft.Text(FormField.encodedDraft(fieldDef, value, locale)))
+    draft.entries(name).map((key, raw) => key.toString -> raw)
+
   // Skips coerce's strip: a plain string default keeps its surrounding spaces.
   private[marcel] def canonical(value: Json, locale: Locale): Json =
     if value.isNull then value
     else coerceNonEmpty(FormField.encodedDraft(fieldDef, value, locale), locale).getOrElse(value)
 
-  private val interval: Option[IntervalFormKind.OfField] = IntervalFormKind.of(fieldDef)
+  private val interval: Option[IntervalFormKind[?, ?, ?]] = IntervalFormKind.of(fieldDef)
 
   private[marcel] def draftKeys: List[DraftKey] =
-    interval.fold(List(DraftKey.Whole(name)))(_.kind.draftKeys(name))
+    interval.fold(List(DraftKey.Whole(name)))(_.draftKeys(name))
 
   private[marcel] def endpointKey(endpoint: IntervalEndpoint): Option[DraftKey] =
-    interval.map(_.kind.endpointKey(name, endpoint))
+    interval.map(_.endpointKey(name, endpoint))
 
   private[marcel] def intervalDraft(values: Map[String, String]): Option[FieldDraft.Interval] =
-    interval.flatMap(_.kind.draftIn(name, values))
+    interval.flatMap(_.draftIn(name, values))
 
   private[marcel] def unreadableEndpoint(
       values: Map[String, String],
       hasBadInput: DraftKey => Boolean
   ): Option[ValidationError.Field] =
-    interval.flatMap { entered =>
+    interval.flatMap { kind =>
       draftKeys.iterator
-        .flatMap(key =>
-          entered.kind.pointError(name, values.getOrElse(key.toString, ""), hasBadInput(key))
-        )
+        .flatMap(key => kind.pointError(name, values.getOrElse(key.toString, ""), hasBadInput(key)))
         .nextOption()
     }
 
@@ -189,10 +206,10 @@ final case class SchemaFormField(
   ): Option[Either[List[ValidationError], Json]] =
     interval match
       case None => values.get(name).map(coerce(_, locale))
-      case Some(entered) =>
-        entered.kind
+      case Some(kind) =>
+        kind
           .draftIn(name, values)
-          .map(draft => checked(entered.kind.coerce(name, draft).left.map(List(_))))
+          .map(draft => checked(kind.coerce(name, draft).left.map(List(_))))
 
   private def checked(
       parsed: Either[List[ValidationError], Option[Json]]
@@ -650,7 +667,8 @@ final case class FormHandle[A](
     defaultDrafts: Map[String, String] = Map.empty,
     private[marcel] val inputRevisions: InputRevisions = InputRevisions(),
     private[marcel] val editedRows: Map[String, EditedRow] = Map.empty,
-    private[marcel] val editConflicts: Map[String, OpenConflict] = Map.empty
+    private[marcel] val editConflicts: Map[String, OpenConflict] = Map.empty,
+    private[marcel] val seen: SeenFields = SeenFields.unopened
 ):
   private lazy val boundRows: List[BoundRow] = editedRows.values.flatMap(_.bound).toList
 
@@ -664,6 +682,15 @@ final case class FormHandle[A](
     defaultDrafts ++ boundRows.flatMap(_.drafts) ++ edits
 
   private[marcel] def isEditForm: Boolean = editedRows.nonEmpty
+
+  private[marcel] def seenArgument(field: SchemaFormField)(using
+      FormSchema[A]
+  ): Option[SeenArgument] =
+    // An edit that reads as the default may be dropped since.
+    val defaults = copy[A](edits = Map.empty)
+    def textOf(edits: Map[String, String]): List[String] =
+      field.draftKeys.map(_.toString).map(key => edits.getOrElse(key, defaults.draftOrDefault(key)))
+    seen.argument(field.name, filled => textOf(filled) == textOf(edits))
 
   /** The editing text under `field`. An interval field's ends are `<field>.start` and
     * `<field>.end`, or `<field>.last` when its type is an `Inclusive` interval.
@@ -853,9 +880,10 @@ final case class FormHandle[A](
 
   private def replaceDrafts(field: String, replaced: Map[DraftKey, String]): FormHandle[A] =
     val keys = replaced.keySet.map(_.toString)
+    val replacedEdits = edits ++ replaced.map((key, raw) => key.toString -> raw)
     copy(
       inputRevisions = keys.foldLeft(inputRevisions)(_.replace(_)),
-      edits = edits ++ replaced.map((key, raw) => key.toString -> raw),
+      edits = replacedEdits,
       draftModes = draftModes -- keys,
       rejectedSelectFields = rejectedSelectFields - field,
       timeEditingModes = timeEditingModes -- keys,
@@ -863,7 +891,27 @@ final case class FormHandle[A](
       errorOrigins = errorOrigins - field,
       editConflicts = editConflicts - field,
       formErrors = Nil,
-      leftEndpoints = leftEndpoints - field
+      leftEndpoints = leftEndpoints - field,
+      seen = seen.filled(field, FormHandle.editsOf(field, replacedEdits))
+    )
+
+  private[marcel] def holdStored(field: SchemaFormField, value: Json): FormHandle[A] =
+    replaceDrafts(
+      field.name,
+      field.draftsOf(value, locale).map((key, raw) => DraftKey.parse(key) -> raw)
+    )
+
+  /** Drop the edit of a row's field, which shows its row again. */
+  private[marcel] def withoutEdit(field: SchemaFormField): FormHandle[A] =
+    val keys = field.draftKeys.map(_.toString)
+    dropEdits(keys).copy(
+      inputRevisions = keys.foldLeft(inputRevisions)(_.replace(_)),
+      rejectedSelectFields = rejectedSelectFields - field.name,
+      timeEditingModes = timeEditingModes -- keys,
+      errors = errors - field.name,
+      errorOrigins = errorOrigins - field.name,
+      editConflicts = editConflicts - field.name,
+      formErrors = Nil
     )
 
   def setDraft[B](field: FormPath[A, B], raw: String)(using SingleDraft[B]): FormHandle[A] =
@@ -894,7 +942,8 @@ final case class FormHandle[A](
       errors = errors - key.field,
       errorOrigins = errorOrigins - key.field,
       editConflicts = editConflicts - key.field,
-      formErrors = Nil
+      formErrors = Nil,
+      seen = seen.edited(key.field)
     )
 
   private[marcel] def presentNativeDraft(
@@ -1099,7 +1148,9 @@ final case class FormHandle[A](
   private[marcel] def isInEditConflict(field: String): Boolean =
     editConflicts.contains(field)
 
-  private[marcel] def hasEditConflict: Boolean = editConflicts.nonEmpty
+  /** Whether the refusal of the last save still waits for the person. */
+  private[marcel] def hasEditConflict: Boolean =
+    editConflicts.nonEmpty || formErrors.exists(EditConflictMessage.isEditConflict)
 
   // None until the row that caused the refusal reaches this client.
   private[marcel] def newerValue(field: String): Option[Json] =
@@ -1222,6 +1273,9 @@ object FormHandle:
   def apply[A](locale: Locale)(using formSchema: FormSchema[A]): FormHandle[A] =
     val defaultDrafts = formSchema.form.fields.flatMap(_.defaultDrafts(locale)).toMap
     new FormHandle[A](locale = locale, defaultDrafts = defaultDrafts)
+
+  private[marcel] def editsOf(field: String, edits: Map[String, String]): Map[String, String] =
+    edits.filter((key, _) => DraftKey.parse(key).field == field)
 
   private def byField(errors: List[ValidationError]): Map[String, List[ValidationError]] =
     errors

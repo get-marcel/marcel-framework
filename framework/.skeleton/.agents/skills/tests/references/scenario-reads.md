@@ -6,7 +6,7 @@ server query, a live query, rows no name is bound to, and who may see what.
 ### An edit through a `Patch` — two people, one field
 
 A `Patch` needs the row the person saw, so an edit is a `commandWith` whose
-payload is `Patch.fromRow`. When the command's `onConflict` is `Reject`, prove
+payload is `Patch.fromRow`. When the command answers a conflict with `Reject`, prove
 it with two people: `.capture` the row while both look at it, let one save, and
 send the other's edit from the captured row. It is refused with `EDIT_CONFLICT`.
 The same edit built from the row as it stands now is the second save, which
@@ -49,6 +49,9 @@ class ThreadTitleConflictScenarioSpec extends CatsEffectSuite:
   test("a rename over someone else's newer title is refused until it is confirmed"):
     twoRenames.run().map(trace => assertEquals(trace.rejections.size, 1))
 ```
+
+A scenario cannot say what a person saw in a form of plain arguments, so there
+a second save always overwrites; do not write a conflict scenario for it.
 
 ### Server queries — `.query`
 

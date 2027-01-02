@@ -27,7 +27,8 @@ private[cli] object OperationReader:
       symbol: String,
       access: SpecAccess,
       source: SourceLocation,
-      isOptimisticHintEmpty: Boolean
+      isOptimisticHintEmpty: Boolean,
+      isConflictUndecided: Boolean
   )
 
   private final case class SpecShape(
@@ -99,6 +100,21 @@ private[cli] object OperationReader:
           call.isOneOf(FrameworkTypes.ListEmptyForms)
       }
 
+    def decidesConflict(spec: Symbol): Boolean =
+      spec.methodMember("whenDataChangedSinceSeen").exists { decision =>
+        decision.owner.fullName != FrameworkMarker.CommandSpec.fullName &&
+        !tasty.classes
+          .find(_.definition.symbol == decision.owner)
+          .flatMap(owner => member(owner.definition, decision.name))
+          .exists {
+            case MemberBody.Defined(rhs) => isNotImplemented(rhs)
+            case MemberBody.Abstract => true
+          }
+      }
+
+    def isNotImplemented(term: Term): Boolean =
+      FrameworkCall.of(term).exists(_.isOneOf(FrameworkTypes.NotImplementedForms))
+
     def specsOf(specClass: AppDefinition[ClassDef]): List[Spec] =
       val symbol = specClass.definition.symbol
       if isHandler(symbol) then Nil
@@ -125,7 +141,9 @@ private[cli] object OperationReader:
                   member(specClass.definition, "optimisticHint").exists {
                     case MemberBody.Defined(rhs) => isLiteralEmptyDrafts(rhs)
                     case MemberBody.Abstract => false
-                  }
+                  },
+                isConflictUndecided =
+                  shape.kind == OperationKind.Command && !decidesConflict(symbol)
               )
           }
         )
@@ -200,6 +218,7 @@ private[cli] object OperationReader:
             spec.source,
             argument.source,
             isOptimisticHintEmpty = spec.isOptimisticHintEmpty,
+            isConflictUndecided = spec.isConflictUndecided,
             argumentRef = Some(spec.argumentRef)
           )
         )

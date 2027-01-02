@@ -498,6 +498,35 @@ class AppAccessEnforcementSpec extends CatsEffectSuite:
         assertEquals(removedNow, Status.Unauthorized)
     }
 
+  test("a role change and a removal count from the next request of someone already seen"):
+    inEveryState.use { world =>
+      def act = (
+        world.command(OwnerNoteSpec.name, Some(activeMember)),
+        world.command(MemberNoteSpec.name, Some(activeMember)),
+        world.query(Some(activeMember))
+      ).tupled
+      def manage(operation: PeopleOperation) =
+        world.people.manage(builder, activeMember, operation)
+      for
+        asMember <- act *> act
+        _ <- manage(PeopleOperation.ChangeRoles(admissionRoles(owner, member)))
+        asOwner <- act *> act
+        _ <- manage(PeopleOperation.ChangeRoles(admissionRoles(member)))
+        asMemberAgain <- act *> act
+        _ <- manage(PeopleOperation.Remove)
+        onceRemoved <- act *> act
+        _ <- manage(PeopleOperation.Restore(admissionRoles(member)))
+        onceRestored <- act
+      yield
+        val member = (Status.Forbidden, Status.Ok, Status.Ok)
+        val refused = (Status.Unauthorized, Status.Unauthorized, Status.Unauthorized)
+        assertEquals(asMember, member)
+        assertEquals(asOwner, (Status.Ok, Status.Ok, Status.Ok))
+        assertEquals(asMemberAgain, member)
+        assertEquals(onceRemoved, refused)
+        assertEquals(onceRestored, member)
+    }
+
   test("a member removed while offline gets a snapshot without protected rows on reconnect"):
     inEveryState.use { world =>
       for

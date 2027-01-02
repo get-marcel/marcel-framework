@@ -6,7 +6,8 @@ import marcel.codec.*
 import marcel.contracts.*
 import marcel.core.*
 import marcel.effects.*
-import marcel.entity.*
+// http4s has its own Conflict.
+import marcel.entity.{Conflict as _, *}
 import marcel.evolution.*
 import marcel.handlers.ArgsSender
 import marcel.jobs.*
@@ -802,10 +803,7 @@ object MarcelServer:
       .exists(_.exists(_.tag == tag.tag))
     val base =
       if isFresh then Response[IO](Status.NotModified)
-      else
-        Response[IO](Status.Ok)
-          .withEntity(revised.body)(using EntityEncoder.stringEncoder[IO])
-          .withContentType(contentType)
+      else ResponseCompression.sending(revised, contentType)
     IO.pure(base.putHeaders(ETag(tag)).putHeaders("Cache-Control" -> "no-cache"))
 
   /** The renderer for one request. Today the resolution chain has a single active link (the app
@@ -1277,7 +1275,8 @@ object MarcelServer:
         actor,
         body.causation.map(CausationId(_)),
         ClientReqId(body.clientReqId),
-        sender
+        sender,
+        body.seen.getOrElse(SeenForm.none)
       )
       .attempt
       .flatMap { result =>

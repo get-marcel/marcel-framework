@@ -13,9 +13,10 @@ import scala.util.Using
   * changes or when an event is stored another way, and convert the last one in [[prepare]].
   */
 private[marcel] object EventStoreFormat:
-  val Version = 2
+  val Version = 3
 
   private val JsonRows = 1
+  private val WithoutDeletionKeys = 2
 
   /** The version that wrote this file, 0 for a new one. */
   def of(connection: Connection): Int =
@@ -32,6 +33,7 @@ private[marcel] object EventStoreFormat:
       EventBlockRepo.createTables(connection)
       execute(connection, s"PRAGMA user_version=$Version")
     case JsonRows => convertJsonRows(connection, path)
+    case WithoutDeletionKeys => addKeys(connection, path)
     case newer =>
       throw IllegalStateException(
         s"event store is at format version $newer but this build only supports up to " +
@@ -45,7 +47,7 @@ private[marcel] object EventStoreFormat:
     of(connection) match
       case 0 => throw IllegalStateException("it holds no event log")
       case JsonRows => jsonRows(connection)(rows => read(rows.map((_, payload) => payload)))
-      case Version =>
+      case WithoutDeletionKeys | Version =>
         Using.resource(EventBlockRepo(connection))(
           _.after(0L)(log => read(log.map(_.json.noSpaces)))
         )
@@ -72,6 +74,16 @@ private[marcel] object EventStoreFormat:
     catch
       case error: Exception =>
         MarcelLog.untaggedSync(s"[storage] could not shrink path=$path: $error")
+
+  private def addKeys(connection: Connection, path: Path): Unit =
+    MarcelLog.untaggedSync(
+      s"[storage] adding keys to the event log for format $Version path=$path"
+    )
+    connection.setAutoCommit(false)
+    Using.resource(EventBlockRepo(connection))(_.addMissingKeys())
+    execute(connection, s"PRAGMA user_version=$Version")
+    connection.commit()
+    connection.setAutoCommit(true)
 
   private def comparedCount(connection: Connection): Long =
     Using.resource(EventBlockRepo(connection))(log =>

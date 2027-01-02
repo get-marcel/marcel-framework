@@ -39,6 +39,37 @@ class IntervalFormSpec extends FunSuite:
       case ValidationError.Field(field, code, _) => field -> code.value
     }
 
+  test("each kind shows a stored value and a default as the same drafts"):
+    def drafts(fieldDef: FieldDef): (Map[String, String], Map[String, String]) =
+      val field = SchemaFormField("when", fieldDef, Nil)
+      (field.defaultDrafts(Locale.En), field.draftsOf(fieldDef.defaultValue.get, Locale.En))
+    val months = (YearMonth.of(2026, 1), YearMonth.of(2026, 3))
+    val days = (LocalDate.of(2026, 11, 1), LocalDate.of(2026, 11, 3))
+    val hours = built(TimeOfDayInterval.exclusive(LocalTime.of(22, 0), LocalTime.of(2, 0)))
+    List(
+      FieldDef.DateTimeInterval(true, Some(period)) ->
+        Map("when.start" -> "2026-06-18T14:00", "when.end" -> "2026-06-18T15:00"),
+      FieldDef.DateInterval(true, IntervalEnd.Inclusive, Some(stay)) ->
+        Map("when.start" -> "2026-11-01", "when.last" -> "2026-11-03"),
+      FieldDef.DateInterval(
+        true,
+        IntervalEnd.Exclusive,
+        Some(built(DateInterval.Exclusive.of.tupled(days)))
+      ) -> Map("when.start" -> "2026-11-01", "when.end" -> "2026-11-03"),
+      FieldDef.MonthInterval(
+        true,
+        IntervalEnd.Inclusive,
+        Some(built(MonthInterval.Inclusive.of.tupled(months)))
+      ) -> Map("when.start" -> "2026-01", "when.last" -> "2026-03"),
+      FieldDef.MonthInterval(
+        true,
+        IntervalEnd.Exclusive,
+        Some(built(MonthInterval.Exclusive.of.tupled(months)))
+      ) -> Map("when.start" -> "2026-01", "when.end" -> "2026-03"),
+      FieldDef.TimeOfDayInterval(true, Some(hours)) ->
+        Map("when.start" -> "22:00", "when.end" -> "02:00")
+    ).foreach((fieldDef, expected) => assertEquals(drafts(fieldDef), (expected, expected)))
+
   test("endpoints build each interval; an Inclusive field takes .last and an Exclusive one .end"):
     assertEquals(
       parsed(

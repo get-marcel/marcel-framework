@@ -612,7 +612,8 @@ private[marcel] final class AuthorizedProjection[A](
       requestId,
       causal.events.head.envelope.txn,
       causalPatch.copy(upserts = receiptRows),
-      effects
+      effects,
+      argumentsSettledBy(causal)
     )
     val outputCovers = outputRows.iterator
       .filter((entity, _) => defs.get(entity).exists(_.unbounded))
@@ -621,6 +622,23 @@ private[marcel] final class AuthorizedProjection[A](
       )
       .toSet[CoveringKey.Slice]
     (receipt, outputCovers)
+
+  // An argument that the command did not store may hide another value.
+  private def argumentsSettledBy(causal: Commit): Option[ComparedArguments] =
+    val stored = causal.events
+      .collect {
+        case Event.EntityCreated(_, entity, _, data, _) => entity -> data
+        case Event.FieldUpdated(_, entity, _, data, _, _) => entity -> data
+      }
+      .collect { case (entity, data) if defs.get(entity).exists(!_.ephemeral) => data }
+    for
+      invoked <- causal.events.collectFirst { case event: Event.CommandInvoked => event }
+      storedAsSent = invoked.args.collect {
+        case (name, value) if stored.exists(_.get(name).contains(value)) => name
+      }
+      names = (storedAsSent ++ invoked.compared.toList.flatMap(_.names)).toList.distinct.sorted
+      if names.nonEmpty
+    yield ComparedArguments(causal.cursor, names, invoked.compared.fold(Map.empty)(_.newer))
 
   private def normalize(key: CoveringKey): Option[CoveringKey.Slice] =
     key.asSlice.filter(slice => defs.get(slice.entityName).exists(_.unbounded)).flatMap {

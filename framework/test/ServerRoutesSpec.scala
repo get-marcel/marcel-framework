@@ -4,6 +4,7 @@ import java.time.Instant
 
 import marcel.effects.TestOnlyEffectCapabilities.given
 
+import cats.data.OptionT
 import cats.effect.{Deferred, IO, Resource}
 import cats.effect.std.{Dispatcher, Queue, Semaphore}
 import cats.syntax.foldable.*
@@ -31,7 +32,7 @@ import marcel.schema.*
 import marcel.server.*
 import marcel.values.*
 import marcel.test.AppAccessFixtures.seedMember
-import marcel.appaccess.{DeclaredAccess, MembershipStatus, RemovedFrom}
+import marcel.appaccess.{AppMembership, DeclaredAccess, MembershipStatus, RemovedFrom}
 import marcel.transport.{ClientWebSocketFrame, CommandRequest, ServerWebSocketFrame}
 import marcel.auth.{AuthConfig, AuthMiddleware, JwtCodec}
 import marcel.effects.{
@@ -65,7 +66,9 @@ import fs2.Stream
 
 import java.net.http.{HttpClient, WebSocket}
 import java.util.concurrent.{CompletableFuture, CompletionStage, CountDownLatch, TimeUnit}
+import java.util.concurrent.atomic.AtomicReference
 import java.nio.file.{Files as JFiles, Path as JPath}
+import scala.collection.immutable.AbstractMap
 import scala.concurrent.duration.*
 import marcel.test.ProviderPhase.withConstantCompletion
 import marcel.i18n.TestMessages
@@ -1482,6 +1485,57 @@ class ServerRoutesSpec extends CatsEffectSuite:
     yield assertEquals(resp.status, Status.NotFound)
   }
 
+  test("a page, an asset and a stored file read nobody, and an endpoint for admins does") {
+    val storage = InMemoryFileStorage()
+    val upload = Array[Byte](1, 2, 3)
+    val _ = storage.put_!(fileAt("uploads/a.png"), upload, None, WriteMode.Replace)
+    val secret = Array.fill[Byte](64)(1)
+    val cookie = JwtCodec.sign(secret, RefTo[User]("ana"), Instant.now(), 1.hour)
+    for
+      (runtime, app, webDir, _) <- stand(fileStorage = Some(storage))
+      _ <- IO.blocking {
+        val assets = JFiles.createDirectories(webDir.toNioPath.resolve("assets"))
+        JFiles.writeString(assets.resolve("logo.png"), "PNGDATA")
+      }
+      entitiesRead = AtomicReference(Set.empty[EntityName])
+      currentDb = runtime.currentDb.map(db =>
+        TypedDb.detached[Any](
+          RecordingDb(db.rawDb, entity => entitiesRead.updateAndGet(_ + entity): Unit)
+        )
+      )
+      signedIn = AuthMiddleware(AuthConfig(secret), currentDb)(app.mapK(OptionT.liftK)).orNotFound
+      answers <- List(
+        uri"/",
+        uri"/assets/logo.png",
+        storedFileUri,
+        uri"/__marcel/admin/access"
+      ).traverse(uri =>
+        signedIn
+          .run(Request[IO](Method.GET, uri).addCookie(AuthMiddleware.SessionCookieName, cookie))
+          .map(response => (response.status, entitiesRead.getAndSet(Set.empty)))
+      )
+    yield assertEquals(
+      answers,
+      List(
+        (Status.Ok, Set.empty),
+        (Status.Ok, Set.empty),
+        (Status.Ok, Set.empty),
+        (Status.Unauthorized, Set(MarcelEntity.of[User].name, MarcelEntity.of[AppMembership].name))
+      )
+    )
+  }
+
+  private final class RecordingDb(rows: RawDb, onRead: EntityName => Unit)
+      extends AbstractMap[EntityName, Map[Ref, EntityInstance]]:
+    def get(entity: EntityName): Option[Map[Ref, EntityInstance]] =
+      onRead(entity)
+      rows.get(entity)
+    def iterator: Iterator[(EntityName, Map[Ref, EntityInstance])] =
+      rows.iterator.tapEach((entity, _) => onRead(entity))
+    def removed(entity: EntityName): RawDb = rows.removed(entity)
+    def updated[V >: Map[Ref, EntityInstance]](entity: EntityName, value: V): Map[EntityName, V] =
+      rows.updated(entity, value)
+
   test("schemaDoc(opts) filters out entities with system = true") {
     val regularDef = EntityDef[Json](
       name = EntityName("regular"),
@@ -2442,6 +2496,32 @@ class ServerRoutesSpec extends CatsEffectSuite:
         ).guarantee(IO(release.countDown()))
       }
     yield ()
+  }
+
+  List(
+    (Method.GET, uri"/__marcel/admin/access", "SUPERVISOR_ONLY"),
+    (Method.GET, uri"/__marcel/admin/next-wake", "MISSING_SCOPE"),
+    (Method.GET, uri"/__marcel/admin/promotion", "MISSING_SCOPE"),
+    (Method.POST, uri"/__marcel/admin/promote", "MISSING_SCOPE"),
+    (Method.POST, uri"/__marcel/admin/jobs/wake-reset", "MISSING_SCOPE")
+  ).foreach { (method, uri, refusal) =>
+    test(s"$method $uri refuses a request without a login and a plain logged-in user") {
+      val actorRef = RefTo[User]("019e2188-aaaa-7000-8000-plain00099")
+      for
+        (app, secret, _) <- standWithAuth(seedUsers = List(userWithScopes(actorRef)))
+        cookie = JwtCodec.sign(secret, actorRef, Instant.now(), 1.hour)
+        request = Request[IO](method, uri)
+        anonymous <- app.run(request)
+        anonymousError <- anonymous.as[Json].map(_.hcursor.get[String]("error"))
+        signedIn <- app.run(request.addCookie(AuthMiddleware.SessionCookieName, cookie))
+        signedInError <- signedIn.as[Json].map(_.hcursor.get[String]("error"))
+      yield
+        assertEquals(
+          (anonymous.status, anonymousError),
+          (Status.Unauthorized, Right("REQUIRES_LOGIN"))
+        )
+        assertEquals((signedIn.status, signedInError), (Status.Forbidden, Right(refusal)))
+    }
   }
 
   test("POST /__marcel/admin/presence/wake-reset without auth returns 401 REQUIRES_LOGIN") {
