@@ -23,6 +23,7 @@ final case class ActionHandle[S, AuthContext, A](
     */
   def lastError: Option[String] =
     failure.flatMap(_.refusal).foreach(refusal => FieldRefusals.show(refusal, refusal.fields))
+    failure.flatMap(_.conflict).foreach(ShownConflicts.show)
     failure.map(_.text)
 
   private[marcel] def fieldRefusals: List[FieldRefusal] =
@@ -166,7 +167,9 @@ final case class ActionHandle[S, AuthContext, A](
       copy(
         pending = false,
         lastReqId = None,
-        failure = outcome.error.map(message => ActionHandle.Failure(t(message), refusal)),
+        failure = outcome.error.map(message =>
+          ActionHandle.Failure(t(message), refusal, conflict.map(_.reqId))
+        ),
         confirmed = outcome == ActionHandle.Outcome.Confirmed,
         submissions = remaining,
         editConflict = conflict
@@ -207,7 +210,11 @@ final case class ActionHandle[S, AuthContext, A](
   def clearConfirmed: ActionHandle[S, AuthContext, A] = copy(confirmed = false)
 
 object ActionHandle:
-  private[marcel] final case class Failure(text: String, refusal: Option[FieldRefusal])
+  private[marcel] final case class Failure(
+      text: String,
+      refusal: Option[FieldRefusal],
+      conflict: Option[ClientReqId] = None
+  )
 
   private enum Outcome:
     case Confirmed

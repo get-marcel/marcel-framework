@@ -112,8 +112,8 @@ final case class CommandFormHandle[S, AuthContext, A](
 
   /** What the last save met when it was refused because someone else changed the same data: the
     * fields still to settle, with the value seen and the current one. `None` once the person
-    * settles them, by typing, with [[useCurrent]] or by saving again. The framework already shows
-    * the message as a notice and the current value beside each field.
+    * settles them, by typing, with [[useCurrent]] or by saving again. [[formErrors]] already holds
+    * the message, and the errors of each field its current value.
     */
   def conflict: Option[Conflict[A]] =
     openConflict.flatMap(_.facts).map { facts =>
@@ -128,8 +128,15 @@ final case class CommandFormHandle[S, AuthContext, A](
       )
     }
 
-  /** The message the command answered with, while [[conflict]] is open. */
-  def conflictMessage: Option[Message] = openConflict.map(_.message)
+  /** The message the command answered with, while [[conflict]] is open. [[formErrors]] holds it
+    * too. Reading it while the page is drawn counts as showing it, so the shell gives no notice of
+    * it: read it only to draw it.
+    */
+  def conflictMessage: Option[Message] =
+    openConflict.map { conflict =>
+      ShownConflicts.show(conflict.reqId)
+      conflict.message
+    }
 
   /** Replace the person's text in a field of [[conflict]] with the current value, as a "use the
     * current value" button does. A field that is not in conflict stays as it is.
@@ -354,6 +361,9 @@ final case class CommandFormHandle[S, AuthContext, A](
         .filter(_._2.nonEmpty)
         .toMap
 
+  /** The errors of no single field, such as the message of an open [[conflict]]. Reading them while
+    * the page is drawn counts as showing that message, as for [[conflictMessage]].
+    */
   def formErrors: List[ValidationError] =
     val feedback = submission
       .flatMap(_.recovery)
@@ -361,7 +371,11 @@ final case class CommandFormHandle[S, AuthContext, A](
         ValidationError
           .Form(ValidationCode.fromServer(FrameworkErrors.CommandHttpError), phase.message)
       )
-    feedback.toList ++ handle.formErrors
+    val (conflicts, others) = handle.formErrors.partition(EditConflictMessage.isEditConflict)
+    val conflict = conflictMessage.map(
+      ValidationError.Form(ValidationCode.fromServer(FrameworkErrors.EditConflict), _)
+    )
+    feedback.toList ++ conflict.orElse(conflicts.headOption) ++ others
 
   private[marcel] def isAwaitingVerification: Boolean =
     submission.exists(_.recovery.isDefined)

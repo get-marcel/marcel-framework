@@ -2631,6 +2631,69 @@ class MarcelTyrianAppSpec extends FunSuite:
     assertNotEquals(effect, Cmd.None)
     assertEquals(unrelated.toasts, conflicted.toasts)
 
+  private final class NoteApp(draw: HomeModel => String) extends TestApp:
+    override def viewPublic[M](
+        page: Page[M] & PublicPage,
+        appState: Int,
+        db: TypedDb[Any],
+        viewer: Viewer,
+        authContext: Unit
+    ): Html[PageMsg] =
+      page match
+        case Page.Home(home) => Html.div()(Html.text(draw(home)))
+        case other => fail(s"expected Page.Home, got $other")
+
+  private def timesShown(app: NoteApp, shown: ShellModel): Int =
+    render(app.view(shown)).split("Someone else changed this note.", -1).length - 1
+
+  private val noteConflict = OperationError.Conflict(
+    Some("body"),
+    FrameworkErrors.EditConflict,
+    TestMessages.text("Someone else changed this note.")
+  )
+
+  private def formMessages(home: HomeModel): String =
+    home.add.formErrors.map(error => t(error.message)).mkString
+
+  List[(String, HomeModel => String)](
+    "draws the form's errors" -> formMessages,
+    "draws the conflict's message" -> (_.add.conflictMessage.fold("")(t(_))),
+    "draws neither" -> (_ => "")
+  ).foreach { (what, draw) =>
+    test(s"a page that $what shows an edit conflict once"):
+      val app = NoteApp(draw)
+      val (form, reqId) = submittedForm
+      val before = model(page = Page.Home(HomeModel("hello", form)))
+      val (conflicted, _) = app.update(withPending(before, reqId.value))(
+        commandRejected(reqId.value, List(noteConflict))
+      )
+      assertEquals(timesShown(app, conflicted), 1)
+  }
+
+  test("an edit conflict's notice returns when the page stops drawing the form"):
+    var isFormOpen = true
+    val app = NoteApp(home => if isFormOpen then formMessages(home) else "closed")
+    val (form, reqId) = submittedForm
+    val before = model(page = Page.Home(HomeModel("hello", form)))
+    val (conflicted, _) = app.update(withPending(before, reqId.value))(
+      commandRejected(reqId.value, List(noteConflict))
+    )
+    assert(!render(app.view(conflicted)).contains("bg-destructive"))
+    isFormOpen = false
+    assert(render(app.view(conflicted)).contains("bg-destructive"))
+
+  test("an action whose error the page draws shows an edit conflict once"):
+    val app = NoteApp(_.rowAction.lastError.getOrElse(""))
+    val rowAction: ActionHandle[Any, Unit, AddNote] = AddNoteCommand.action
+    val (action, _) = rowAction.run(AddNote("mine"), None, TypedDb.detached(Map.empty), ())
+    val reqId = action.lastReqId.get
+    val before =
+      model(page = Page.Home(HomeModel("hello", AddNoteCommand.form, rowAction = action)))
+    val (conflicted, _) = app.update(withPending(before, reqId.value))(
+      commandRejected(reqId.value, List(noteConflict))
+    )
+    assertEquals(timesShown(app, conflicted), 1)
+
   private val outdatedPage =
     OperationError.Form(FrameworkErrors.OutdatedPage, Message(FrameworkCopy.pageOutdated))
   private val askToReload = "This page was updated. Reload to continue."
