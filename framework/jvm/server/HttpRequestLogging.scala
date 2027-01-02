@@ -3,7 +3,6 @@ package marcel.server
 import cats.data.Kleisli
 import cats.effect.{IO, Outcome, Ref, SyncIO}
 import cats.syntax.all.*
-import marcel.core.Exp
 import org.http4s.server.websocket.WebSocketBuilder2
 import org.http4s.{Header, Headers, HttpApp, Request, Response, Status}
 import org.typelevel.ci.CIString
@@ -42,14 +41,6 @@ object HttpRequestLogging:
   private val WebSocketResponseKey: Key[Unit] = Key.newKey[SyncIO, Unit].unsafeRunSync()
 
   def apply(serverName: ServerName, log: String => IO[Unit])(app: HttpApp[IO]): HttpApp[IO] =
-    val slow = full(serverName, log)(app)
-    Kleisli(request =>
-      if Exp.on(Exp.Log) then quick(serverName, log, app, request) else slow.run(request)
-    )
-
-  private def full(serverName: ServerName, log: String => IO[Unit])(
-      app: HttpApp[IO]
-  ): HttpApp[IO] =
     Kleisli { request =>
       val requestId = requestIdOf(request)
       val method = request.method.name.take(32)
@@ -96,54 +87,6 @@ object HttpRequestLogging:
       }
     }
 
-  private def quick(
-      serverName: ServerName,
-      log: String => IO[Unit],
-      app: HttpApp[IO],
-      request: Request[IO]
-  ): IO[Response[IO]] = IO.defer {
-    val requestId = requestIdOf(request)
-    val path = request.uri.path.renderString
-    val fields =
-      s"server=${serverName.value} request_id=${requestId.value} " +
-        s"method=${request.method.name.take(32)} path=${visible(path)}"
-    val idHeader = marcelRequestIdHeader(requestId) :: Nil
-    val startedAt = System.nanoTime()
-    def millis = ((System.nanoTime() - startedAt) / 1000000).max(0L)
-    val withId = request.withHeaders(FastHttp.put(request.headers, idHeader))
-    safeLog(log, s"in-request $fields").uncancelable *>
-      app
-        .run(withId)
-        .onCancel(
-          safeLog(log, s"in-response $fields outcome=aborted duration_ms=$millis")
-        )
-        .redeemWith(
-          error =>
-            safeLog(log, s"in-response $fields outcome=error duration_ms=$millis") *>
-              IO.raiseError(error),
-          response =>
-            safeLog(
-              log,
-              s"in-response $fields status=${responseStatus(withId, response).code} " +
-                s"duration_ms=$millis"
-            ).uncancelable.as(
-              response.withHeaders(FastHttp.put(response.headers, idHeader))
-            )
-        )
-  }
-
-  private def visible(path: String): String =
-    if path.length <= 512 && path.forall(c => c >= '!' && c <= '~') then path
-    else path.map(c => if c >= '!' && c <= '~' then c else '_').take(512)
-
-  // The id only tells log lines apart, so it need not be hard to guess.
-  private[server] def randomId: UUID =
-    val random = java.util.concurrent.ThreadLocalRandom.current
-    UUID(
-      (random.nextLong() & 0xffffffffffff0fffL) | 0x4000L,
-      (random.nextLong() & 0x3fffffffffffffffL) | 0x8000000000000000L
-    )
-
   def webSocketResponse(
       request: Request[IO],
       builder: WebSocketBuilder2[IO]
@@ -163,9 +106,7 @@ object HttpRequestLogging:
       .flatMap(headers =>
         if headers.tail.isEmpty then canonicalRequestId(headers.head.value) else None
       )
-      .getOrElse(
-        RequestId((if Exp.on(Exp.Log) then randomId else UUID.randomUUID()).toString)
-      )
+      .getOrElse(RequestId(UUID.randomUUID().toString))
 
   private def canonicalRequestId(value: String): Option[RequestId] =
     val normalized = value.toLowerCase(Locale.ROOT)

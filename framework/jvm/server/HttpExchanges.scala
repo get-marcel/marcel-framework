@@ -2,7 +2,6 @@ package marcel.server
 
 import cats.effect.IO
 import cats.syntax.all.*
-import fs2.marcelbridge.StrictBody
 import fs2.{Chunk, Pull}
 import io.netty.buffer.{ByteBuf, Unpooled}
 import io.netty.handler.codec.http.{
@@ -21,7 +20,6 @@ import io.netty.handler.codec.http.{
   TooLongHttpLineException
 }
 import io.netty.handler.codec.DateFormatter
-import marcel.core.Exp
 import marcel.runtime.MarcelLog
 import org.http4s.headers.{Connection, `Content-Length`}
 import org.http4s.marcelbridge.AppWebSocket
@@ -52,8 +50,7 @@ import scala.util.control.NoStackTrace
 private[server] final class HttpExchanges(
     connection: HttpConnection,
     app: HttpApp[IO],
-    webSockets: WebSocketBuilder2[IO],
-    direct: HttpExchanges.Direct
+    webSockets: WebSocketBuilder2[IO]
 ):
   import HttpExchanges.*
 
@@ -63,13 +60,7 @@ private[server] final class HttpExchanges(
 
   private def serve(received: Option[IncomingRequest]): IO[Unit] = received match
     case Some(IncomingRequest.WellFormed(head, body)) =>
-      def viaHttp4s =
-        requestOf(head, body).fold(_ => refuse(Status.BadRequest), exchange(_).flatMap(serve))
-      if !Exp.on(Exp.Direct) || connection.isStopping then viaHttp4s
-      else
-        StrictBody.of(body).flatMap(direct.answer(head, _)) match
-          case None => viaHttp4s
-          case Some(answer) => answer.flatMap(connection.answerThenNextRequest).flatMap(serve)
+      requestOf(head, body).fold(_ => refuse(Status.BadRequest), exchange(_).flatMap(serve))
     case Some(IncomingRequest.Malformed(cause)) => refuse(refusalOf(cause))
     case None => IO.unit
 
@@ -107,11 +98,10 @@ private[server] final class HttpExchanges(
     framing match
       case Framing.NoBody => answerWhole(Chunk.empty)
       case Framing.Sized(length) if length <= HttpConnection.MaxWholeBytes =>
-        (if Exp.on(Exp.Body) then StrictBody.of(response.body).filter(_.size == length)
-         else None).fold(ofLength(length, response.body).compile.to(Chunk).attempt.flatMap {
+        ofLength(length, response.body).compile.to(Chunk).attempt.flatMap {
           case Right(body) => answerWhole(body)
           case Left(failure) => failed(failure).flatMap(answer(request, _))
-        })(answerWhole)
+        }
       case Framing.Sized(length) =>
         val parts =
           ofLength(length, response.body).chunkMin(HttpConnection.MaxWholeBytes).unchunks
@@ -129,53 +119,36 @@ private[server] final class HttpExchanges(
         .drain *>
       connection.write(LastHttpContent.EMPTY_LAST_CONTENT)
 
-  private val connectionInfo = Vault.empty.insert(
-    Request.Keys.ConnectionInfo,
-    Request.Connection(connection.localAddress, connection.remoteAddress, secure = false)
-  )
-
   private def requestOf(head: HttpRequest, body: EntityBody[IO]): ParseResult[Request[IO]] =
-    if Exp.on(Exp.Convert) then
-      val target = FastHttp.plainTarget(head.uri)
-      (
-        Method.fromString(head.method.name),
-        if target != null then Right(target) else Uri.requestTarget(head.uri),
-        HttpVersion.fromString(head.protocolVersion.text)
-      ).mapN((method, uri, version) =>
-        Request[IO](method, uri, version, FastHttp.headersOf(head), body, connectionInfo)
-      )
-    else
-      (
-        Method.fromString(head.method.name),
-        Uri.requestTarget(head.uri),
-        HttpVersion.fromString(head.protocolVersion.text)
-      ).mapN { (method, uri, version) =>
-        Request[IO](
-          method,
-          uri,
-          version,
-          Headers(
-            head.headers
-              .iteratorAsString()
-              .asScala
-              .map(header => Header.Raw(CIString(header.getKey), header.getValue))
-              .toList
-          ),
-          body,
-          Vault.empty.insert(
-            Request.Keys.ConnectionInfo,
-            Request.Connection(
-              connection.localAddress,
-              connection.remoteAddress,
-              secure = false
-            )
+    (
+      Method.fromString(head.method.name),
+      Uri.requestTarget(head.uri),
+      HttpVersion.fromString(head.protocolVersion.text)
+    ).mapN { (method, uri, version) =>
+      Request[IO](
+        method,
+        uri,
+        version,
+        Headers(
+          head.headers
+            .iteratorAsString()
+            .asScala
+            .map(header => Header.Raw(CIString(header.getKey), header.getValue))
+            .toList
+        ),
+        body,
+        Vault.empty.insert(
+          Request.Keys.ConnectionInfo,
+          Request.Connection(
+            connection.localAddress,
+            connection.remoteAddress,
+            secure = false
           )
         )
-      }
+      )
+    }
 
 private[server] object HttpExchanges:
-  final class Direct(val answer: (HttpRequest, Chunk[Byte]) => Option[IO[FullHttpResponse]])
-
   /** How the client learns where a response ends (RFC 9112, section 6.3). */
   private enum Framing derives CanEqual:
     case NoBody
@@ -257,9 +230,6 @@ private[server] object HttpExchanges:
       case Framing.NoBody | Framing.UntilClose => converted
 
   private def nettyHeaders(headers: Headers): HttpHeaders =
-    if Exp.on(Exp.Convert) then FastHttp.nettyHeaders(headers) else convertedHeaders(headers)
-
-  private def convertedHeaders(headers: Headers): HttpHeaders =
     // Each value is made safe below, so Netty need not check it again.
     val converted = DefaultHttpHeadersFactory.headersFactory.withValidation(false).newHeaders()
     headers.foreach { header =>

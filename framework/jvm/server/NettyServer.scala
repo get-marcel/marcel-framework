@@ -51,12 +51,7 @@ private[marcel] object NettyServer:
   )
 
   /** Answers requests on `host` and `port`; port 0 takes a free one. */
-  def serve(
-      host: Host,
-      port: Port,
-      limits: Limits = Limits(),
-      direct: HttpExchanges.Direct = HttpExchanges.Direct((_, _) => None)
-  )(
+  def serve(host: Host, port: Port, limits: Limits = Limits())(
       app: WebSocketBuilder2[IO] => HttpApp[IO]
   ): Resource[IO, Server] =
     for
@@ -68,7 +63,7 @@ private[marcel] object NettyServer:
       dispatcher <- Dispatcher.parallel[IO](await = false)
       httpApp = app(webSockets)
       channel <- listen(host, port, limits, loops) { connection =>
-        dispatcher.unsafeToFuture(HttpExchanges(connection, httpApp, webSockets, direct).run)
+        dispatcher.unsafeToFuture(HttpExchanges(connection, httpApp, webSockets).run)
       }
     yield new Server:
       val address: InetSocketAddress = channel.localAddress.asInstanceOf[InetSocketAddress]

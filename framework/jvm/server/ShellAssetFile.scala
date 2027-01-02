@@ -13,12 +13,8 @@ import org.http4s.{ContentCoding, MediaType, Request, Response, StaticFile, Stat
 private[marcel] object ShellAssetFile:
 
   def response(asset: ShellAsset, request: Request[IO], webDir: Path): OptionT[IO, Response[IO]] =
-    val original = file(webDir / asset.fileName, request)
+    val original = StaticFile.fromPath(webDir / asset.fileName, Some(request))
     if acceptsBrotli(request) then brotliCopy(asset, request, webDir).orElse(original) else original
-
-  private def file(path: Path, request: Request[IO]): OptionT[IO, Response[IO]] =
-    if marcel.core.Exp.on(marcel.core.Exp.Files) then StaticBytes.response(path, request)
-    else StaticFile.fromPath(path, Some(request))
 
   private def acceptsBrotli(request: Request[IO]): Boolean =
     request.headers.get[`Accept-Encoding`].exists(_.satisfiedBy(ContentCoding.br))
@@ -28,7 +24,7 @@ private[marcel] object ShellAssetFile:
       request: Request[IO],
       webDir: Path
   ): OptionT[IO, Response[IO]] =
-    file(webDir / asset.brotliFileName, request).map { response =>
+    StaticFile.fromPath(webDir / asset.brotliFileName, Some(request)).map { response =>
       if response.status == Status.NotModified then response
       else
         // `ResponseCompression` adds Vary only to what it can compress.

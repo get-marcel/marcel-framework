@@ -1,7 +1,6 @@
 package marcel.server
 
 import cats.effect.IO
-import marcel.core.Exp
 import org.http4s.headers.{
   ETag,
   `Content-Encoding`,
@@ -24,47 +23,7 @@ private[marcel] object ResponseCompression:
   private val MinimumBytes = 1024L
 
   def apply(app: HttpApp[IO]): HttpApp[IO] =
-    val zipping = GZip(app.map(describeVariants), isZippable = isCompressible)
-      .local[Request[IO]](withStrongTags)
-    cats.data.Kleisli(request =>
-      if !Exp.on(Exp.Gzip) then zipping.run(request)
-      else app.run(withStrongTags(request)).flatMap(answer(request, _))
-    )
-
-  val Prepared: org.typelevel.vault.Key[RevisedBody] =
-    org.typelevel.vault.Key.newKey[cats.effect.SyncIO, RevisedBody].unsafeRunSync()
-
-  def gzip(bytes: fs2.Chunk[Byte]): fs2.Chunk[Byte] =
-    val slice = bytes.toArraySlice
-    val out = java.io.ByteArrayOutputStream(slice.length / 3 + 64)
-    val zip = java.util.zip.GZIPOutputStream(out)
-    zip.write(slice.values, slice.offset, slice.length)
-    zip.close()
-    fs2.Chunk.array(out.toByteArray)
-
-  private def answer(request: Request[IO], response: Response[IO]): IO[Response[IO]] =
-    if response.status == Status.NotModified then IO.pure(describeVariants(response))
-    else if !isCompressible(response) then IO.pure(response)
-    else
-      val described = describeVariants(response)
-      def zipped(bytes: fs2.Chunk[Byte]) = described
-        .withBodyStream(fs2.Stream.chunk(bytes))
-        .putHeaders(
-          `Content-Encoding`(org.http4s.ContentCoding.gzip),
-          `Content-Length`.unsafeFromLong(bytes.size.toLong)
-        )
-      if !request.headers
-          .get[org.http4s.headers.`Accept-Encoding`]
-          .exists(_.satisfiedBy(org.http4s.ContentCoding.gzip))
-      then IO.pure(described)
-      else
-        response.attributes.lookup(Prepared) match
-          case Some(prepared) => IO.pure(zipped(prepared.gzipped))
-          case None =>
-            fs2.marcelbridge.StrictBody.of(response.body) match
-              case Some(bytes) => IO.pure(zipped(gzip(bytes)))
-              case None =>
-                GZip(HttpApp.pure[IO](described), isZippable = isCompressible).run(request)
+    GZip(app.map(describeVariants), isZippable = isCompressible).local(withStrongTags)
 
   private def isCompressible(response: Response[IO]): Boolean =
     response.status == Status.Ok &&
