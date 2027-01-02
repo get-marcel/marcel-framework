@@ -248,17 +248,22 @@ such as closing an inline editor, branches first:
 
 When the command refuses a save because someone else changed the same data
 (`whenDataChangedSinceSeen`), the page needs no code, on an edit form or any
-other command form: the framework shows the command's message, the field's
+other command form: the form's errors show the command's message, the field's
 errors show its current value, the person's text stays, a field they left alone
 takes the newer value, and a second Save confirms. So render the errors of
-every editable field, and `bind(db)` in `update` as above, which is what
-records the value the person saw. For a reference or a JSON field it only says
-that the value changed: name the current one, such as the assignee's name, from
-`form.conflict.flatMap(_.current(field))`.
+every editable field, `FormUi.formErrors` beside the Save button, and `bind(db)`
+in `update` as above, which is what records the value the person saw. For a
+reference or a JSON field it only says that the value changed: name the current
+one, such as the assignee's name, from `form.conflict.flatMap(_.current(field))`.
 
-`form.conflict` also lets a page do more: `form.conflictMessage` is the
-command's message, and `form.useCurrent(field)` replaces what the person typed
-with the current value, for a "Use the current value" button beside the field.
+Until the view draws that message it is a toast, which can cover the Save button
+on a phone. `FormUi.formErrors`, `form.conflictMessage` (the message alone, for a
+page that does not draw the form's errors) and an action's `lastError` remove the
+toast, so read the last two only to draw them. Drawing `form.formErrors` by hand
+keeps it. A form inside a closed `<details>` counts as drawn.
+
+`form.useCurrent(field)` replaces what the person typed with the current value,
+for a "Use the current value" button beside the field.
 
 `Absent` is rare (someone deleted the row while it was open); a short message
 is enough. Never seed an edit form with `setValue`/`setDraft` from the row:

@@ -3,7 +3,7 @@ package marcel.ui
 import cats.data.NonEmptyList
 import java.time.{Instant, LocalDate, LocalTime, YearMonth}
 import marcel.forms.{FormPath, FormSchema}
-import marcel.page.{CommandFormHandle, FieldChoices, FieldFeedback}
+import marcel.page.{CommandFormHandle, FieldChoices, FieldFeedback, ShownConflicts}
 import marcel.forms.{
   DateBounds,
   DraftKey,
@@ -1438,11 +1438,13 @@ object FormUi:
   ): Html[M] =
     fieldErrorsPath(form, FormPath.select(selector), elemId, cls)
 
+  /** Draws `form.formErrors`. The shell then gives no other notice of an open edit conflict. */
   def formErrors[M, A](
       form: CommandFormHandle[?, ?, A],
       elemId: String = "",
       cls: String = ""
   ): Html[M] =
+    form.openEditConflict.foreach(ShownConflicts.show)
     errorsList(form.formErrors, elemId, cls, slot = "form-errors")
 
   def submitButton[M, A](

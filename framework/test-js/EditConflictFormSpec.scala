@@ -106,6 +106,7 @@ class EditConflictFormSpec extends FunSuite:
     assertEquals(conflict.current(name), Some("B"))
     assertEquals(conflict.changed(note), false)
     assertEquals(conflicted.conflictMessage, Some(planChanged))
+    assertEquals(conflicted.formErrors.map(_.message), List(planChanged))
     assertEquals(conflicted.useCurrent(note), conflicted)
     val settled = open(conflicted.useCurrent(name), plan("B"))
     assertEquals(settled.valueOf(name.name), "B")
