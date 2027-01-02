@@ -295,7 +295,7 @@ class NettyServerSpec extends CatsEffectSuite:
     }
 
   test("an app that stops waiting for a body may read it later, and still answer"):
-    for
+    val answerBody = for
       hasStoppedWaiting <- Deferred[IO, Unit]
       app = HttpApp[IO] { request =>
         for
@@ -312,7 +312,11 @@ class NettyServerSpec extends CatsEffectSuite:
           client.send("3\r\none\r\n") *> IO.sleep(50.millis) *>
           client.send("3\r\ntwo\r\n0\r\n\r\n") *> client.readAnswer
       }
-    yield assertEquals(answer._2, "nothing, then onetwo")
+    yield answer._2
+    // Many at once, so that bytes arrive while a wait is being canceled.
+    answerBody
+      .parReplicateA(64)
+      .map(bodies => assertEquals(bodies.toSet, Set("nothing, then onetwo")))
 
   test("the app answers while the client still sends"):
     talking() { client =>

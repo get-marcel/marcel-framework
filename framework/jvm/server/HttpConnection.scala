@@ -111,8 +111,14 @@ private[server] final class HttpConnection private (
   private def receive[A](inbox: Inbox[A])(ask: Callback[A] => Unit): IO[Option[A]] =
     IO.async { callback =>
       IO {
-        onEventLoop(() => ask(callback))
-        Some(IO(onEventLoop(() => inbox.forget(callback))))
+        // Only the event loop uses it.
+        var received: Option[A] = None
+        val reader: Callback[A] = result =>
+          received = result.toOption.flatten
+          callback(result)
+        onEventLoop(() => ask(reader))
+        // Runs only if the wait was canceled, so nobody else has `received`.
+        Some(IO(onEventLoop(() => inbox.forget(reader, received))))
       }
     }
 
@@ -367,6 +373,7 @@ private[server] object HttpConnection:
   /** Hands each message to its one reader, who must already wait for it. */
   private final class Inbox[A]:
     private var reader: Option[Callback[A]] = None
+    private var unread: Option[A] = None
     private var ending: Option[Either[Throwable, Unit]] = None
 
     def isAwaited: Boolean = reader.isDefined
@@ -380,9 +387,16 @@ private[server] object HttpConnection:
 
     def await(callback: Callback[A]): Unit =
       reader = Some(callback)
-      ending.foreach(result => answer(result.as(None)))
+      unread match
+        case Some(message) =>
+          unread = None
+          deliver(message)
+        case None => ending.foreach(result => answer(result.as(None)))
 
-    def forget(callback: Callback[A]): Unit = if reader.contains(callback) then reader = None
+    /** Ends a wait. The next reader gets `received`, which this one never saw. */
+    def forget(callback: Callback[A], received: Option[A]): Unit =
+      if reader.contains(callback) then reader = None
+      received.foreach(message => unread = Some(message))
 
     private def answer(result: Either[Throwable, Option[A]]): Unit =
       val waiting = reader
