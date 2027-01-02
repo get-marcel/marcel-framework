@@ -22,11 +22,16 @@ final case class ActionHandle[S, AuthContext, A](
     * showing it, so the shell gives no other notice of a refusal: read it only to draw it.
     */
   def lastError: Option[String] =
-    failure.flatMap(_.refusal).foreach(refusal => FieldRefusals.show(refusal, refusal.fields))
-    failure.map(_.text)
+    failure.map { failed =>
+      failed.cause match
+        case ActionHandle.Cause.Fields(refusal) => FieldRefusals.show(refusal, refusal.fields)
+        case ActionHandle.Cause.EditConflict(clientReqId) => ShownConflicts.show(clientReqId)
+        case ActionHandle.Cause.Other => ()
+      failed.text
+    }
 
   private[marcel] def fieldRefusals: List[FieldRefusal] =
-    failure.flatMap(_.refusal).toList ++ earlierRefusal
+    failure.flatMap(_.cause.fieldRefusal).toList ++ earlierRefusal
 
   /** Once retry is offered, the same arguments resend the original request. Different arguments
     * start an independent request on this handle. After a refusal as an edit conflict, a run on the
@@ -71,7 +76,7 @@ final case class ActionHandle[S, AuthContext, A](
                   failure = Some(
                     ActionHandle.Failure(
                       t(rejection.message),
-                      refusalOf(errors, isOutdatedPage = false)
+                      causeOf(errors, isOutdatedPage = false)
                     )
                   ),
                   confirmed = false,
@@ -126,25 +131,27 @@ final case class ActionHandle[S, AuthContext, A](
       )
     val message =
       rejections.headOption.fold(Message(FrameworkCopy.actionRejected))(_.message)
-    val outcome =
+    val cause =
       if errors.exists(OperationError.code(_) == FrameworkErrors.EditConflict) then
-        ActionHandle.Outcome.EditConflicted(message)
-      else ActionHandle.Outcome.Failed(message, refusalOf(errors, isOutdatedPage))
-    settle(clientReqId, outcome)
+        ActionHandle.Cause.EditConflict(clientReqId)
+      else causeOf(errors, isOutdatedPage)
+    settle(clientReqId, ActionHandle.Outcome.Failed(message, cause))
 
-  private def refusalOf(
+  private def causeOf(
       errors: List[OperationError],
       isOutdatedPage: Boolean
-  ): Option[FieldRefusal] =
-    FieldRefusal.of(
-      spec.name,
-      errors.flatMap(_.fieldName).toSet,
-      isOutdatedPage,
-      customizedFields = Set.empty
-    )
+  ): ActionHandle.Cause =
+    FieldRefusal
+      .of(
+        spec.name,
+        errors.flatMap(_.fieldName).toSet,
+        isOutdatedPage,
+        customizedFields = Set.empty
+      )
+      .fold(ActionHandle.Cause.Other)(ActionHandle.Cause.Fields(_))
 
   def fail(clientReqId: ClientReqId, message: Message): ActionHandle[S, AuthContext, A] =
-    settle(clientReqId, ActionHandle.Outcome.Failed(message, refusal = None))
+    settle(clientReqId, ActionHandle.Outcome.Failed(message, ActionHandle.Cause.Other))
 
   private def settle(
       clientReqId: ClientReqId,
@@ -153,20 +160,21 @@ final case class ActionHandle[S, AuthContext, A](
     val (settled, remaining) =
       submissions.partition((_, submission) => submission.id == clientReqId)
     val conflict = outcome match
-      case ActionHandle.Outcome.EditConflicted(message) =>
+      case ActionHandle.Outcome.Failed(message, ActionHandle.Cause.EditConflict(_)) =>
         settled.values.headOption
           .map(sent =>
             EditConflict.refused(clientReqId, EditConflict.rowsIn(sent.args), message, facts = None)
           )
       case ActionHandle.Outcome.Confirmed | ActionHandle.Outcome.Failed(_, _) => None
-    val refusal = outcome match
-      case ActionHandle.Outcome.Failed(_, refusal) => refusal
-      case ActionHandle.Outcome.Confirmed | ActionHandle.Outcome.EditConflicted(_) => None
+    val failed = outcome match
+      case ActionHandle.Outcome.Failed(message, cause) =>
+        Some(ActionHandle.Failure(t(message), cause))
+      case ActionHandle.Outcome.Confirmed => None
     if lastReqId.contains(clientReqId) then
       copy(
         pending = false,
         lastReqId = None,
-        failure = outcome.error.map(message => ActionHandle.Failure(t(message), refusal)),
+        failure = failed,
         confirmed = outcome == ActionHandle.Outcome.Confirmed,
         submissions = remaining,
         editConflict = conflict
@@ -176,7 +184,7 @@ final case class ActionHandle[S, AuthContext, A](
       copy(
         submissions = remaining,
         editConflict = conflict.orElse(editConflict),
-        earlierRefusal = refusal.orElse(earlierRefusal)
+        earlierRefusal = failed.flatMap(_.cause.fieldRefusal).orElse(earlierRefusal)
       )
 
   private[marcel] def retains(clientReqId: ClientReqId): Boolean =
@@ -198,7 +206,7 @@ final case class ActionHandle[S, AuthContext, A](
       if phase.canRetry then Message(FrameworkCopy.actionRetryOriginal) else phase.message
     copy(
       pending = !phase.canRetry,
-      failure = Some(ActionHandle.Failure(t(message), refusal = None))
+      failure = Some(ActionHandle.Failure(t(message), ActionHandle.Cause.Other))
     )
 
   def clearError: ActionHandle[S, AuthContext, A] =
@@ -207,17 +215,20 @@ final case class ActionHandle[S, AuthContext, A](
   def clearConfirmed: ActionHandle[S, AuthContext, A] = copy(confirmed = false)
 
 object ActionHandle:
-  private[marcel] final case class Failure(text: String, refusal: Option[FieldRefusal])
+  private[marcel] final case class Failure(text: String, cause: Cause)
+
+  private[marcel] enum Cause:
+    case Fields(refusal: FieldRefusal)
+    case EditConflict(clientReqId: ClientReqId)
+    case Other
+
+    def fieldRefusal: Option[FieldRefusal] = this match
+      case Fields(refusal) => Some(refusal)
+      case EditConflict(_) | Other => None
 
   private enum Outcome:
     case Confirmed
-    case Failed(message: Message, refusal: Option[FieldRefusal])
-    case EditConflicted(message: Message)
-
-    def error: Option[Message] = this match
-      case Confirmed => None
-      case Failed(message, _) => Some(message)
-      case EditConflicted(message) => Some(message)
+    case Failed(message: Message, cause: Cause)
 
   private[marcel] final case class Submission[+A](
       id: ClientReqId,

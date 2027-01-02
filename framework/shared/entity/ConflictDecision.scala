@@ -21,9 +21,10 @@ object ConflictDecision:
     */
   case object Overwrite extends ConflictDecision
 
-  /** Store nothing and tell the person `message`. The shell shows it, and the form marks each field
-    * that changed with its current value, unless the field is a reference or JSON; there the page
-    * reads `CommandFormHandle.conflict`. Saving again confirms what the person sent.
+  /** Store nothing and tell the person `message`. The form's errors hold it, and the shell shows it
+    * when the page does not. The form marks each field that changed with its current value, unless
+    * the field is a reference or JSON; there the page reads `CommandFormHandle.conflict`. Saving
+    * again confirms what the person sent.
     */
   final case class Reject(message: Message) extends ConflictDecision
 
