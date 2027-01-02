@@ -6,7 +6,7 @@ import cats.effect.{IO, Ref}
 import marcel.auth.{AuthConfig, AuthMiddleware, JwtCodec, Session}
 import marcel.appaccess.{AppMembership, MembershipStatus, RemovedFrom}
 import marcel.testkit.{TestDb, row}
-import marcel.core.{RawDb, RefTo}
+import marcel.core.{EntityInstance, EntityName, RawDb, RefTo}
 import marcel.entity.User
 import marcel.policy.PermissionScopes
 import marcel.read.TypedDb
@@ -163,6 +163,23 @@ class AuthMiddlewareSpec extends CatsEffectSuite:
       AuthMiddleware(cfg, IO.pure(TypedDb.detached[Any](current)))(recording).orNotFound
         .run(request) *> seen.get
     }
+
+  test("a request reads no user unless its route asks who sent it"):
+    val unreadable = TypedDb.detached[Any](new scala.collection.immutable.AbstractMap:
+      def get(entity: EntityName) = fail(s"read ${entity.value}")
+      def iterator = fail("read every entity")
+      def updated[V >: Map[marcel.core.Ref, EntityInstance]](entity: EntityName, rows: V) =
+        fail("write")
+      def removed(entity: EntityName) = fail("write"))
+    val request = Request[IO](Method.GET, uri"/file")
+      .addCookie(
+        AuthMiddleware.SessionCookieName,
+        JwtCodec.sign(secret, userId, Instant.now(), 1.hour)
+      )
+    val silent = HttpRoutes.of[IO] { case _ => IO.pure(Response[IO]()) }
+    AuthMiddleware(cfg, IO.pure(unreadable))(silent).orNotFound
+      .run(request)
+      .map(response => assertEquals(response.status, Status.Ok))
 
   test("a request without a token has an Anonymous session"):
     sessionOf(None).map(assertEquals(_, Session.Anonymous))

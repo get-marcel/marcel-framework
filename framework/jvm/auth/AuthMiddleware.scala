@@ -2,7 +2,6 @@ package marcel.auth
 
 import cats.data.{Kleisli, OptionT}
 import cats.effect.IO
-import cats.syntax.all.*
 import marcel.appaccess.AdmittedUsers
 import marcel.contracts.{AdminAccessContract, RequiresLoginResponse}
 import marcel.core.RefTo
@@ -11,6 +10,8 @@ import marcel.read.TypedDb
 import org.http4s.headers.Authorization
 import org.http4s.{AuthScheme, Credentials, HttpRoutes, Request, Response}
 import org.typelevel.vault.Key
+
+import java.time.Instant
 
 /** Who a request's verified token speaks for. Only `Admitted` may act. */
 enum Session:
@@ -53,8 +54,12 @@ object AuthMiddleware:
     */
   val InternalAdminActor: RefTo[User] = FrameworkPrincipal.SupervisorAdmin
 
-  private val SessionKey: Key[Session] = Key
-    .newKey[IO, Session]
+  // Most requests are for files and pages, which never ask.
+  private final class RequestSession(resolve: => Session):
+    lazy val session: Session = resolve
+
+  private val SessionKey: Key[RequestSession] = Key
+    .newKey[IO, RequestSession]
     .unsafeRunSync()(using
       cats.effect.unsafe.implicits.global
     )
@@ -64,29 +69,28 @@ object AuthMiddleware:
     Option.when(actor.value == InternalAdminSubject)(SupervisorProof())
 
   def session(req: Request[IO]): Session =
-    req.attributes.lookup(SessionKey).getOrElse(Session.Anonymous)
+    req.attributes.lookup(SessionKey).fold(Session.Anonymous)(_.session)
 
   def withSession(req: Request[IO], session: Session): Request[IO] =
-    req.withAttribute(SessionKey, session)
+    req.withAttribute(SessionKey, RequestSession(session))
 
   def apply(cfg: AuthConfig, currentDb: IO[TypedDb[Any]])(routes: HttpRoutes[IO]): HttpRoutes[IO] =
+    val tokens = VerifiedTokens(cfg.secret, maxTokens = 1_000)
     Kleisli { (req: Request[IO]) =>
-      val verified = extractToken(req).map(JwtCodec.verify(cfg.secret, _))
-      val tokenSubject: Option[RefTo[User]] = verified.flatMap(_.toOption.map(_.userId))
-      OptionT
-        .liftF(tokenSubject.traverse(sessionOf(currentDb, _)))
-        .flatMap(resolved => routes(withSession(req, resolved.getOrElse(Session.Anonymous))))
+      OptionT.liftF(currentDb).flatMap { db =>
+        def resolved = extractToken(req)
+          .flatMap(tokens.verify(_, Instant.now()))
+          .fold(Session.Anonymous)(claims => sessionOf(claims.userId, db))
+        routes(req.withAttribute(SessionKey, RequestSession(resolved)))
+      }
     }
 
-  private def sessionOf(currentDb: IO[TypedDb[Any]], subject: RefTo[User]): IO[Session] =
-    if supervisorProof(subject).isDefined then IO.pure(Session.Admitted(subject))
+  private def sessionOf(subject: RefTo[User], db: TypedDb[Any]): Session =
+    if supervisorProof(subject).isDefined then Session.Admitted(subject)
     else
-      currentDb.map { db =>
-        given TypedDb[Any] = db
-        AdmittedUsers
-          .find(subject)
-          .fold(Session.Unadmitted(subject))(user => Session.Admitted(user.id))
-      }
+      AdmittedUsers
+        .find(subject)(using db)
+        .fold(Session.Unadmitted(subject))(user => Session.Admitted(user.id))
 
   /** Two transports:
     *   - the `marcel-jwt` httpOnly cookie — how the browser authenticates every request, HTTP and

@@ -803,9 +803,12 @@ object MarcelServer:
     val base =
       if isFresh then Response[IO](Status.NotModified)
       else
-        Response[IO](Status.Ok)
-          .withEntity(revised.body)(using EntityEncoder.stringEncoder[IO])
-          .withContentType(contentType)
+        ResponseCompression.sending(
+          revised,
+          Response[IO](Status.Ok)
+            .withEntity(revised.body)(using EntityEncoder.stringEncoder[IO])
+            .withContentType(contentType)
+        )
     IO.pure(base.putHeaders(ETag(tag)).putHeaders("Cache-Control" -> "no-cache"))
 
   /** The renderer for one request. Today the resolution chain has a single active link (the app

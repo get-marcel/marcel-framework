@@ -18,6 +18,11 @@ private[marcel] final class TrackedRows(
     onEveryRow()
     rows
 
+  /** The rows themselves, for an answer that depends on the row at `ref` alone. */
+  def rowsReadAt(ref: Ref): Map[Ref, EntityInstance] =
+    onRow(ref)
+    rows
+
   def get(ref: Ref): Option[EntityInstance] =
     onRow(ref)
     rows.get(ref)

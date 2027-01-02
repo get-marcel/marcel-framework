@@ -1,15 +1,17 @@
 package marcel.server
 
-import cats.effect.IO
+import cats.effect.{IO, SyncIO}
 import org.http4s.headers.{
   ETag,
+  `Accept-Encoding`,
   `Content-Encoding`,
   `Content-Length`,
   `Content-Type`,
   `If-None-Match`
 }
 import org.http4s.server.middleware.GZip
-import org.http4s.{EntityTag, HttpApp, MediaType, Request, Response, Status}
+import org.http4s.{ContentCoding, EntityTag, HttpApp, MediaType, Request, Response, Status}
+import org.typelevel.vault.Key
 
 /** Sends the body of a 200 response as gzip to a client that accepts it, when its `Content-Type` is
   * text, JavaScript, JSON or XML and its `Content-Length` is at least 1 KB. A body that already has
@@ -23,7 +25,34 @@ private[marcel] object ResponseCompression:
   private val MinimumBytes = 1024L
 
   def apply(app: HttpApp[IO]): HttpApp[IO] =
-    GZip(app.map(describeVariants), isZippable = isCompressible).local(withStrongTags)
+    HttpApp { request =>
+      app.run(withStrongTags(request)).flatMap { response =>
+        val described = describeVariants(response)
+        if !isCompressible(response) || !acceptsGzip(request) then IO.pure(described)
+        else
+          response.attributes.lookup(RevisedKey) match
+            case Some(revised) => IO.pure(compressed(described, revised.gzipped))
+            case None => GZip(HttpApp.pure[IO](described), isZippable = _ => true).run(request)
+      }
+    }
+
+  private def compressed(response: Response[IO], gzipped: Array[Byte]): Response[IO] =
+    response
+      .withEntity(gzipped)
+      .withHeaders(response.headers)
+      .putHeaders(
+        `Content-Encoding`(ContentCoding.gzip),
+        `Content-Length`.unsafeFromLong(gzipped.length.toLong)
+      )
+
+  /** Marks `response` as sending the whole of `revised`, whose gzip form is then made only once. */
+  def sending(revised: RevisedBody, response: Response[IO]): Response[IO] =
+    response.withAttribute(RevisedKey, revised)
+
+  private val RevisedKey: Key[RevisedBody] = Key.newKey[SyncIO, RevisedBody].unsafeRunSync()
+
+  private def acceptsGzip(request: Request[IO]): Boolean =
+    request.headers.get[`Accept-Encoding`].exists(_.satisfiedBy(ContentCoding.gzip))
 
   private def isCompressible(response: Response[IO]): Boolean =
     response.status == Status.Ok &&
