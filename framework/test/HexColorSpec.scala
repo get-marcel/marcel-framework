@@ -167,7 +167,8 @@ class HexColorSpec extends FunSuite:
       ports = (),
       clock = SystemClock,
       authContext = (),
-      reader = RowReader.EveryRow
+      reader = RowReader.EveryRow,
+      shown = ShownRows.Unplaced
     )
     result match
       case Left(List(OperationError.Field(field, code, message, _))) =>

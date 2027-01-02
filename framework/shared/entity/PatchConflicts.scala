@@ -10,7 +10,7 @@ import io.circe.Json
 /** What the patches of a command met. Nothing tells what a hidden row holds. */
 private[marcel] final case class PatchConflicts(
     changes: List[ConflictFacts.Change],
-    // One defect per change whose patch does not say what the person saw.
+    // One per change with neither a position nor the value the person saw.
     unverifiable: List[OperationError],
     isRowHidden: Boolean
 ):
@@ -51,7 +51,7 @@ private[marcel] object PatchConflicts:
       args: Any,
       db: TypedDb[?],
       reader: RowReader,
-      shown: ShownRows = ShownRows.Unplaced
+      shown: ShownRows
   ): PatchConflicts =
     patchesIn(args)
       .filterNot((_, patch) => patch.isEmpty)
@@ -74,17 +74,20 @@ private[marcel] object PatchConflicts:
           .sortBy(_._1)
           .filterNot(isStored)
           .map((name, _) => name -> FormPath.patchField(argument, name))
-        val rows =
-          shown.rowsShown(paths.map(_._2).toSet, entityDef, patch.rowRef.toRef, current, reader)
+        val rows = shown.rowsAtPositions(
+          paths.map(_._2).toSet,
+          entityDef,
+          patch.rowRef.toRef,
+          current,
+          reader
+        )
         paths
           .map { (name, path) =>
             def changedFrom(seen: Option[Json]): PatchConflicts =
               if seen.exists(isStored(name, _)) then none
               else none.copy(changes = List(ConflictFacts.Change(path, seen, stored(name))))
             rows.get(path) match
-              case Some(ShownRow.Found(row)) =>
-                changedFrom(Some(patch.schema.fields(name).valueIn(row, name)))
-              case Some(ShownRow.Untold) => changedFrom(None)
+              case Some(row) => changedFrom(row.map(patch.schema.fields(name).valueIn(_, name)))
               case None =>
                 val seen = patch.seen.get(name)
                 changedFrom(seen).copy(

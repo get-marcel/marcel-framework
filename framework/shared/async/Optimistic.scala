@@ -315,7 +315,7 @@ object Optimistic:
         p.events.foldLeft(db)(Projection.applyEvent(_, _, defs))
       })
 
-  /** `args` on the wire, where a position in `seen` replaces the value that a patch saw. */
+  /** `args` on the wire: a position in `seen` replaces the value seen. */
   private[marcel] def argsToSend[A](
       spec: CommandSpec[?, ?, A, ?],
       args: A,
@@ -358,7 +358,7 @@ object Optimistic:
     else
       val view = state.displayDb(defs)
       val typedView = view.as[S]
-      val patches = PatchConflicts.in(args, view, RowReader.EveryRow)
+      val patches = PatchConflicts.in(args, view, RowReader.EveryRow, ShownRows.Unplaced)
       // The server records a defect; a client only knows the conflicts it can show.
       val conflicts = ConflictRefusal
         .ofPatches(spec, patches, view.basis.cursorOrStart)
@@ -371,10 +371,8 @@ object Optimistic:
               val drafts = spec.optimisticHint(args, typedView)
               previewed(drafts, clientReqId, defs, actor, view, invariants).left.map(List(_))
             case refusals => Left(refusals)
-      val older = seen
-        .removedAll(PatchConflicts.editedPaths(args))
-        .values
-        .filter(_.at != view.basis.cursorOrStart)
+      val (seenArguments, _) = SeenArgument.split(seen)
+      val older = seenArguments.values.filter(_.at != view.basis.cursorOrStart)
       val isServerBetterInformed =
         if conflicts.nonEmpty then older.nonEmpty else older.exists(_.wasLeftAlone)
       val events =

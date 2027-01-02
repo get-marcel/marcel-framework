@@ -692,16 +692,28 @@ class SeenArgumentsSpec extends CatsEffectSuite:
     }
 
   // What an app that still had the case wrote.
-  private def storeStage(path: Path, stage: String): IO[EventId] =
+  private def storeStage(
+      path: Path,
+      stage: String,
+      command: ClientReqId = ClientReqId.fresh()
+  ): IO[EventId] =
     EventStore.open(path).use { store =>
       for
         events <- store.readAll
         created = events.collectFirst { case event: Event.EntityCreated => event }.get
         id = EventId(s"stage-$stage")
+        envelope = created.envelope.copy(id = id, txn = TxnId(id.value))
         _ <- store.append(
           List(
+            Event.CommandInvoked(
+              envelope.copy(id = EventId(s"command-$stage")),
+              CommandName("SetStage"),
+              Map.empty,
+              None,
+              command
+            ),
             Event.FieldUpdated(
-              created.envelope.copy(id = id, txn = TxnId(id.value)),
+              envelope,
               created.entity,
               created.ref,
               Map("stage" -> stage.asJson),
@@ -731,6 +743,22 @@ class SeenArgumentsSpec extends CatsEffectSuite:
       assertEquals(factsOf(refused).changes.map(_.field), List("limit"))
       assertEquals(saved, Nil)
       assertEquals(stored.map(_._1), List(700))
+
+  test("a patch is compared where its form showed the row, though a later version is unreadable"):
+    val own = ClientReqId.fresh()
+    for
+      path <- freshPath
+      opened <- runtimeAt(path).use(rt => save(rt, Opened.atLogStart, 500) *> now(rt))
+      _ <- storeStage(path, "Retired", own)
+      _ <- storeStage(path, "Open")
+      refused <- runtimeAt(path).use(rt =>
+        send(rt, SetQuietly, BudgetArgs("food", 800, "warn")) *>
+          editLimit(rt, opened.copy(own = List(own)), 600)
+      )
+    yield assertEquals(
+      factsOf(refused).changes,
+      List(ConflictFacts.Change("budget/limit", Some(500.asJson), 800.asJson))
+    )
 
   test("one save reads the history of a row once, and not at all when the row did not change"):
     val pastReads = AtomicInteger(0)

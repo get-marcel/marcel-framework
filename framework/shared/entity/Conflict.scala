@@ -15,8 +15,8 @@ import scala.compiletime.summonInline
   * `FormPath.within[A](_.task)(_.title)` for a field of a [[Patch]] argument.
   *
   * `seen` and `current` answer `None` when there is no such value: the field is not in conflict,
-  * the row was created or removed meanwhile, the person may not read what the row held, or the
-  * field is empty now and the argument cannot be.
+  * the row was created or removed meanwhile, the person may not read what the row held, the log no
+  * longer tells what the person saw, or the field is empty now and the argument cannot be.
   *
   * {{{
   * conflict.current(_.limit).fold(Reject(Copy.limitRemoved))(limit =>
@@ -94,7 +94,7 @@ private[marcel] final case class ConflictFacts(
       changes.drop(1).map(change => errorAt(Some(change.field), None))
 
 private[marcel] object ConflictFacts:
-  /** `seen` is `None` when the person saw no such row. */
+  /** `seen` is `None` when the person saw no such row, or nothing tells. */
   final case class Change(field: String, seen: Option[Json], current: Json)
 
   object Change:

@@ -156,7 +156,7 @@ abstract class CommandHandler[-S, -AuthContext, -Ports, A, P](
       clock: Clock,
       authContext: AuthContext,
       reader: RowReader,
-      shown: ShownRows = ShownRows.Unplaced
+      shown: ShownRows
   ): Either[List[OperationError], List[EventDraft]] =
     given TypedDb[S] = db.as[S]
     admitted(args, actor, authContext, db, reader, shown).flatMap { (proof, patches) =>
@@ -199,8 +199,8 @@ abstract class CommandHandler[-S, -AuthContext, -Ports, A, P](
       clock: Clock,
       authContext: AuthContext,
       reader: RowReader,
-      sender: ArgsSender = ArgsSender.Program,
-      shown: ShownRows = ShownRows.Unplaced
+      shown: ShownRows,
+      sender: ArgsSender = ArgsSender.Program
   ): Either[List[OperationError], List[EventDraft]] =
     sender
       .read(argsJson, spec)

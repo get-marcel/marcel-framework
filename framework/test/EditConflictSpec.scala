@@ -78,7 +78,7 @@ class EditConflictSpec extends CatsEffectSuite:
     }
 
   private def changedIn(args: Any, db: TypedDb[?]): List[String] =
-    PatchConflicts.in(args, db, RowReader.EveryRow).changes.map(_.field)
+    PatchConflicts.in(args, db, RowReader.EveryRow, ShownRows.Unplaced).changes.map(_.field)
 
   private val conflict =
     List(OperationError.Conflict(Some("budget/limit"), "EDIT_CONFLICT", budgetChanged))
@@ -173,7 +173,8 @@ class EditConflictSpec extends CatsEffectSuite:
       (),
       SystemClock,
       (),
-      RowReader.EveryRow
+      RowReader.EveryRow,
+      ShownRows.Unplaced
     )
     assertEquals(refused.left.toOption.map(withoutFacts), Some(conflict))
 
@@ -281,7 +282,8 @@ class EditConflictSpec extends CatsEffectSuite:
       (),
       SystemClock,
       (),
-      RowReader.EveryRow
+      RowReader.EveryRow,
+      ShownRows.Unplaced
     )
     assert(sentOver(budgetOf(500)).isRight)
     sentOver(budgetOf(800)) match
@@ -294,7 +296,13 @@ class EditConflictSpec extends CatsEffectSuite:
   test("a patch and the decision over it see the same conflict"):
     val decided = PickyEdit.whenDataChangedSinceSeen
     def conflictOver(stored: Budget, edit: Patch[BudgetDetails]): Conflict[EditBudgetCommand] =
-      val changes = PatchConflicts.in(EditBudgetCommand(edit), rowsOf(stored), RowReader.EveryRow)
+      val changes =
+        PatchConflicts.in(
+          EditBudgetCommand(edit),
+          rowsOf(stored),
+          RowReader.EveryRow,
+          ShownRows.Unplaced
+        )
       Conflict(
         ConflictFacts(
           Conflict.Kind.Changed,

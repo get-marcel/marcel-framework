@@ -2986,7 +2986,8 @@ object Runtime:
                       ports,
                       commandClock,
                       authContext,
-                      opts.readPolicy.rowReader(actorUser, db, authContext)
+                      opts.readPolicy.rowReader(actorUser, db, authContext),
+                      ShownRows.Unplaced
                     )
                   )
                 )
@@ -3065,9 +3066,7 @@ object Runtime:
               ).flatMap { argsMap =>
                 def commandActor(db: TypedDb[Any]): (Option[User], AuthContext) =
                   actorContext(actor, db, handler.actorRequirement)
-                val comparison = Option.when(seen.arguments.nonEmpty)(
-                  ArgumentComparison(seen.arguments, defs, pastRows(seen))
-                )
+                val comparison = ArgumentComparison.of(seen, defs, pastRows(seen))
 
                 invokeInternal(
                   name = name,
@@ -3075,36 +3074,35 @@ object Runtime:
                   callHandle = (db, ports, commandClock, mode) =>
                     val (actorUser, authContext) = commandActor(db)
                     val reader = opts.readPolicy.rowReader(actorUser, db, authContext)
-                    comparison match
-                      case Some(comparison) if comparison.hasPlainArguments =>
-                        handler.handleCompared(
-                          db,
-                          argsJson,
-                          actorUser,
-                          ports,
-                          commandClock,
-                          authContext,
-                          reader,
-                          sender,
-                          comparison,
-                          mode
-                        )
-                      case _ =>
-                        Right(
-                          CommandRun(
-                            handler.handleFromJson(
-                              db,
-                              argsJson,
-                              actorUser,
-                              ports,
-                              commandClock,
-                              authContext,
-                              reader,
-                              sender,
-                              comparison.getOrElse(ShownRows.Unplaced)
-                            )
+                    if comparison.arguments.nonEmpty then
+                      handler.handleCompared(
+                        db,
+                        argsJson,
+                        actorUser,
+                        ports,
+                        commandClock,
+                        authContext,
+                        reader,
+                        sender,
+                        comparison,
+                        mode
+                      )
+                    else
+                      Right(
+                        CommandRun(
+                          handler.handleFromJson(
+                            db,
+                            argsJson,
+                            actorUser,
+                            ports,
+                            commandClock,
+                            authContext,
+                            reader,
+                            comparison,
+                            sender
                           )
                         )
+                      )
                   ,
                   actor = actor,
                   causation = causation,

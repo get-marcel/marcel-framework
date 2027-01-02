@@ -4,6 +4,7 @@ import cats.effect.IO
 import io.circe.{Codec, Encoder, Json}
 import marcel.boot.*
 import marcel.core.*
+import marcel.entity.ShownRows
 import marcel.forms.*
 import marcel.handlers.*
 import marcel.policy.*
@@ -69,7 +70,8 @@ class CommandValidationRuntimeSpec extends CatsEffectSuite:
       ports = (),
       clock = SystemClock,
       authContext = (),
-      reader = RowReader.EveryRow
+      reader = RowReader.EveryRow,
+      shown = ShownRows.Unplaced
     )
     result match
       case Left(errors) =>

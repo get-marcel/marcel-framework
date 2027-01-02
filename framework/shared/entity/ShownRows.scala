@@ -3,27 +3,23 @@ package marcel.entity
 import marcel.core.{EntityDef, EntityInstance, Ref}
 import marcel.policy.RowReader
 
-/** What the log tells of a row at the position where a form showed it. */
-private[marcel] enum ShownRow:
-  case Found(row: EntityInstance)
-  case Untold
-
+/** The rows at the positions that a form sent for its `Patch` fields. */
 private[marcel] trait ShownRows:
-  /** Leaves out each path that has no position, whose patch must say what it saw. */
-  def rowsShown[E](
+  /** A path without a position is absent; `None` is a row nothing tells of. */
+  def rowsAtPositions[E](
       paths: Set[String],
       entityDef: EntityDef[E],
       ref: Ref,
       current: EntityInstance,
       reader: RowReader
-  ): Map[String, ShownRow]
+  ): Map[String, Option[EntityInstance]]
 
 private[marcel] object ShownRows:
   object Unplaced extends ShownRows:
-    def rowsShown[E](
+    def rowsAtPositions[E](
         paths: Set[String],
         entityDef: EntityDef[E],
         ref: Ref,
         current: EntityInstance,
         reader: RowReader
-    ): Map[String, ShownRow] = Map.empty
+    ): Map[String, Option[EntityInstance]] = Map.empty
