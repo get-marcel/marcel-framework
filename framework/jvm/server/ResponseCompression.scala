@@ -46,9 +46,12 @@ private[marcel] object ResponseCompression:
         `Content-Length`.unsafeFromLong(gzipped.length.toLong)
       )
 
-  /** Marks `response` as sending the whole of `revised`, whose gzip form is then made only once. */
-  def sending(revised: RevisedBody, response: Response[IO]): Response[IO] =
-    response.withAttribute(RevisedKey, revised)
+  /** A 200 response with the whole of `revised`, whose gzip form is then made only once. */
+  def sending(revised: RevisedBody, contentType: `Content-Type`): Response[IO] =
+    Response[IO](Status.Ok)
+      .withEntity(revised.body)
+      .withContentType(contentType)
+      .withAttribute(RevisedKey, revised)
 
   private val RevisedKey: Key[RevisedBody] = Key.newKey[SyncIO, RevisedBody].unsafeRunSync()
 

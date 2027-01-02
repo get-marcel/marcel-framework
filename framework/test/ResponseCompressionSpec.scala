@@ -137,13 +137,9 @@ class ResponseCompressionSpec extends CatsEffectSuite:
 
   test("a body compressed ahead of the request reads the same, with its length and headers"):
     val revised = RevisedBody.of("olá ".repeat(1000))
-    val response = ResponseCompression.sending(
-      revised,
-      Response[IO]()
-        .withEntity(revised.body)
-        .withContentType(`Content-Type`(MediaType.text.html, Charset.`UTF-8`))
-        .putHeaders(ETag("v1"), "Cache-Control" -> "no-cache")
-    )
+    val response = ResponseCompression
+      .sending(revised, `Content-Type`(MediaType.text.html, Charset.`UTF-8`))
+      .putHeaders(ETag("v1"), "Cache-Control" -> "no-cache")
     val app = appAnswering(response)
     for
       zipped <- app.run(get(uri"/", "Accept-Encoding" -> "gzip"))
@@ -164,7 +160,8 @@ class ResponseCompressionSpec extends CatsEffectSuite:
   test("a client that accepts only the legacy x-gzip gets gzip, also of a prepared body"):
     val revised = RevisedBody.of("a".repeat(2000))
     val plain = taggedResponse(MediaType.text.html).withEntity(revised.body)
-    List(plain, ResponseCompression.sending(revised, plain)).traverse_ { response =>
+    val prepared = ResponseCompression.sending(revised, `Content-Type`(MediaType.text.html))
+    List(plain, prepared).traverse_ { response =>
       for
         received <- appAnswering(response).run(get(uri"/", "Accept-Encoding" -> "x-gzip"))
         sent <- received.body.compile.to(Array)

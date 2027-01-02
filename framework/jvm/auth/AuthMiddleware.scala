@@ -69,7 +69,7 @@ object AuthMiddleware:
     req.withAttribute(SessionKey, Eval.now(session))
 
   def apply(cfg: AuthConfig, currentDb: IO[TypedDb[Any]])(routes: HttpRoutes[IO]): HttpRoutes[IO] =
-    val tokens = VerifiedTokens(cfg.secret, maxTokens = 1_000)
+    val tokens = VerifiedTokens(maxTokens = 1_000, JwtCodec.verify(cfg.secret, _).toOption)
     Kleisli { (req: Request[IO]) =>
       OptionT.liftF(currentDb).flatMap { db =>
         // `Eval.later` lets go of `db` once resolved; a `lazy val` would hold it.
