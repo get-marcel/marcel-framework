@@ -1,6 +1,8 @@
 package marcel.server
 
 import cats.effect.{IO, SyncIO}
+import fs2.Chunk
+import marcel.server.WholeBody.withWholeBody
 import org.http4s.headers.{
   ETag,
   `Accept-Encoding`,
@@ -39,8 +41,7 @@ private[marcel] object ResponseCompression:
 
   private def compressed(response: Response[IO], gzipped: Array[Byte]): Response[IO] =
     response
-      .withEntity(gzipped)
-      .withHeaders(response.headers)
+      .withWholeBody(Chunk.array(gzipped))
       .putHeaders(
         `Content-Encoding`(ContentCoding.gzip),
         `Content-Length`.unsafeFromLong(gzipped.length.toLong)

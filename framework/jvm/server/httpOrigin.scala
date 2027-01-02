@@ -12,14 +12,28 @@ import org.http4s.{AuthScheme, Credentials, HttpRoutes, Method, Request, Respons
 import org.typelevel.ci.CIString
 import sttp.tapir.model.ServerRequest
 
+import java.util.concurrent.ConcurrentHashMap
+
 final case class WebOrigin(scheme: Uri.Scheme, host: Uri.Host, port: Option[Int]):
   def render: String =
     val authority = Uri.Authority(host = host, port = port)
     s"${scheme.value}://${authority.renderString}"
 
 object WebOrigin:
+  private val MaxRemembered = 500
+  private val MaxRememberedLength = 200
+
+  // Mutable to outlive a request: clients repeat a few origins, and choose the text.
+  private val originByText = ConcurrentHashMap[String, Option[WebOrigin]]()
+
   def parse(raw: String): Option[WebOrigin] =
-    Uri.fromString(raw.trim).toOption.flatMap(fromUri)
+    Option(originByText.get(raw)).getOrElse {
+      val origin = Uri.fromString(raw.trim).toOption.flatMap(fromUri)
+      if raw.length <= MaxRememberedLength then
+        if originByText.size >= MaxRemembered then originByText.clear()
+        originByText.put(raw, origin): Unit
+      origin
+    }
 
   def of(scheme: String, hostPort: String): Option[WebOrigin] =
     parse(s"${scheme.trim}://${hostPort.trim}")
@@ -196,9 +210,11 @@ object OriginGuard:
       routes: HttpRoutes[IO]
   ): HttpRoutes[IO] =
     Kleisli { (req: Request[IO]) =>
-      OriginPolicy.decide(RequestOrigin.check(req), allowed) match
-        case OriginDecision.Allow => routes(req)
-        case OriginDecision.Deny(reason) => OptionT.liftF(rejected(req, reason, appName))
+      if !RequestOrigin.isStateChanging(req) then routes(req)
+      else
+        OriginPolicy.decide(RequestOrigin.check(req), allowed) match
+          case OriginDecision.Allow => routes(req)
+          case OriginDecision.Deny(reason) => OptionT.liftF(rejected(req, reason, appName))
     }
 
   private def rejected(

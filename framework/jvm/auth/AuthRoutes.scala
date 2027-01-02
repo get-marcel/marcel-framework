@@ -1,5 +1,6 @@
 package marcel.auth
 
+import cats.data.{Kleisli, OptionT}
 import cats.effect.IO
 import cats.syntax.semigroupk.*
 import io.circe.{Codec, Decoder, Encoder}
@@ -185,7 +186,7 @@ object AuthRoutes:
             }
 
     }
-    contractRoutes(
+    val endpoints = contractRoutes(
       runtime,
       messages,
       cfg,
@@ -199,8 +200,16 @@ object AuthRoutes:
       invitationRoutes(runtime, messages, cfg, invitationAcceptance) <+>
       membershipRoutes(runtime, messages, signedInAccess) <+>
       PeopleRoutes.routes(runtime, messages, managedPeople) <+>
-      metadataRoutes(cfg, i18n, passwordResets) <+>
-      pageAssetRoutes(webDir, messages, runtime.name, signedInPath)
+      metadataRoutes(cfg, i18n, passwordResets)
+    // Most requests are for no endpoint here, and trying each route costs CPU.
+    val endpointsUnderPrefix = Kleisli((request: Request[IO]) =>
+      if request.pathInfo.startsWith(EndpointPrefix) then endpoints(request)
+      else OptionT.none[IO, Response[IO]]
+    )
+    pageAssetRoutes(webDir, messages, runtime.name, signedInPath) <+> endpointsUnderPrefix
+
+  // Every endpoint of `routes` is under it.
+  private val EndpointPrefix = Root / "__marcel" / "auth"
 
   private def passwordResetRoutes(
       runtime: Runtime[IO, ?, ?, ?],

@@ -21,6 +21,7 @@ import io.netty.handler.codec.http.{
 }
 import io.netty.handler.codec.DateFormatter
 import marcel.runtime.MarcelLog
+import marcel.server.WholeBody.withWholeBody
 import org.http4s.headers.{Connection, `Content-Length`}
 import org.http4s.marcelbridge.AppWebSocket
 import org.http4s.server.websocket.WebSocketBuilder2
@@ -98,10 +99,13 @@ private[server] final class HttpExchanges(
     framing match
       case Framing.NoBody => answerWhole(Chunk.empty)
       case Framing.Sized(length) if length <= HttpConnection.MaxWholeBytes =>
-        ofLength(length, response.body).compile.to(Chunk).attempt.flatMap {
-          case Right(body) => answerWhole(body)
-          case Left(failure) => failed(failure).flatMap(answer(request, _))
-        }
+        WholeBody.of(response).filter(_.size == length) match
+          case Some(body) => answerWhole(body)
+          case None =>
+            ofLength(length, response.body).compile.to(Chunk).attempt.flatMap {
+              case Right(body) => answerWhole(body)
+              case Left(failure) => failed(failure).flatMap(answer(request, _))
+            }
       case Framing.Sized(length) =>
         val parts =
           ofLength(length, response.body).chunkMin(HttpConnection.MaxWholeBytes).unchunks
@@ -119,13 +123,13 @@ private[server] final class HttpExchanges(
         .drain *>
       connection.write(LastHttpContent.EMPTY_LAST_CONTENT)
 
-  private def requestOf(head: HttpRequest, body: EntityBody[IO]): ParseResult[Request[IO]] =
+  private def requestOf(head: HttpRequest, body: IncomingBody): ParseResult[Request[IO]] =
     (
       Method.fromString(head.method.name),
       Uri.requestTarget(head.uri),
       HttpVersion.fromString(head.protocolVersion.text)
     ).mapN { (method, uri, version) =>
-      Request[IO](
+      val request = Request[IO](
         method,
         uri,
         version,
@@ -136,8 +140,7 @@ private[server] final class HttpExchanges(
             .map(header => Header.Raw(CIString(header.getKey), header.getValue))
             .toList
         ),
-        body,
-        Vault.empty.insert(
+        attributes = Vault.empty.insert(
           Request.Keys.ConnectionInfo,
           Request.Connection(
             connection.localAddress,
@@ -146,6 +149,10 @@ private[server] final class HttpExchanges(
           )
         )
       )
+      body match
+        case IncomingBody.Whole(bytes) if bytes.isEmpty => request
+        case IncomingBody.Whole(bytes) => request.withWholeBody(bytes)
+        case IncomingBody.Streamed(stream) => request.withBodyStream(stream)
     }
 
 private[server] object HttpExchanges:

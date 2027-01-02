@@ -75,6 +75,12 @@ class OriginPolicySpec extends FunSuite:
     assertEquals(WebOrigin.of("https", ""), None)
     assertEquals(WebOrigin.of("gopher", "app.example"), None)
 
+  test("an origin reads the same again, also after many others"):
+    val texts = "https://app.example" :: "null" :: List.tabulate(1200)(n => s"https://a$n.example")
+    val first = texts.map(WebOrigin.parse)
+    assertEquals(first.map(_.map(_.render)), texts.map(text => Option.when(text != "null")(text)))
+    assertEquals(texts.map(WebOrigin.parse), first)
+
   test("WebOrigin.parseList takes the well-formed entries and reports the rest"):
     val parsed = WebOrigin.parseList("https://a.example, not-an-origin ,http://localhost:8081, ")
     assertEquals(

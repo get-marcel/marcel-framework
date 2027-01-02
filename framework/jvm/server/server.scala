@@ -64,7 +64,6 @@ import marcel.effects.{PresenceRegistry, PresenceDelta}
 import marcel.i18n.{FrameworkCopy, I18nCatalogs, LocaleResolution, Messages}
 import marcel.transport.*
 import org.http4s.*
-import org.http4s.StaticFile
 import org.http4s.circe.CirceEntityCodec.circeEntityEncoder
 import org.http4s.dsl.io.*
 import org.http4s.headers.{Accept, `Content-Disposition`, `Content-Type`, ETag, `If-None-Match`}
@@ -717,9 +716,8 @@ object MarcelServer:
     val served = (storage, requested) match
       case (None, _) | (_, None) => NotFound()
       case (Some(local: LocalFileStorage), Some(file)) =>
-        // Keep StaticFile: it answers conditional requests (ETag, Last-Modified).
-        StaticFile
-          .fromPath(fs2.io.file.Path.fromNioPath(local.destination(file)), Some(req))
+        FileResponse
+          .of(fs2.io.file.Path.fromNioPath(local.destination(file)), req)
           .map(_.putHeaders("Cache-Control" -> "no-cache"))
           .getOrElseF(NotFound())
       case (Some(backend), Some(file)) => backendFileResponse(backend, file, appName)
@@ -771,8 +769,8 @@ object MarcelServer:
       val dest = assetsRoot.resolve(decodedPath).normalize()
       if !dest.startsWith(assetsRoot) then NotFound()
       else
-        StaticFile
-          .fromPath(fs2.io.file.Path.fromNioPath(dest), Some(req))
+        FileResponse
+          .of(fs2.io.file.Path.fromNioPath(dest), req)
           .map(response =>
             if req.params.get("v").exists(staticPages.assetVersions.get(decodedPath).contains) then
               response.putHeaders("Cache-Control" -> ImmutableAsset)
@@ -865,11 +863,12 @@ object MarcelServer:
       WebhookGetHandshake(runtime),
       shouldScreensReconnect
     )
-    contractRoutes(dependencies) <+>
-      staticPageRoutes(dependencies) <+>
+    // The most requested come first: each route before the right one costs CPU.
+    staticPageRoutes(dependencies) <+>
       shellRoutes(dependencies) <+>
-      synchronizedRoutes(dependencies) <+>
       queryRoutes(dependencies) <+>
+      synchronizedRoutes(dependencies) <+>
+      contractRoutes(dependencies) <+>
       webhookRoutes(dependencies) <+>
       adminDataRoutes(dependencies) <+>
       adminJobListRoutes(dependencies) <+>
@@ -1318,7 +1317,8 @@ object MarcelServer:
             .invokeQueryByName(QueryName(queryName), body.args, actor)
             .attempt
             .flatMap {
-              case Right(Right(result)) => Ok(QueryResponse(result).asJson)
+              case Right(Right(result)) =>
+                IO.pure(WholeBody.json(Status.Ok, QueryResponse(result).asJson))
               case Right(Left(errors)) =>
                 operationRejectedResponse(errors, requestMessages(req, i18n))
               case Left(_: UnknownQueryError) =>
@@ -2193,8 +2193,7 @@ object MarcelServer:
             effectReceipts,
             request.covers
           )
-          result <- Ok(response.asJson)
-        yield result
+        yield WholeBody.json(Status.Ok, response.asJson)
       case Left(_) =>
         commandOutcomeResponse(
           runtime,

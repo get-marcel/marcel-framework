@@ -31,7 +31,7 @@ import io.netty.util.concurrent.ScheduledFuture
 import marcel.runtime.MarcelLog
 import org.http4s.headers.`Transfer-Encoding`
 import org.http4s.websocket.WebSocketFrame
-import org.http4s.{EmptyBody, EntityBody, TransferCoding}
+import org.http4s.{EntityBody, TransferCoding}
 
 import java.io.IOException
 import java.util.List as JavaList
@@ -226,7 +226,7 @@ private[server] final class HttpConnection private (
       val parts = Inbox[Chunk[Byte]]()
       arriving = Arriving.LargeBody(parts)
       val body = Stream.repeatEval(receive(parts)(takeFrom(parts))).unNoneTerminate.unchunks
-      requests.deliver(IncomingRequest.WellFormed(request, body))
+      requests.deliver(IncomingRequest.WellFormed(request, IncomingBody.Streamed(body)))
 
   private def receiveContent(content: HttpContent): Unit =
     val bytes = ByteBufUtil.getBytes(content.content)
@@ -237,7 +237,7 @@ private[server] final class HttpConnection private (
         val body = if start.isEmpty then bytes else start ++ bytes
         if isLast then
           arriving = Arriving.BetweenRequests
-          val whole = if body.isEmpty then EmptyBody else Stream.chunk(Chunk.array(body))
+          val whole = IncomingBody.Whole(Chunk.array(body))
           requests.deliver(IncomingRequest.WellFormed(head, whole))
         else arriving = Arriving.SmallBody(head, body)
       case Arriving.LargeBody(parts) =>
@@ -405,5 +405,11 @@ private[server] object HttpConnection:
 
 /** What a client sent where a request was expected. */
 private[server] enum IncomingRequest:
-  case WellFormed(head: HttpRequest, body: EntityBody[IO])
+  case WellFormed(head: HttpRequest, body: IncomingBody)
   case Malformed(cause: Throwable)
+
+private[server] enum IncomingBody:
+  case Whole(bytes: Chunk[Byte])
+
+  /** Still arriving, or too large to hold. */
+  case Streamed(body: EntityBody[IO])

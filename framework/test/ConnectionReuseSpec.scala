@@ -18,6 +18,8 @@ class ConnectionReuseSpec extends CatsEffectSuite:
   private final case class Answer(status: Int, connection: List[String])
 
   private val body = "x".repeat(50_000)
+  // More than the server holds at once.
+  private val largeBody = "x".repeat(100_000)
 
   private def sized(method: String, path: String, body: String): String =
     s"$method $path HTTP/1.1\r\nHost: localhost\r\nContent-Length: ${body.length}\r\n\r\n$body"
@@ -86,10 +88,14 @@ class ConnectionReuseSpec extends CatsEffectSuite:
   private val reused = List("keep-alive")
 
   List(
-    "a refused body closes the connection and says so" ->
-      sized("POST", "/refused", body) -> Answer(403, List("close")),
+    "a refused large body closes the connection and says so" ->
+      sized("POST", "/refused", largeBody) -> Answer(403, List("close")),
+    "a refused body that arrived whole keeps the connection" ->
+      sized("POST", "/refused", body) -> Answer(403, reused),
     "a refused chunked body closes the connection and says so" ->
       chunked("/refused") -> Answer(403, List("close")),
+    "a large body that was read keeps the connection" ->
+      sized("POST", "/read", largeBody) -> Answer(200, reused),
     "a body that was read keeps the connection" ->
       sized("POST", "/read", body) -> Answer(200, reused),
     "a chunked body that was read keeps the connection" ->
