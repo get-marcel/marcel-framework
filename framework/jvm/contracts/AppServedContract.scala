@@ -8,7 +8,7 @@ import marcel.codec.{MarcelCodec, RequestJson}
 import marcel.core.RefTo
 import marcel.entity.User
 import marcel.auth.{AuthMiddleware, BootstrapContract}
-import org.http4s.{ContextRequest, HttpRoutes}
+import org.http4s.{ContextRequest, HttpRoutes, Request}
 import sttp.model.StatusCode
 import sttp.tapir.*
 import sttp.tapir.Schema.annotations.description
@@ -79,8 +79,9 @@ object AppServedContract:
     BootstrapContract.endpoints ++ SchemaContract.endpoints ++ SupervisorControlContract.endpoints ++
       AccessOverviewContract.endpoints
 
-  // The http4s context an endpoint reads: the actor AuthMiddleware verified.
-  final case class RequestActor(actor: Option[RefTo[User]])
+  // Made for every request, so only an endpoint may ask for `actor`.
+  final class RequestActor(request: Request[IO]):
+    def actor: Option[RefTo[User]] = AuthMiddleware.session(request).actor
 
   private val decodeFailureHandler: DefaultDecodeFailureHandler[IO] =
     DefaultDecodeFailureHandler[IO]
@@ -135,8 +136,4 @@ object AppServedContract:
 
   def actorRoutes(endpoints: List[ServerEndpoint[Context[RequestActor], IO]]): HttpRoutes[IO] =
     val contextRoutes = interpreter.toContextRoutes[RequestActor](endpoints)
-    Kleisli(request =>
-      contextRoutes(
-        ContextRequest(RequestActor(AuthMiddleware.session(request).actor), request)
-      )
-    )
+    Kleisli(request => contextRoutes(ContextRequest(RequestActor(request), request)))

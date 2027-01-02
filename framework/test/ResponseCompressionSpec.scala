@@ -5,7 +5,7 @@ import cats.syntax.all.*
 import com.comcast.ip4s.{host, port}
 import fs2.Stream
 import fs2.io.file.{Files, Path}
-import marcel.server.{HttpSecurityEnv, MarcelServer, NettyServer}
+import marcel.server.{HttpSecurityEnv, MarcelServer, NettyServer, ResponseCompression, RevisedBody}
 import munit.CatsEffectSuite
 import org.http4s.*
 import org.http4s.dsl.io.*
@@ -13,9 +13,12 @@ import org.http4s.headers.{ETag, `Content-Length`, `Content-Type`}
 import org.http4s.implicits.*
 import org.typelevel.ci.CIString
 
+import java.io.ByteArrayInputStream
 import java.net.URI
 import java.net.http.HttpResponse.BodyHandlers
 import java.net.http.{HttpClient, HttpRequest}
+import java.nio.charset.StandardCharsets
+import java.util.zip.GZIPInputStream
 import scala.concurrent.duration.*
 import scala.jdk.CollectionConverters.*
 
@@ -131,6 +134,42 @@ class ResponseCompressionSpec extends CatsEffectSuite:
         .run(get(uri"/", "Accept-Encoding" -> "gzip"))
         .map(response => assertEquals(values(response, "Content-Encoding"), List("gzip")))
   }
+
+  test("a body compressed ahead of the request reads the same, with its length and headers"):
+    val revised = RevisedBody.of("olá ".repeat(1000))
+    val response = ResponseCompression
+      .sending(revised, `Content-Type`(MediaType.text.html, Charset.`UTF-8`))
+      .putHeaders(ETag("v1"), "Cache-Control" -> "no-cache")
+    val app = appAnswering(response)
+    for
+      zipped <- app.run(get(uri"/", "Accept-Encoding" -> "gzip"))
+      sent <- zipped.body.compile.to(Array)
+      plain <- app.run(get(uri"/", "Accept-Encoding" -> "gzip;q=0"))
+      plainBody <- plain.as[String]
+    yield
+      val read = GZIPInputStream(ByteArrayInputStream(sent)).readAllBytes()
+      assertEquals(String(read, StandardCharsets.UTF_8), revised.body)
+      assertEquals(plainBody, revised.body)
+      assertEquals(values(zipped, "Content-Encoding"), List("gzip"))
+      assertEquals(values(zipped, "Content-Length"), List(sent.length.toString))
+      assertEquals(values(plain, "Content-Encoding"), Nil)
+      List("Content-Type", "Cache-Control", "ETag", "Vary").foreach(name =>
+        assertEquals(values(zipped, name), values(plain, name), name)
+      )
+
+  test("a client that accepts only the legacy x-gzip gets gzip, also of a prepared body"):
+    val revised = RevisedBody.of("a".repeat(2000))
+    val plain = taggedResponse(MediaType.text.html).withEntity(revised.body)
+    val prepared = ResponseCompression.sending(revised, `Content-Type`(MediaType.text.html))
+    List(plain, prepared).traverse_ { response =>
+      for
+        received <- appAnswering(response).run(get(uri"/", "Accept-Encoding" -> "x-gzip"))
+        sent <- received.body.compile.to(Array)
+      yield
+        val read = GZIPInputStream(ByteArrayInputStream(sent)).readAllBytes()
+        assertEquals(values(received, "Content-Encoding"), List("gzip"))
+        assertEquals(String(read, StandardCharsets.UTF_8), revised.body)
+    }
 
   private val json = taggedResponse(MediaType.application.json)
 

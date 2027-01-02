@@ -20,10 +20,18 @@ private[marcel] object EntityRows:
     case indexed: IndexedRows => SettledIndexedRows(indexed, isReadable)
     case inMemory => inMemory.filter((_, row) => isReadable(row))
 
-  // Tracked rows would hide the index, and miss the caches keyed by identity.
-  private def readingEveryRow(rows: Map[Ref, EntityInstance]): Map[Ref, EntityInstance] = rows match
+  /** The rows themselves, for an answer that reads every row. [[TrackedRows]] would hide the index,
+    * and miss what is remembered by the identity of the rows.
+    */
+  def readingEveryRow(rows: Map[Ref, EntityInstance]): Map[Ref, EntityInstance] = rows match
     case tracked: TrackedRows => tracked.everyRow
     case _ => rows
+
+  /** The rows themselves, for an answer that reads only the row at `ref`. */
+  def readingRowAt(rows: Map[Ref, EntityInstance], ref: Ref): Map[Ref, EntityInstance] =
+    rows match
+      case tracked: TrackedRows => tracked.rowsReadAt(ref)
+      case _ => rows
 
   // Settled rows in memory answer faster than the index they came from.
   private def current(rows: Map[Ref, EntityInstance]): Map[Ref, EntityInstance] =

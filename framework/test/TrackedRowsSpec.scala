@@ -47,6 +47,11 @@ class TrackedRowsSpec extends FunSuite:
     )
     reads.foreach(read => assertEquals(reported(read), (read(rows), Set.empty[Ref], true)))
 
+  test("the rows for an answer about one ref come back as they are, reported as that lookup"):
+    val (rowsReadAt, refs, didReadEveryRow) = reported(_.rowsReadAt(Ref("a")))
+    assert(rowsReadAt eq rows)
+    assertEquals((refs, didReadEveryRow), (Set(Ref("a")), false))
+
   test("the rows themselves come back as they are, reported as read whole"):
     val (everyRow, refs, didReadEveryRow) = reported(_.everyRow)
     assert(everyRow eq rows)

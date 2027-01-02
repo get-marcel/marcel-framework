@@ -502,8 +502,9 @@ invariants:
   only an invitation for someone without an account keeps an email identity
   until account creation links it.
 - **One rule decides who may act:** `AccessStanding.canAct`, an Active
-  membership with no exception for a missing row. `AuthMiddleware` resolves
-  every request to a `Session`, routes read the actor only through
+  membership with no exception for a missing row. `AuthMiddleware` resolves a
+  request to a `Session` when a route first asks for it, from the state at the
+  start of the request. Routes read the actor only through
   `AuthMiddleware.session`, and `requireVerifiedSubject` is the one reader of
   a verified subject who is not admitted. Command hydration, async work (when
   it is appended and when it is claimed), the read policy and open WebSockets

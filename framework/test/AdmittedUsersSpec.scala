@@ -7,7 +7,9 @@ import marcel.entity.*
 import marcel.policy.*
 import marcel.read.*
 import marcel.appaccess.*
+import marcel.runtime.TrackingDb
 import marcel.testkit.{TestDb, row}
+import marcel.values.Email
 import munit.FunSuite
 
 import AppAccessFixtures.*
@@ -22,6 +24,8 @@ class AdmittedUsersSpec extends FunSuite:
     true,
     PermissionScopes(Set(member))
   )
+
+  private val userEntity = MarcelEntity.of[User].name
 
   private def dbWith(status: Option[MembershipStatus]): TypedDb[EmptyTuple] =
     TestDb.of[EmptyTuple]((row(user) :: status.toList.map(s => row(membershipRow(s))))*)
@@ -62,6 +66,24 @@ class AdmittedUsersSpec extends FunSuite:
         .of[EmptyTuple](row(user), row(applicationRow("a1", ApplicationOutcome.Declined(decision))))
     assertEquals(AdmittedUsers.find(user.id), None)
     assert(!AdmittedUsers.isAdmitted(user.id))
+
+  test("a repeated lookup reports the same reads, so a command still conflicts with a change"):
+    val other = user.copy(id = RefTo("user-other"), email = Email.unsafe("other@example.com"))
+    val active = row(membershipRow(MembershipStatus.Active))
+    val rows = TestDb.of[EmptyTuple](row(user), row(other), active).rawDb
+    def changing(ref: RefTo[User]): RawDb =
+      val users = rows(userEntity)
+      rows.updated(userEntity, users.updated(ref.toRef, users(ref.toRef).removed("email")))
+    def withoutMemberships: RawDb = rows.removed(MarcelEntity.of[AppMembership].name)
+    def isStale(tracking: TrackingDb, current: RawDb) =
+      tracking.isStaleForCommand(CommittedState(current, EventId("1"), None))
+    (1 to 2).foreach { _ =>
+      val tracking = TrackingDb(TypedDb.detached(rows))
+      assertEquals(AdmittedUsers.find(user.id)(using tracking.db), Some(user))
+      assert(isStale(tracking, changing(user.id)))
+      assert(!isStale(tracking, changing(other.id)))
+      assert(isStale(tracking, withoutMemberships))
+    }
 
   test("AppMembership.of finds the membership of a User ID and nothing else"):
     given TypedDb[EmptyTuple] = dbWith(Some(MembershipStatus.Active))
