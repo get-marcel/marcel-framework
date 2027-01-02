@@ -155,10 +155,11 @@ abstract class CommandHandler[-S, -AuthContext, -Ports, A, P](
       ports: Ports,
       clock: Clock,
       authContext: AuthContext,
-      reader: RowReader
+      reader: RowReader,
+      shown: ShownRows = ShownRows.Unplaced
   ): Either[List[OperationError], List[EventDraft]] =
     given TypedDb[S] = db.as[S]
-    admitted(args, actor, authContext, db, reader, ShownRows.Unplaced).flatMap { (proof, patches) =>
+    admitted(args, actor, authContext, db, reader, shown).flatMap { (proof, patches) =>
       ConflictRefusal.ofPatches(spec, patches, db.basis.cursorOrStart) match
         case Nil => validated(args, proof, ports, clock)
         case refusal => Left(refusal)
@@ -198,13 +199,14 @@ abstract class CommandHandler[-S, -AuthContext, -Ports, A, P](
       clock: Clock,
       authContext: AuthContext,
       reader: RowReader,
-      sender: ArgsSender = ArgsSender.Program
+      sender: ArgsSender = ArgsSender.Program,
+      shown: ShownRows = ShownRows.Unplaced
   ): Either[List[OperationError], List[EventDraft]] =
     sender
       .read(argsJson, spec)
       .left
       .map(List(_))
-      .flatMap(handleOn(db, _, actor, ports, clock, authContext, reader))
+      .flatMap(handleOn(db, _, actor, ports, clock, authContext, reader, shown))
 
   /** Asks the command once about all it met. After `Left`, this run is void. */
   private[marcel] final def handleCompared(

@@ -17,14 +17,19 @@ private[marcel] final case class PatchArg(
 ):
   def bind(db: TypedDb[?], ref: Ref, locale: Locale): SliceOne[BoundRow] =
     PatchArg.rowOf(db, schema, ref).map { shown =>
-      val confirmed = PatchArg.rowOf(db.confirmed, schema, ref).toOption
+      val confirmed = PatchArg
+        .rowOf(db.confirmed, schema, ref)
+        .toOption
+        .fold(Map.empty[String, Json])(valuesIn)
+      val position = db.basis match
+        case DbBasis.At(cursor) if !schema.entityDef.ephemeral => Some(cursor)
+        case DbBasis.At(_) | DbBasis.Detached => None
       BoundRow(
         drafts = fields.flatMap(_.drafts(shown, locale)).toMap,
-        shown = valuesIn(shown),
-        confirmed = confirmed.fold(Map.empty)(valuesIn),
-        position = db.basis match
-          case DbBasis.At(cursor) => Some(cursor)
-          case DbBasis.Detached => None
+        shown = valuesIn(shown).map((path, value) =>
+          path -> SeenValue(value, position.filter(_ => confirmed.get(path).contains(value)))
+        ),
+        confirmed = confirmed
       )
     }
 
@@ -95,13 +100,11 @@ private[marcel] object PatchArg:
 // `drafts` is keyed by draft key, the other maps by form path.
 private[marcel] final case class BoundRow(
     drafts: Map[String, String],
-    shown: Map[String, Json],
-    confirmed: Map[String, Json],
-    // None for rows at no log position.
-    position: Option[EventId]
+    shown: Map[String, SeenValue],
+    confirmed: Map[String, Json]
 )
 
-/** What a row's field showed, and the log position of that row. */
+// `at` is a position only when the log holds `value` there.
 private[marcel] final case class SeenValue(value: Json, at: Option[EventId])
 
 private[marcel] final case class EditedRow(
@@ -113,8 +116,7 @@ private[marcel] final case class EditedRow(
     // The server never knows a provisional ref, so none is held.
     val held =
       seen.filter((path, seen) => isHeld(path) && Optimistic.scanLocalRefs(seen.value).isEmpty)
-    val shown = row.shown.view.mapValues(SeenValue(_, row.position)).toMap
-    copy(bound = Some(row), seen = shown ++ held)
+    copy(bound = Some(row), seen = row.shown ++ held)
 
   def seenValues: Map[String, Json] = seen.view.mapValues(_.value).toMap
 

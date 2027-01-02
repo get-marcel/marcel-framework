@@ -2,6 +2,7 @@ package marcel.handlers
 
 import marcel.core.*
 import marcel.entity.*
+import marcel.forms.FormPath
 import marcel.policy.RowReader
 import marcel.read.{TypedDb, decodeInstance}
 import marcel.transport.SeenArgument
@@ -18,16 +19,22 @@ private[marcel] final case class ArgumentComparison(
 ) extends ShownRows:
   import ArgumentComparison.*
 
-  def lastShown[E](
-      path: String,
+  def hasPlainArguments: Boolean = !seen.keys.forall(FormPath.isPatchField)
+
+  def rowsShown[E](
+      paths: Set[String],
       entityDef: EntityDef[E],
       ref: Ref,
       current: EntityInstance,
       reader: RowReader
-  ): Option[Option[EntityInstance]] =
-    seen
-      .get(path)
-      .map(field => shownRows(entityDef, ref, field.at, Some(current), reader).flatMap(_.last))
+  ): Map[String, ShownRow] =
+    val placed = if entityDef.ephemeral then Map.empty else seen.filter((path, _) => paths(path))
+    placed.groupMap(_._2.at)(_._1).flatMap { (position, placedThere) =>
+      val row = shownRows(entityDef, ref, position, Some(current), reader)
+        .flatMap(_.head)
+        .fold(ShownRow.Untold)(ShownRow.Found(_))
+      placedThere.map(_ -> row)
+    }
 
   /** Compares only a field that an argument of the same name fills. */
   def conflictsIn(

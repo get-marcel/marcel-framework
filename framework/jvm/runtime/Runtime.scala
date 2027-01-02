@@ -3076,22 +3076,7 @@ object Runtime:
                     val (actorUser, authContext) = commandActor(db)
                     val reader = opts.readPolicy.rowReader(actorUser, db, authContext)
                     comparison match
-                      case None =>
-                        Right(
-                          CommandRun(
-                            handler.handleFromJson(
-                              db,
-                              argsJson,
-                              actorUser,
-                              ports,
-                              commandClock,
-                              authContext,
-                              reader,
-                              sender
-                            )
-                          )
-                        )
-                      case Some(comparison) =>
+                      case Some(comparison) if comparison.hasPlainArguments =>
                         handler.handleCompared(
                           db,
                           argsJson,
@@ -3103,6 +3088,22 @@ object Runtime:
                           sender,
                           comparison,
                           mode
+                        )
+                      case _ =>
+                        Right(
+                          CommandRun(
+                            handler.handleFromJson(
+                              db,
+                              argsJson,
+                              actorUser,
+                              ports,
+                              commandClock,
+                              authContext,
+                              reader,
+                              sender,
+                              comparison.getOrElse(ShownRows.Unplaced)
+                            )
+                          )
                         )
                   ,
                   actor = actor,

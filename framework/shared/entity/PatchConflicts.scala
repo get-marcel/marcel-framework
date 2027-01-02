@@ -5,7 +5,7 @@ import marcel.forms.{FileContent, FormPath}
 import marcel.policy.RowReader
 import marcel.read.TypedDb
 
-import io.circe.{Json, JsonObject}
+import io.circe.Json
 
 /** What the patches of a command met. Nothing tells what a hidden row holds. */
 private[marcel] final case class PatchConflicts(
@@ -34,6 +34,11 @@ private[marcel] object PatchConflicts:
       // The arguments can be the patch itself, which then has no name.
       case other => patchesWithin(other).map("args" -> _)
 
+  def editedPaths(args: Any): Set[String] =
+    patchesIn(args)
+      .flatMap((argument, patch) => patch.fields.keys.map(FormPath.patchField(argument, _)))
+      .toSet
+
   private def patchesWithin(value: Any): List[Patch[?]] = value match
     case patch: Patch[?] => List(patch)
     // Walking its bytes would cost as much as the file is long.
@@ -53,22 +58,6 @@ private[marcel] object PatchConflicts:
       .map((argument, patch) => of(argument, patch, patch.schema.entityDef)(db, reader, shown))
       .foldLeft(none)(_ ++ _)
 
-  /** `argsJson` without the values that a position in `placed` stands for. */
-  def withoutPlacedValues(argsJson: Json, placed: Set[String]): Json =
-    def withoutPlaced(argument: String, patch: JsonObject, seen: JsonObject): JsonObject =
-      val (covered, kept) =
-        seen.toList.partition((name, _) => placed(FormPath.patchField(argument, name)))
-      if covered.isEmpty then patch
-      else if kept.isEmpty then patch.remove("seen")
-      else patch.add("seen", Json.fromFields(kept))
-    argsJson.mapObject(args =>
-      JsonObject.fromIterable(args.toIterable.map { (argument, value) =>
-        argument -> value.mapObject(patch =>
-          patch("seen").flatMap(_.asObject).fold(patch)(withoutPlaced(argument, patch, _))
-        )
-      })
-    )
-
   private def of[E](
       argument: String,
       patch: Patch[?],
@@ -81,22 +70,26 @@ private[marcel] object PatchConflicts:
         val stored = patch.schema.valuesIn(current)
         def isStored(name: String, value: Json): Boolean =
           patch.schema.fields(name).isSame(value, stored(name))
-        patch.fields.toList
+        val paths = patch.fields.toList
           .sortBy(_._1)
           .filterNot(isStored)
-          .map { (name, _) =>
-            val path = FormPath.patchField(argument, name)
-            val placed = shown.lastShown(path, entityDef, patch.rowRef.toRef, current, reader)
-            val seen = placed.fold(patch.seen.get(name))(_.map(patch.schema.valuesIn(_)(name)))
-            (name, path, seen, placed.isDefined)
-          }
-          .filterNot((name, _, seen, _) => seen.exists(isStored(name, _)))
-          .map { (name, path, seen, isPlaced) =>
-            PatchConflicts(
-              List(ConflictFacts.Change(path, seen, stored(name))),
-              Option.when(seen.isEmpty && !isPlaced)(unverifiable(path)).toList,
-              isRowHidden = false
-            )
+          .map((name, _) => name -> FormPath.patchField(argument, name))
+        val rows =
+          shown.rowsShown(paths.map(_._2).toSet, entityDef, patch.rowRef.toRef, current, reader)
+        paths
+          .map { (name, path) =>
+            def changedFrom(seen: Option[Json]): PatchConflicts =
+              if seen.exists(isStored(name, _)) then none
+              else none.copy(changes = List(ConflictFacts.Change(path, seen, stored(name))))
+            rows.get(path) match
+              case Some(ShownRow.Found(row)) =>
+                changedFrom(Some(patch.schema.fields(name).valueIn(row, name)))
+              case Some(ShownRow.Untold) => changedFrom(None)
+              case None =>
+                val seen = patch.seen.get(name)
+                changedFrom(seen).copy(
+                  unverifiable = Option.when(seen.isEmpty)(unverifiable(path)).toList
+                )
           }
           .foldLeft(none)(_ ++ _)
     }

@@ -1608,7 +1608,8 @@ abstract class MarcelTyrianApp[Page[+_], PageMsg, AppState, AppMsg, S, AuthConte
             val rejected = rejectCommand(model, reqId, List(refusal))
             AppliedEffect(rejected, Cmd.None, shouldPushUrl = false, visitedPageUrls)
           case (None, Some(original))
-              if original.name == c.spec.name && original.args == c.spec.argsEncoder(c.args) =>
+              if original.name == c.spec.name &&
+                original.args == Optimistic.argsToSend(c.spec, c.args, c.seen) =>
             val (retrying, recovery) = applySync(model, ClientSync.Event.Retried(reqId))
             val (enqueued, sent) = outboxUpdate(retrying, CommandOutbox.Event.Dispatched(original))
             AppliedEffect(

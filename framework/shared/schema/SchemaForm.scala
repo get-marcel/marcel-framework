@@ -1198,8 +1198,8 @@ final case class FormHandle[A](
       conflict <- editConflicts.get(field)
       rested <- conflict.refusedOver
       shown <- boundRows.flatMap(_.shown.get(field)).headOption
-      if shown != rested
-    yield shown
+      if shown.value != rested
+    yield shown.value
 
   private[marcel] def withBoundRow(argument: String, row: BoundRow, messages: Messages)(using
       formSchema: FormSchema[A]

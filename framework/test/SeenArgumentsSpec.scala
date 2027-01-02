@@ -61,7 +61,8 @@ class SeenArgumentsSpec extends CatsEffectSuite:
         entities = List(
           MarcelEntity.of[Budget],
           MarcelEntity.of[Memo],
-          MarcelEntity.of[Receipt]
+          MarcelEntity.of[Receipt],
+          MarcelEntity.of[Pointer]
         ),
         ports = (),
         invariants = invariants,
@@ -81,6 +82,9 @@ class SeenArgumentsSpec extends CatsEffectSuite:
           SetProvenHandler,
           pureHandler(Recategorize),
           pureHandler(EditBudget),
+          pureHandler(EditUnchecked),
+          pureHandler(PlacePointer),
+          pureHandler(MovePointer),
           pureHandler(RemoveBudget)
         ),
         eventStoreOverride = store
@@ -519,7 +523,10 @@ class SeenArgumentsSpec extends CatsEffectSuite:
       assertEquals(retried, kept)
 
   test("a patch and a plain argument are decided together, and a hidden row before either"):
-    def refusal(policy: ReadPolicy.Aux[Schema, Unit]): IO[List[OperationError]] =
+    def refusal(
+        policy: ReadPolicy.Aux[Schema, Unit],
+        shown: String*
+    ): IO[List[OperationError]] =
       runtime(policy).use { rt =>
         for
           start <- now(rt)
@@ -528,12 +535,14 @@ class SeenArgumentsSpec extends CatsEffectSuite:
           budget <- rt.currentDb.map(_.view[Budget].all.head)
           _ <- save(rt, opened, 800, "block", SetQuietly)
           edit = EditArgs(Patch.fromRow[BudgetLimit](budget).set(_.limit, 600), "off")
-          refused <- send(rt, EditBudget, edit, opened.copy(typed = Set("mode")).showing("mode"))
+          typed = opened.copy(typed = Set("mode", "budget/limit"))
+          refused <- send(rt, EditBudget, edit, typed.showing(shown*))
         yield refused
       }
     for
-      refused <- refusal(EveryoneReads)
-      hidden <- refusal(NobodyReads)
+      refused <- refusal(EveryoneReads, "mode")
+      placed <- refusal(EveryoneReads, "mode", "budget/limit")
+      hidden <- refusal(NobodyReads, "mode")
     yield
       assertEquals(
         factsOf(refused).changes,
@@ -542,19 +551,19 @@ class SeenArgumentsSpec extends CatsEffectSuite:
           ConflictFacts.Change("mode", Some("warn".asJson), "block".asJson)
         )
       )
+      assertEquals(factsOf(placed).changes, factsOf(refused).changes)
       assertEquals(hidden.map(OperationError.code), List(FrameworkErrors.Forbidden))
 
-  // As a form sends it, without the value that the person saw.
   private def editLimit(
       rt: App,
       seen: Opened,
       limit: Int,
-      id: ClientReqId = ClientReqId.fresh()
+      spec: CommandSpec[?, ?, EditArgs, ?] = EditBudget
   ): IO[List[OperationError]] =
     budgetRef(rt).flatMap { budget =>
       val edit = EditArgs(Patch.of[BudgetLimit](budget).set(_.limit, limit), "warn")
       val typed = seen.copy(typed = Set("budget/limit"))
-      send(rt, EditBudget, edit, typed.showing("budget/limit"), id)
+      send(rt, spec, edit, typed.showing("budget/limit"))
     }
 
   test("a patch is compared with what its row held where the form showed it"):
@@ -578,18 +587,54 @@ class SeenArgumentsSpec extends CatsEffectSuite:
         assertEquals(stored.map(_._1), List(600))
     }
 
-  test("a patch over what the same tab saved since is no conflict"):
+  test("a patch whose row the same tab changed since is compared with what its form showed"):
     val own = ClientReqId.fresh()
     runtime().use { rt =>
       for
         _ <- save(rt, Opened.atLogStart, 500)
         opened <- now(rt)
-        _ <- editLimit(rt, opened, 800, own)
-        again <- editLimit(rt, opened.copy(own = List(own)), 600)
-        stored <- rows(rt)
+        _ <- send(rt, SetQuietly, BudgetArgs("food", 700, "warn"))
+        _ <- send(rt, SetQuietly, BudgetArgs("food", 800, "warn"), id = own)
+        refused <- editLimit(rt, opened.copy(own = List(own)), 650)
+        kept <- rows(rt)
       yield
-        assertEquals(again, Nil)
-        assertEquals(stored.map(_._1), List(600))
+        assertEquals(
+          factsOf(refused).changes,
+          List(ConflictFacts.Change("budget/limit", Some(500.asJson), 800.asJson))
+        )
+        assertEquals(kept.map(_._1), List(800))
+    }
+
+  test("a patch conflict found by position is answered before the command validates or runs"):
+    runtime().use { rt =>
+      for
+        _ <- save(rt, Opened.atLogStart, 500)
+        opened <- now(rt)
+        _ <- save(rt, opened, 800)
+        refused <- editLimit(rt, opened, 600, EditUnchecked)
+      yield assertEquals(
+        factsOf(refused).changes,
+        List(ConflictFacts.Change("budget/limit", Some(500.asJson), 800.asJson))
+      )
+    }
+
+  test("an edit of an ephemeral row over someone else's is refused, whatever position it names"):
+    runtime().use { rt =>
+      for
+        _ <- send(rt, PlacePointer, PointerArgs(1))
+        opened <- now(rt)
+        shown <- rt.currentDb.map(_.view[Pointer].all.head)
+        moveTo = (x: Int) => MoveArgs(Patch.fromRow[PointerPlace](shown).set(_.x, x))
+        other <- send(rt, MovePointer, moveTo(2))
+        refused <- send(rt, MovePointer, moveTo(3), opened.showing("pointer/x"))
+        kept <- rt.currentDb.map(_.view[Pointer].all.map(_.x))
+      yield
+        assertEquals(other, Nil)
+        assertEquals(
+          factsOf(refused).changes,
+          List(ConflictFacts.Change("pointer/x", Some(1.asJson), 2.asJson))
+        )
+        assertEquals(kept, List(2))
     }
 
   test("a patch whose position tells nothing asks the command, and never overwrites in silence"):
@@ -854,7 +899,7 @@ object SeenArgumentsSpec:
   object Opened:
     val atLogStart: Opened = Opened(EventId.logStart)
 
-  type Schema = (budgets: Budget, memos: Memo, receipts: Receipt)
+  type Schema = (budgets: Budget, memos: Memo, receipts: Receipt, pointers: Pointer)
 
   def limitChanged(current: Int): Message =
     TestMessages.text("Someone else set this limit to {current}.", "current" -> current)
@@ -904,6 +949,30 @@ object SeenArgumentsSpec:
 
   final case class NewReceipt(category: String, mode: String, image: StoredFileRef)
       derives MarcelCodec
+
+  @ephemeral
+  final case class Pointer(id: RefTo[Pointer], createdAt: Instant, updatedAt: Instant, x: Int)
+      extends Entity[Pointer] derives MarcelCodec, MarcelEntity
+
+  object Pointer extends MarcelEntityCompanion[Pointer]
+
+  final case class PointerPlace(x: Int) extends PatchShape[Pointer] derives PatchSchema
+
+  final case class PointerArgs(x: Int) derives MarcelCodec
+
+  object PlacePointer extends CommandSpec[Schema, Unit, PointerArgs, Unit]:
+    def access = AccessRule.public[Schema, PointerArgs]
+    def validate(args: PointerArgs, db: TypedDb[Schema], clock: Clock) = Nil
+    def optimisticHint(args: PointerArgs, db: TypedDb[Schema]) = List(Pointer.create(args).draft)
+
+  final case class MoveArgs(pointer: Patch[PointerPlace]) derives MarcelCodec
+
+  object MovePointer extends CommandSpec[Schema, Unit, MoveArgs, Unit]:
+    def access = AccessRule.public[Schema, MoveArgs]
+    override def whenDataChangedSinceSeen(conflict: Conflict[MoveArgs]) = Reject(limitGone)
+    def validate(args: MoveArgs, db: TypedDb[Schema], clock: Clock) = Nil
+    def optimisticHint(args: MoveArgs, db: TypedDb[Schema]) =
+      List(EventDraft.updateEntity(args.pointer))
 
   def isAllowed(mode: String, limit: Int): Boolean = mode != "block" || limit >= 700
 
@@ -1030,6 +1099,13 @@ object SeenArgumentsSpec:
       EventDraft.updateEntity(args.budget) ::
         db.budgets.all.map(_.update(_.copy(mode = args.mode)).draft)
 
+  object EditUnchecked extends CommandSpec[Schema, Unit, EditArgs, Unit]:
+    def access = AccessRule.public[Schema, EditArgs]
+    override def whenDataChangedSinceSeen(conflict: Conflict[EditArgs]) = Reject(limitGone)
+    def validate(args: EditArgs, db: TypedDb[Schema], clock: Clock) =
+      throw IllegalStateException("validated an edit in conflict")
+    def optimisticHint(args: EditArgs, db: TypedDb[Schema]) = Nil
+
   final case class ProvenArgs(category: String, limit: Int) derives MarcelCodec
 
   object ProvenArgs:
@@ -1075,7 +1151,8 @@ object SeenArgumentsSpec:
       def rules = ReadRules.exhaustive[Schema, Unit](
         ReadRuleEntry.of[Schema, Unit, Budget](budgets),
         ReadRuleEntry.of[Schema, Unit, Memo](ReadRule.public),
-        ReadRuleEntry.of[Schema, Unit, Receipt](ReadRule.public)
+        ReadRuleEntry.of[Schema, Unit, Receipt](ReadRule.public),
+        ReadRuleEntry.of[Schema, Unit, Pointer](ReadRule.public)
       )
 
   val EveryoneReads: ReadPolicy.Aux[Schema, Unit] = policyOf(ReadRule.public)
